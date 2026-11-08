@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -94,10 +93,6 @@ type cleanRecipe struct {
 // 入力の確認
 // ---------------------------------------------------------------------------
 
-func trimSpaces(s string) string {
-	return strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
-}
-
 func strOrEmpty(p *string) string {
 	if p == nil {
 		return ""
@@ -150,19 +145,19 @@ func cleanAndValidate(in recipeInput) (cleanRecipe, map[string]string) {
 	fields := map[string]string{}
 	var c cleanRecipe
 
-	c.Title = trimSpaces(strOrEmpty(in.Title))
+	c.Title = cleanText(strOrEmpty(in.Title))
 	switch {
 	case c.Title == "":
 		fields["title"] = "タイトルを入れてください"
-	case hasUnsafeChars(c.Title):
+	case hasBadText(c.Title):
 		fields["title"] = textBadChars
 	case utf8.RuneCountInString(c.Title) > maxTitleRunes:
 		fields["title"] = "タイトルは100文字以内で入力してください"
 	}
 
-	c.Description = trimSpaces(strOrEmpty(in.Description))
+	c.Description = cleanText(strOrEmpty(in.Description))
 	switch {
-	case hasUnsafeChars(c.Description):
+	case hasBadText(c.Description):
 		fields["description"] = textBadChars
 	case utf8.RuneCountInString(c.Description) > maxDescriptionRunes:
 		fields["description"] = "説明は1000文字以内で入力してください"
@@ -172,14 +167,14 @@ func cleanAndValidate(in recipeInput) (cleanRecipe, map[string]string) {
 	c.Ingredients = []ingredientJSON{}
 	ingMsg := ""
 	for _, raw := range in.Ingredients {
-		name, amount := trimSpaces(strOrEmpty(raw.Name)), trimSpaces(strOrEmpty(raw.Amount))
+		name, amount := cleanText(strOrEmpty(raw.Name)), cleanText(strOrEmpty(raw.Amount))
 		if name == "" && amount == "" {
 			continue
 		}
 		switch {
 		case name == "":
 			ingMsg = firstNonEmpty(ingMsg, "材料の名前を入れてください")
-		case hasUnsafeChars(name) || hasUnsafeChars(amount):
+		case hasBadText(name) || hasBadText(amount):
 			ingMsg = firstNonEmpty(ingMsg, textBadChars)
 		case utf8.RuneCountInString(name) > maxIngredientName:
 			ingMsg = firstNonEmpty(ingMsg, "材料の名前は50文字以内で入力してください")
@@ -201,12 +196,12 @@ func cleanAndValidate(in recipeInput) (cleanRecipe, map[string]string) {
 	c.Steps = []string{}
 	stepMsg := ""
 	for _, raw := range in.Steps {
-		body := trimSpaces(strOrEmpty(raw))
+		body := cleanText(strOrEmpty(raw))
 		if body == "" {
 			continue
 		}
 		switch {
-		case hasUnsafeChars(body):
+		case hasBadText(body):
 			stepMsg = firstNonEmpty(stepMsg, textBadChars)
 		case utf8.RuneCountInString(body) > maxStepRunes:
 			stepMsg = firstNonEmpty(stepMsg, "手順は1つ500文字以内で入力してください")
@@ -248,8 +243,37 @@ func (a *App) createRecipe(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, ok := readBody(w, r)
-	if !ok {
+
+	// 2 回押しの番号札。同じ人・同じキーなら、内容が別でも、最初のレシピをそのまま返す。
+	// 順番は次のとおり（鍵を持つ時間を、DB の処理だけの短い間にするため）：
+	//  1. 鍵なしで確かめる。済んでいれば、本文を見ずに 200（本文が壊れていても、大きすぎても）
+	//  2. 本文を読む。まちがいは、まだ返さずに覚えておく（読むのが遅い相手に、鍵を持たせたままにしない）
+	//  3. 鍵を取る（同じ人・同じキーは 1 本ずつ順番）。最初の投稿が処理中なら待つ。
+	//     本文を読み終えたあとなので、待っている間に相手が切断したら気づいてやめられる
+	//  4. 鍵の中でもう一度確かめる。済んでいれば 200。済んでいなければ、覚えておいたまちがいを返す
+	key, keyMsg := readIdempotencyKey(r)
+	if keyMsg != "" {
+		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"idempotencyKey": keyMsg})
+		return
+	}
+	if key != "" {
+		if !a.replayIfDone(w, user.ID, key) {
+			return
+		}
+	}
+	body, bodyErr := readBodyPending(w, r)
+	if key != "" {
+		slot := a.idemSlot(user.ID, key)
+		if !a.acquireSlot(r, slot) {
+			return // 待っている間に相手が切断した。何も保存しない
+		}
+		defer func() { <-slot }()
+		if !a.replayIfDone(w, user.ID, key) {
+			return
+		}
+	}
+	if bodyErr != nil {
+		writeError(w, bodyErr.status, bodyErr.code, bodyErr.detail, nil)
 		return
 	}
 	// 本体は、JSON のオブジェクトでなければならない（配列・文字・null は読み取れない扱い）
@@ -261,25 +285,6 @@ func (a *App) createRecipe(w http.ResponseWriter, r *http.Request) {
 	}
 	// 欄ごとに読む。型がちがう欄（タイトルが数、材料が文字、など）は、その欄の理由にする
 	in, typeFields := readRecipeFields(obj)
-
-	// 2 回押しの番号札。同じ人・同じキーなら、内容が別でも、最初のレシピをそのまま返す。
-	// 入力の確認より先に調べる（2 回目の内容が入力のまちがいでも、最初のレシピを返すため）
-	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	if len(key) > maxIdempotencyKey {
-		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"idempotencyKey": "番号札が長すぎます"})
-		return
-	}
-	if key != "" {
-		id, found, err := a.findIdempotent(user.ID, key)
-		if err != nil {
-			serverError(w, "番号札の確認に失敗", err)
-			return
-		}
-		if found {
-			a.respondExisting(w, id)
-			return
-		}
-	}
 
 	clean, fields := cleanAndValidate(in)
 	for k, v := range typeFields { // 型のまちがいは、中身の確認より先に出す
@@ -307,6 +312,45 @@ func (a *App) createRecipe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"recipe": recipe})
+}
+
+// readIdempotencyKey は、Idempotency-Key ヘッダーを読む。前後の空白は取る。
+// 空（ヘッダーなし・空白だけ）は「番号札なし」。長さは 255 バイトまで。
+// UTF-8 として読めない字・制御文字・向きを変える字が入っていたら、まちがいの理由を返す
+func readIdempotencyKey(r *http.Request) (key, msg string) {
+	key = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	switch {
+	case len(key) > maxIdempotencyKey:
+		return "", "番号札が長すぎます"
+	case hasBadText(key):
+		return "", "番号札に使えない文字がふくまれています"
+	}
+	return key, ""
+}
+
+// parseRecipeID は、/api/recipes/ のあとの文字を、レシピの番号として読む。
+// 数字でない・桁あふれ・0 以下・符号つきは ok=false
+func parseRecipeID(raw string) (int64, bool) {
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 || strings.ContainsAny(raw, "+-") {
+		return 0, false
+	}
+	return id, true
+}
+
+// replayIfDone は、その番号札の投稿がすでに済んでいれば、最初のレシピを 200 で返す（返したときも、
+// 確認や読み出しに失敗して 500 を返したときも、返事は書いたので false。まだ済んでいなければ true）
+func (a *App) replayIfDone(w http.ResponseWriter, userID int64, key string) (notDone bool) {
+	id, found, err := a.findIdempotent(userID, key)
+	if err != nil {
+		serverError(w, "番号札の確認に失敗", err)
+		return false
+	}
+	if found {
+		a.respondExisting(w, id)
+		return false
+	}
+	return true
 }
 
 // respondExisting は、すでにあるレシピを 200 で返す
@@ -455,10 +499,10 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (a *App) getRecipe(w http.ResponseWriter, r *http.Request) {
-	raw := strings.TrimPrefix(r.URL.Path, "/api/recipes/")
-	id, err := strconv.ParseInt(raw, 10, 64)
-	// 数字でない・桁あふれ・0 以下は、「ない」ものとして 404（500 にしない）
-	if err != nil || id <= 0 || strings.ContainsAny(raw, "+-") {
+	// 数字でない・桁あふれ・0 以下は、「ない」ものとして 404（500 にしない）。
+	// 道を振り分けるとき（handler.go）に確かめ済みだが、ここでも確かめる
+	id, ok := parseRecipeID(strings.TrimPrefix(r.URL.Path, "/api/recipes/"))
+	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
 		return
 	}

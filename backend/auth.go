@@ -226,7 +226,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := loginRequest{Email: vals["email"], Password: vals["password"]}
-	email := trimEmailSpace(in.Email)
+	email := trimBlank(in.Email)
 	fields := map[string]string{}
 	if email == "" {
 		fields["email"] = textEmailEmpty
@@ -592,7 +592,8 @@ func readRefreshToken(w http.ResponseWriter, r *http.Request) (token string, val
 		return "", false, false
 	}
 	s, isString := in.RefreshToken.(string)
-	if isString && strings.TrimSpace(s) == "" {
+	// 空の文字だけが 400。空白だけの文字は「使えない札」として扱う（取り直しは 401、ログアウトは 204）
+	if isString && s == "" {
 		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"refreshToken": textRefreshEmpty})
 		return "", false, false
 	}
