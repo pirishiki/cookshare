@@ -18,5 +18,6 @@
 | [docs/scenarios-minimum.md](docs/scenarios-minimum.md) | 場面の一覧：動く最小の形（登録・ログイン・レシピの投稿・一覧と詳細）。テストの観点（ユーザーと合わせて決めた）。テストの種類の表つき |
 | [docs/api-design-minimum.md](docs/api-design-minimum.md) | API・データ設計：動く最小の形（道・送るもの返すもの・札の決まり・表の名前・テストの入口） |
 | [docs/checklist-before-writing.md](docs/checklist-before-writing.md) | 書く前のチェックリスト：過去の 4 アプリのレビュー指摘から、CookShare に当てはまる種類を選んだもの。レビューの観点にも使う |
+| [docs/recipe-design.md](docs/recipe-design.md) | レシピの設計（案）：材料の比べ方・アレンジの持ち方（親の写し）・派生で直せる範囲、レビュー #7〜#10 の直し方。ユーザーと決める前 |
 
 文書を足したら、この表にも足す。
