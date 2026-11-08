@@ -145,7 +145,7 @@ func cleanAndValidate(in recipeInput) (cleanRecipe, map[string]string) {
 	fields := map[string]string{}
 	var c cleanRecipe
 
-	c.Title = trimBlank(strOrEmpty(in.Title))
+	c.Title = cleanText(strOrEmpty(in.Title))
 	switch {
 	case c.Title == "":
 		fields["title"] = "タイトルを入れてください"
@@ -155,7 +155,7 @@ func cleanAndValidate(in recipeInput) (cleanRecipe, map[string]string) {
 		fields["title"] = "タイトルは100文字以内で入力してください"
 	}
 
-	c.Description = trimBlank(strOrEmpty(in.Description))
+	c.Description = cleanText(strOrEmpty(in.Description))
 	switch {
 	case hasBadText(c.Description):
 		fields["description"] = textBadChars
@@ -167,7 +167,7 @@ func cleanAndValidate(in recipeInput) (cleanRecipe, map[string]string) {
 	c.Ingredients = []ingredientJSON{}
 	ingMsg := ""
 	for _, raw := range in.Ingredients {
-		name, amount := trimBlank(strOrEmpty(raw.Name)), trimBlank(strOrEmpty(raw.Amount))
+		name, amount := cleanText(strOrEmpty(raw.Name)), cleanText(strOrEmpty(raw.Amount))
 		if name == "" && amount == "" {
 			continue
 		}
@@ -196,7 +196,7 @@ func cleanAndValidate(in recipeInput) (cleanRecipe, map[string]string) {
 	c.Steps = []string{}
 	stepMsg := ""
 	for _, raw := range in.Steps {
-		body := trimBlank(strOrEmpty(raw))
+		body := cleanText(strOrEmpty(raw))
 		if body == "" {
 			continue
 		}
@@ -245,35 +245,35 @@ func (a *App) createRecipe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2 回押しの番号札。同じ人・同じキーなら、内容が別でも、最初のレシピをそのまま返す。
-	// 本文を読む前に調べる（2 回目の本文が壊れていても、大きすぎても、最初のレシピを返すため）。
-	// 同じ人・同じキーの処理は 1 本ずつ順番にする：最初の投稿が処理中なら、2 本目は待って、
-	// 終わったあとの結果を見てから返す（待っている間に、相手が切断したらやめる）
+	// 順番は次のとおり（鍵を持つ時間を、DB の処理だけの短い間にするため）：
+	//  1. 鍵なしで確かめる。済んでいれば、本文を見ずに 200（本文が壊れていても、大きすぎても）
+	//  2. 本文を読む。まちがいは、まだ返さずに覚えておく（読むのが遅い相手に、鍵を持たせたままにしない）
+	//  3. 鍵を取る（同じ人・同じキーは 1 本ずつ順番）。最初の投稿が処理中なら待つ。
+	//     本文を読み終えたあとなので、待っている間に相手が切断したら気づいてやめられる
+	//  4. 鍵の中でもう一度確かめる。済んでいれば 200。済んでいなければ、覚えておいたまちがいを返す
 	key, keyMsg := readIdempotencyKey(r)
 	if keyMsg != "" {
 		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"idempotencyKey": keyMsg})
 		return
 	}
 	if key != "" {
-		slot := a.idemSlot(user.ID, key)
-		select {
-		case slot <- struct{}{}:
-			defer func() { <-slot }()
-		case <-r.Context().Done():
-			return
-		}
-		id, found, err := a.findIdempotent(user.ID, key)
-		if err != nil {
-			serverError(w, "番号札の確認に失敗", err)
-			return
-		}
-		if found {
-			a.respondExisting(w, id)
+		if !a.replayIfDone(w, user.ID, key) {
 			return
 		}
 	}
-
-	body, ok := readBody(w, r)
-	if !ok {
+	body, bodyErr := readBodyPending(w, r)
+	if key != "" {
+		slot := a.idemSlot(user.ID, key)
+		if !a.acquireSlot(r, slot) {
+			return // 待っている間に相手が切断した。何も保存しない
+		}
+		defer func() { <-slot }()
+		if !a.replayIfDone(w, user.ID, key) {
+			return
+		}
+	}
+	if bodyErr != nil {
+		writeError(w, bodyErr.status, bodyErr.code, bodyErr.detail, nil)
 		return
 	}
 	// 本体は、JSON のオブジェクトでなければならない（配列・文字・null は読み取れない扱い）
@@ -336,6 +336,21 @@ func parseRecipeID(raw string) (int64, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+// replayIfDone は、その番号札の投稿がすでに済んでいれば、最初のレシピを 200 で返す（返したときも、
+// 確認や読み出しに失敗して 500 を返したときも、返事は書いたので false。まだ済んでいなければ true）
+func (a *App) replayIfDone(w http.ResponseWriter, userID int64, key string) (notDone bool) {
+	id, found, err := a.findIdempotent(userID, key)
+	if err != nil {
+		serverError(w, "番号札の確認に失敗", err)
+		return false
+	}
+	if found {
+		a.respondExisting(w, id)
+		return false
+	}
+	return true
 }
 
 // respondExisting は、すでにあるレシピを 200 で返す

@@ -24,11 +24,25 @@ const (
 	textBadChars      = "使えない文字がふくまれています"
 )
 
-// trimEmailSpace は、前後の空白（半角・全角スペース・改行・タブ）を取りのぞく
-func trimEmailSpace(s string) string {
-	return strings.TrimFunc(s, func(r rune) bool {
-		return r == ' ' || r == '　' || r == '\n' || r == '\r' || r == '\t'
-	})
+// isInvisibleRune は、見た目に何も出ない字か（空白・空白と同じ字に加えて、書式の字・表示されない字・異体字の選択・点字の空白）。
+// 「前後から取る字」(isBlankRune)より広い。前後からは取らないが、「この字だけなら、空と同じ」を判定するために使う。
+// （旗の絵文字は、目に見える字を含むので、空にはならない）
+func isInvisibleRune(r rune) bool {
+	return isBlankRune(r) ||
+		unicode.Is(unicode.Cf, r) ||
+		unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) ||
+		unicode.Is(unicode.Variation_Selector, r) ||
+		r == 0x2800
+}
+
+// cleanText は、前後の「空白と同じ字」を取り、残りが見えない字だけなら空にする。
+// タイトル・説明・材料・手順・表示名の、前後を整えて空かどうかを決める入口はこれ 1 つ
+func cleanText(s string) string {
+	t := trimBlank(s)
+	if strings.IndexFunc(t, func(r rune) bool { return !isInvisibleRune(r) }) < 0 {
+		return ""
+	}
+	return t
 }
 
 // hasUnsafeChars は、DB や画面で困る文字（NUL・UTF-8 として読めない並び）が入っているか
@@ -37,7 +51,7 @@ func hasUnsafeChars(s string) bool {
 }
 
 // isBlankRune は、「空白と同じ」と見なす字か。見た目に何も出ない字（幅のない空白・見えない区切りなど）も含める。
-// （タイトルや表示名を、見えない字だけで「空ではない」ことにされないため。docs/recipe-design.md 4 節）
+// （タイトルや表示名を、見えない字だけで「空ではない」ことにされないため。docs/api-design-minimum.md 2 節）
 //
 // 書式の字（Unicode の分類 Cf）を全部は含めない。旗の絵文字は末尾が Cf（タグ）の字で終わるので、
 // 全部を前後から取ると絵文字が壊れる。取る字は、ここに書いたものだけ
@@ -82,7 +96,7 @@ func hasBadText(s string) bool { return hasUnsafeChars(s) || hasForbiddenChars(s
 // validateEmail は、前後の空白を取った形と、まちがいの文言（正しければ空）を返す。
 // 小文字にはしない（DB に入れるときに小文字にする）
 func validateEmail(raw string) (normalized, msg string) {
-	s := trimEmailSpace(raw)
+	s := trimBlank(raw)
 	if s == "" {
 		return s, textEmailEmpty
 	}
@@ -90,9 +104,9 @@ func validateEmail(raw string) (normalized, msg string) {
 	if hasUnsafeChars(s) || utf8.RuneCountInString(s) > 255 {
 		return s, textEmailBad
 	}
-	// 中に空白・見えない字（U+FEFF）・制御文字があるものは断る
+	// 中に空白・見えない字・制御文字・向きを変える字があるものは断る（見た目が同じで中身がちがうメールを作らせない）
 	for _, r := range s {
-		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '\uFEFF' {
+		if isInvisibleRune(r) || unicode.IsControl(r) {
 			return s, textEmailBad
 		}
 	}
@@ -158,7 +172,7 @@ func validateUsername(raw string) (normalized, msg string) {
 
 // validateDisplayName は、前後の空白（全角スペース・改行もふくむ）を取った形と、まちがいの文言を返す
 func validateDisplayName(raw string) (trimmed, msg string) {
-	s := trimBlank(raw)
+	s := cleanText(raw)
 	if s == "" {
 		return s, textNameEmpty
 	}

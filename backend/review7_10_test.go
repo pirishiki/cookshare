@@ -1,7 +1,8 @@
 package main
 
 // このファイルは、2026-11-08 のレビューの指摘 #7〜#10（投稿の入力の決まりと文書の食いちがい）のテスト。
-// 決まりは docs/recipe-design.md の 4 節。直す前に落ちることを確かめてから直した。
+// 決まりは docs/api-design-minimum.md 2 節と docs/scenarios-minimum.md 3.8 節（H1〜H15）。
+// 直す前に落ちることを確かめてから直した。
 
 import (
 	"net/http/httptest"
@@ -13,7 +14,7 @@ import (
 
 var (
 	englandFlag = "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F" // 末尾が「書式の字」（タグ）で終わる旗
-	family      = "U0001F468" + zwj + "U0001F469" + zwj + "U0001F467" // ZWJ でつながる絵文字
+	family      = string(rune(0x1F468)) + zwj + string(rune(0x1F469)) + zwj + string(rune(0x1F467)) // ZWJ でつながる絵文字
 )
 
 // 見えない字は、ソースに文字そのものを書かず、番号から作る（エディターや道具に消されたり化けたりするため）
@@ -71,6 +72,8 @@ func TestReview7_SecondRequestWaitsForFirstInFlight(t *testing.T) {
 
 	slot := a.idemSlot(s.id, "key-wait")
 	slot <- struct{}{} // 最初の投稿が処理中の状態にする
+	waiting := make(chan struct{})
+	a.idemWaitHook = func() { close(waiting) } // 2 本目が、鍵の待ちに入った合図
 
 	rec := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -83,10 +86,16 @@ func TestReview7_SecondRequestWaitsForFirstInFlight(t *testing.T) {
 		rec <- w
 	}()
 
+	// 2 本目が、本当に鍵の待ちに入るまで待つ（時間の長さに頼らない）
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("2 本目が鍵の待ちに入らない")
+	}
 	select {
 	case <-rec:
 		t.Fatal("最初の投稿が処理中なのに、2 本目が待たずに返事をした")
-	case <-time.After(100 * time.Millisecond):
+	default:
 	}
 
 	// 最初の投稿が済んだことにする（レシピと番号札を入れて、鍵を開ける）
@@ -148,7 +157,20 @@ func TestReview8_IdempotencyKeyRules(t *testing.T) {
 // #9 空と見なす字・使えない字
 // ---------------------------------------------------------------------------
 
-var invisibleOnly = []string{zwsp, zwnj, zwj, wj, shy, mvs, hangulFiller, halfFiller, hangulChoseongFiller, zwsp + " " + wj + zwj, lrm}
+// 見えない字だけの入力（番号から作る）。前後から取る字(isBlankRune)と、「この字だけなら空」と見なす字(isInvisibleRune)の両方
+var invisibleOnly = func() []string {
+	codes := []int{
+		0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0x00AD, 0x180E,
+		0x115F, 0x1160, 0x3164, 0xFFA0, 0xFEFF, // 前後から取る字
+		0x061C, 0x2800, 0x034F, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, // 取らないが、これだけなら空
+		0xFE00, 0xFE0F, 0xE0020, 0xE007F, 0x1D173, 0x1D17A,
+	}
+	out := []string{zwsp + " " + wj + zwj, "  " + string(rune(0x2800)) + " "}
+	for _, c := range codes {
+		out = append(out, string(rune(c)))
+	}
+	return out
+}()
 
 func TestReview9_InvisibleOnlyIsBlank(t *testing.T) {
 	e := newTestEnv(t)

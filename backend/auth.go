@@ -226,7 +226,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := loginRequest{Email: vals["email"], Password: vals["password"]}
-	email := trimEmailSpace(in.Email)
+	email := trimBlank(in.Email)
 	fields := map[string]string{}
 	if email == "" {
 		fields["email"] = textEmailEmpty

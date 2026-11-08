@@ -46,6 +46,9 @@ type App struct {
 	// レシピの投稿で、同じ人・同じ番号札（Idempotency-Key）の処理を 1 本ずつ順番にするための鍵。
 	// 作りは loginMu と同じ（決まった数の鍵を、人と番号札の値で割りふる）
 	idemMu [idemMuCount]chan struct{}
+
+	// テスト用の合図：番号札の鍵がふさがっていて、待ちに入るときに呼ばれる（本番では nil）
+	idemWaitHook func()
 }
 
 const (
@@ -65,6 +68,24 @@ func (a *App) loginSlot(email string) chan struct{} {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(email))
 	return a.loginMu[h.Sum32()%loginMuCount]
+}
+
+// acquireSlot は、番号札の鍵を取る。ふさがっていたら待つ（待っている間に相手が切断したら、false を返す）
+func (a *App) acquireSlot(r *http.Request, slot chan struct{}) bool {
+	select {
+	case slot <- struct{}{}:
+		return true
+	default:
+	}
+	if a.idemWaitHook != nil {
+		a.idemWaitHook()
+	}
+	select {
+	case slot <- struct{}{}:
+		return true
+	case <-r.Context().Done():
+		return false
+	}
 }
 
 // NewHandler は、アプリ全体（全部の道）を返す
@@ -170,18 +191,33 @@ func serverError(w http.ResponseWriter, what string, err error) {
 // readBody は、本文をまるごと読む（64KB まで）。
 // 形式（Content-Type）がちがえば 415、大きすぎる・読めなければ 400 を返して false にする
 func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, pe := readBodyPending(w, r)
+	if pe != nil {
+		writeError(w, pe.status, pe.code, pe.detail, nil)
+		return nil, false
+	}
+	return body, true
+}
+
+// pendingError は、本文を読めなかった理由（まだ返事に書き出していないもの）
+type pendingError struct {
+	status       int
+	code, detail string
+}
+
+// readBodyPending は、本文を読む。読めなければ、返事を書き出さずに、理由を返す。
+// 呼ぶ側が、ほかの確認（番号札など）をすませてから、返すかどうかを決めるため
+func readBodyPending(w http.ResponseWriter, r *http.Request) ([]byte, *pendingError) {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", textUnsupported, nil)
-		return nil, false
+		return nil, &pendingError{http.StatusUnsupportedMediaType, "unsupported_media_type", textUnsupported}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid", textReadFail, nil)
-		return nil, false
+		return nil, &pendingError{http.StatusBadRequest, "invalid", textReadFail}
 	}
-	return body, true
+	return body, nil
 }
 
 // decodeStrict は、JSON を dst に読む。JSON のあとに余計なものが続いていたら、失敗にする
