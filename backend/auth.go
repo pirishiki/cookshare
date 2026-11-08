@@ -126,8 +126,16 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// 調べたあとに、同時に先に入れられた場合。DB のユニーク制約が断る（500 にしない）
 		if isUniqueViolation(err, "users.") {
-			// どの欄が重なったかは、DB のエラーの文が教えてくれる（もう一度 DB に聞かない）
-			writeError(w, http.StatusConflict, "conflict", "使えないものがあります", uniqueFieldsFromError(err))
+			// どの欄が重なったかは、DB のエラーの文が教えてくれる。ただし SQLite は最初に断った 1 つしか言わないので、
+			// メールとユーザー名が両方重なっているときのために、もう一度調べて足す。
+			// 調べるのに失敗しても、エラーの文から決めた欄は返せる（まちがった欄は返さない）
+			fields := uniqueFieldsFromError(err)
+			if dup, derr := a.findDuplicates(email, username); derr == nil {
+				for k, v := range dup {
+					fields[k] = v
+				}
+			}
+			writeError(w, http.StatusConflict, "conflict", "使えないものがあります", fields)
 			return
 		}
 		serverError(w, "ユーザーの保存に失敗", err)
@@ -162,22 +170,31 @@ func uniqueFieldsFromError(err error) map[string]string {
 }
 
 // findDuplicates は、メール・ユーザー名がすでに使われているかを調べ、使われている欄の理由を返す
+// 2 つの問い合わせに分けると、その間に別の登録が入って、片方の重なりしか見えなくなる。
+// 1 回の問い合わせなら、同じ時点のデータで両方を調べられる
 func (a *App) findDuplicates(email, username string) (map[string]string, error) {
+	usernameLower := strings.ToLower(username)
+	rows, err := a.store.db.Query(
+		"SELECT email = ?, username_lower = ? FROM users WHERE email = ? OR username_lower = ?",
+		email, usernameLower, email, usernameLower)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() // 接続は 1 本だけ。読み終わったら必ず閉じる
 	dup := map[string]string{}
-	var one int
-	err := a.store.db.QueryRow("SELECT 1 FROM users WHERE email = ?", email).Scan(&one)
-	if err == nil {
-		dup["email"] = textEmailDup
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+	for rows.Next() {
+		var sameEmail, sameUsername bool
+		if err := rows.Scan(&sameEmail, &sameUsername); err != nil {
+			return nil, err
+		}
+		if sameEmail {
+			dup["email"] = textEmailDup
+		}
+		if sameUsername {
+			dup["username"] = textUserDup
+		}
 	}
-	err = a.store.db.QueryRow("SELECT 1 FROM users WHERE username_lower = ?", strings.ToLower(username)).Scan(&one)
-	if err == nil {
-		dup["username"] = textUserDup
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	return dup, nil
+	return dup, rows.Err()
 }
 
 // ---------------------------------------------------------------------------
@@ -234,9 +251,13 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	// 同じメールのログインは、1 本ずつ順番に進める。
 	// 順番にしないと、「ロックの確認」を同時にすり抜けた何十本もが、5 回を超えてパスワードを照合できてしまう。
 	// 成功時の「失敗の回数を消す」までを守る（別のログインがかけたロックを、消してしまわないため）
-	mu := a.loginLock(key)
-	mu.Lock()
-	unlock := sync.OnceFunc(mu.Unlock) // 途中で抜けても、必ず 1 回だけ開ける
+	slot := a.loginSlot(key)
+	select {
+	case slot <- struct{}{}: // 鍵を取れた
+	case <-r.Context().Done():
+		return // 待っている間に相手が切断した。照合（遅い処理）をせずにやめる
+	}
+	unlock := sync.OnceFunc(func() { <-slot }) // 途中で抜けても、必ず 1 回だけ開ける
 	defer unlock()
 
 	// 1. ロック中なら、パスワードを調べずに断る（ロック中の試しは、回数に数えない）
@@ -356,7 +377,8 @@ func (a *App) recordFailure(email string) error {
 	now := a.clock.Now()
 	var count int
 	var until sql.NullString
-	err = tx.QueryRow("SELECT failed_count, locked_until FROM login_attempts WHERE email = ?", email).Scan(&count, &until)
+	var updatedAt string
+	err = tx.QueryRow("SELECT failed_count, locked_until, updated_at FROM login_attempts WHERE email = ?", email).Scan(&count, &until, &updatedAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -366,6 +388,11 @@ func (a *App) recordFailure(email string) error {
 	}
 	// ロックが明けていたら、0 から数え直す
 	if until.Valid && until.String != "" {
+		count = 0
+	}
+	// 最後の失敗から failureMemoryTTL たっていたら、回数は忘れて 0 から数え直す。
+	// 古い行を消す掃除（cleanup.go）がまだ走っていなくても、結果が同じになるように、ここでも見る
+	if updatedAt != "" && updatedAt <= formatTS(now.Add(-failureMemoryTTL)) {
 		count = 0
 	}
 	count++

@@ -69,6 +69,12 @@ func realMain() int {
 	// Ctrl+C や終了の合図を受けたら、送っている途中の返事を待ってから、DB を閉じて終わる
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// 最初の合図を受けたら、合図の横取りをやめる。止めている間（最長 10 秒）に 2 回目の Ctrl+C を押したら、
+	// すぐ強制終了できるように（stop を呼ぶと、既定の動作に戻る）
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
 
 	log.Printf("起動します: http://localhost%s（DB: %s）", addr, dbPath)
 	if err := runServer(ctx, srv, ln, store, clock, shutdownGrace); err != nil {

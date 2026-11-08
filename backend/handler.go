@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"unicode/utf8"
 )
 
@@ -38,23 +37,33 @@ type App struct {
 	secret []byte // 札の署名の鍵
 
 	// ログインの「ロックの確認→パスワードの照合→失敗の記録」を、同じメールでは 1 本ずつ順番にするための鍵。
-	// メールごとに鍵を作ると、でたらめなメールで鍵が増え続けるので、決まった数の鍵をメールの値で割りふる
-	loginMu [loginMuCount]sync.Mutex
+	// メールごとに鍵を作ると、でたらめなメールで鍵が増え続けるので、決まった数の鍵をメールの値で割りふる。
+	// 鍵は「容量 1 の入れ物」：入れられたら鍵を持っている。待つ間に相手が切断したら、待つのをやめられる
+	// （sync.Mutex は待ちをやめられない）
+	loginMu [loginMuCount]chan struct{}
 }
 
 const loginMuCount = 64
 
-// loginLock は、そのメール（小文字にしたもの）の担当の鍵を返す
-func (a *App) loginLock(email string) *sync.Mutex {
+// loginSlot は、そのメール（小文字にしたもの）の担当の鍵を返す
+func (a *App) loginSlot(email string) chan struct{} {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(email))
-	return &a.loginMu[h.Sum32()%loginMuCount]
+	return a.loginMu[h.Sum32()%loginMuCount]
 }
 
 // NewHandler は、アプリ全体（全部の道）を返す
 func NewHandler(store *Store, clock Clock, jwtSecret string) http.Handler {
+	return http.HandlerFunc(newApp(store, clock, jwtSecret).serve)
+}
+
+// newApp は、App を作って、ログインの鍵を用意する（テストが鍵を直接触れるように分けてある）
+func newApp(store *Store, clock Clock, jwtSecret string) *App {
 	a := &App{store: store, clock: clock, secret: []byte(jwtSecret)}
-	return http.HandlerFunc(a.serve)
+	for i := range a.loginMu {
+		a.loginMu[i] = make(chan struct{}, 1)
+	}
+	return a
 }
 
 // serve は、道（URL）とメソッドを見て、担当の関数に振り分ける。
