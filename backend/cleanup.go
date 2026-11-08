@@ -1,0 +1,63 @@
+package main
+
+import (
+	"context"
+	"log"
+	"time"
+)
+
+// 古い行を残しておく長さ。どれも、ログインの期限（refreshTTL）に合わせる（設定を 1 か所にするため）
+const (
+	idempotencyKeyTTL = refreshTTL // 番号札：この期間をすぎた同じ番号札は、新しい投稿として扱う
+	failureMemoryTTL  = refreshTTL // ログインの失敗の回数：最後の失敗からこの期間で忘れる
+	cleanupInterval   = time.Hour  // 掃除の間隔
+)
+
+// Cleanup は、もう使われない古い行を消す。何回動かしても同じ結果になる。
+//   - revoked_tokens: 札の期限が過ぎたもの（期限切れの札は、取り消さなくても通らない）
+//   - refresh_tokens: 期限が過ぎたもの（取り消し済みも含む）
+//   - login_attempts: ロックが明けたもの（次の失敗は 0 から数え直すので、消しても結果は同じ）と、
+//     ロックされないまま最後の失敗から failureMemoryTTL たったもの
+//   - idempotency_keys: idempotencyKeyTTL たったもの（レシピは消さない）
+//
+// 時刻は「2026-11-06T06:07:31Z」の形の文字で、辞書順の比べで時間の前後が分かる
+func (s *Store) Cleanup(now time.Time) error {
+	nowTS := formatTS(now)
+	stmts := []struct {
+		sql  string
+		args []any
+	}{
+		{"DELETE FROM revoked_tokens WHERE expires_at <= ?", []any{nowTS}},
+		{"DELETE FROM refresh_tokens WHERE expires_at <= ?", []any{nowTS}},
+		{`DELETE FROM login_attempts
+		  WHERE (locked_until IS NOT NULL AND locked_until <= ?)
+		     OR (locked_until IS NULL AND updated_at <= ?)`, []any{nowTS, formatTS(now.Add(-failureMemoryTTL))}},
+		{"DELETE FROM idempotency_keys WHERE created_at <= ?", []any{formatTS(now.Add(-idempotencyKeyTTL))}},
+	}
+	for _, st := range stmts {
+		if _, err := s.db.Exec(st.sql, st.args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// cleanupLoop は、起動時に 1 回、そのあとは interval ごとに掃除する。ctx が終わったら止まる
+func cleanupLoop(ctx context.Context, store *Store, clock Clock, interval time.Duration) {
+	run := func() {
+		if err := store.Cleanup(clock.Now()); err != nil {
+			log.Printf("古い行の掃除に失敗: %v", err)
+		}
+	}
+	run()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
+		}
+	}
+}

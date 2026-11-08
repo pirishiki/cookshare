@@ -126,12 +126,8 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// 調べたあとに、同時に先に入れられた場合。DB のユニーク制約が断る（500 にしない）
 		if isUniqueViolation(err, "users.") {
-			dup, derr := a.findDuplicates(email, username)
-			if derr != nil || len(dup) == 0 {
-				// 重なりが見つからないときは、メールの重なりとして返す（2 回目の同じ登録）
-				dup = map[string]string{"email": textEmailDup}
-			}
-			writeError(w, http.StatusConflict, "conflict", "使えないものがあります", dup)
+			// どの欄が重なったかは、DB のエラーの文が教えてくれる（もう一度 DB に聞かない）
+			writeError(w, http.StatusConflict, "conflict", "使えないものがあります", uniqueFieldsFromError(err))
 			return
 		}
 		serverError(w, "ユーザーの保存に失敗", err)
@@ -145,6 +141,24 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"user": userJSON{
 		ID: id, Username: username, DisplayName: displayName, Email: email, CreatedAt: formatTS(now),
 	}})
+}
+
+// uniqueFieldsFromError は、users 表のユニーク制約に断られたエラーから、重なった欄の理由を作る。
+// エラーの文は「UNIQUE constraint failed: users.email」のように列の名前を含む。
+// どちらの列も読み取れなければ、メールの重なりとして返す（登録が重なるのはメールが同じ 2 回目の登録が多いため）
+func uniqueFieldsFromError(err error) map[string]string {
+	msg := err.Error()
+	fields := map[string]string{}
+	if strings.Contains(msg, "users.email") {
+		fields["email"] = textEmailDup
+	}
+	if strings.Contains(msg, "users.username_lower") {
+		fields["username"] = textUserDup
+	}
+	if len(fields) == 0 {
+		fields["email"] = textEmailDup
+	}
+	return fields
 }
 
 // findDuplicates は、メール・ユーザー名がすでに使われているかを調べ、使われている欄の理由を返す
@@ -217,6 +231,14 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	}
 	key := strings.ToLower(email) // 失敗の数えも、小文字にして行う
 
+	// 同じメールのログインは、1 本ずつ順番に進める。
+	// 順番にしないと、「ロックの確認」を同時にすり抜けた何十本もが、5 回を超えてパスワードを照合できてしまう。
+	// 成功時の「失敗の回数を消す」までを守る（別のログインがかけたロックを、消してしまわないため）
+	mu := a.loginLock(key)
+	mu.Lock()
+	unlock := sync.OnceFunc(mu.Unlock) // 途中で抜けても、必ず 1 回だけ開ける
+	defer unlock()
+
 	// 1. ロック中なら、パスワードを調べずに断る（ロック中の試しは、回数に数えない）
 	locked, err := a.isLocked(key)
 	if err != nil {
@@ -248,6 +270,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		serverError(w, "失敗の記録の消去に失敗", err)
 		return
 	}
+	unlock() // 回数を消したら、鍵は開ける（札の発行は、順番を待たなくてよい）
 	user, found, err := a.loadUser(userID)
 	if err != nil || !found {
 		serverError(w, "ユーザーの読み出しに失敗", err)
@@ -265,7 +288,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	}
 	_, err = a.store.db.Exec(
 		"INSERT INTO refresh_tokens (user_id, token_hash, revoked, expires_at) VALUES (?, ?, 0, ?)",
-		userID, sha256Hex(refresh), formatTS(a.clock.Now().Add(refreshTTL)))
+		userID, sha256Hex(refresh), formatExpiry(a.clock.Now().Add(refreshTTL)))
 	if err != nil {
 		serverError(w, "リフレッシュトークンの保存に失敗", err)
 		return
@@ -349,7 +372,7 @@ func (a *App) recordFailure(email string) error {
 	var newUntil sql.NullString
 	if count >= lockThreshold {
 		// 5 回目の失敗の時刻から 1 分、ロックする
-		newUntil = sql.NullString{String: formatTS(now.Add(lockDuration)), Valid: true}
+		newUntil = sql.NullString{String: formatExpiry(now.Add(lockDuration)), Valid: true}
 	}
 	_, err = tx.Exec(
 		`INSERT INTO login_attempts (email, failed_count, locked_until, updated_at) VALUES (?, ?, ?, ?)
@@ -389,7 +412,7 @@ func (a *App) signAccess(userID int64) (string, error) {
 	}
 	now := a.clock.Now()
 	claims, err := json.Marshal(accessClaims{
-		Sub: strconv.FormatInt(userID, 10), Jti: jti, Iat: now.Unix(), Exp: now.Add(accessTTL).Unix(),
+		Sub: strconv.FormatInt(userID, 10), Jti: jti, Iat: now.Unix(), Exp: ceilSecond(now.Add(accessTTL)).Unix(),
 	})
 	if err != nil {
 		return "", err

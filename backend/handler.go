@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"hash/fnv"
 	"io"
 	"log"
 	"mime"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -34,6 +36,19 @@ type App struct {
 	store  *Store
 	clock  Clock
 	secret []byte // 札の署名の鍵
+
+	// ログインの「ロックの確認→パスワードの照合→失敗の記録」を、同じメールでは 1 本ずつ順番にするための鍵。
+	// メールごとに鍵を作ると、でたらめなメールで鍵が増え続けるので、決まった数の鍵をメールの値で割りふる
+	loginMu [loginMuCount]sync.Mutex
+}
+
+const loginMuCount = 64
+
+// loginLock は、そのメール（小文字にしたもの）の担当の鍵を返す
+func (a *App) loginLock(email string) *sync.Mutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(email))
+	return &a.loginMu[h.Sum32()%loginMuCount]
 }
 
 // NewHandler は、アプリ全体（全部の道）を返す
