@@ -1,0 +1,214 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"mime"
+	"net/http"
+	"net/url"
+	"strings"
+	"unicode/utf8"
+)
+
+// エラーの返事に入れる、人が読む日本語の文
+const (
+	textInvalid      = "入力内容に誤りがあります"
+	textReadFail     = "送られてきた内容を読み取れませんでした"
+	textNotFound     = "見つかりません"
+	textMethod       = "この操作はできません"
+	textUnsupported  = "送られてきた形式に対応していません"
+	textServer       = "サーバーでエラーが起きました"
+	textRelogin      = "もう一度ログインしてください"
+	textBadCred      = "メールアドレスまたはパスワードが正しくありません"
+	textTooMany      = "しばらく待ってから試してください"
+	textRefreshEmpty = "リフレッシュトークンを入力してください"
+)
+
+const maxBodyBytes = 1 << 16 // 本文は 64KB まで（巨大な本文でメモリを使い切られないように）
+
+// App は、全部の道に共通する持ち物
+type App struct {
+	store  *Store
+	clock  Clock
+	secret []byte // 札の署名の鍵
+}
+
+// NewHandler は、アプリ全体（全部の道）を返す
+func NewHandler(store *Store, clock Clock, jwtSecret string) http.Handler {
+	a := &App{store: store, clock: clock, secret: []byte(jwtSecret)}
+	return http.HandlerFunc(a.serve)
+}
+
+// serve は、道（URL）とメソッドを見て、担当の関数に振り分ける。
+// 標準の振り分け表（ServeMux）は 404・405 を英語の文で返すので、返事の形をそろえるため自分で振り分ける
+func (a *App) serve(w http.ResponseWriter, r *http.Request) {
+	// 想定外の失敗（panic）が起きても、プロセスを止めず、決まった形の 500 を返す
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("想定外の失敗: %v", rec)
+			writeError(w, http.StatusInternalServerError, "server_error", textServer, nil)
+		}
+	}()
+
+	path := r.URL.Path
+	switch {
+	case path == "/api/auth/register":
+		a.only(w, r, http.MethodPost, a.register)
+	case path == "/api/auth/login":
+		a.only(w, r, http.MethodPost, a.login)
+	case path == "/api/auth/refresh":
+		a.only(w, r, http.MethodPost, a.refresh)
+	case path == "/api/auth/logout":
+		a.only(w, r, http.MethodPost, a.logout)
+	case path == "/api/auth/me":
+		a.only(w, r, http.MethodGet, a.me)
+	case path == "/api/recipes":
+		switch r.Method {
+		case http.MethodGet:
+			a.listRecipes(w, r)
+		case http.MethodPost:
+			a.createRecipe(w, r)
+		default:
+			w.Header().Set("Allow", "GET, POST")
+			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
+		}
+	case strings.HasPrefix(path, "/api/recipes/"):
+		a.only(w, r, http.MethodGet, a.getRecipe)
+	default:
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+	}
+}
+
+// only は、決まったメソッドのときだけ f を動かし、ほかは 405 を返す
+func (a *App) only(w http.ResponseWriter, r *http.Request, method string, f http.HandlerFunc) {
+	if r.Method != method {
+		w.Header().Set("Allow", method)
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
+		return
+	}
+	f(w, r)
+}
+
+// errorBody は、エラーの返事の形。fields は、欄ごとの理由があるときだけ入る
+type errorBody struct {
+	Code   string            `json:"code"`
+	Detail string            `json:"detail"`
+	Fields map[string]string `json:"fields,omitempty"`
+}
+
+func writeError(w http.ResponseWriter, status int, code, detail string, fields map[string]string) {
+	writeJSON(w, status, errorBody{Code: code, Detail: detail, Fields: fields})
+}
+
+// writeJSON は、状態番号と JSON をまとめて返す
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	// 書き出しに失敗する（相手が先に切断した等）ことがあるので、ログに残す
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("返事の書き出しに失敗: %v", err)
+	}
+}
+
+// serverError は、想定外の失敗（DB の不調など）を記録して 500 を返す。
+// 札を確かめている途中の失敗も 500 にする（401 にすると、画面が札を捨ててしまうため）
+func serverError(w http.ResponseWriter, what string, err error) {
+	log.Printf("%s: %v", what, err)
+	writeError(w, http.StatusInternalServerError, "server_error", textServer, nil)
+}
+
+// readBody は、本文をまるごと読む（64KB まで）。
+// 形式（Content-Type）がちがえば 415、大きすぎる・読めなければ 400 を返して false にする
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", textUnsupported, nil)
+		return nil, false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid", textReadFail, nil)
+		return nil, false
+	}
+	return body, true
+}
+
+// decodeStrict は、JSON を dst に読む。JSON のあとに余計なものが続いていたら、失敗にする
+func decodeStrict(body []byte, dst any) bool {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if err := dec.Decode(dst); err != nil {
+		return false
+	}
+	_, err := dec.Token()
+	return errors.Is(err, io.EOF)
+}
+
+// readJSON は、本文を JSON として dst に読む。読めたら true。
+// 形式がちがえば 415、壊れていれば 400 を返して false にする
+func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	body, ok := readBody(w, r)
+	if !ok {
+		return false
+	}
+	if !decodeStrict(body, dst) {
+		writeError(w, http.StatusBadRequest, "invalid", textReadFail, nil)
+		return false
+	}
+	return true
+}
+
+// readStringFields は、本文（JSON のオブジェクト）から、文字の欄を読む。
+// 欄が文字でない（数・配列など）ときは、その欄の名前を badType に入れる（呼ぶ側が、欄ごとの理由にする）。
+// 本体がオブジェクトでない・壊れているときは、400 を返して ok=false
+func readStringFields(w http.ResponseWriter, r *http.Request, keys ...string) (vals map[string]string, badType map[string]bool, ok bool) {
+	body, ok := readBody(w, r)
+	if !ok {
+		return nil, nil, false
+	}
+	var obj map[string]json.RawMessage
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !decodeStrict(body, &obj) {
+		writeError(w, http.StatusBadRequest, "invalid", textReadFail, nil)
+		return nil, nil, false
+	}
+	vals = map[string]string{}
+	badType = map[string]bool{}
+	for _, k := range keys {
+		raw, present := obj[k]
+		if !present || string(bytes.TrimSpace(raw)) == "null" {
+			continue // 書いていない欄は、空の文字として確かめる
+		}
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			badType[k] = true
+			continue
+		}
+		vals[k] = s
+	}
+	return vals, badType, true
+}
+
+// queryValue は、URL の ? のあとから、名前が name の値を取り出す（このアプリが読む値だけ見る）。
+// 見つからなければ found=false。値が UTF-8 として読めないとき（%FF・%zz など）は ok=false
+func queryValue(rawQuery, name string) (value string, found, ok bool) {
+	for _, pair := range strings.Split(rawQuery, "&") {
+		if pair == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(pair, "=")
+		key, err := url.QueryUnescape(k)
+		if err != nil || key != name {
+			continue // 読まない値は、壊れていても無視する
+		}
+		val, err := url.QueryUnescape(v)
+		if err != nil || !utf8.ValidString(val) {
+			return "", true, false
+		}
+		return val, true, true
+	}
+	return "", false, true
+}

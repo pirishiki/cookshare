@@ -1,0 +1,14 @@
+import { defineConfig } from 'vite'
+import vue from '@vitejs/plugin-vue'
+
+export default defineConfig({
+  plugins: [vue()],
+  server: {
+    port: 5180,
+    // /api で始まる要求は、Go のサーバー（8080 番）へ転送する。
+    // こうすると画面とサーバーが同じ住所に見え、CORS（別の住所への通信の許可）の設定がいらない
+    proxy: {
+      '/api': 'http://localhost:8080',
+    },
+  },
+})

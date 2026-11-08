@@ -1,0 +1,13 @@
+# 動かしたあとにできるもの（Git に入れない）
+node_modules/
+dist/
+*.exe
+*.db
+*.db-wal
+*.db-shm
+
+# 秘密（公開してはいけないもの）
+.env
+.env.*
+*.pem
+*.key

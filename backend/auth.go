@@ -1,0 +1,652 @@
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	accessTTL      = 15 * time.Minute   // アクセストークンの有効期間
+	refreshTTL     = 7 * 24 * time.Hour // リフレッシュトークンの有効期間
+	lockThreshold  = 5                  // この回数だけ続けて失敗すると、ロックされる
+	lockDuration   = time.Minute        // ロックの長さ
+	maxPasswordLen = 72                 // bcrypt が見るのは 72 バイトまで
+)
+
+// bcryptCost は、パスワードのハッシュの重さ。大きいほど、総当たりに強く、遅い。
+// テストでは、時間を短くするために小さくする（kill_test.go の TestMain）
+var bcryptCost = bcrypt.DefaultCost
+
+// ---------------------------------------------------------------------------
+// ユーザーの形
+// ---------------------------------------------------------------------------
+
+type userJSON struct {
+	ID          int64  `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"displayName"`
+	Email       string `json:"email"`
+	CreatedAt   string `json:"createdAt"`
+}
+
+// ---------------------------------------------------------------------------
+// 登録
+// ---------------------------------------------------------------------------
+
+type registerRequest struct {
+	Email       string `json:"email"`
+	Password    string `json:"password"`
+	Username    string `json:"username"`
+	DisplayName string `json:"displayName"`
+}
+
+// typeErrorText は、欄が文字でないときに出す理由
+var typeErrorText = map[string]string{
+	"email":       textEmailBad,
+	"password":    "パスワードは文字で入力してください",
+	"username":    textUserFormat,
+	"displayName": "表示名は文字で入力してください",
+}
+
+func (a *App) register(w http.ResponseWriter, r *http.Request) {
+	vals, badType, ok := readStringFields(w, r, "email", "password", "username", "displayName")
+	if !ok {
+		return
+	}
+	in := registerRequest{
+		Email: vals["email"], Password: vals["password"], Username: vals["username"], DisplayName: vals["displayName"],
+	}
+
+	// 全部の欄を確かめて、まちがっている欄をまとめて返す
+	fields := map[string]string{}
+	email, msg := validateEmail(in.Email)
+	if msg != "" {
+		fields["email"] = msg
+	}
+	if msg := validatePassword(in.Password); msg != "" {
+		fields["password"] = msg
+	}
+	username, msg := validateUsername(in.Username)
+	if msg != "" {
+		fields["username"] = msg
+	}
+	displayName, msg := validateDisplayName(in.DisplayName)
+	if msg != "" {
+		fields["displayName"] = msg
+	}
+	// 欄が文字でない（数・配列など）ときは、その欄の理由にする（中身の確認より先に出す）
+	for key := range badType {
+		fields[key] = typeErrorText[key]
+	}
+	if len(fields) > 0 {
+		writeError(w, http.StatusBadRequest, "invalid", textInvalid, fields)
+		return
+	}
+	email = strings.ToLower(email) // メールは、大文字・小文字を同じとみなす
+
+	// パスワードをハッシュ（元に戻せない形）にする。遅い処理なので、DB の外で先にやる
+	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcryptCost)
+	if err != nil {
+		serverError(w, "パスワードのハッシュに失敗", err)
+		return
+	}
+
+	// 先に重なりを調べて、メールとユーザー名の両方の理由を一度に返す
+	dup, err := a.findDuplicates(email, username)
+	if err != nil {
+		serverError(w, "重なりの確認に失敗", err)
+		return
+	}
+	if len(dup) > 0 {
+		writeError(w, http.StatusConflict, "conflict", "使えないものがあります", dup)
+		return
+	}
+
+	now := a.clock.Now()
+	res, err := a.store.db.Exec(
+		`INSERT INTO users (email, password_hash, username, username_lower, display_name, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		email, string(hash), username, strings.ToLower(username), displayName, formatTS(now))
+	if err != nil {
+		// 調べたあとに、同時に先に入れられた場合。DB のユニーク制約が断る（500 にしない）
+		if isUniqueViolation(err, "users.") {
+			dup, derr := a.findDuplicates(email, username)
+			if derr != nil || len(dup) == 0 {
+				// 重なりが見つからないときは、メールの重なりとして返す（2 回目の同じ登録）
+				dup = map[string]string{"email": textEmailDup}
+			}
+			writeError(w, http.StatusConflict, "conflict", "使えないものがあります", dup)
+			return
+		}
+		serverError(w, "ユーザーの保存に失敗", err)
+		return
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		serverError(w, "ユーザーの番号を取得できません", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"user": userJSON{
+		ID: id, Username: username, DisplayName: displayName, Email: email, CreatedAt: formatTS(now),
+	}})
+}
+
+// findDuplicates は、メール・ユーザー名がすでに使われているかを調べ、使われている欄の理由を返す
+func (a *App) findDuplicates(email, username string) (map[string]string, error) {
+	dup := map[string]string{}
+	var one int
+	err := a.store.db.QueryRow("SELECT 1 FROM users WHERE email = ?", email).Scan(&one)
+	if err == nil {
+		dup["email"] = textEmailDup
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	err = a.store.db.QueryRow("SELECT 1 FROM users WHERE username_lower = ?", strings.ToLower(username)).Scan(&one)
+	if err == nil {
+		dup["username"] = textUserDup
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	return dup, nil
+}
+
+// ---------------------------------------------------------------------------
+// ログイン
+// ---------------------------------------------------------------------------
+
+type loginRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+// dummyHash は、「登録されていないメール」のときにも、パスワードの照合と同じだけ時間をかけるためのハッシュ。
+// 登録済みかどうかが、返事の速さで分からないようにする
+var (
+	dummyHash     []byte
+	dummyHashOnce sync.Once
+)
+
+func getDummyHash() []byte {
+	dummyHashOnce.Do(func() {
+		dummyHash, _ = bcrypt.GenerateFromPassword([]byte("dummy-password-1"), bcryptCost)
+	})
+	return dummyHash
+}
+
+func (a *App) login(w http.ResponseWriter, r *http.Request) {
+	vals, badType, ok := readStringFields(w, r, "email", "password")
+	if !ok {
+		return
+	}
+	in := loginRequest{Email: vals["email"], Password: vals["password"]}
+	email := trimEmailSpace(in.Email)
+	fields := map[string]string{}
+	if email == "" {
+		fields["email"] = textEmailEmpty
+	}
+	if in.Password == "" {
+		fields["password"] = textPasswordEmpty
+	}
+	for key := range badType { // 文字でない欄は、その欄の理由にする
+		fields[key] = typeErrorText[key]
+	}
+	if len(fields) > 0 {
+		writeError(w, http.StatusBadRequest, "invalid", textInvalid, fields)
+		return
+	}
+	// 長すぎる・壊れた文字のメールは、DB に触れずに断る（login_attempts に行も作らない）
+	if utf8.RuneCountInString(email) > 255 || hasUnsafeChars(email) {
+		writeError(w, http.StatusUnauthorized, "bad_credentials", textBadCred, nil)
+		return
+	}
+	key := strings.ToLower(email) // 失敗の数えも、小文字にして行う
+
+	// 1. ロック中なら、パスワードを調べずに断る（ロック中の試しは、回数に数えない）
+	locked, err := a.isLocked(key)
+	if err != nil {
+		serverError(w, "ロックの確認に失敗", err)
+		return
+	}
+	if locked {
+		writeError(w, http.StatusTooManyRequests, "too_many", textTooMany, nil)
+		return
+	}
+
+	// 2. パスワードの照合
+	userID, ok, err := a.checkPassword(key, in.Password)
+	if err != nil {
+		serverError(w, "パスワードの照合に失敗", err)
+		return
+	}
+	if !ok {
+		if err := a.recordFailure(key); err != nil {
+			serverError(w, "失敗の記録に失敗", err)
+			return
+		}
+		writeError(w, http.StatusUnauthorized, "bad_credentials", textBadCred, nil)
+		return
+	}
+
+	// 3. 成功。失敗の回数を消して、札を 2 本わたす
+	if _, err := a.store.db.Exec("DELETE FROM login_attempts WHERE email = ?", key); err != nil {
+		serverError(w, "失敗の記録の消去に失敗", err)
+		return
+	}
+	user, found, err := a.loadUser(userID)
+	if err != nil || !found {
+		serverError(w, "ユーザーの読み出しに失敗", err)
+		return
+	}
+	access, err := a.signAccess(userID)
+	if err != nil {
+		serverError(w, "札の発行に失敗", err)
+		return
+	}
+	refresh, err := newUUID()
+	if err != nil {
+		serverError(w, "札の発行に失敗", err)
+		return
+	}
+	_, err = a.store.db.Exec(
+		"INSERT INTO refresh_tokens (user_id, token_hash, revoked, expires_at) VALUES (?, ?, 0, ?)",
+		userID, sha256Hex(refresh), formatTS(a.clock.Now().Add(refreshTTL)))
+	if err != nil {
+		serverError(w, "リフレッシュトークンの保存に失敗", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accessToken": access, "refreshToken": refresh, "user": user})
+}
+
+// isLocked は、そのメールがロック中か調べる（ロックの終わりの時刻ちょうどで、ロックは解ける）
+func (a *App) isLocked(email string) (bool, error) {
+	var until sql.NullString
+	err := a.store.db.QueryRow("SELECT locked_until FROM login_attempts WHERE email = ?", email).Scan(&until)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return lockedAt(until, a.clock.Now()), nil
+}
+
+// lockedAt は、locked_until が now より先（まだロック中）かどうか
+func lockedAt(until sql.NullString, now time.Time) bool {
+	if !until.Valid || until.String == "" {
+		return false
+	}
+	t, err := parseTS(until.String)
+	if err != nil {
+		return false
+	}
+	return now.Before(t)
+}
+
+// checkPassword は、メールとパスワードが合うか調べる。合えばユーザーの番号を返す。
+// 登録されていないメールも、同じだけ時間をかけて「合わない」を返す
+func (a *App) checkPassword(email, password string) (userID int64, ok bool, err error) {
+	var hash string
+	err = a.store.db.QueryRow("SELECT id, password_hash FROM users WHERE email = ?", email).Scan(&userID, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		_ = bcrypt.CompareHashAndPassword(getDummyHash(), []byte(password))
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	// bcrypt は 72 バイトより先を見ない。登録のときの上限をこえたものは、合わないものとして扱う
+	if len(password) > maxPasswordLen {
+		_ = bcrypt.CompareHashAndPassword([]byte(hash), []byte("x"))
+		return 0, false, nil
+	}
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
+		return 0, false, nil
+	}
+	return userID, true, nil
+}
+
+// recordFailure は、ログインの失敗を 1 つ数える。
+// 回数の読み書きは、1 つのトランザクションの中でやる（同時に失敗が重なっても、数がずれない）
+func (a *App) recordFailure(email string) error {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // コミットしたあとは、何も起きない
+
+	now := a.clock.Now()
+	var count int
+	var until sql.NullString
+	err = tx.QueryRow("SELECT failed_count, locked_until FROM login_attempts WHERE email = ?", email).Scan(&count, &until)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	// 同時に来た別の失敗が先にロックしていたら、数えない（ロックを延ばさない）
+	if lockedAt(until, now) {
+		return tx.Commit()
+	}
+	// ロックが明けていたら、0 から数え直す
+	if until.Valid && until.String != "" {
+		count = 0
+	}
+	count++
+	var newUntil sql.NullString
+	if count >= lockThreshold {
+		// 5 回目の失敗の時刻から 1 分、ロックする
+		newUntil = sql.NullString{String: formatTS(now.Add(lockDuration)), Valid: true}
+	}
+	_, err = tx.Exec(
+		`INSERT INTO login_attempts (email, failed_count, locked_until, updated_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(email) DO UPDATE SET failed_count = excluded.failed_count,
+		   locked_until = excluded.locked_until, updated_at = excluded.updated_at`,
+		email, count, newUntil, formatTS(now))
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ---------------------------------------------------------------------------
+// 札（JWT）：標準ライブラリだけで、HS256 の署名を作る・確かめる
+// ---------------------------------------------------------------------------
+
+var jwtHeader = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+
+type accessClaims struct {
+	Sub string `json:"sub"`
+	Jti string `json:"jti"`
+	Iat int64  `json:"iat"`
+	Exp int64  `json:"exp"`
+}
+
+func (a *App) sign(signing string) string {
+	mac := hmac.New(sha256.New, a.secret)
+	mac.Write([]byte(signing))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// signAccess は、アクセストークンを作る。sub はユーザーの番号を文字にしたもの
+func (a *App) signAccess(userID int64) (string, error) {
+	jti, err := newUUID()
+	if err != nil {
+		return "", err
+	}
+	now := a.clock.Now()
+	claims, err := json.Marshal(accessClaims{
+		Sub: strconv.FormatInt(userID, 10), Jti: jti, Iat: now.Unix(), Exp: now.Add(accessTTL).Unix(),
+	})
+	if err != nil {
+		return "", err
+	}
+	signing := jwtHeader + "." + base64.RawURLEncoding.EncodeToString(claims)
+	return signing + "." + a.sign(signing), nil
+}
+
+// verifyAccess は、札の形・署名・アルゴリズム・期限を確かめる（取り消されていないかは、別に確かめる）。
+// だめなら ok=false。時計のずれの許しはなく、期限ちょうどで切れる
+func (a *App) verifyAccess(token string) (userID int64, jti string, exp int64, ok bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return 0, "", 0, false
+	}
+	// ヘッダーが HS256 かを確かめる（alg=none や HS384 は断る）
+	rawHeader, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return 0, "", 0, false
+	}
+	var header struct {
+		Alg string `json:"alg"`
+	}
+	if json.Unmarshal(rawHeader, &header) != nil || header.Alg != "HS256" {
+		return 0, "", 0, false
+	}
+	// 署名は、時間で差が出ない比較（hmac.Equal）で確かめる
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return 0, "", 0, false
+	}
+	mac := hmac.New(sha256.New, a.secret)
+	mac.Write([]byte(parts[0] + "." + parts[1]))
+	if !hmac.Equal(sig, mac.Sum(nil)) {
+		return 0, "", 0, false
+	}
+	rawClaims, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return 0, "", 0, false
+	}
+	var claims struct {
+		Sub string `json:"sub"`
+		Jti string `json:"jti"`
+		Exp *int64 `json:"exp"`
+	}
+	if json.Unmarshal(rawClaims, &claims) != nil || claims.Exp == nil || claims.Jti == "" {
+		return 0, "", 0, false
+	}
+	id, err := strconv.ParseInt(claims.Sub, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, "", 0, false
+	}
+	if a.clock.Now().Unix() >= *claims.Exp {
+		return 0, "", 0, false
+	}
+	return id, claims.Jti, *claims.Exp, true
+}
+
+// bearerToken は、Authorization ヘッダーから札を取り出す。なければ ok=false
+func bearerToken(r *http.Request) (string, bool) {
+	h := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	if len(h) <= len(prefix) || !strings.EqualFold(h[:len(prefix)], prefix) {
+		return "", false
+	}
+	return strings.TrimSpace(h[len(prefix):]), true
+}
+
+// requireUser は、札が正しいログイン中のユーザーを返す。だめなら、返事を書いて ok=false。
+// 札を確かめている途中で DB が失敗したときは、401 でなく 500（画面が札を捨てないように）
+func (a *App) requireUser(w http.ResponseWriter, r *http.Request) (userJSON, bool) {
+	unauthorized := func() (userJSON, bool) {
+		writeError(w, http.StatusUnauthorized, "unauthorized", textRelogin, nil)
+		return userJSON{}, false
+	}
+	tok, ok := bearerToken(r)
+	if !ok || tok == "" {
+		return unauthorized()
+	}
+	id, jti, _, ok := a.verifyAccess(tok)
+	if !ok {
+		return unauthorized()
+	}
+	// ログアウト済みの札か
+	var one int
+	err := a.store.db.QueryRow("SELECT 1 FROM revoked_tokens WHERE jti = ?", jti).Scan(&one)
+	if err == nil {
+		return unauthorized()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		serverError(w, "札の確認に失敗", err)
+		return userJSON{}, false
+	}
+	// 札の持ち主がいなくなっていないか
+	user, found, err := a.loadUser(id)
+	if err != nil {
+		serverError(w, "札の持ち主の確認に失敗", err)
+		return userJSON{}, false
+	}
+	if !found {
+		return unauthorized()
+	}
+	return user, true
+}
+
+func (a *App) me(w http.ResponseWriter, r *http.Request) {
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+// loadUser は、番号でユーザーを読む（パスワードのハッシュは読まない）
+func (a *App) loadUser(id int64) (userJSON, bool, error) {
+	var u userJSON
+	err := a.store.db.QueryRow(
+		"SELECT id, username, display_name, email, created_at FROM users WHERE id = ?", id).
+		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return userJSON{}, false, nil
+	}
+	if err != nil {
+		return userJSON{}, false, err
+	}
+	return u, true, nil
+}
+
+// ---------------------------------------------------------------------------
+// 取り直し・ログアウト
+// ---------------------------------------------------------------------------
+
+// refreshRequest の RefreshToken は、文字でない値（数・配列など）も受けて、あとで断る
+type refreshRequest struct {
+	RefreshToken any `json:"refreshToken"`
+}
+
+// uuidV4 は、リフレッシュトークンの形（UUID バージョン 4）
+var uuidV4 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// readRefreshToken は、本文からリフレッシュトークンを取り出す。
+// 欄がない・空なら 400 を返して false。文字でない値は、形がちがう札として valid=false で返す
+func readRefreshToken(w http.ResponseWriter, r *http.Request) (token string, valid, ok bool) {
+	var in refreshRequest
+	if !readJSON(w, r, &in) {
+		return "", false, false
+	}
+	if in.RefreshToken == nil {
+		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"refreshToken": textRefreshEmpty})
+		return "", false, false
+	}
+	s, isString := in.RefreshToken.(string)
+	if isString && strings.TrimSpace(s) == "" {
+		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"refreshToken": textRefreshEmpty})
+		return "", false, false
+	}
+	if !isString || !uuidV4.MatchString(s) {
+		return "", false, true // 形がちがう札は、DB を引かずに「使えない札」として扱う
+	}
+	return s, true, true
+}
+
+func (a *App) refresh(w http.ResponseWriter, r *http.Request) {
+	token, valid, ok := readRefreshToken(w, r)
+	if !ok {
+		return
+	}
+	unauthorized := func() {
+		writeError(w, http.StatusUnauthorized, "unauthorized", textRelogin, nil)
+	}
+	if !valid {
+		unauthorized()
+		return
+	}
+	var userID int64
+	var revoked int
+	var expires string
+	err := a.store.db.QueryRow(
+		"SELECT user_id, revoked, expires_at FROM refresh_tokens WHERE token_hash = ?", sha256Hex(token)).
+		Scan(&userID, &revoked, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		unauthorized()
+		return
+	}
+	if err != nil {
+		serverError(w, "リフレッシュトークンの確認に失敗", err)
+		return
+	}
+	exp, perr := parseTS(expires)
+	// 期限ちょうどで切れる（7 日の手前までが 200）
+	if revoked != 0 || perr != nil || !a.clock.Now().Before(exp) {
+		unauthorized()
+		return
+	}
+	// 持ち主のユーザーがいるか
+	_, found, err := a.loadUser(userID)
+	if err != nil {
+		serverError(w, "ユーザーの確認に失敗", err)
+		return
+	}
+	if !found {
+		unauthorized()
+		return
+	}
+	access, err := a.signAccess(userID)
+	if err != nil {
+		serverError(w, "札の発行に失敗", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accessToken": access})
+}
+
+func (a *App) logout(w http.ResponseWriter, r *http.Request) {
+	token, valid, ok := readRefreshToken(w, r)
+	if !ok {
+		return
+	}
+	// リフレッシュトークンを使えなくする。知らない札・使えない札でも、エラーにしない（2 回押しでも 204）
+	if valid {
+		if _, err := a.store.db.Exec("UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?", sha256Hex(token)); err != nil {
+			serverError(w, "リフレッシュトークンの無効化に失敗", err)
+			return
+		}
+	}
+	// 有効なアクセストークンがついていれば、その札も使えなくする。
+	// 切れている・細工されている札は、ここでは無視して通す
+	if tok, has := bearerToken(r); has {
+		if _, jti, exp, valid := a.verifyAccess(tok); valid {
+			_, err := a.store.db.Exec(
+				"INSERT OR IGNORE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)",
+				jti, formatTS(time.Unix(exp, 0)))
+			if err != nil {
+				serverError(w, "アクセストークンの無効化に失敗", err)
+				return
+			}
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---------------------------------------------------------------------------
+// 小さな道具
+// ---------------------------------------------------------------------------
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// newUUID は、ランダムな UUID（バージョン 4）の文字を作る
+func newUUID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("乱数を作れません: %w", err)
+	}
+	b[6] = (b[6] & 0x0f) | 0x40 // バージョン 4
+	b[8] = (b[8] & 0x3f) | 0x80 // 変種
+	h := hex.EncodeToString(b[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32], nil
+}
