@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -41,9 +42,23 @@ type App struct {
 	// 鍵は「容量 1 の入れ物」：入れられたら鍵を持っている。待つ間に相手が切断したら、待つのをやめられる
 	// （sync.Mutex は待ちをやめられない）
 	loginMu [loginMuCount]chan struct{}
+
+	// レシピの投稿で、同じ人・同じ番号札（Idempotency-Key）の処理を 1 本ずつ順番にするための鍵。
+	// 作りは loginMu と同じ（決まった数の鍵を、人と番号札の値で割りふる）
+	idemMu [idemMuCount]chan struct{}
 }
 
-const loginMuCount = 64
+const (
+	loginMuCount = 64
+	idemMuCount  = 64
+)
+
+// idemSlot は、その人・その番号札の担当の鍵を返す
+func (a *App) idemSlot(userID int64, key string) chan struct{} {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strconv.FormatInt(userID, 10) + "\x00" + key))
+	return a.idemMu[h.Sum32()%idemMuCount]
+}
 
 // loginSlot は、そのメール（小文字にしたもの）の担当の鍵を返す
 func (a *App) loginSlot(email string) chan struct{} {
@@ -62,6 +77,9 @@ func newApp(store *Store, clock Clock, jwtSecret string) *App {
 	a := &App{store: store, clock: clock, secret: []byte(jwtSecret)}
 	for i := range a.loginMu {
 		a.loginMu[i] = make(chan struct{}, 1)
+	}
+	for i := range a.idemMu {
+		a.idemMu[i] = make(chan struct{}, 1)
 	}
 	return a
 }
@@ -100,6 +118,11 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
 		}
 	case strings.HasPrefix(path, "/api/recipes/"):
+		// 番号として読めないものは、メソッドによらず「ない道」として 404。番号のときだけ、GET 以外が 405
+		if _, ok := parseRecipeID(strings.TrimPrefix(path, "/api/recipes/")); !ok {
+			writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+			return
+		}
 		a.only(w, r, http.MethodGet, a.getRecipe)
 	default:
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
