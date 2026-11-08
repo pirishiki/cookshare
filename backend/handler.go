@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -41,15 +42,50 @@ type App struct {
 	// 鍵は「容量 1 の入れ物」：入れられたら鍵を持っている。待つ間に相手が切断したら、待つのをやめられる
 	// （sync.Mutex は待ちをやめられない）
 	loginMu [loginMuCount]chan struct{}
+
+	// レシピの投稿で、同じ人・同じ番号札（Idempotency-Key）の処理を 1 本ずつ順番にするための鍵。
+	// 作りは loginMu と同じ（決まった数の鍵を、人と番号札の値で割りふる）
+	idemMu [idemMuCount]chan struct{}
+
+	// テスト用の合図：番号札の鍵がふさがっていて、待ちに入るときに呼ばれる（本番では nil）
+	idemWaitHook func()
 }
 
-const loginMuCount = 64
+const (
+	loginMuCount = 64
+	idemMuCount  = 64
+)
+
+// idemSlot は、その人・その番号札の担当の鍵を返す
+func (a *App) idemSlot(userID int64, key string) chan struct{} {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strconv.FormatInt(userID, 10) + "\x00" + key))
+	return a.idemMu[h.Sum32()%idemMuCount]
+}
 
 // loginSlot は、そのメール（小文字にしたもの）の担当の鍵を返す
 func (a *App) loginSlot(email string) chan struct{} {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(email))
 	return a.loginMu[h.Sum32()%loginMuCount]
+}
+
+// acquireSlot は、番号札の鍵を取る。ふさがっていたら待つ（待っている間に相手が切断したら、false を返す）
+func (a *App) acquireSlot(r *http.Request, slot chan struct{}) bool {
+	select {
+	case slot <- struct{}{}:
+		return true
+	default:
+	}
+	if a.idemWaitHook != nil {
+		a.idemWaitHook()
+	}
+	select {
+	case slot <- struct{}{}:
+		return true
+	case <-r.Context().Done():
+		return false
+	}
 }
 
 // NewHandler は、アプリ全体（全部の道）を返す
@@ -62,6 +98,9 @@ func newApp(store *Store, clock Clock, jwtSecret string) *App {
 	a := &App{store: store, clock: clock, secret: []byte(jwtSecret)}
 	for i := range a.loginMu {
 		a.loginMu[i] = make(chan struct{}, 1)
+	}
+	for i := range a.idemMu {
+		a.idemMu[i] = make(chan struct{}, 1)
 	}
 	return a
 }
@@ -100,6 +139,11 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
 		}
 	case strings.HasPrefix(path, "/api/recipes/"):
+		// 番号として読めないものは、メソッドによらず「ない道」として 404。番号のときだけ、GET 以外が 405
+		if _, ok := parseRecipeID(strings.TrimPrefix(path, "/api/recipes/")); !ok {
+			writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+			return
+		}
 		a.only(w, r, http.MethodGet, a.getRecipe)
 	default:
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
@@ -147,18 +191,33 @@ func serverError(w http.ResponseWriter, what string, err error) {
 // readBody は、本文をまるごと読む（64KB まで）。
 // 形式（Content-Type）がちがえば 415、大きすぎる・読めなければ 400 を返して false にする
 func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, pe := readBodyPending(w, r)
+	if pe != nil {
+		writeError(w, pe.status, pe.code, pe.detail, nil)
+		return nil, false
+	}
+	return body, true
+}
+
+// pendingError は、本文を読めなかった理由（まだ返事に書き出していないもの）
+type pendingError struct {
+	status       int
+	code, detail string
+}
+
+// readBodyPending は、本文を読む。読めなければ、返事を書き出さずに、理由を返す。
+// 呼ぶ側が、ほかの確認（番号札など）をすませてから、返すかどうかを決めるため
+func readBodyPending(w http.ResponseWriter, r *http.Request) ([]byte, *pendingError) {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
-		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", textUnsupported, nil)
-		return nil, false
+		return nil, &pendingError{http.StatusUnsupportedMediaType, "unsupported_media_type", textUnsupported}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid", textReadFail, nil)
-		return nil, false
+		return nil, &pendingError{http.StatusBadRequest, "invalid", textReadFail}
 	}
-	return body, true
+	return body, nil
 }
 
 // decodeStrict は、JSON を dst に読む。JSON のあとに余計なものが続いていたら、失敗にする
