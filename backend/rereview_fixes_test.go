@@ -154,7 +154,7 @@ func TestReReview_CleanupBoundaries(t *testing.T) {
 	e.exec(t, `INSERT INTO login_attempts (email, failed_count, locked_until, updated_at) VALUES
 		('lock-exact', 5, ?, ?), ('lock-later', 5, ?, ?), ('upd-exact', 2, NULL, ?), ('upd-later', 2, NULL, ?)`,
 		at(0), at(-time.Minute), at(time.Second), at(-time.Minute), at(-failureMemoryTTL), at(-failureMemoryTTL+time.Second))
-	e.exec(t, "INSERT INTO recipes (user_id, title, created_at) VALUES (?, 'r', ?)", s.id, at(0))
+	e.exec(t, "INSERT INTO recipes (user_id, title, created_at, updated_at) VALUES (?, 'r', ?, ?)", s.id, at(0), at(0))
 	rid := e.count(t, "SELECT id FROM recipes WHERE title = 'r'")
 	e.exec(t, "INSERT INTO idempotency_keys (user_id, key, recipe_id, created_at) VALUES (?, 'exact', ?, ?), (?, 'later', ?, ?)",
 		s.id, rid, at(-idempotencyKeyTTL), s.id, rid, at(-idempotencyKeyTTL+time.Second))

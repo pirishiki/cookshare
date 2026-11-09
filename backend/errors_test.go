@@ -25,8 +25,8 @@ func TestE01_MethodNotAllowed(t *testing.T) {
 		{"DELETE", "/api/recipes"},
 		{"PATCH", "/api/recipes"},
 		{"POST", "/api/recipes/1"},
-		{"PUT", "/api/recipes/1"},
-		{"DELETE", "/api/recipes/1"},
+		{"PATCH", "/api/recipes/1"},
+		// PUT・DELETE /api/recipes/1 は、編集・削除の道になった（2026-11-09。確かめは editdelete_*_test.go）
 	}
 	for _, c := range cases {
 		t.Run(c.method+" "+c.path, func(t *testing.T) {

@@ -677,7 +677,19 @@ func TestT03_BadTokens(t *testing.T) {
 	}
 	tamperedSig := parts[0] + "." + parts[1] + "." + parts[2][:len(parts[2])-1] + string(flip)
 
+	// 署名（32 バイト）は 43 字で、最後の 1 字の下 2 ビットは使われない。
+	// その下 2 ビットだけをちがう字（字の表の番号を 1 ビット目だけ反転）に決まって変える。
+	// 厳しく読まない実装だと元の署名と同じバイトに読めて通ってしまうので、毎回 401 になることで確かめる
+	const b64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	lastIdx := strings.IndexByte(b64Alphabet, last)
+	if lastIdx < 0 {
+		t.Fatalf("署名の最後の字 %q が base64url の字でない", last)
+	}
+	unusedBitsChar := b64Alphabet[lastIdx^1]
+	unusedBitsSig := parts[0] + "." + parts[1] + "." + parts[2][:len(parts[2])-1] + string(unusedBitsChar)
+
 	cases := []struct{ name, token string }{
+		{"署名の最後の字の使われない下 2 ビットだけ変えた", unusedBitsSig},
 		{"書きかえた中身（署名は元のまま）", tamperedPayload},
 		{"署名を 1 字変えた", tamperedSig},
 		{"別の鍵で署名した HS256", signJWT("HS256", "another-secret-another-secret-0000", hdr, claims)},

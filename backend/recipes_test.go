@@ -784,7 +784,7 @@ func TestV03_ListItemShape(t *testing.T) {
 	}
 	first := items[0].(map[string]any) // 新しい順なので B
 	second := items[1].(map[string]any)
-	wantKeys := []string{"id", "title", "authorDisplayName", "ingredientCount", "createdAt"}
+	wantKeys := []string{"id", "title", "authorDisplayName", "ingredientCount", "createdAt", "updatedAt"}
 	for _, it := range []map[string]any{first, second} {
 		if len(it) != len(wantKeys) {
 			t.Errorf("一覧の 1 件のキー = %v、期待 %v だけ（手順の全文は入れない）", it, wantKeys)
@@ -814,7 +814,7 @@ func TestV04_Detail(t *testing.T) {
 	if r == nil {
 		t.Fatalf("recipe がない: %v", m)
 	}
-	wantKeys := []string{"id", "title", "description", "ingredients", "steps", "cookingMinutes", "servings", "author", "createdAt"}
+	wantKeys := []string{"id", "title", "description", "ingredients", "steps", "cookingMinutes", "servings", "author", "createdAt", "updatedAt", "version"}
 	if len(r) != len(wantKeys) {
 		t.Errorf("recipe のキー = %v、期待 %v", r, wantKeys)
 	}

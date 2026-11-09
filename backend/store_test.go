@@ -27,7 +27,7 @@ func TestForeignKeysAreEnforced(t *testing.T) {
 	}
 	defer s.Close()
 	_, err = s.DB().Exec(
-		"INSERT INTO recipes (user_id, title, created_at) VALUES (999, 'x', '2026-11-06T00:00:00Z')")
+		"INSERT INTO recipes (user_id, title, created_at, updated_at) VALUES (999, 'x', '2026-11-06T00:00:00Z', '2026-11-06T00:00:00Z')")
 	if err == nil {
 		t.Fatal("存在しないユーザーのレシピが入ってしまった（外部キーが効いていない）")
 	}
@@ -50,7 +50,7 @@ func TestDeletingUserCascades(t *testing.T) {
 	mustExec(`INSERT INTO users (id, email, password_hash, username, username_lower, display_name, created_at)
 	          VALUES (1, 'a@example.com', 'h', 'a_b', 'a_b', 'A', '2026-11-06T00:00:00Z')`)
 	mustExec(`INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES (1, 'x', '2026-11-13T00:00:00Z')`)
-	mustExec(`INSERT INTO recipes (id, user_id, title, created_at) VALUES (1, 1, 't', '2026-11-06T00:00:00Z')`)
+	mustExec(`INSERT INTO recipes (id, user_id, title, created_at, updated_at) VALUES (1, 1, 't', '2026-11-06T00:00:00Z', '2026-11-06T00:00:00Z')`)
 	mustExec(`INSERT INTO recipe_ingredients (recipe_id, position, name) VALUES (1, 0, 'n')`)
 	mustExec(`INSERT INTO recipe_steps (recipe_id, position, body) VALUES (1, 0, 'b')`)
 	mustExec(`DELETE FROM users WHERE id = 1`)

@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -69,6 +71,8 @@ type recipeJSON struct {
 	Servings       *int             `json:"servings"`
 	Author         authorJSON       `json:"author"`
 	CreatedAt      string           `json:"createdAt"`
+	UpdatedAt      string           `json:"updatedAt"`
+	Version        int64            `json:"version"`
 }
 
 type recipeListItem struct {
@@ -77,6 +81,14 @@ type recipeListItem struct {
 	AuthorDisplayName string `json:"authorDisplayName"`
 	IngredientCount   int    `json:"ingredientCount"`
 	CreatedAt         string `json:"createdAt"`
+	UpdatedAt         string `json:"updatedAt"`
+}
+
+// queryer は、問い合わせができるもの（*sql.DB と *sql.Tx の両方が当てはまる）。
+// トランザクションの中では tx を渡す（接続が 1 本なので、中で db を使うと止まる）
+type queryer interface {
+	QueryRow(query string, args ...any) *sql.Row
+	Query(query string, args ...any) (*sql.Rows, error)
 }
 
 // cleanRecipe は、確かめて整えたあとの入力
@@ -227,6 +239,26 @@ func cleanAndValidate(in recipeInput) (cleanRecipe, map[string]string) {
 	return c, fields
 }
 
+// decodeRecipeBody は、本文を JSON のオブジェクトとして読み、投稿と同じ確かめ（前後の字の取りのぞき・
+// 空の行の取りのぞき・欄ごとの確認）をする。投稿と編集が、同じ決まりを通るように 1 か所にまとめる。
+// 本体が読めない（壊れた JSON・オブジェクトでない）ときは、400 を返して ok=false。
+// 欄ごとのまちがいは fields で返す（返事は、呼ぶ側が自分の欄を足してから書く）。obj は、呼ぶ側が自分の欄（version など）を読むため
+func decodeRecipeBody(w http.ResponseWriter, body []byte) (clean cleanRecipe, obj map[string]json.RawMessage, fields map[string]string, ok bool) {
+	// 本体は、JSON のオブジェクトでなければならない（配列・文字・null は読み取れない扱い）
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !decodeStrict(body, &obj) {
+		writeError(w, http.StatusBadRequest, "invalid", textReadFail, nil)
+		return cleanRecipe{}, nil, nil, false
+	}
+	// 欄ごとに読む。型がちがう欄（タイトルが数、材料が文字、など）は、その欄の理由にする
+	in, typeFields := readRecipeFields(obj)
+	clean, fields = cleanAndValidate(in)
+	for k, v := range typeFields { // 型のまちがいは、中身の確認より先に出す
+		fields[k] = v
+	}
+	return clean, obj, fields, true
+}
+
 func firstNonEmpty(a, b string) string {
 	if a != "" {
 		return a
@@ -276,19 +308,9 @@ func (a *App) createRecipe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, bodyErr.status, bodyErr.code, bodyErr.detail, nil)
 		return
 	}
-	// 本体は、JSON のオブジェクトでなければならない（配列・文字・null は読み取れない扱い）
-	var obj map[string]json.RawMessage
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 || trimmed[0] != '{' || !decodeStrict(body, &obj) {
-		writeError(w, http.StatusBadRequest, "invalid", textReadFail, nil)
+	clean, _, fields, ok := decodeRecipeBody(w, body)
+	if !ok {
 		return
-	}
-	// 欄ごとに読む。型がちがう欄（タイトルが数、材料が文字、など）は、その欄の理由にする
-	in, typeFields := readRecipeFields(obj)
-
-	clean, fields := cleanAndValidate(in)
-	for k, v := range typeFields { // 型のまちがいは、中身の確認より先に出す
-		fields[k] = v
 	}
 	if len(fields) > 0 {
 		// 400 になった投稿は、キーを記録しない（直して、同じキーで送れる）
@@ -296,7 +318,7 @@ func (a *App) createRecipe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, existing, err := a.insertRecipe(user.ID, key, clean)
+	id, recipe, existing, err := a.insertRecipe(user.ID, key, clean)
 	if err != nil {
 		serverError(w, "レシピの保存に失敗", err)
 		return
@@ -306,11 +328,7 @@ func (a *App) createRecipe(w http.ResponseWriter, r *http.Request) {
 		a.respondExisting(w, id)
 		return
 	}
-	recipe, found, err := a.loadRecipe(id)
-	if err != nil || !found {
-		serverError(w, "保存したレシピの読み出しに失敗", err)
-		return
-	}
+	// recipe は、保存したのと同じトランザクションの中で読んだもの（保存直後に別のタブで消されても 500 にならない）
 	writeJSON(w, http.StatusCreated, map[string]any{"recipe": recipe})
 }
 
@@ -353,11 +371,16 @@ func (a *App) replayIfDone(w http.ResponseWriter, userID int64, key string) (not
 	return true
 }
 
-// respondExisting は、すでにあるレシピを 200 で返す
+// respondExisting は、すでにあるレシピを 200 で返す。
+// 番号札のレシピが消されていたら、作り直さずに 404（消したものを黙って生き返らせない）
 func (a *App) respondExisting(w http.ResponseWriter, id int64) {
 	recipe, found, err := a.loadRecipe(id)
-	if err != nil || !found {
+	if err != nil {
 		serverError(w, "レシピの読み出しに失敗", err)
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"recipe": recipe})
@@ -378,10 +401,10 @@ func (a *App) findIdempotent(userID int64, key string) (int64, bool, error) {
 
 // insertRecipe は、レシピ・材料・手順（・番号札）を、1 つのまとまり（トランザクション）で保存する。
 // 途中で失敗したら、どれも残さない。同じキーがすでにあれば、そのレシピの番号を existing=true で返す
-func (a *App) insertRecipe(userID int64, key string, c cleanRecipe) (id int64, existing bool, err error) {
+func (a *App) insertRecipe(userID int64, key string, c cleanRecipe) (id int64, recipe recipeJSON, existing bool, err error) {
 	tx, err := a.store.db.Begin()
 	if err != nil {
-		return 0, false, err
+		return 0, recipeJSON{}, false, err
 	}
 	defer tx.Rollback() // コミットしたあとは何も起きない。途中で失敗したら、全部なかったことになる
 
@@ -391,81 +414,432 @@ func (a *App) insertRecipe(userID int64, key string, c cleanRecipe) (id int64, e
 		var prev int64
 		err := tx.QueryRow("SELECT recipe_id FROM idempotency_keys WHERE user_id = ? AND key = ?", userID, key).Scan(&prev)
 		if err == nil {
-			return prev, true, nil
+			return prev, recipeJSON{}, true, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return 0, false, err
+			return 0, recipeJSON{}, false, err
 		}
 	}
 
+	// 作ったときは、更新日時＝作成日時、version＝1
 	now := formatTS(a.clock.Now())
 	res, err := tx.Exec(
-		`INSERT INTO recipes (user_id, title, description, cooking_minutes, servings, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		userID, c.Title, c.Description, c.CookingMinutes, c.Servings, now)
+		`INSERT INTO recipes (user_id, title, description, cooking_minutes, servings, created_at, updated_at, version)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+		userID, c.Title, c.Description, c.CookingMinutes, c.Servings, now, now)
 	if err != nil {
-		return 0, false, err
+		return 0, recipeJSON{}, false, err
 	}
 	id, err = res.LastInsertId()
 	if err != nil {
-		return 0, false, err
+		return 0, recipeJSON{}, false, err
 	}
-	// position は 0 から。入れた順を覚えておく（あとで差分を出すため）
-	for i, ing := range c.Ingredients {
-		if _, err := tx.Exec(
-			"INSERT INTO recipe_ingredients (recipe_id, position, name, amount) VALUES (?, ?, ?, ?)",
-			id, i, ing.Name, ing.Amount); err != nil {
-			return 0, false, err
-		}
-	}
-	for i, body := range c.Steps {
-		if _, err := tx.Exec(
-			"INSERT INTO recipe_steps (recipe_id, position, body) VALUES (?, ?, ?)", id, i, body); err != nil {
-			return 0, false, err
-		}
+	if err := insertChildren(tx, id, c); err != nil {
+		return 0, recipeJSON{}, false, err
 	}
 	if key != "" {
 		if _, err := tx.Exec(
 			"INSERT INTO idempotency_keys (user_id, key, recipe_id, created_at) VALUES (?, ?, ?, ?)",
 			userID, key, id, now); err != nil {
-			return 0, false, err
+			return 0, recipeJSON{}, false, err
 		}
 	}
+	// 返す内容は、コミットの前に、同じトランザクションの中で読む（saveEdit と同じ）。
+	// コミットのあとに外で読み直すと、その間に別のタブで消されたとき !found で 500 になる
+	recipe, found, err := loadRecipeFrom(tx, id)
+	if err != nil {
+		return 0, recipeJSON{}, false, err
+	}
+	if !found { // 入れたばかりなので起きないはずだが、起きたら保存せずに 500 にする
+		return 0, recipeJSON{}, false, errors.New("入れたレシピが読めない")
+	}
 	if err := tx.Commit(); err != nil {
+		return 0, recipeJSON{}, false, err
+	}
+	return id, recipe, false, nil
+}
+
+// insertChildren は、レシピの材料と手順を、入れた順に入れる（投稿と編集で同じものを使う）。
+// position は 0 から。入れた順を覚えておく（あとで差分を出すため）
+func insertChildren(tx *sql.Tx, id int64, c cleanRecipe) error {
+	for i, ing := range c.Ingredients {
+		if _, err := tx.Exec(
+			"INSERT INTO recipe_ingredients (recipe_id, position, name, amount) VALUES (?, ?, ?, ?)",
+			id, i, ing.Name, ing.Amount); err != nil {
+			return err
+		}
+	}
+	for i, body := range c.Steps {
+		if _, err := tx.Exec(
+			"INSERT INTO recipe_steps (recipe_id, position, body) VALUES (?, ?, ?)", id, i, body); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteChildren は、レシピの材料と手順の行を全部消す（編集の置きかえと、削除で使う）
+func deleteChildren(tx *sql.Tx, id int64) error {
+	if _, err := tx.Exec("DELETE FROM recipe_ingredients WHERE recipe_id = ?", id); err != nil {
+		return err
+	}
+	_, err := tx.Exec("DELETE FROM recipe_steps WHERE recipe_id = ?", id)
+	return err
+}
+
+// recipeOwner は、レシピの持ち主の id を返す。レシピがなければ found=false
+func recipeOwner(q queryer, id int64) (owner int64, found bool, err error) {
+	err = q.QueryRow("SELECT user_id FROM recipes WHERE id = ?", id).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
 		return 0, false, err
 	}
-	return id, false, nil
+	return owner, true, nil
+}
+
+// ---------------------------------------------------------------------------
+// 編集
+// ---------------------------------------------------------------------------
+
+const textConflict = "ほかの画面で先に変更されました。開き直してください"
+
+// conflictBody は、編集の 409 の返事。いまの詳細（recipe）を入れて、画面が自分の入力と比べられるようにする
+type conflictBody struct {
+	Code   string     `json:"code"`
+	Detail string     `json:"detail"`
+	Recipe recipeJSON `json:"recipe"`
+}
+
+// parseVersion は、編集で送られた version（読んだときの版の番号）を読む。
+// 必須。JSON の整数で 1 以上だけを通す（"1"・1.0・1.5・true・null・桁あふれは、まちがいの理由を返す）
+func parseVersion(raw json.RawMessage) (int64, string) {
+	const msg = "version（読んだときの版の番号）は1以上の整数で送ってください"
+	n, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil || n < 1 {
+		return 0, msg
+	}
+	return n, ""
+}
+
+func (a *App) updateRecipe(w http.ResponseWriter, r *http.Request) {
+	// 確認の順番（docs/api-design-minimum.md 3.1 節）：
+	//  ① id が番号として読めない → 404（札より先）② 札 → 401 ③ レシピがない → 404 ④ 他人 → 403
+	//  ⑤ 本文の形・入力 → 415／400 ⑥ トランザクションの中で version を比べる → 409
+	// ④までは本文を読まない（他人には、本文のまちがいより先に 403 を返す）
+	id, ok := parseRecipeID(strings.TrimPrefix(r.URL.Path, "/api/recipes/"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+		return
+	}
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	// 持ち主の確認は、本文を読む前に、トランザクションの外で行う（読むのが遅い相手に、接続を持たせたままにしない）。
+	// このあと消されても、トランザクションの中でもう一度確かめるので、まちがって書くことはない
+	owner, found, err := recipeOwner(a.store.db, id)
+	if err != nil {
+		serverError(w, "レシピの持ち主の確認に失敗", err)
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+		return
+	}
+	if owner != user.ID {
+		writeError(w, http.StatusForbidden, "forbidden", textForbidden, nil)
+		return
+	}
+
+	// Idempotency-Key は編集では使わない（あっても見ない）
+	body, ok := readBody(w, r)
+	if !ok {
+		return
+	}
+	clean, obj, fields, ok := decodeRecipeBody(w, body)
+	if !ok {
+		return
+	}
+	version, vmsg := parseVersion(obj["version"])
+	if vmsg != "" {
+		fields["version"] = vmsg
+	}
+	if len(fields) > 0 {
+		writeError(w, http.StatusBadRequest, "invalid", textInvalid, fields)
+		return
+	}
+
+	result, recipe, err := a.saveEdit(id, user.ID, version, clean)
+	if err != nil {
+		serverError(w, "レシピの編集に失敗", err)
+		return
+	}
+	switch result {
+	case changeNotFound:
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+	case changeForbidden:
+		writeError(w, http.StatusForbidden, "forbidden", textForbidden, nil)
+	case changeConflict:
+		writeJSON(w, http.StatusConflict, conflictBody{Code: "conflict", Detail: textConflict, Recipe: recipe})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"recipe": recipe})
+	}
+}
+
+// changeResult は、編集・削除をトランザクションの中で確かめた結果
+type changeResult int
+
+const (
+	changeDone      changeResult = iota // 変えた（消した）
+	changeNotFound                      // レシピがない（先に消された）
+	changeForbidden                     // 他人のレシピ
+	changeConflict                      // version がいまとちがう（編集だけ）
+)
+
+// saveEdit は、レシピの編集を 1 つのトランザクションで行う：
+// version の比較・本体の書きかえ・材料と手順の置きかえ・version +1・updated_at の更新。途中で失敗したら、全部元のまま。
+//
+// version の比較は「読んでから書く」ではなく、UPDATE の WHERE に version を入れて、変わった行の数で決める。
+// こうすると、同じ version の編集が 2 本重なっても、書けるのは必ず 1 本だけになる（2 本目は 0 行で 409）。
+// 0 行のときは、同じトランザクションの中で、レシピがあるか（404）・持ち主か（403）・version ちがい（409）を分ける。
+// 返す recipe は、同じトランザクションの中で読んだもの（200 なら書いたあと、409 ならいまの内容）
+func (a *App) saveEdit(id, userID, version int64, c cleanRecipe) (changeResult, recipeJSON, error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return 0, recipeJSON{}, err
+	}
+	defer tx.Rollback() // コミットしたあとは何も起きない。途中で失敗したら、全部なかったことになる
+
+	// 中では tx だけを使う（接続が 1 本なので、db を使うと、自分の終わりを待って止まる）
+	res, err := tx.Exec(
+		`UPDATE recipes
+		    SET title = ?, description = ?, cooking_minutes = ?, servings = ?,
+		        updated_at = max(?, updated_at, created_at), version = version + 1
+		  WHERE id = ? AND user_id = ? AND version = ?`,
+		// OS の時計が戻っても、更新日時が前の値・作成日時より前にならないようにする（同じ形の文字なので、文字の大小で比べられる）
+		c.Title, c.Description, c.CookingMinutes, c.Servings, formatTS(a.clock.Now()), id, userID, version)
+	if err != nil {
+		return 0, recipeJSON{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, recipeJSON{}, err
+	}
+	if n == 0 {
+		// 書けなかった理由を分ける（何も変えていないので、このまま Rollback で終わる）
+		owner, found, err := recipeOwner(tx, id)
+		switch {
+		case err != nil:
+			return 0, recipeJSON{}, err
+		case !found:
+			return changeNotFound, recipeJSON{}, nil
+		case owner != userID:
+			return changeForbidden, recipeJSON{}, nil
+		}
+		current, found, err := loadRecipeFrom(tx, id)
+		if err != nil {
+			return 0, recipeJSON{}, err
+		}
+		if !found {
+			return changeNotFound, recipeJSON{}, nil
+		}
+		return changeConflict, current, nil
+	}
+
+	// 材料・手順は、古い行を消してから、新しい行を入れる
+	if err := deleteChildren(tx, id); err != nil {
+		return 0, recipeJSON{}, err
+	}
+	if err := insertChildren(tx, id, c); err != nil {
+		return 0, recipeJSON{}, err
+	}
+	saved, found, err := loadRecipeFrom(tx, id)
+	if err != nil {
+		return 0, recipeJSON{}, err
+	}
+	if !found { // 書いたばかりなので起きないはずだが、起きたら保存せずに 500 にする
+		return 0, recipeJSON{}, errors.New("書いたレシピが読めない")
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, recipeJSON{}, err
+	}
+	return changeDone, saved, nil
+}
+
+// ---------------------------------------------------------------------------
+// 削除
+// ---------------------------------------------------------------------------
+
+func (a *App) deleteRecipe(w http.ResponseWriter, r *http.Request) {
+	// 確認の順番：id が番号として読めない → 404（札より先）→ 札 401 → レシピがない 404 → 他人 403
+	id, ok := parseRecipeID(strings.TrimPrefix(r.URL.Path, "/api/recipes/"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+		return
+	}
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	result, err := a.removeRecipe(id, user.ID)
+	if err != nil {
+		serverError(w, "レシピの削除に失敗", err)
+		return
+	}
+	switch result {
+	case changeNotFound:
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+	case changeForbidden:
+		writeError(w, http.StatusForbidden, "forbidden", textForbidden, nil)
+	default:
+		w.WriteHeader(http.StatusNoContent) // 204 は中身なし
+	}
+}
+
+// removeRecipe は、レシピと、その材料・手順を 1 つのトランザクションで消す。途中で失敗したら、全部残る。
+// あるか・持ち主かの確認も同じトランザクションの中で行う（接続が 1 本なので、同時の削除はここで順番になり、
+// 2 本目は「もうない」を見て 404 になる）。番号札（idempotency_keys）の行は消さない
+func (a *App) removeRecipe(id, userID int64) (changeResult, error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	owner, found, err := recipeOwner(tx, id)
+	switch {
+	case err != nil:
+		return 0, err
+	case !found:
+		return changeNotFound, nil
+	case owner != userID:
+		return changeForbidden, nil
+	}
+	// 材料・手順を先に消し、最後にレシピ本体を消す（DB のつながりの設定に頼らず、自分で消す）
+	if err := deleteChildren(tx, id); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec("DELETE FROM recipes WHERE id = ? AND user_id = ?", id, userID)
+	if err != nil {
+		return 0, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return 0, err
+	} else if n != 1 { // 同じトランザクションの中で確かめたばかりなので起きないはず。起きたら消さずに 500
+		return 0, fmt.Errorf("消したレシピの行の数が %d", n)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return changeDone, nil
 }
 
 // ---------------------------------------------------------------------------
 // 一覧
 // ---------------------------------------------------------------------------
 
+// maxCursorSec は、更新日時の文字（2006-01-02T15:04:05Z の形）で表せる最後の秒（9999-12-31T23:59:59Z）。
+// これより先の秒は、年が 5 けたになり、文字のままでは正しく比べられない
+const maxCursorSec = 253402300799
+
+// parseUpdatedCursor は、更新順の続きの目印「<更新時刻の秒>-<id>」を読む。
+// 数字（0〜9）だけの 2 つを「-」1 つでつないだ形だけを通す（符号・空・3 つ目・桁あふれ・id 0 は ok=false）
+func parseUpdatedCursor(s string) (sec, id int64, ok bool) {
+	secPart, idPart, found := strings.Cut(s, "-")
+	if !found || !allDigits(secPart) || !allDigits(idPart) {
+		return 0, 0, false
+	}
+	sec, err1 := strconv.ParseInt(secPart, 10, 64)
+	id, err2 := strconv.ParseInt(idPart, 10, 64)
+	if err1 != nil || err2 != nil || id <= 0 {
+		return 0, 0, false
+	}
+	return sec, id, true
+}
+
+// allDigits は、空でなく、半角の数字だけでできているか
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
-	var before int64
+	// 並び：created（新しい順・既定）か updated（更新順）。ほかの値・空・大文字は 400
+	sortVal, sortFound, ok := queryValue(r.URL.RawQuery, "sort")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid", textReadFail, nil)
+		return
+	}
+	byUpdated := false
+	if sortFound {
+		switch sortVal {
+		case "created":
+		case "updated":
+			byUpdated = true
+		default:
+			writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"sort": "並び順の指定が正しくありません"})
+			return
+		}
+	}
+
 	val, found, ok := queryValue(r.URL.RawQuery, "before")
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid", textReadFail, nil)
 		return
 	}
-	if found {
-		n, err := strconv.ParseInt(val, 10, 64)
-		if err != nil || n <= 0 {
-			writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"before": "続きの位置が正しくありません"})
-			return
-		}
-		before = n
+	badBefore := func() {
+		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"before": "続きの位置が正しくありません"})
 	}
 
 	// 21 件読む。21 件目があれば、続きがある（ちょうど 20 件で終わるときは、続きなし）。
 	// 材料の数も同じ 1 回の問い合わせで数える（1 件ずつ引き直さない）
-	rows, err := a.store.db.Query(
-		`SELECT r.id, r.title, u.display_name,
-		        (SELECT COUNT(*) FROM recipe_ingredients i WHERE i.recipe_id = r.id), r.created_at
-		   FROM recipes r JOIN users u ON u.id = r.user_id
+	const cols = `SELECT r.id, r.title, u.display_name,
+	                     (SELECT COUNT(*) FROM recipe_ingredients i WHERE i.recipe_id = r.id), r.created_at, r.updated_at
+	                FROM recipes r JOIN users u ON u.id = r.user_id`
+	var rows *sql.Rows
+	var err error
+	if byUpdated {
+		// 更新順の目印は「秒-id」。数字だけの目印（作成順の形）は、形が合わないので 400
+		hasBefore, beforeTS, beforeID := 0, "", int64(0)
+		if found {
+			sec, id, ok := parseUpdatedCursor(val)
+			// 表せる最後の秒より先も、桁あふれと同じく形がまちがい（400）にそろえる
+			if !ok || sec > maxCursorSec {
+				badBefore()
+				return
+			}
+			hasBefore, beforeTS, beforeID = 1, formatTS(time.Unix(sec, 0)), id
+		}
+		// (updated_at, id) の組で「目印より前」を選ぶ。同じ秒が何件あっても、id で続きが決まるので、
+		// 飛ばし・重複が出ない。updated_at は決まった形の文字（UTC・秒まで）なので、文字の大小が時刻の大小と同じ
+		rows, err = a.store.db.Query(cols+`
+		  WHERE (? = 0 OR (r.updated_at, r.id) < (?, ?))
+		  ORDER BY r.updated_at DESC, r.id DESC
+		  LIMIT ?`, hasBefore, beforeTS, beforeID, pageSize+1)
+	} else {
+		var before int64
+		if found {
+			n, err := strconv.ParseInt(val, 10, 64)
+			if err != nil || n <= 0 {
+				badBefore()
+				return
+			}
+			before = n
+		}
+		rows, err = a.store.db.Query(cols+`
 		  WHERE (? = 0 OR r.id < ?)
 		  ORDER BY r.id DESC
 		  LIMIT ?`, before, before, pageSize+1)
+	}
 	if err != nil {
 		serverError(w, "一覧の読み出しに失敗", err)
 		return
@@ -475,7 +849,7 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 	items := []recipeListItem{} // nil ではなく空の配列にして、JSON で null でなく [] にする
 	for rows.Next() {
 		var it recipeListItem
-		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt); err != nil {
+		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt); err != nil {
 			serverError(w, "一覧の行の読み出しに失敗", err)
 			return
 		}
@@ -486,10 +860,19 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var next any // null か、その回の最後の id
+	var next any // null か、その回の最後の件の目印（作成順は id の数、更新順は「秒-id」の文字）
 	if len(items) > pageSize {
 		items = items[:pageSize]
-		next = items[len(items)-1].ID
+		last := items[len(items)-1]
+		next = last.ID
+		if byUpdated {
+			t, err := parseTS(last.UpdatedAt)
+			if err != nil {
+				serverError(w, "更新日時の読み取りに失敗", err)
+				return
+			}
+			next = fmt.Sprintf("%d-%d", t.Unix(), last.ID)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextBefore": next})
 }
@@ -518,16 +901,22 @@ func (a *App) getRecipe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"recipe": recipe})
 }
 
-// loadRecipe は、レシピ 1 件を、材料・手順（入れた順）といっしょに読む。問い合わせは 3 回で、件数に関係しない
+// loadRecipe は、レシピ 1 件を読む（トランザクションの外で使う）
 func (a *App) loadRecipe(id int64) (recipeJSON, bool, error) {
+	return loadRecipeFrom(a.store.db, id)
+}
+
+// loadRecipeFrom は、レシピ 1 件を、材料・手順（入れた順）といっしょに q から読む。問い合わせは 3 回で、件数に関係しない。
+// トランザクションの中では q に tx を渡す
+func loadRecipeFrom(q queryer, id int64) (recipeJSON, bool, error) {
 	var rc recipeJSON
 	var minutes, servings sql.NullInt64
-	err := a.store.db.QueryRow(
-		`SELECT r.id, r.title, r.description, r.cooking_minutes, r.servings, r.created_at,
+	err := q.QueryRow(
+		`SELECT r.id, r.title, r.description, r.cooking_minutes, r.servings, r.created_at, r.updated_at, r.version,
 		        u.id, u.username, u.display_name
 		   FROM recipes r JOIN users u ON u.id = r.user_id
 		  WHERE r.id = ?`, id).
-		Scan(&rc.ID, &rc.Title, &rc.Description, &minutes, &servings, &rc.CreatedAt,
+		Scan(&rc.ID, &rc.Title, &rc.Description, &minutes, &servings, &rc.CreatedAt, &rc.UpdatedAt, &rc.Version,
 			&rc.Author.ID, &rc.Author.Username, &rc.Author.DisplayName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return recipeJSON{}, false, nil
@@ -545,7 +934,7 @@ func (a *App) loadRecipe(id int64) (recipeJSON, bool, error) {
 	}
 
 	rc.Ingredients = []ingredientJSON{}
-	rows, err := a.store.db.Query(
+	rows, err := q.Query(
 		"SELECT name, amount FROM recipe_ingredients WHERE recipe_id = ? ORDER BY position", id)
 	if err != nil {
 		return recipeJSON{}, false, err
@@ -565,7 +954,7 @@ func (a *App) loadRecipe(id int64) (recipeJSON, bool, error) {
 	rows.Close() // 次の問い合わせの前に必ず閉じる（接続が 1 本なので、閉じないと止まる）
 
 	rc.Steps = []string{}
-	rows, err = a.store.db.Query("SELECT body FROM recipe_steps WHERE recipe_id = ? ORDER BY position", id)
+	rows, err = q.Query("SELECT body FROM recipe_steps WHERE recipe_id = ? ORDER BY position", id)
 	if err != nil {
 		return recipeJSON{}, false, err
 	}

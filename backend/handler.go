@@ -20,6 +20,7 @@ const (
 	textInvalid      = "入力内容に誤りがあります"
 	textReadFail     = "送られてきた内容を読み取れませんでした"
 	textNotFound     = "見つかりません"
+	textForbidden    = "自分のレシピだけ変更できます"
 	textMethod       = "この操作はできません"
 	textUnsupported  = "送られてきた形式に対応していません"
 	textServer       = "サーバーでエラーが起きました"
@@ -139,12 +140,23 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
 		}
 	case strings.HasPrefix(path, "/api/recipes/"):
-		// 番号として読めないものは、メソッドによらず「ない道」として 404。番号のときだけ、GET 以外が 405
+		// 番号として読めないものは、メソッドと札のあるなしによらず「ない道」として 404（札の確認より先）。
+		// 番号のときだけ、GET・PUT・DELETE 以外が 405
 		if _, ok := parseRecipeID(strings.TrimPrefix(path, "/api/recipes/")); !ok {
 			writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
 			return
 		}
-		a.only(w, r, http.MethodGet, a.getRecipe)
+		switch r.Method {
+		case http.MethodGet:
+			a.getRecipe(w, r)
+		case http.MethodPut:
+			a.updateRecipe(w, r)
+		case http.MethodDelete:
+			a.deleteRecipe(w, r)
+		default:
+			w.Header().Set("Allow", "GET, PUT, DELETE")
+			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
+		}
 	default:
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
 	}
