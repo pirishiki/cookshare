@@ -99,7 +99,7 @@ func TestReview7_SecondRequestWaitsForFirstInFlight(t *testing.T) {
 	}
 
 	// 最初の投稿が済んだことにする（レシピと番号札を入れて、鍵を開ける）
-	e.exec(t, "INSERT INTO recipes (user_id, title, created_at) VALUES (?, 'first', ?)", s.id, formatTS(e.clock.Now()))
+	e.exec(t, "INSERT INTO recipes (user_id, title, created_at, updated_at) VALUES (?, 'first', ?, ?)", s.id, formatTS(e.clock.Now()), formatTS(e.clock.Now()))
 	rid := e.count(t, "SELECT id FROM recipes")
 	e.exec(t, "INSERT INTO idempotency_keys (user_id, key, recipe_id, created_at) VALUES (?, 'key-wait', ?, ?)",
 		s.id, rid, formatTS(e.clock.Now()))
@@ -314,14 +314,14 @@ func TestReview10c_RecipePathRouting(t *testing.T) {
 			})
 		}
 	}
-	// 数字の id（あってもなくても）は、GET 以外が 405
+	// 数字の id（あってもなくても）は、GET・PUT・DELETE 以外が 405（編集・削除ができたので、2026-11-09 に PUT・DELETE を外した）
 	for _, p := range []string{idPath, "/api/recipes/99999"} {
-		for _, m := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+		for _, m := range []string{"POST", "PATCH"} {
 			t.Run(m+" "+p, func(t *testing.T) {
 				rec := e.call(m, p, nil, s.access)
 				assertErr(t, rec, 405, "method_not_allowed")
-				if got := rec.Header().Get("Allow"); got != "GET" {
-					t.Errorf("Allow = %q、期待 GET", got)
+				if got := rec.Header().Get("Allow"); got != "GET, PUT, DELETE" {
+					t.Errorf("Allow = %q、期待 GET, PUT, DELETE", got)
 				}
 			})
 		}

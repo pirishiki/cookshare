@@ -466,8 +466,11 @@ func (a *App) verifyAccess(token string) (userID int64, jti string, exp int64, o
 	if json.Unmarshal(rawHeader, &header) != nil || header.Alg != "HS256" {
 		return 0, "", 0, false
 	}
-	// 署名は、時間で差が出ない比較（hmac.Equal）で確かめる
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	// 署名は、時間で差が出ない比較（hmac.Equal）で確かめる。
+	// 読むときは Strict（厳しく）にする：32 バイトの署名は 43 字になり、最後の 1 字の下 2 ビットは使われない。
+	// ふつうの読み方だと、そこだけちがう別の文字（最後が A と B など）も同じ署名として通ってしまうので、断る
+	// （ヘッダーと中身は、文字のまま署名に入っているので、1 字でもちがえば署名が合わない）
+	sig, err := base64.RawURLEncoding.Strict().DecodeString(parts[2])
 	if err != nil {
 		return 0, "", 0, false
 	}

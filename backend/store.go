@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -49,7 +50,9 @@ CREATE TABLE IF NOT EXISTS recipes (
 	description     TEXT NOT NULL DEFAULT '',
 	cooking_minutes INTEGER,
 	servings        INTEGER,
-	created_at      TEXT NOT NULL
+	created_at      TEXT NOT NULL,
+	updated_at      TEXT NOT NULL DEFAULT '',
+	version         INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS recipe_ingredients (
 	id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,14 +69,19 @@ CREATE TABLE IF NOT EXISTS recipe_steps (
 	body      TEXT NOT NULL,
 	UNIQUE (recipe_id, position)
 );
-CREATE TABLE IF NOT EXISTS idempotency_keys (
+CREATE TABLE IF NOT EXISTS idempotency_keys ` + idempotencyKeysColumns + `;
+`
+
+// 番号札の表の列。recipe_id は、レシピとつながりを持たせない（REFERENCES をつけない）。
+// レシピを消しても番号札の行は残し、同じ番号札の送り直しを 404 にするため（消したものを黙って作り直さない）。
+// recipes の id は AUTOINCREMENT で使い回さないので、残った recipe_id が別のレシピを指すことはない
+const idempotencyKeysColumns = `(
 	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	key        TEXT NOT NULL,
-	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL,
 	created_at TEXT NOT NULL,
 	PRIMARY KEY (user_id, key)
-);
-`
+)`
 
 // OpenStore はデータベースを開き、表がなければ作る。
 // dsn は接続先の文字列。ファイルの場所のほか、待ち時間などの設定を渡せる
@@ -91,7 +99,132 @@ func OpenStore(dsn string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("表を作れません: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("表を新しい形にできません: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// migrate は、前の形で作られた DB を、いまの形にそろえる。何回動かしても同じ結果になる。
+//   - recipes に updated_at・version がなければ足す（すでにある行は updated_at＝created_at、version＝1）
+//   - idempotency_keys の recipe_id が recipes につながっていたら（消すと番号札の行まで消える形）、
+//     つながりのない形に作り直す（行はそのまま移す）
+//   - 更新順の一覧のための索引を作る
+//
+// 全部を 1 つのトランザクションで行う（途中で失敗したら、元の形のまま）。
+// 2 つのプロセスが同時に起動しても、片方が「列がない」と見たあとに、もう片方が先に足して失敗、とならないように、
+// 始めから書きこみの権利を取る（BEGIN IMMEDIATE。もう片方は busy_timeout の間待ってから、足し済みの形を見る）
+func migrate(db *sql.DB) (err error) {
+	ctx := context.Background()
+	// 接続は 1 本だけなので、その 1 本を借りて、BEGIN から COMMIT まで同じ接続で流す
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(ctx, "ROLLBACK") // 途中で失敗したら、全部なかったことにする
+		}
+	}()
+
+	cols, err := tableColumns(ctx, conn, "recipes")
+	if err != nil {
+		return err
+	}
+	if !cols["updated_at"] {
+		// NOT NULL の列を足すには既定値が要るので、いったん '' で足して、すぐ created_at を入れる
+		// （同じトランザクションの中なので、'' の行が外から見えることはない）
+		if _, err := conn.ExecContext(ctx, "ALTER TABLE recipes ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, "UPDATE recipes SET updated_at = created_at"); err != nil {
+			return err
+		}
+	}
+	// 毎回の起動で、updated_at が既定値 '' のまま残っている行を直す。
+	// 移行のあとに、前の版のバイナリ（updated_at を書かない INSERT）が投稿すると、'' の行ができる。
+	// '' のままだと、更新順の一覧が読めず（500）、詳細の updatedAt も空になる
+	if _, err := conn.ExecContext(ctx, "UPDATE recipes SET updated_at = created_at WHERE updated_at = ''"); err != nil {
+		return err
+	}
+	// さらに、これ以降に前の版が入れる行も、入れた時点で直す（次の起動を待たない）。
+	// 今の版は updated_at を必ず書くので、このトリガーは動かない
+	if _, err := conn.ExecContext(ctx, `CREATE TRIGGER IF NOT EXISTS recipes_fix_empty_updated_at
+		AFTER INSERT ON recipes WHEN NEW.updated_at = ''
+		BEGIN
+			UPDATE recipes SET updated_at = NEW.created_at WHERE id = NEW.id;
+		END`); err != nil {
+		return err
+	}
+	if !cols["version"] {
+		// 既定値 1 で足すので、すでにある行は全部 version＝1 になる
+		if _, err := conn.ExecContext(ctx, "ALTER TABLE recipes ADD COLUMN version INTEGER NOT NULL DEFAULT 1"); err != nil {
+			return err
+		}
+	}
+
+	linked, err := referencesTable(ctx, conn, "idempotency_keys", "recipes")
+	if err != nil {
+		return err
+	}
+	if linked {
+		// SQLite は、列のつながり（REFERENCES）だけを外す ALTER がないので、表を作り直す。
+		// 新しい表を作る → 行を全部写す → 古い表を消す → 新しい表の名前を変える。
+		// idempotency_keys はほかの表から指されていないので、古い表を消しても、ほかの行は消えない
+		steps := []string{
+			"CREATE TABLE idempotency_keys_new " + idempotencyKeysColumns,
+			"INSERT INTO idempotency_keys_new (user_id, key, recipe_id, created_at) SELECT user_id, key, recipe_id, created_at FROM idempotency_keys",
+			"DROP TABLE idempotency_keys",
+			"ALTER TABLE idempotency_keys_new RENAME TO idempotency_keys",
+		}
+		for _, q := range steps {
+			if _, err := conn.ExecContext(ctx, q); err != nil {
+				return err
+			}
+		}
+	}
+
+	// 更新順の一覧（updated_at の新しい順、同じ秒は id の大きい順）を、表を全部読まずに引けるように
+	if _, err := conn.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS recipes_updated_id ON recipes (updated_at, id)"); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+// tableColumns は、表の列の名前の集まりを返す
+func tableColumns(ctx context.Context, conn *sql.Conn, table string) (map[string]bool, error) {
+	rows, err := conn.QueryContext(ctx, "SELECT name FROM pragma_table_info(?)", table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		cols[name] = true
+	}
+	return cols, rows.Err()
+}
+
+// referencesTable は、表 table に、表 parent を指すつながり（REFERENCES）があるか調べる
+func referencesTable(ctx context.Context, conn *sql.Conn, table, parent string) (bool, error) {
+	var n int
+	err := conn.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM pragma_foreign_key_list(?) WHERE \"table\" = ? COLLATE NOCASE", table, parent).Scan(&n)
+	return n > 0, err
 }
 
 // DB は、テストが中身を確かめるための入口
