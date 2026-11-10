@@ -1,0 +1,630 @@
+// 偽のサーバー（api-design-minimum.md の道を、メモリ上で再現する）。
+// `fetch` として画面に渡す。呼び出しの記録・止める・失敗させるしくみつき。
+// 画面の実装は見ずに、API 設計書だけから作ってある。
+
+export type FakeUser = {
+  id: number
+  email: string
+  password: string
+  username: string
+  displayName: string
+  createdAt: string
+}
+export type Ingredient = { name: string; amount: string }
+export type FakeRecipe = {
+  id: number
+  title: string
+  description: string
+  ingredients: Ingredient[]
+  steps: string[]
+  cookingMinutes: number | null
+  servings: number | null
+  authorId: number
+  createdAt: string
+  updatedAt: string
+  version: number
+}
+export type FakeRequest = {
+  method: string
+  path: string
+  query: Record<string, string>
+  search: string
+  headers: Record<string, string> // 名前は小文字
+  body: any // JSON として読めたときだけ
+  rawBody: string | undefined
+}
+export type Matcher = string | ((req: FakeRequest) => boolean)
+type InterceptFn = (
+  req: FakeRequest,
+  next: () => Promise<Response>,
+) => Promise<Response | undefined | void> | Response | undefined | void
+type Interceptor = { match: Matcher; fn: InterceptFn; left: number; hits: number }
+
+// 偽のサーバーが返す文言（欄ごとの理由・エラーの detail）。画面は API の文言をそのまま出す前提。
+export const MSG = {
+  emailTaken: 'このメールアドレスは使われています',
+  usernameTaken: 'このユーザー名は使われています',
+  emailBad: '正しいメールアドレスを入力してください',
+  emailEmpty: 'メールアドレスを入力してください',
+  passwordEmpty: 'パスワードを入力してください',
+  passwordShort: 'パスワードは 8 文字以上で入力してください',
+  passwordKind: 'パスワードは英字と数字を含めてください',
+  usernameBad: 'ユーザー名は半角英数字と _ で 2〜30 文字にしてください',
+  displayNameBad: '表示名は 1〜30 文字で入力してください',
+  badCredentials: 'メールアドレスまたはパスワードが正しくありません',
+  tooMany: 'ログインの失敗が続いたため、しばらく待ってからやり直してください',
+  unauthorized: 'もう一度ログインしてください',
+  forbidden: 'この操作は許可されていません',
+  notFound: '見つかりませんでした',
+  conflict: 'ほかの画面で先に変更されました。開き直してください',
+  server: 'サーバーでエラーが起きました。しばらくしてからやり直してください',
+  invalid: '入力内容を確認してください',
+  titleEmpty: 'タイトルを入力してください',
+  ingredientsEmpty: '材料を 1 行以上入力してください',
+  ingredientNameEmpty: '名前が空の材料の行があります',
+  stepsEmpty: '手順を 1 個以上入力してください',
+}
+
+export const EXISTING_LIST_PAGE = 20
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+// 前後から取る「空と見なす字」（API 設計書 2 節）
+const EDGE_RE =
+  /^[\s­ᅟᅠ᠎​-‏⁠-⁤ㅤ﻿ﾠ]+|[\s­ᅟᅠ᠎​-‏⁠-⁤ㅤ﻿ﾠ]+$/g
+const trimInvisible = (s: string) => s.replace(EDGE_RE, '')
+const cpLen = (s: string) => Array.from(s).length
+
+export function json(status: number, body?: unknown): Response {
+  if (status === 204) return new Response(null, { status })
+  return new Response(JSON.stringify(body ?? {}), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  })
+}
+export function errorResponse(
+  status: number,
+  code: string,
+  detail: string,
+  fields?: Record<string, string>,
+  extra?: Record<string, unknown>,
+): Response {
+  const body: Record<string, unknown> = { code, detail }
+  if (fields) body.fields = fields
+  return json(status, { ...body, ...(extra ?? {}) })
+}
+export function networkError(): never {
+  throw new TypeError('Failed to fetch')
+}
+
+export type Gate = {
+  readonly pending: number
+  readonly requests: FakeRequest[]
+  /** 止めていた先頭の要求を、ふつうに処理して返事を返す */
+  release(): void
+  releaseAll(): void
+  /** 止めていた先頭の要求に、決めた返事を返す（サーバーの状態は変えない） */
+  respond(status: number, body?: unknown): void
+  /** 止めていた先頭の要求を、通信切れで失敗させる */
+  fail(): void
+  remove(): void
+}
+
+export function createFakeApi() {
+  const users: FakeUser[] = []
+  const recipes: FakeRecipe[] = []
+  const calls: FakeRequest[] = []
+  const interceptors: Interceptor[] = []
+  const accessTokens = new Map<string, number>()
+  const refreshTokens = new Map<string, { userId: number; revoked: boolean; expired: boolean }>()
+  const idempotency = new Map<string, number>() // `${userId}:${key}` -> recipeId
+  const issued = { access: [] as string[], refresh: [] as string[] }
+  let nowMs = Date.parse('2026-11-09T09:00:00Z')
+  let seq = 0
+  let nextUserId = 1
+  let nextRecipeId = 1
+
+  const isoSec = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
+  const now = () => isoSec(nowMs)
+  const tick = (seconds = 1) => {
+    nowMs += seconds * 1000
+  }
+  const epochSec = (iso: string) => Math.floor(Date.parse(iso) / 1000)
+
+  // ---------- 見せ方 ----------
+  const publicUser = (u: FakeUser) => ({
+    id: u.id,
+    username: u.username,
+    displayName: u.displayName,
+    email: u.email,
+    createdAt: u.createdAt,
+  })
+  const detail = (r: FakeRecipe) => {
+    const a = users.find((u) => u.id === r.authorId)
+    return {
+      id: r.id,
+      title: r.title,
+      description: r.description,
+      ingredients: r.ingredients.map((i) => ({ ...i })),
+      steps: [...r.steps],
+      cookingMinutes: r.cookingMinutes,
+      servings: r.servings,
+      author: { id: r.authorId, username: a?.username ?? 'unknown', displayName: a?.displayName ?? '不明' },
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+      version: r.version,
+    }
+  }
+  const listItem = (r: FakeRecipe) => ({
+    id: r.id,
+    title: r.title,
+    authorDisplayName: users.find((u) => u.id === r.authorId)?.displayName ?? '不明',
+    ingredientCount: r.ingredients.length,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+  })
+  const cursorFor = (sort: 'created' | 'updated', r: FakeRecipe) =>
+    sort === 'created' ? String(r.id) : `${epochSec(r.updatedAt)}-${r.id}`
+
+  // ---------- 入力の確認 ----------
+  type Validated = { ok: true; value: Omit<FakeRecipe, 'id' | 'authorId' | 'createdAt' | 'updatedAt' | 'version'> } | { ok: false; fields: Record<string, string> }
+  function validateRecipe(b: any): Validated {
+    const fields: Record<string, string> = {}
+    b = b ?? {}
+    const title = typeof b.title === 'string' ? trimInvisible(b.title) : ''
+    if (!title) fields.title = MSG.titleEmpty
+    else if (cpLen(title) > 100) fields.title = 'タイトルは 100 文字までです'
+    const description = typeof b.description === 'string' ? trimInvisible(b.description) : ''
+    if (b.description != null && typeof b.description !== 'string') fields.description = MSG.invalid
+    else if (cpLen(description) > 1000) fields.description = '説明は 1000 文字までです'
+
+    const ingredients: Ingredient[] = []
+    let ingErr = ''
+    if (!Array.isArray(b.ingredients)) ingErr = MSG.ingredientsEmpty
+    else {
+      for (const row of b.ingredients) {
+        const name = trimInvisible(String(row?.name ?? ''))
+        const amount = trimInvisible(String(row?.amount ?? ''))
+        if (!name && !amount) continue
+        if (!name) {
+          ingErr = MSG.ingredientNameEmpty
+          break
+        }
+        if (cpLen(name) > 50 || cpLen(amount) > 30) ingErr = '材料の名前は 50 文字、量は 30 文字までです'
+        ingredients.push({ name, amount })
+      }
+      if (!ingErr && ingredients.length === 0) ingErr = MSG.ingredientsEmpty
+      if (!ingErr && ingredients.length > 30) ingErr = '材料は 30 行までです'
+    }
+    if (ingErr) fields.ingredients = ingErr
+
+    const steps: string[] = []
+    let stepErr = ''
+    if (!Array.isArray(b.steps)) stepErr = MSG.stepsEmpty
+    else {
+      for (const s of b.steps) {
+        const t = trimInvisible(String(s ?? ''))
+        if (t) steps.push(t)
+      }
+      if (steps.length === 0) stepErr = MSG.stepsEmpty
+      else if (steps.length > 20 || steps.some((s) => cpLen(s) > 500)) stepErr = '手順は 20 個まで、1 つ 500 文字までです'
+    }
+    if (stepErr) fields.steps = stepErr
+
+    const num = (v: unknown, min: number, max: number, label: string, key: string) => {
+      if (v === undefined || v === null) return null
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) {
+        fields[key] = `${label}は ${min}〜${max} の整数で入力してください`
+        return null
+      }
+      return v
+    }
+    const cookingMinutes = num(b.cookingMinutes, 1, 1440, '調理時間', 'cookingMinutes')
+    const servings = num(b.servings, 1, 100, '人数分', 'servings')
+    if (Object.keys(fields).length) return { ok: false, fields }
+    return { ok: true, value: { title, description, ingredients, steps, cookingMinutes, servings } }
+  }
+
+  // ---------- 認証 ----------
+  function issueAccess(userId: number) {
+    const t = `access-${++seq}`
+    accessTokens.set(t, userId)
+    issued.access.push(t)
+    return t
+  }
+  function issueRefresh(userId: number) {
+    const t = `refresh-${++seq}`
+    refreshTokens.set(t, { userId, revoked: false, expired: false })
+    issued.refresh.push(t)
+    return t
+  }
+  function authed(req: FakeRequest): FakeUser | Response {
+    const m = /^Bearer (.+)$/.exec(req.headers['authorization'] ?? '')
+    const uid = m ? accessTokens.get(m[1]) : undefined
+    const u = uid === undefined ? undefined : users.find((x) => x.id === uid)
+    return u ?? errorResponse(401, 'unauthorized', MSG.unauthorized)
+  }
+
+  function register(req: FakeRequest): Response {
+    const b = req.body ?? {}
+    const fields: Record<string, string> = {}
+    const email = trimInvisible(String(b.email ?? ''))
+    if (!email) fields.email = MSG.emailEmpty
+    else if (!EMAIL_RE.test(email) || cpLen(email) > 255) fields.email = MSG.emailBad
+    const pw = String(b.password ?? '')
+    if (cpLen(pw) < 8) fields.password = MSG.passwordShort
+    else if (!/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) fields.password = MSG.passwordKind
+    const un = String(b.username ?? '')
+    if (!/^[A-Za-z0-9_]{2,30}$/.test(un) || ['me', 'search'].includes(un.toLowerCase())) fields.username = MSG.usernameBad
+    const dn = trimInvisible(String(b.displayName ?? ''))
+    if (cpLen(dn) < 1 || cpLen(dn) > 30) fields.displayName = MSG.displayNameBad
+    if (Object.keys(fields).length) return errorResponse(400, 'invalid', MSG.invalid, fields)
+    const taken: Record<string, string> = {}
+    if (users.some((u) => u.email.toLowerCase() === email.toLowerCase())) taken.email = MSG.emailTaken
+    if (users.some((u) => u.username.toLowerCase() === un.toLowerCase())) taken.username = MSG.usernameTaken
+    if (Object.keys(taken).length) return errorResponse(409, 'conflict', '登録できませんでした', taken)
+    const u: FakeUser = { id: nextUserId++, email, password: pw, username: un, displayName: dn, createdAt: now() }
+    users.push(u)
+    return json(201, { user: publicUser(u) })
+  }
+
+  function login(req: FakeRequest): Response {
+    const b = req.body ?? {}
+    const email = trimInvisible(String(b.email ?? '')).toLowerCase()
+    const pw = String(b.password ?? '')
+    const fields: Record<string, string> = {}
+    if (!email) fields.email = MSG.emailEmpty
+    if (!pw) fields.password = MSG.passwordEmpty
+    if (Object.keys(fields).length) return errorResponse(400, 'invalid', MSG.invalid, fields)
+    const u = users.find((x) => x.email.toLowerCase() === email)
+    if (!u || u.password !== pw) return errorResponse(401, 'bad_credentials', MSG.badCredentials)
+    return json(200, { accessToken: issueAccess(u.id), refreshToken: issueRefresh(u.id), user: publicUser(u) })
+  }
+
+  function refresh(req: FakeRequest): Response {
+    const t = req.body?.refreshToken
+    if (typeof t !== 'string' || t === '') return errorResponse(400, 'invalid', MSG.invalid, { refreshToken: '必須です' })
+    const row = refreshTokens.get(t)
+    if (!row || row.revoked || row.expired) return errorResponse(401, 'unauthorized', MSG.unauthorized)
+    return json(200, { accessToken: issueAccess(row.userId) })
+  }
+
+  function logout(req: FakeRequest): Response {
+    const t = req.body?.refreshToken
+    if (typeof t !== 'string' || t === '') return errorResponse(400, 'invalid', MSG.invalid, { refreshToken: '必須です' })
+    const row = refreshTokens.get(t)
+    if (row) row.revoked = true
+    const m = /^Bearer (.+)$/.exec(req.headers['authorization'] ?? '')
+    if (m) accessTokens.delete(m[1])
+    return json(204)
+  }
+
+  // ---------- レシピ ----------
+  function createRecipe(req: FakeRequest): Response {
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const rawKey = req.headers['idempotency-key']
+    const key = rawKey === undefined ? '' : rawKey.trim()
+    if (rawKey !== undefined && new TextEncoder().encode(key).length > 255)
+      return errorResponse(400, 'invalid', MSG.invalid, { idempotencyKey: '番号札が長すぎます' })
+    if (key) {
+      const id = idempotency.get(`${u.id}:${key}`)
+      if (id !== undefined) {
+        const r = recipes.find((x) => x.id === id)
+        return r ? json(200, { recipe: detail(r) }) : errorResponse(404, 'not_found', MSG.notFound)
+      }
+    }
+    const v = validateRecipe(req.body)
+    if (!v.ok) return errorResponse(400, 'invalid', MSG.invalid, v.fields)
+    const r: FakeRecipe = { id: nextRecipeId++, authorId: u.id, createdAt: now(), updatedAt: now(), version: 1, ...v.value }
+    recipes.push(r)
+    tick()
+    if (key) idempotency.set(`${u.id}:${key}`, r.id)
+    return json(201, { recipe: detail(r) })
+  }
+
+  function listRecipes(req: FakeRequest): Response {
+    const sortRaw = req.query.sort
+    if (sortRaw !== undefined && sortRaw !== 'created' && sortRaw !== 'updated')
+      return errorResponse(400, 'invalid', MSG.invalid, { sort: '並びの指定が正しくありません' })
+    const sort = (sortRaw ?? 'created') as 'created' | 'updated'
+    const before = req.query.before
+    let rows = [...recipes]
+    if (sort === 'created') {
+      rows.sort((a, b) => b.id - a.id)
+      if (before !== undefined) {
+        if (!/^[1-9]\d*$/.test(before)) return errorResponse(400, 'invalid', MSG.invalid, { before: '形が正しくありません' })
+        rows = rows.filter((r) => r.id < Number(before))
+      }
+    } else {
+      rows.sort((a, b) => epochSec(b.updatedAt) - epochSec(a.updatedAt) || b.id - a.id)
+      if (before !== undefined) {
+        const m = /^(\d+)-([1-9]\d*)$/.exec(before)
+        if (!m) return errorResponse(400, 'invalid', MSG.invalid, { before: '形が正しくありません' })
+        const [sec, id] = [Number(m[1]), Number(m[2])]
+        rows = rows.filter((r) => epochSec(r.updatedAt) < sec || (epochSec(r.updatedAt) === sec && r.id < id))
+      }
+    }
+    const page = rows.slice(0, EXISTING_LIST_PAGE)
+    const nextBefore = rows.length > EXISTING_LIST_PAGE ? cursorFor(sort, page[page.length - 1]) : null
+    return json(200, { items: page.map(listItem), nextBefore })
+  }
+
+  function recipeRoute(req: FakeRequest, id: number): Response {
+    const r = recipes.find((x) => x.id === id)
+    if (req.method === 'GET') return r ? json(200, { recipe: detail(r) }) : errorResponse(404, 'not_found', MSG.notFound)
+    if (req.method !== 'PUT' && req.method !== 'DELETE') return errorResponse(405, 'method_not_allowed', 'この方法は使えません')
+    const u = authed(req)
+    if (u instanceof Response) return u
+    if (!r) return errorResponse(404, 'not_found', MSG.notFound)
+    if (r.authorId !== u.id) return errorResponse(403, 'forbidden', MSG.forbidden)
+    if (req.method === 'DELETE') {
+      recipes.splice(recipes.indexOf(r), 1)
+      return json(204)
+    }
+    const v = validateRecipe(req.body)
+    const ver = req.body?.version
+    const fields: Record<string, string> = v.ok ? {} : { ...v.fields }
+    if (typeof ver !== 'number' || !Number.isInteger(ver) || ver < 1) fields.version = 'version が正しくありません'
+    if (Object.keys(fields).length) return errorResponse(400, 'invalid', MSG.invalid, fields)
+    if (ver !== r.version) return errorResponse(409, 'conflict', MSG.conflict, undefined, { recipe: detail(r) })
+    if (!v.ok) throw new Error('unreachable')
+    Object.assign(r, v.value)
+    r.version += 1
+    r.updatedAt = now()
+    tick()
+    return json(200, { recipe: detail(r) })
+  }
+
+  async function handle(req: FakeRequest): Promise<Response> {
+    const { method, path } = req
+    const only = (m: string, f: () => Response) => (method === m ? f() : errorResponse(405, 'method_not_allowed', 'この方法は使えません'))
+    if (path === '/api/auth/register') return only('POST', () => register(req))
+    if (path === '/api/auth/login') return only('POST', () => login(req))
+    if (path === '/api/auth/refresh') return only('POST', () => refresh(req))
+    if (path === '/api/auth/logout') return only('POST', () => logout(req))
+    if (path === '/api/auth/me')
+      return only('GET', () => {
+        const u = authed(req)
+        return u instanceof Response ? u : json(200, { user: publicUser(u) })
+      })
+    if (path === '/api/recipes') {
+      if (method === 'POST') return createRecipe(req)
+      if (method === 'GET') return listRecipes(req)
+      return errorResponse(405, 'method_not_allowed', 'この方法は使えません')
+    }
+    const m = /^\/api\/recipes\/([1-9]\d*)$/.exec(path)
+    if (m) return recipeRoute(req, Number(m[1]))
+    return errorResponse(404, 'not_found', MSG.notFound)
+  }
+
+  // ---------- 要求の受け口 ----------
+  function matches(m: Matcher, req: FakeRequest): boolean {
+    if (typeof m === 'function') return m(req)
+    const [method, pat] = m.split(' ')
+    if (method !== '*' && method !== req.method) return false
+    const re = new RegExp('^' + pat.replace(/:[a-zA-Z]+/g, '[^/]+') + '$')
+    return re.test(req.path)
+  }
+
+  const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const href = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
+    const url = new URL(href, 'http://localhost')
+    const headers: Record<string, string> = {}
+    const h = init?.headers
+    if (h instanceof Headers) h.forEach((v, k) => (headers[k.toLowerCase()] = v))
+    else if (Array.isArray(h)) for (const [k, v] of h) headers[k.toLowerCase()] = v
+    else if (h) for (const [k, v] of Object.entries(h)) headers[k.toLowerCase()] = String(v)
+    const rawBody = typeof init?.body === 'string' ? init.body : undefined
+    let body: any
+    if (rawBody !== undefined) {
+      try {
+        body = JSON.parse(rawBody)
+      } catch {
+        body = undefined
+      }
+    }
+    const query: Record<string, string> = {}
+    url.searchParams.forEach((v, k) => (query[k] = v))
+    const req: FakeRequest = {
+      method: (init?.method ?? 'GET').toUpperCase(),
+      path: url.pathname,
+      query,
+      search: url.search,
+      headers,
+      body,
+      rawBody,
+    }
+    calls.push(req)
+    let memo: Promise<Response> | undefined
+    const next = () => (memo ??= handle(req))
+    const ic = interceptors.find((i) => i.left > 0 && matches(i.match, req))
+    if (ic) {
+      ic.left--
+      ic.hits++
+      const res = await ic.fn(req, next)
+      if (res) return res
+    }
+    return next()
+  }
+
+  function intercept(match: Matcher, fn: InterceptFn, opts: { times?: number } = {}) {
+    const ic: Interceptor = { match, fn, left: opts.times ?? Infinity, hits: 0 }
+    interceptors.push(ic)
+    return {
+      get hits() {
+        return ic.hits
+      },
+      remove() {
+        const i = interceptors.indexOf(ic)
+        if (i >= 0) interceptors.splice(i, 1)
+      },
+    }
+  }
+
+  function hold(match: Matcher, opts: { times?: number } = {}): Gate {
+    type P = { req: FakeRequest; run: () => void; respond: (r: Response) => void; fail: () => void }
+    const pending: P[] = []
+    const ic = intercept(
+      match,
+      (req, next) =>
+        new Promise<Response | undefined>((resolve, reject) => {
+          pending.push({
+            req,
+            run: () => next().then(resolve, reject),
+            respond: (r) => resolve(r),
+            fail: () => reject(new TypeError('Failed to fetch')),
+          })
+        }),
+      { times: opts.times ?? 1 },
+    )
+    return {
+      get pending() {
+        return pending.length
+      },
+      get requests() {
+        return pending.map((p) => p.req)
+      },
+      release: () => pending.shift()?.run(),
+      releaseAll: () => {
+        while (pending.length) pending.shift()!.run()
+      },
+      respond: (status, body) => pending.shift()?.respond(json(status, body)),
+      fail: () => pending.shift()?.fail(),
+      remove: () => ic.remove(),
+    }
+  }
+
+  /** 決めた返事を返す（サーバーの状態は変えない）。times の既定は 1 回 */
+  function replyWith(match: Matcher, status: number, body?: unknown, opts: { times?: number } = {}) {
+    return intercept(match, () => json(status, body), { times: opts.times ?? 1 })
+  }
+  function replyError(
+    match: Matcher,
+    status: number,
+    code: string,
+    detailText: string,
+    fields?: Record<string, string>,
+    opts: { times?: number } = {},
+  ) {
+    return intercept(match, () => errorResponse(status, code, detailText, fields), { times: opts.times ?? 1 })
+  }
+  /** 通信切れ（処理されないまま失敗する） */
+  function networkDown(match: Matcher, opts: { times?: number } = {}) {
+    return intercept(match, () => networkError(), { times: opts.times ?? 1 })
+  }
+  /** サーバーは処理を終えたが、返事が届かない（結果が分からない失敗） */
+  function lostReply(match: Matcher, opts: { times?: number } = {}) {
+    return intercept(
+      match,
+      async (_req, next) => {
+        await next()
+        networkError()
+      },
+      { times: opts.times ?? 1 },
+    )
+  }
+
+  // ---------- 仕込み ----------
+  let userSeq = 0
+  function seedUser(p: Partial<Omit<FakeUser, 'id' | 'createdAt'>> = {}): FakeUser {
+    userSeq++
+    const u: FakeUser = {
+      id: nextUserId++,
+      email: p.email ?? (userSeq === 1 ? 'midori@example.com' : `user${userSeq}@example.com`),
+      password: p.password ?? 'password1',
+      username: p.username ?? (userSeq === 1 ? 'midori' : `user${userSeq}`),
+      displayName: p.displayName ?? (userSeq === 1 ? 'みどり' : `ユーザー${userSeq}`),
+      createdAt: now(),
+    }
+    users.push(u)
+    return u
+  }
+  function seedRecipe(
+    p: Partial<Omit<FakeRecipe, 'id'>> & { author?: FakeUser } = {},
+  ): FakeRecipe {
+    const authorId = p.authorId ?? p.author?.id ?? (users[0] ?? seedUser()).id
+    const createdAt = p.createdAt ?? now()
+    tick()
+    const r: FakeRecipe = {
+      id: nextRecipeId++,
+      title: p.title ?? '肉じゃが',
+      description: p.description ?? '',
+      ingredients: p.ingredients ?? [{ name: 'じゃがいも', amount: '3 個' }],
+      steps: p.steps ?? ['じゃがいもを切る'],
+      cookingMinutes: p.cookingMinutes ?? null,
+      servings: p.servings ?? null,
+      authorId,
+      createdAt,
+      updatedAt: p.updatedAt ?? createdAt,
+      version: p.version ?? 1,
+    }
+    recipes.push(r)
+    return r
+  }
+  /** n 件のレシピ（レシピ01, レシピ02, ... の順に作る） */
+  function seedMany(n: number, author?: FakeUser): FakeRecipe[] {
+    const out: FakeRecipe[] = []
+    for (let i = 1; i <= n; i++) out.push(seedRecipe({ title: `レシピ${String(i).padStart(2, '0')}`, author }))
+    return out
+  }
+  /** 別のタブ（別の人）がレシピを編集した状態を作る。version +1、updatedAt を進める */
+  function editBehindTheScenes(id: number, patch: Partial<Omit<FakeRecipe, 'id'>> = {}) {
+    const r = recipes.find((x) => x.id === id)
+    if (!r) throw new Error(`recipe ${id} がない`)
+    Object.assign(r, patch)
+    r.version += 1
+    tick()
+    r.updatedAt = now()
+    return r
+  }
+  function removeBehindTheScenes(id: number) {
+    const i = recipes.findIndex((x) => x.id === id)
+    if (i >= 0) recipes.splice(i, 1)
+  }
+
+  return {
+    fetch: fetchImpl as typeof fetch,
+    users,
+    recipes,
+    get calls() {
+      return [...calls]
+    },
+    callsTo(match: Matcher) {
+      return calls.filter((c) => matches(match, c))
+    },
+    clearCalls() {
+      calls.length = 0
+    },
+    issued,
+    idempotencyKeys: idempotency,
+    now,
+    tick,
+    cursorFor,
+    seedUser,
+    seedRecipe,
+    seedMany,
+    editBehindTheScenes,
+    removeBehindTheScenes,
+    /** アクセストークン（15 分）が切れた状態にする */
+    expireAccessTokens() {
+      accessTokens.clear()
+    },
+    /** リフレッシュトークンが 7 日たって使えない状態にする */
+    expireRefreshTokens() {
+      for (const r of refreshTokens.values()) r.expired = true
+    },
+    /** 別のタブでログアウトした状態（アクセス・リフレッシュの両方が使えない） */
+    revokeAllSessions() {
+      accessTokens.clear()
+      for (const r of refreshTokens.values()) r.revoked = true
+    },
+    intercept,
+    hold,
+    replyWith,
+    replyError,
+    networkDown,
+    lostReply,
+  }
+}
+
+export type FakeApi = ReturnType<typeof createFakeApi>

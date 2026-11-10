@@ -1,0 +1,37 @@
+# 画面のテストの約束（1-2）
+
+作成：2026-11-10。画面（Vue）のテストを、実装より先に書くための約束。テストは [screen-design.md](screen-design.md) と [scenarios-minimum.md](scenarios-minimum.md)（F1〜F32）・[scenarios-edit-delete.md](scenarios-edit-delete.md) 3.3 節だけから書く。API の形は [api-design-minimum.md](api-design-minimum.md)。
+
+## 1. 画面の入口（実装がそろえるもの）
+
+`src/createCookShare.ts` が、次の形で画面を作って返す。
+
+```ts
+export type Deps = {
+  fetch: typeof fetch            // API の呼び出し。テストでは偽のサーバーに差しかえる
+  localStorage: Storage          // リフレッシュトークン（画面設計書 2.4 節）
+  sessionStorage: Storage        // ログイン画面へ移るときの入力の預かり
+  history: RouterHistory         // テストでは createMemoryHistory()
+  randomId: () => string         // 投稿の Idempotency-Key を作る
+}
+export function createCookShare(deps: Deps): { app: App; router: Router }
+```
+
+- `src/main.ts` は、本物の `fetch`・`localStorage`・`sessionStorage`・`createWebHistory()`・`crypto.randomUUID` を渡すだけ。画面の部品は、`window` や `localStorage` を直接さわらず、すべて `deps` を通す。
+- URL は screen-design.md 1 節のとおり（`/`・`/recipes/:id`・`/recipes/new`・`/recipes/:id/edit`・`/register`・`/login`）。
+
+## 2. テストの置き方
+
+- `src/**/*.test.ts`。Vitest（jsdom）と Vue Test Utils。`npm test` で動く。
+- `src/testing/fakeApi.ts`：api-design-minimum.md の道を、メモリ上で再現する偽のサーバー（`fetch` として渡す）。呼び出しの記録（道・ヘッダー・本文）を取り出せる。遅延・失敗（通信切れ・500・429・401）を、テストごとに仕込める。
+- `src/testing/harness.ts`：`mountAt(url, options)`。`createCookShare` を作り、`router.push(url)` して、`document.body` に取り付け、描画を待つ。
+- 要素は、**見える文言・ラベル・役割（role）**で探す（`getByRole` 相当）。`data-testid` は、文言で探せないときだけ。文言は設計書のとおり。**設計書に文言がなくて探せないものは、勝手に決めず、報告に書く**（設計書に文言を足してから使うため）。
+
+## 3. テストで確かめられないこと
+
+- ドラッグ（⋮⋮）の動きは、jsdom では確かめられない。「↑ ↓」ボタンの動きと、ドラッグ用の「⋮⋮」がパソコン幅で出てスマホ幅で出ないことだけをテストにし、ドラッグそのものはブラウザで動かして確かめる。
+- 見た目（360px で横スクロールが出ない・44px・16px）は、jsdom では計算されない。通しのテスト（4-2、Playwright）で確かめる。F16 は、ここでは「スマホ幅の条件でドラッグの「⋮⋮」が出ない」ところまで。
+
+## 4. 画面の幅の判定
+
+「パソコン幅（ドラッグの「⋮⋮」を出す）」は、`window.matchMedia('(min-width: 481px) and (pointer: fine)')` が真のとき。画面はこの 1 つの問い合わせだけで判定し、テストは `window.matchMedia` を差しかえて、パソコン幅とスマホ幅を作る。
