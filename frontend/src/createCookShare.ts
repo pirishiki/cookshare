@@ -10,6 +10,8 @@ import { createDraftStore } from './draft'
 import { COOKSHARE } from './context'
 import type { CookShare } from './context'
 import Placeholder from './views/PlaceholderView.vue'
+import ListView from './views/ListView.vue'
+import DetailView from './views/DetailView.vue'
 import LoginView from './views/LoginView.vue'
 import RegisterView from './views/RegisterView.vue'
 
@@ -28,10 +30,11 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   const router = createRouter({
     history: deps.history,
     routes: [
-      // 一覧・詳細・投稿・編集の中身は、次の PR で作る（いまは入れ物だけ）
-      { path: '/', component: Placeholder },
+      // 投稿・編集の中身は、次の PR で作る（いまは入れ物だけ）
+      { path: '/', component: ListView },
       { path: '/recipes/new', component: Placeholder, meta: { requiresAuth: true } },
-      { path: '/recipes/:id([0-9]+)', component: Placeholder },
+      // 番号として読めない URL（/recipes/abc）も詳細が受けて「見つかりませんでした」を出す
+      { path: '/recipes/:id', component: DetailView },
       { path: '/recipes/:id([0-9]+)/edit', component: Placeholder, meta: { requiresAuth: true } },
       { path: '/register', component: RegisterView },
       { path: '/login', component: LoginView },
