@@ -1,5 +1,5 @@
-// 一覧の場面：F20・F21・F24・F25（と、一覧の読み込み失敗＝F29、画面設計書 3 節）
-import { describe, it, expect } from 'vitest'
+// 一覧の場面：F6（日付は「投稿 <日付>」「更新 <日付>」）・F20・F21・F24・F25（と、一覧の読み込み失敗＝F29、画面設計書 3 節）
+import { describe, it, expect, vi } from 'vitest'
 import { mountAt, settle, isDisabled, leafTexts, localDate, type Ctx } from './testing/harness'
 import { createFakeApi, json, MSG, type FakeApi, type FakeRequest } from './testing/fakeApi'
 
@@ -37,14 +37,30 @@ describe('一覧の表示', () => {
     })
     const created = localDate('2026-11-09T23:30:00Z')
     const updated = localDate('2026-11-12T20:10:00Z')
+    // テストは日本時間（TZ=Asia/Tokyo）で動く：UTC の夜 23:30 は翌日 11-10。UTC のまま切り出すと 11-09 になって落ちる
+    expect(created).toBe('2026-11-10')
+    expect(updated).toBe('2026-11-13')
     const ctx = await mountAt('/', { api })
     expect(ctx.has('みどり／材料 3 点')).toBe(true)
-    expect(ctx.has(created)).toBe(true)
+    // 3 節・10 節：日付の前に「投稿」または「更新」を付ける。新しい順は「投稿 <日付>」、更新順は「更新 <日付>」
+    expect(ctx.has(`投稿 ${created}`)).toBe(true)
+    expect(ctx.has(`更新 ${created}`)).toBe(false)
     expect(ctx.has(updated)).toBe(false)
 
     await ctx.press('更新順')
-    expect(ctx.has(`${updated}更新`)).toBe(true)
+    expect(ctx.has(`更新 ${updated}`)).toBe(true)
+    expect(ctx.has(`投稿 ${updated}`)).toBe(false)
     expect(ctx.has(created)).toBe(false)
+
+    // 新しい順に戻すと、また「投稿」と投稿日
+    await ctx.press('新しい順')
+    expect(ctx.has(`投稿 ${created}`)).toBe(true)
+    expect(ctx.has(updated)).toBe(false)
+
+    // 更新順の URL を直接開いたときも「更新」と更新日
+    const direct = await mountAt('/?sort=updated', { api })
+    expect(direct.has(`更新 ${updated}`)).toBe(true)
+    expect(direct.has(created)).toBe(false)
   })
 
   it('F6: 一覧のカードを押すと詳細へ移る', async () => {
@@ -56,14 +72,23 @@ describe('一覧の表示', () => {
     expect(ctx.pathname()).toBe(`/recipes/${rs[1].id}`)
   })
 
-  it('F6: 0 件のときは「まだレシピがありません。最初の 1 件を投稿してみましょう」と、投稿へのボタン', async () => {
+  it('F6: 0 件のときは「まだレシピがありません。最初の 1 件を投稿してみましょう」と、ボタン「最初のレシピを投稿する」。ログイン中なら投稿画面へ移る', async () => {
     const api = createFakeApi()
     const me = api.seedUser()
     const ctx = await mountAt('/', { api, user: me })
     expect(ctx.has('まだレシピがありません。最初の 1 件を投稿してみましょう')).toBe(true)
-    const box = ctx.box('まだレシピがありません')!
-    expect(box).not.toBeNull()
-    await ctx.press(box.querySelector('a, button') as HTMLElement)
+    await ctx.press('最初のレシピを投稿する')
+    expect(ctx.pathname()).toBe('/recipes/new')
+  })
+
+  it('F6: 0 件でログインしていないときは、「最初のレシピを投稿する」を押すとログイン画面へ移り（戻り先は投稿画面）、ログインしたら投稿画面に着く', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const ctx = await mountAt('/', { api })
+    await ctx.press('最初のレシピを投稿する')
+    expect(ctx.pathname()).toBe('/login')
+    expect(ctx.query().redirect).toBe('/recipes/new')
+    await ctx.logIn(me)
     expect(ctx.pathname()).toBe('/recipes/new')
   })
 
@@ -88,11 +113,19 @@ describe('一覧の表示', () => {
 
   it('F20: 更新順で読み進めている間でも、定期的には見に行かない（読み込みは「さらに読み込む」を押したときだけ）', async () => {
     const { api } = setup(25)
-    const ctx = await mountAt('/?sort=updated', { api })
-    expect(api.calls.filter(isListGet)).toHaveLength(1)
-    await settle(30)
-    expect(api.calls.filter(isListGet)).toHaveLength(1)
-    expect(ctx.has('更新があります')).toBe(false)
+    // 時計を偽物にしてから画面を開く（画面が setInterval などで定期的に見に行く作りなら、ここで捕まえられる）
+    vi.useFakeTimers()
+    try {
+      const ctx = await mountAt('/?sort=updated', { api })
+      expect(api.calls.filter(isListGet)).toHaveLength(1)
+      api.editBehindTheScenes(2) // 見に行けば「更新があります」になる変化も起こしておく
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000) // 10 分進める
+      await settle(4)
+      expect(api.calls.filter(isListGet)).toHaveLength(1) // 先頭の取り直しの GET は増えていない
+      expect(ctx.has('更新があります')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -155,6 +188,41 @@ describe('F25: ?sort= の読み方', () => {
     await ctx.press('新しい順')
     expect(ctx.query().sort === undefined || ctx.query().sort === 'created').toBe(true)
     expect(['created', undefined]).toContain(api.calls.filter(isListGet).pop()!.query.sort)
+  })
+
+  it('F25: 選んでいる並びのチップは aria-pressed="true"（もう一方は true ではない）。選びなおすと切りかわる', async () => {
+    const { api } = setup(3)
+    const ctx = await mountAt('/', { api })
+    expect(ctx.get('新しい順').getAttribute('aria-pressed')).toBe('true')
+    expect(ctx.get('更新順').getAttribute('aria-pressed')).not.toBe('true')
+    await ctx.press('更新順')
+    expect(ctx.get('更新順').getAttribute('aria-pressed')).toBe('true')
+    expect(ctx.get('新しい順').getAttribute('aria-pressed')).not.toBe('true')
+    // URL を直接 ?sort=updated で開いたときも、更新順が選ばれている
+    const direct = await mountAt('/?sort=updated', { api })
+    expect(direct.get('更新順').getAttribute('aria-pressed')).toBe('true')
+    expect(direct.get('新しい順').getAttribute('aria-pressed')).not.toBe('true')
+  })
+
+  it('F25: 選んでいるチップは、画面の中に動かす（scrollIntoView が、そのチップに対して呼ばれる）。スマホ幅でも', async () => {
+    const proto = Element.prototype as any
+    const saved = Object.getOwnPropertyDescriptor(proto, 'scrollIntoView')
+    const spy = vi.fn()
+    proto.scrollIntoView = spy // jsdom には scrollIntoView がないので、呼ばれたかを記録するものに差しかえる
+    try {
+      const { api } = setup(3)
+      const ctx = await mountAt('/?sort=updated', { api, viewport: 'mobile' })
+      const chip = ctx.get('更新順')
+      const touched = (el: Element) => spy.mock.contexts.some((c) => c === el || (c as Element)?.contains?.(el) || el.contains(c as Element))
+      expect(touched(chip), '開いたとき、選ばれている「更新順」が画面の中へ動く').toBe(true)
+      spy.mockClear()
+      await ctx.press('新しい順')
+      await settle(2)
+      expect(touched(ctx.get('新しい順')), '選びなおした「新しい順」が画面の中へ動く').toBe(true)
+    } finally {
+      if (saved) Object.defineProperty(proto, 'scrollIntoView', saved)
+      else delete proto.scrollIntoView
+    }
   })
 })
 

@@ -1,6 +1,6 @@
-// 札（トークン）とセッションの場面：F10・F11・F29（強制移動・ログアウト失敗）・F31・F32（画面設計書 2.1・2.4 節）
+// 札（トークン）とセッションの場面：F10・F11・F29（強制移動・ログアウト失敗）・F31・F32・F36（別の人のログイン）（画面設計書 2.1・2.4 節）
 import { describe, it, expect } from 'vitest'
-import { mountAt, settle, newTexts, textSet, type Ctx } from './testing/harness'
+import { mountAt, settle, newTexts, textSet, squash, type Ctx } from './testing/harness'
 import { createFakeApi, MSG, type FakeApi, type FakeRequest } from './testing/fakeApi'
 
 const isPost = (r: FakeRequest) => r.method === 'POST' && r.path === '/api/recipes'
@@ -31,9 +31,10 @@ describe('F10: アクセストークンが切れたとき', () => {
     const refreshBefore = api.issued.refresh[0]
     await ctx.press('投稿する')
     await settle(6)
-    const seq = api.calls.map((c) => `${c.method} ${c.path}`)
-    expect(seq).toEqual(['POST /api/recipes', 'POST /api/auth/refresh', 'POST /api/recipes'])
-    const [first, refresh, second] = api.calls
+    // 一覧などの GET が間にいくつ入ってもよいので、GET 以外の呼び出しだけを順に比べる
+    const writes = api.calls.filter((c) => c.method !== 'GET')
+    expect(writes.map((c) => `${c.method} ${c.path}`)).toEqual(['POST /api/recipes', 'POST /api/auth/refresh', 'POST /api/recipes'])
+    const [first, refresh, second] = writes
     expect(refresh.body).toEqual({ refreshToken: refreshBefore })
     expect(second.headers['authorization']).not.toBe(first.headers['authorization'])
     expect(second.headers['authorization']).toBe(`Bearer ${api.issued.access[api.issued.access.length - 1]}`)
@@ -79,6 +80,27 @@ describe('F10: アクセストークンが切れたとき', () => {
     await settle(6)
     expect(api.recipes).toHaveLength(1)
     expect(ctx.pathname()).toBe(`/recipes/${api.recipes[0].id}`)
+  })
+})
+
+describe('F10: 取り直しは成功するのに、やり直した要求がまた 401', () => {
+  it('F10: 取り直しは 1 回までで、そのあとはログイン画面へ移る（取り直しとやり直しを繰り返さない）。入力は預かる', async () => {
+    const { api, ctx } = await openNew()
+    await ctx.fill(INPUT)
+    // 取り直しは成功するが、投稿の要求は何度でも 401（札が効かない）
+    api.replyError(isPost, 401, 'unauthorized', MSG.unauthorized, undefined, { times: Infinity })
+    await ctx.press('投稿する')
+    await settle(10)
+    expect(api.callsTo('POST /api/auth/refresh')).toHaveLength(1)
+    expect(api.calls.filter(isPost)).toHaveLength(2) // 最初の 1 本と、取り直したあとのやり直し 1 本だけ
+    expect(ctx.pathname()).toBe('/login')
+    expect(ctx.has('もう一度ログインしてください')).toBe(true)
+    expect(ctx.sessionStorage.holds('じゃがいもを切る')).toBe(true)
+    // そのあと落ち着いている（呼び出しが増え続けない）
+    const n = api.calls.length
+    await settle(8)
+    expect(api.calls.length).toBe(n)
+    expect(api.recipes).toHaveLength(0)
   })
 })
 
@@ -142,7 +164,7 @@ describe('F11: 取り直しもだめ（7 日たった・ログアウト済み）
     const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
     await ctx.fill({ title: '直している途中' })
     api.revokeAllSessions()
-    await ctx.press(ctx.submitButton())
+    await ctx.press('保存する')
     await settle(6)
     expect(ctx.pathname()).toBe('/login')
     expect(ctx.has('もう一度ログインしてください')).toBe(true)
@@ -153,11 +175,45 @@ describe('F11: 取り直しもだめ（7 日たった・ログアウト済み）
     expect(ctx.has(CONFIRM)).toBe(false)
     expect(ctx.field('タイトル').value).toBe('直している途中')
     expect(ctx.sessionStorage.length).toBe(0)
-    await ctx.press(ctx.submitButton())
+    await ctx.press('保存する')
     await settle(6)
     const puts = api.calls.filter(isPut)
     expect(puts.pop()!.body.version).toBe(1)
     expect(ctx.pathname()).toBe(`/recipes/${r.id}`)
+  })
+
+  it('F11: ログイン画面にいる間に別の場所で編集されて version が進んでいたら、ログイン後の保存は「預かった version（1）」で送られ、409 の画面になる（新しい version で黙って上書きしない）', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({
+      author: me,
+      title: '肉じゃが',
+      cookingMinutes: 30,
+      servings: 2,
+      ingredients: [{ name: 'じゃがいも', amount: '3 個' }],
+      steps: ['切る'],
+    })
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '直している途中' })
+    api.revokeAllSessions()
+    await ctx.press('保存する')
+    await settle(6)
+    expect(ctx.pathname()).toBe('/login')
+    // ログイン画面にいる間に、別の場所で編集された（version が 2 になる）
+    api.editBehindTheScenes(r.id, { cookingMinutes: 35 })
+    await ctx.logIn(me)
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+    expect(ctx.field('タイトル').value).toBe('直している途中')
+    api.clearCalls()
+    await ctx.press('保存する')
+    await settle(6)
+    const puts = api.calls.filter(isPut)
+    expect(puts).toHaveLength(1)
+    expect(puts[0].body.version).toBe(1) // 読み直した version（2）ではなく、預かった version
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+    expect(ctx.has('保存する前に、別の場所で変更')).toBe(true) // 409 の画面
+    expect(ctx.has('調理時間：35')).toBe(true)
+    expect(api.recipes[0].title).toBe('肉じゃが') // サーバーの内容は上書きされていない
   })
 
   it('F11: 何も入力していないときは、預けるものはなく、ログインしたら戻り先の画面が空のまま開く', async () => {
@@ -170,6 +226,137 @@ describe('F11: 取り直しもだめ（7 日たった・ログアウト済み）
     await ctx.logIn(me)
     expect(ctx.pathname()).toBe('/recipes/new')
     expect(ctx.read().title).toBe('')
+  })
+})
+
+// 2.4 節：預けるときに預けた人の id も一緒に預け、同じ人がログインしたときだけ戻す。
+// 預ける場所（sessionStorage）のキー名は設計書にないので、キー名は読まず、画面の動きと「値が残っているか」だけで確かめる
+describe('F36: ログイン画面へ移ったあと、別の人がログインする', () => {
+  const MISMATCH = '前に書いていた内容は別のアカウントのものなので、戻しませんでした'
+  /** 投稿画面で書いていて、札が使えなくなってログイン画面へ移ったところまで */
+  async function movedToLogin() {
+    const { api, ctx, me } = await openNew()
+    await ctx.fill(INPUT)
+    const oldKey = ctx.randomIds[0]
+    api.revokeAllSessions()
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(ctx.pathname()).toBe('/login')
+    expect(ctx.sessionStorage.holds('じゃがいもを切る')).toBe(true)
+    const other = api.seedUser({ displayName: 'たろう' })
+    return { api, ctx, me, other, oldKey }
+  }
+
+  it('F36: 別の人がログインしたら、預かった下書きは戻らず、「前に書いていた内容は別のアカウントのものなので、戻しませんでした」が出る。投稿画面は空', async () => {
+    const { ctx, other } = await movedToLogin()
+    await ctx.logIn(other)
+    expect(ctx.pathname()).toBe('/recipes/new') // 行き先はそのまま（開こうとしていた画面）
+    expect(ctx.has(MISMATCH)).toBe(true)
+    expect(ctx.has(CONFIRM)).toBe(false)
+    const v = ctx.read()
+    expect(v.title).toBe('')
+    expect(v.description).toBe('')
+    expect(v.minutes).toBe('')
+    expect(v.servings).toBe('')
+    expect(v.ingredients).toEqual([['', '']])
+    expect(v.steps).toEqual([['']])
+  })
+
+  it('F36: 預かった下書きは捨てられる（置き場に書いた内容も番号札も残らない）。別の人の名前で、前の人の番号札も内容も送られない', async () => {
+    const { api, ctx, other, oldKey } = await movedToLogin()
+    await ctx.logIn(other)
+    for (const gone of ['肉じゃが', 'しっかり味がしみる定番です。', 'じゃがいも', '3 個', '牛肉', '200g', 'じゃがいもを切る', '肉を炒める', oldKey]) {
+      expect(ctx.sessionStorage.holds(gone), gone).toBe(false)
+    }
+    expect(ctx.sessionStorage.length).toBe(0)
+    // 別の人が書いて投稿する：前の人の番号札は使わない
+    api.clearCalls()
+    await ctx.fill({ title: 'たろうの卵焼き', ingredients: [['卵', '2 個']], steps: ['焼く'] })
+    await ctx.press('投稿する')
+    await settle(6)
+    const post = api.calls.filter(isPost)
+    expect(post).toHaveLength(1)
+    expect(post[0].headers['idempotency-key']).toBeTruthy()
+    expect(post[0].headers['idempotency-key']).not.toBe(oldKey)
+    expect(post[0].body.title).toBe('たろうの卵焼き')
+    expect(api.recipes).toHaveLength(1)
+    expect(api.recipes[0].authorId).toBe(other.id)
+  })
+
+  it('F36: 別の人がログインしたあと、前の人がまたログインしても、捨てた下書きは戻らない', async () => {
+    const { api, ctx, me, other } = await movedToLogin()
+    await ctx.logIn(other)
+    expect(ctx.has(MISMATCH)).toBe(true)
+    // たろうがログアウトして、みどりがログインし直す
+    await ctx.router.push('/')
+    await settle()
+    await ctx.openMenu()
+    await ctx.press('ログアウト')
+    await settle(4)
+    await ctx.router.push('/login?redirect=%2Frecipes%2Fnew')
+    await settle()
+    await ctx.logIn(me)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.read().title).toBe('')
+    expect(ctx.has(MISMATCH)).toBe(false)
+    expect(api.recipes).toHaveLength(0)
+  })
+
+  it('F36: ログイン画面で再読み込みしたあとでも、別の人がログインしたら戻らず捨てられる（預けた人の id は再読み込みで消えない）', async () => {
+    const { ctx, other } = await movedToLogin()
+    await ctx.reload()
+    expect(ctx.pathname()).toBe('/login')
+    await ctx.logIn(other)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.has(MISMATCH)).toBe(true)
+    expect(ctx.read().title).toBe('')
+    expect(ctx.sessionStorage.length).toBe(0)
+  })
+
+  it('F36: 同じ人がログインしたら、下書きは戻り、別のアカウントの知らせは出ない。置き場は空になる', async () => {
+    const { ctx, me, oldKey } = await movedToLogin()
+    await ctx.logIn(me)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.has(MISMATCH)).toBe(false)
+    expect(ctx.has(CONFIRM)).toBe(false)
+    const v = ctx.read()
+    expect(v.title).toBe('肉じゃが')
+    expect(v.description).toBe('しっかり味がしみる定番です。')
+    expect(v.minutes).toBe('30')
+    expect(v.servings).toBe('2')
+    expect(v.ingredients).toEqual([['じゃがいも', '3 個'], ['牛肉', '200g']])
+    expect(v.steps).toEqual([['じゃがいもを切る'], ['肉を炒める']])
+    expect(ctx.sessionStorage.length).toBe(0)
+    // 番号札も戻る：そのまま投稿すると、預ける前と同じ番号札で送る
+    const post = await (async () => {
+      await ctx.press('投稿する')
+      await settle(6)
+      return ctx.api.calls.filter(isPost)
+    })()
+    expect(post).toHaveLength(1)
+    expect(post[0].headers['idempotency-key']).toBe(oldKey)
+  })
+
+  it('F36: 編集画面で書いていたときも同じ。別の人がログインしたら、直していた内容は戻らず、置き場は空になる', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const other = api.seedUser({ displayName: 'たろう' })
+    const r = api.seedRecipe({ author: me, title: '肉じゃが', ingredients: [{ name: 'じゃがいも', amount: '3 個' }], steps: ['切る'] })
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '直している途中' })
+    api.revokeAllSessions()
+    await ctx.press('保存する')
+    await settle(6)
+    expect(ctx.pathname()).toBe('/login')
+    expect(ctx.sessionStorage.holds('直している途中')).toBe(true)
+    api.clearCalls()
+    await ctx.logIn(other)
+    // たろうは他人のレシピを直せない（5 節）ので詳細へ移る。みどりの直していた内容はどこにも出ず、送られず、残らない
+    expect(ctx.has('直している途中')).toBe(false)
+    expect(ctx.sessionStorage.holds('直している途中')).toBe(false)
+    expect(ctx.sessionStorage.length).toBe(0)
+    expect(api.calls.filter(isPut)).toHaveLength(0)
+    expect(api.recipes[0].title).toBe('肉じゃが')
   })
 })
 
@@ -214,6 +401,49 @@ describe('F31: 再読み込み・開き直しのあともログインが続く�
     expect(api.recipes).toHaveLength(1)
     const post = api.calls.filter(isPost)
     expect(post[0].headers['authorization']).toBe(`Bearer ${api.issued.access[api.issued.access.length - 1]}`)
+  })
+
+  describe('再読み込みのあと（取り直しは accessToken しか返さない）でも、ログイン中の人として扱われる', () => {
+    async function mine() {
+      const api = createFakeApi()
+      const me = api.seedUser()
+      const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+      const other = api.seedUser({ displayName: 'たろう' })
+      const theirs = api.seedRecipe({ author: other, title: '鶏のさっぱり煮' })
+      const ctx = await mountAt('/', { api, user: me })
+      return { api, me, r, theirs, ctx }
+    }
+    const headerText = (ctx: Ctx) => squash(ctx.container.querySelector('header')?.textContent ?? '')
+
+    it('F31: ヘッダーに自分のユーザー名（表示名）が出る', async () => {
+      const { ctx, me } = await mine()
+      await ctx.reload('/')
+      await settle(4)
+      expect(headerText(ctx)).toContain(squash(me.displayName))
+      expect(ctx.find('アカウントのメニュー')).not.toBeNull()
+    })
+
+    it('F31: 自分のレシピの詳細に「編集する」「削除する」が出る。他人のレシピには出ない', async () => {
+      const { ctx, r, theirs } = await mine()
+      await ctx.reload(`/recipes/${r.id}`)
+      await settle(4)
+      expect(ctx.find('編集する')).not.toBeNull()
+      expect(ctx.find('削除する')).not.toBeNull()
+      await ctx.reload(`/recipes/${theirs.id}`)
+      await settle(4)
+      expect(ctx.has('鶏のさっぱり煮')).toBe(true)
+      expect(ctx.find('編集する')).toBeNull()
+      expect(ctx.find('削除する')).toBeNull()
+    })
+
+    it('F31: 自分のレシピの編集画面を開いたまま再読み込みしても、編集画面が開ける（「編集できません」にならない）', async () => {
+      const { ctx, r } = await mine()
+      await ctx.reload(`/recipes/${r.id}/edit`)
+      await settle(4)
+      expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+      expect(ctx.field('タイトル').value).toBe('肉じゃが')
+      expect(ctx.has('このレシピは編集できません')).toBe(false)
+    })
   })
 
   it('F31: 7 日たっていたら（リフレッシュトークンが使えない）開き直したあとはログアウトの状態。投稿画面を開くとログイン画面へ', async () => {
@@ -273,6 +503,28 @@ describe('F32: ログアウト', () => {
     await ctx.reload('/')
     await settle(4)
     expect(ctx.find('ログイン')).not.toBeNull()
+  })
+
+  it('F32: ログアウトしたあと、古いアクセストークンを付けた要求は出ない（一覧を読み直しても、投稿画面を開こうとしても）', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    api.seedMany(3, me)
+    const ctx = await mountAt('/', { api, user: me })
+    const olds = [...api.issued.access]
+    expect(olds.length).toBeGreaterThan(0)
+    await menuLogout(ctx)
+    api.clearCalls()
+    await ctx.press('更新順')
+    await ctx.router.push('/recipes/new')
+    await settle(4)
+    await ctx.router.push('/')
+    await settle(4)
+    expect(api.calls.length).toBeGreaterThan(0) // 一覧の読み直しは出ている
+    for (const c of api.calls) {
+      const auth = c.headers['authorization'] ?? ''
+      for (const t of olds) expect(auth, `${c.method} ${c.path}`).not.toContain(t)
+    }
+    expect(api.callsTo('POST /api/auth/refresh')).toHaveLength(0) // 消した札で取り直しもしない
   })
 
   it('F29: ログアウトの送信が通信切れで失敗しても、画面の札は必ず消してログアウトの状態にし、「ログアウトしました。ただし、サーバーに伝えられませんでした（7 日で自動的に使えなくなります）」と一言出す', async () => {

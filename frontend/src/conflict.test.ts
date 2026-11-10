@@ -1,6 +1,6 @@
-// 編集が重なったとき（409）・先に削除されていたとき（404）：F18・F19・F27（画面設計書 5.1 節、編集・削除の場面 3.3 節）
+// 編集が重なったとき（409）・先に削除されていたとき（404）：F18・F19・F27・F35・F38（画面設計書 5.1 節、編集・削除の場面 3.3 節）
 import { describe, it, expect } from 'vitest'
-import { mountAt, settle, isDisabled, squash, type Ctx } from './testing/harness'
+import { mountAt, settle, isDisabled, squash, click, fireBeforeUnload, rowValues, type Ctx } from './testing/harness'
 import { createFakeApi, MSG, type FakeApi, type FakeRequest } from './testing/fakeApi'
 
 const isPut = (r: FakeRequest) => r.method === 'PUT' && /^\/api\/recipes\/\d+$/.test(r.path)
@@ -25,12 +25,14 @@ async function conflict(viewport: 'desktop' | 'mobile' = 'desktop') {
   const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me, viewport })
   api.editBehindTheScenes(r.id, { cookingMinutes: 35 }) // version 2
   await ctx.fill({ title: '肉じゃが（改）', minutes: 40 })
-  await ctx.press(ctx.submitButton())
+  await ctx.press('保存する')
   await settle(4)
   return { api, me, r, ctx }
 }
 const puts = (api: FakeApi) => api.calls.filter(isPut)
 const saveButtons = (ctx: Ctx) => ctx.buttons(new RegExp(`${SAVE_MINE}|送っています…`))
+/** 409 の画面のまま、自分の入力（調理時間 40）が見えていて、入力欄にも入っている */
+const stillOwnInput = (ctx: Ctx) => ctx.has('調理時間：40') && ctx.field('調理時間').value === '40'
 
 describe('F18: 保存で 409', () => {
   it('F18: パソコン。入力は消えず、自分の入力と先に保存された内容を左右に出し、食いちがう欄が見える。選べるボタンと、それぞれの説明がある', async () => {
@@ -39,8 +41,9 @@ describe('F18: 保存で 409', () => {
     expect(puts(api)[0].body.version).toBe(1)
     expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
     expect(ctx.has('保存する前に、別の場所で変更')).toBe(true)
-    expect(ctx.has('自分の入力')).toBe(true)
-    expect(ctx.has('先に保存された内容')).toBe(true)
+    // 左右の見出し（ボタンの字「自分の入力で保存する」「先に保存された内容を使う」とは別の、ちょうどその字の要素）
+    expect(ctx.exact('自分の入力').length).toBeGreaterThan(0)
+    expect(ctx.exact('先に保存された内容').length).toBeGreaterThan(0)
     expect(ctx.has('調理時間：40')).toBe(true)
     expect(ctx.has('調理時間：35')).toBe(true)
     expect(ctx.has('肉じゃが（改）')).toBe(true) // 自分の入力（タイトル）も消えていない
@@ -53,16 +56,59 @@ describe('F18: 保存で 409', () => {
   it('F18: スマホ。食いちがう欄だけを縦に出し（自分：40 分／先に保存：35 分）、先に保存された内容の全体は折りたたむ', async () => {
     const { ctx } = await conflict('mobile')
     expect(ctx.has('別の場所で変更されました')).toBe(true)
-    expect(ctx.has('調理時間')).toBe(true)
-    expect(ctx.has('自分：40 分')).toBe(true)
-    expect(ctx.has('先に保存：35 分')).toBe(true)
-    const fold = ctx.get(/先に保存された内容を全部見る/)
-    expect(fold).toBeTruthy()
-    if (fold.hasAttribute('aria-expanded')) expect(fold.getAttribute('aria-expanded')).toBe('false')
-    await ctx.press(fold)
-    if (fold.isConnected && fold.hasAttribute('aria-expanded')) expect(fold.getAttribute('aria-expanded')).toBe('true')
+    // 見出し「調理時間」の下に、自分と先に保存された内容が縦に並ぶ（ラベルだけで通らないよう、続けて読めることを確かめる）
+    expect(squash(ctx.text())).toContain(squash('調理時間 自分：40 分 先に保存：35 分'))
+    // 食いちがわない欄（人数分・説明など）は出さない
+    expect(squash(ctx.text())).not.toMatch(/人数分自分：/)
+    expect(squash(ctx.text())).not.toMatch(/説明自分：/)
+    // 先に保存された内容の全体は、折りたたまれていて見えない。開くと見える（aria-expanded などの作りには頼らず、見えるかどうかで確かめる）
+    const hiddenStep = '肉を炒める' // 先に保存された内容の全体にだけある字（入力欄の値は字として数えない）
+    expect(ctx.has(hiddenStep)).toBe(false)
+    await ctx.press(/先に保存された内容を全部見る/)
+    expect(ctx.has(hiddenStep)).toBe(true)
+    expect(ctx.has('じゃがいもを切る')).toBe(true)
     expect(ctx.find(SAVE_MINE)).not.toBeNull()
     expect(ctx.find(USE_THEIRS)).not.toBeNull()
+  })
+
+  it.each(['desktop', 'mobile'] as const)('F18: 材料・手順の「並びだけ」がちがう 409（%s）でも、食いちがう欄として出る（食いちがいなしと見なして黙って上書きしない）', async (viewport) => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({
+      author: me,
+      title: '肉じゃが',
+      cookingMinutes: 30,
+      servings: 2,
+      ingredients: [{ name: 'じゃがいも', amount: '3 個' }, { name: '牛肉', amount: '200g' }],
+      steps: ['じゃがいもを切る', '肉を炒める'],
+    })
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me, viewport })
+    // 別の場所で、中身は同じまま並びだけが入れかわった
+    api.editBehindTheScenes(r.id, {
+      ingredients: [{ name: '牛肉', amount: '200g' }, { name: 'じゃがいも', amount: '3 個' }],
+      steps: ['肉を炒める', 'じゃがいもを切る'],
+    })
+    await ctx.press('保存する') // 自分は何も変えていない
+    await settle(4)
+    expect(puts(api)).toHaveLength(1)
+    expect(puts(api)[0].body.version).toBe(1)
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+    expect(ctx.has(viewport === 'mobile' ? '別の場所で変更されました' : '保存する前に、別の場所で変更')).toBe(true)
+    expect(ctx.find(SAVE_MINE)).not.toBeNull()
+    expect(ctx.find(USE_THEIRS)).not.toBeNull()
+    if (viewport === 'mobile') {
+      // 食いちがう欄だけが縦に出る：材料は「自分」が元の並び、「先に保存」が入れかわった並び
+      expect(squash(ctx.text())).toMatch(/自分：.*じゃがいも.*牛肉.*先に保存：.*牛肉.*じゃがいも/)
+      expect(squash(ctx.text())).not.toMatch(/調理時間自分：/)
+    }
+    // 「自分の入力で保存する」は、自分の並びのまま返事の version（2）で送る
+    await ctx.press(SAVE_MINE)
+    await settle(4)
+    expect(puts(api)).toHaveLength(2)
+    expect(puts(api)[1].body.version).toBe(2)
+    expect(puts(api)[1].body.ingredients.map((i: any) => i.name)).toEqual(['じゃがいも', '牛肉'])
+    expect(puts(api)[1].body.steps).toEqual(['じゃがいもを切る', '肉を炒める'])
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}`)
   })
 
   it('F18: 「自分の入力で保存する」は、返事の version（2）でもう一度保存する。先に保存された内容は上書きされ、成功したら詳細へ移る', async () => {
@@ -108,17 +154,23 @@ describe('F18: 保存で 409', () => {
   it('F18: 押してもすぐには消えず、「自分の入力を見る」から、破棄したあとも自分の入力（調理時間 40・タイトル）を見られる', async () => {
     const { api, ctx } = await conflict()
     await ctx.press(USE_THEIRS)
+    // 押す前（「使う」のあと）は、自分の入力はもう見えていない（画面は先に保存された内容に切りかわっている）
+    const digits40 = /(?<![0-9])40(?![0-9])/
+    expect(ctx.has('肉じゃが（改）')).toBe(false)
+    expect(squash(ctx.text())).not.toMatch(digits40)
+    expect(ctx.field('タイトル').value).toBe('肉じゃが')
+    expect(ctx.field('調理時間').value).toBe('35')
     const callsBefore = api.calls.length
     await ctx.press('自分の入力を見る')
-    expect(ctx.has('40')).toBe(true)
     expect(ctx.has('肉じゃが（改）')).toBe(true)
+    expect(squash(ctx.text())).toMatch(digits40)
     expect(api.calls.length).toBe(callsBefore)
   })
 
   it('F18: 切りかえたあとに保存すると、返事の version（2）と先に保存された内容で送る（また 409 にならない）', async () => {
     const { api, ctx, r } = await conflict()
     await ctx.press(USE_THEIRS)
-    await ctx.press(ctx.submitButton())
+    await ctx.press('保存する')
     await settle(4)
     const p = puts(api)
     expect(p).toHaveLength(2)
@@ -128,17 +180,50 @@ describe('F18: 保存で 409', () => {
     expect(ctx.pathname()).toBe(`/recipes/${r.id}`)
   })
 
-  it('F12: 「先に保存された内容を使う」のあとも、残してある自分の入力があるので、離れようとすると「入力が消えます。移りますか？」が出る', async () => {
+})
+
+// 5.1 節：「先に保存された内容を使う」を押したあとも、残してある「自分の入力」があれば、離れるときに書きかけの確認を出す
+describe('F38: 409 のあと「先に保存された内容を使う」を押して、自分の入力が残っている状態で離れる', () => {
+  it('F38: 「やめる」を押すと「入力が消えます。移りますか？」が出る。「このまま書く」なら残り、「移る」なら詳細へ移る', async () => {
     const { ctx, r } = await conflict()
     await ctx.press(USE_THEIRS)
+    expect(ctx.field('調理時間').value).toBe('35') // 画面は先に保存された内容に切りかわっている
     await ctx.press('やめる')
     expect(ctx.has(CONFIRM)).toBe(true)
     expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
     await ctx.press('このまま書く')
+    expect(ctx.has(CONFIRM)).toBe(false)
     expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+    // 残してある自分の入力は、確認で「このまま書く」を選んだあとも見られる
+    await ctx.press('自分の入力を見る')
+    expect(ctx.has('肉じゃが（改）')).toBe(true)
     await ctx.press('やめる')
     await ctx.press('移る')
     expect(ctx.pathname()).toBe(`/recipes/${r.id}`)
+  })
+
+  it('F38: 画面の中の移動（router の移動）でも、タブを閉じる・再読み込み（ブラウザの標準の確認）でも、同じ判定になる', async () => {
+    const { ctx, r } = await conflict()
+    await ctx.press(USE_THEIRS)
+    expect(fireBeforeUnload()).toBe(true)
+    const nav = ctx.router.push('/')
+    await settle()
+    expect(ctx.has(CONFIRM)).toBe(true)
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+    await ctx.press('このまま書く')
+    await nav
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+  })
+
+  it('F38: 切りかえたあとに保存が済んだら（詳細へ移ったあとは）、確認もブラウザの確認も出ない', async () => {
+    const { api, ctx, r } = await conflict()
+    await ctx.press(USE_THEIRS)
+    await ctx.press('保存する')
+    await settle(4)
+    expect(puts(api)).toHaveLength(2)
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}`)
+    expect(ctx.has(CONFIRM)).toBe(false)
+    expect(fireBeforeUnload()).toBe(false)
   })
 })
 
@@ -169,7 +254,7 @@ describe('F27: 409 のあと「自分の入力で保存する」を 2 回押す'
     const gate = api.hold(isPut)
     await ctx.press(SAVE_MINE)
     await ctx.press(USE_THEIRS)
-    expect(ctx.field('調理時間').value).not.toBe('35')
+    expect(stillOwnInput(ctx)).toBe(true) // 切りかわっていない（自分の入力のまま）
     gate.release()
     await settle(6)
     expect(puts(api)).toHaveLength(2)
@@ -183,7 +268,7 @@ describe('F27: 409 のあと「自分の入力で保存する」を 2 回押す'
     await settle(4)
     expect(ctx.has('保存できませんでした')).toBe(true)
     expect(isDisabled(saveButtons(ctx)[0])).toBe(false)
-    expect(ctx.has('調理時間：40') || ctx.field('調理時間').value === '40').toBe(true)
+    expect(stillOwnInput(ctx)).toBe(true)
   })
 })
 
@@ -202,19 +287,17 @@ describe('F19: 保存しようとしたら、レシピがすでに削除され�
     const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
     await ctx.fill({ title: '肉じゃが（改）', minutes: 40 })
     api.removeBehindTheScenes(r.id)
-    await ctx.press(ctx.submitButton())
+    await ctx.press('保存する')
     await settle(4)
     return { api, ctx, r }
   }
-  const repost = (ctx: Ctx) =>
-    ctx
-      .mainButtons(/投稿/)
-      .filter((b) => !squash(b.textContent ?? '').startsWith('＋'))[0] ?? null
+  const REPOST = '新しいレシピとして投稿し直す'
 
   it('F19: 「このレシピは削除されました」と出る。入力は画面に残り、消えない', async () => {
     const { ctx, r } = await deletedElsewhere()
     expect(ctx.has('このレシピは削除されました')).toBe(true)
     expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+    expect(ctx.find(REPOST)).not.toBeNull()
     const v = ctx.read()
     expect(v.title).toBe('肉じゃが（改）')
     expect(v.minutes).toBe('40')
@@ -222,11 +305,33 @@ describe('F19: 保存しようとしたら、レシピがすでに削除され�
     expect(v.steps).toEqual([['じゃがいもを切る'], ['肉を炒める']])
   })
 
-  it('F19: 新しいレシピとして投稿し直せる（version は送らず、番号札つきで POST）。成功したら、できたレシピの詳細へ移る', async () => {
+  // 5.1 節：押すと、入力を引き継いだ新しい投稿画面（/recipes/new）が開く。押しただけでは送らない
+  it('F35: 「新しいレシピとして投稿し直す」を押すと、入力を引き継いだ新しい投稿画面（/recipes/new）が開く。押しただけでは POST しない', async () => {
     const { api, ctx } = await deletedElsewhere()
-    const btn = repost(ctx)
-    expect(btn, '投稿し直すボタン（文言は設計書にない）').not.toBeNull()
-    await ctx.press(btn!)
+    api.clearCalls()
+    await ctx.press(REPOST)
+    await settle(4)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(api.calls.filter(isPost)).toHaveLength(0)
+    expect(ctx.has('このレシピは削除されました')).toBe(false)
+    const v = ctx.read()
+    expect(v.title).toBe('肉じゃが（改）')
+    expect(v.minutes).toBe('40')
+    expect(v.servings).toBe('2')
+    expect(rowValues(ctx.section('材料'))).toEqual([['じゃがいも', '3 個'], ['牛肉', '200g']])
+    expect(rowValues(ctx.section('手順'))).toEqual([['じゃがいもを切る'], ['肉を炒める']])
+    expect(ctx.find('投稿する')).not.toBeNull() // 編集の「保存する」ではなく、投稿の画面
+    expect(ctx.find('保存する')).toBeNull()
+  })
+
+  it('F35: 番号札はその新しい投稿画面で新しく作られる。「投稿する」を押すと、version は送らず、その番号札つきで POST し、できたレシピの詳細へ移る', async () => {
+    const { api, ctx } = await deletedElsewhere()
+    const before = ctx.randomIds.length
+    await ctx.press(REPOST)
+    await settle(4)
+    expect(ctx.randomIds.length).toBeGreaterThan(before) // randomId が呼ばれて、新しい番号札ができた
+    const fresh = ctx.randomIds.slice(before)
+    await ctx.press('投稿する')
     await settle(4)
     const p = api.calls.filter(isPost)
     expect(p).toHaveLength(1)
@@ -234,6 +339,26 @@ describe('F19: 保存しようとしたら、レシピがすでに削除され�
     expect(p[0].body.title).toBe('肉じゃが（改）')
     expect(p[0].body.cookingMinutes).toBe(40)
     expect(p[0].headers['idempotency-key']).toBeTruthy()
+    expect(fresh).toContain(p[0].headers['idempotency-key']) // 押したあとに作った番号札
+    expect(ctx.randomIds.slice(0, before)).not.toContain(p[0].headers['idempotency-key'])
+    expect(api.recipes).toHaveLength(1)
+    expect(ctx.pathname()).toBe(`/recipes/${api.recipes[0].id}`)
+  })
+
+  it('F35: 開くまでは押せない。「新しいレシピとして投稿し直す」を続けて 2 回押しても、POST は 1 本・レシピは 1 件', async () => {
+    const { api, ctx } = await deletedElsewhere()
+    const btn = ctx.get(REPOST)
+    // 描画を待たずに続けて押す（開くまでの間の 2 回押し）
+    click(btn)
+    click(btn)
+    await settle(4)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.has(CONFIRM)).toBe(false)
+    const submit = ctx.submitButton()
+    click(submit)
+    click(submit)
+    await settle(4)
+    expect(api.calls.filter(isPost)).toHaveLength(1)
     expect(api.recipes).toHaveLength(1)
     expect(ctx.pathname()).toBe(`/recipes/${api.recipes[0].id}`)
   })
@@ -244,8 +369,9 @@ describe('F19: 保存しようとしたら、レシピがすでに削除され�
     await ctx.press(SAVE_MINE)
     await settle(4)
     expect(ctx.has('このレシピは削除されました')).toBe(true)
-    expect(ctx.has('40') || ctx.read().minutes === '40').toBe(true)
-    expect(ctx.has('肉じゃが（改）') || ctx.read().title === '肉じゃが（改）').toBe(true)
+    expect(ctx.read().minutes).toBe('40')
+    expect(ctx.read().title).toBe('肉じゃが（改）')
+    expect(ctx.find(REPOST)).not.toBeNull()
   })
 
   it('F19: 編集画面のまま「削除されました」と出す（「見つかりませんでした」のページに切りかえて入力を失わない）', async () => {

@@ -1,6 +1,6 @@
 // 登録・ログイン画面の場面：F1〜F6・F13・F14・F23（画面設計書 1・6 節、場面の一覧 4 節）
 import { describe, it, expect } from 'vitest'
-import { mountAt, settle, setValue, isDisabled, messageBelow, type Ctx } from './testing/harness'
+import { mountAt, settle, setValue, isDisabled, messageBelow, newTextBelow, textSet, type Ctx } from './testing/harness'
 import { createFakeApi, MSG } from './testing/fakeApi'
 
 const NEW_USER = {
@@ -17,22 +17,39 @@ async function fillRegister(ctx: Ctx, v = NEW_USER) {
   await settle(1)
 }
 const eyeOf = (ctx: Ctx) => ctx.get('パスワードを表示する')
-const stripPressed = (el: Element) => el.outerHTML.replace(/\s*aria-pressed="[^"]*"/, '')
+// 目のボタンの絵（screen-design.md 10 節：隠れているときは 👁、見えているときは 🙈）
+const EYE = '\u{1F441}'
+const MONKEY = '\u{1F648}'
+const glyph = (el: Element) => el.textContent ?? ''
 
 describe.each(['/register', '/login'])('パスワードの目のボタン（%s）', (url) => {
-  it(`F1: ${url} のパスワード欄は初め隠れていて、目のボタンで見える／隠れるが切りかわり、マークも変わる`, async () => {
+  it(`F1: ${url} のパスワード欄は初め隠れていて、目のボタンで見える／隠れるが切りかわり、絵が 👁 と 🙈 で入れかわる`, async () => {
     const ctx = await mountAt(url)
     expect(ctx.field('パスワード').type).toBe('password')
-    const before = stripPressed(eyeOf(ctx))
+    expect(glyph(eyeOf(ctx))).toContain(EYE)
+    expect(glyph(eyeOf(ctx))).not.toContain(MONKEY)
 
     await ctx.press(eyeOf(ctx))
     expect(ctx.field('パスワード').type).toBe('text')
-    // 斜線つきの目に変わる（見た目の変化として、ボタンの中身かクラスが変わる）
-    expect(stripPressed(eyeOf(ctx))).not.toBe(before)
+    expect(glyph(eyeOf(ctx))).toContain(MONKEY)
+    expect(glyph(eyeOf(ctx))).not.toContain(EYE)
 
     await ctx.press(eyeOf(ctx))
     expect(ctx.field('パスワード').type).toBe('password')
-    expect(stripPressed(eyeOf(ctx))).toBe(before)
+    expect(glyph(eyeOf(ctx))).toContain(EYE)
+    expect(glyph(eyeOf(ctx))).not.toContain(MONKEY)
+  })
+
+  it(`${url}: どの入力欄にも HTML の maxlength を使わない（貼りつけた字が黙って切れない）`, async () => {
+    const ctx = await mountAt(url)
+    const inputs = Array.from(ctx.container.querySelectorAll('input, textarea'))
+    expect(inputs.length).toBeGreaterThan(0)
+    for (const el of inputs) expect(el.hasAttribute('maxlength'), el.outerHTML).toBe(false)
+    // 長い字を入れても、欄にそのまま入っている（切られない）
+    const pw = ctx.field('パスワード')
+    setValue(pw, 'a1' + 'b'.repeat(100))
+    await settle(1)
+    expect(ctx.field('パスワード').value.length).toBe(102)
   })
 
   it(`F3: ${url} の目のボタンは「パスワードを表示する」と読み上げられ、aria-pressed が切りかわる（送信ボタンではない）`, async () => {
@@ -233,8 +250,87 @@ describe('登録', () => {
   })
 })
 
+describe('登録の入力の確認（場面の一覧 2.1 節。サーバーと同じ規則を、送る前に画面で確かめる）', () => {
+  const FIELD_OF = { email: 'メールアドレス', username: 'ユーザー名', displayName: '表示名', password: 'パスワード' } as const
+  type Key = keyof typeof FIELD_OF
+  const EMOJI = String.fromCodePoint(0x1f600)
+  const ZW = String.fromCodePoint(0x200b)
+  const IDEOGRAPHIC_SPACE = String.fromCodePoint(0x3000)
+
+  const bad: [string, Key, string][] = [
+    ['メールが空', 'email', ''],
+    ['メールに @ がない', 'email', 'taro.example.com'],
+    ['メールのドメインがない', 'email', 'taro@'],
+    ['メールの途中に空白がある', 'email', 'ta ro@example.com'],
+    ['メールが 256 字', 'email', 'a'.repeat(244) + '@example.com'],
+    ['パスワードが空', 'password', ''],
+    ['パスワードが 7 字', 'password', 'abc1234'],
+    ['パスワードに数字がない', 'password', 'abcdefgh'],
+    ['パスワードに英字がない', 'password', '12345678'],
+    ['パスワードが全角の英数字だけ（半角の英字・数字がない）', 'password', 'ＡＢＣＤＥＦＧ１２'],
+    ['パスワードが 73 バイト', 'password', 'a1' + 'b'.repeat(71)],
+    ['パスワードが日本語で 74 バイト（26 字だが 72 バイトを超える）', 'password', 'a1' + 'あ'.repeat(24)],
+    ['ユーザー名が空', 'username', ''],
+    ['ユーザー名が 1 字', 'username', 'a'],
+    ['ユーザー名が 31 字', 'username', 'a'.repeat(31)],
+    ['ユーザー名にハイフンがある', 'username', 'taro-1'],
+    ['ユーザー名が日本語', 'username', 'たろう'],
+    ['ユーザー名が予約語 me', 'username', 'me'],
+    ['ユーザー名が予約語 search', 'username', 'search'],
+    ['表示名が空', 'displayName', ''],
+    ['表示名が空白だけ', 'displayName', '  ' + IDEOGRAPHIC_SPACE],
+    ['表示名が見えない字だけ', 'displayName', ZW + ZW],
+    ['表示名が 31 字', 'displayName', 'あ'.repeat(31)],
+    ['表示名が絵文字 31 個（コードポイントで数える）', 'displayName', EMOJI.repeat(31)],
+  ]
+  it.each(bad)('登録: %s。送らずに、その欄の下に理由が出る。ほかの入力は消えない', async (_n, key, value) => {
+    const ctx = await mountAt('/register')
+    const input = { ...NEW_USER, [key]: value }
+    await fillRegister(ctx, input)
+    const before = textSet(ctx.container)
+    await ctx.press('登録する')
+    await settle(2)
+    expect(ctx.api.callsTo('POST /api/auth/register')).toHaveLength(0)
+    expect(ctx.pathname()).toBe('/register')
+    expect(newTextBelow(ctx.container, before, ctx.field(FIELD_OF[key])), 'その欄の下に新しい理由の字が出る').toBe(true)
+    expect(ctx.has('送っています…')).toBe(false)
+    for (const k of ['email', 'username', 'displayName'] as const) {
+      expect(ctx.field(FIELD_OF[k]).value).toBe(input[k])
+    }
+    // 直して送り直せば登録できる
+    await fillRegister(ctx, NEW_USER)
+    await ctx.press('登録する')
+    await settle(6)
+    expect(ctx.api.callsTo('POST /api/auth/register')).toHaveLength(1)
+    expect(ctx.pathname()).toBe('/')
+  })
+
+  const good: [string, Partial<typeof NEW_USER>][] = [
+    ['メールが 255 字', { email: 'a'.repeat(243) + '@example.com' }],
+    ['メールの前後に空白', { email: '  taro@example.com  ' }],
+    ['パスワードが 8 字', { password: 'abcdefg1' }],
+    ['パスワードが 72 バイト', { password: 'a1' + 'b'.repeat(70) }],
+    ['パスワードが日本語で 71 バイト', { password: 'a1' + 'あ'.repeat(23) }],
+    ['ユーザー名が 2 字', { username: 'ab' }],
+    ['ユーザー名が 30 字', { username: 'a'.repeat(30) }],
+    ['ユーザー名が me で始まるだけ（予約語そのものではない）', { username: 'me_2' }],
+    ['表示名が 1 字', { displayName: 'た' }],
+    ['表示名が 30 字', { displayName: 'あ'.repeat(30) }],
+    ['表示名が絵文字 30 個（黙って切れない）', { displayName: EMOJI.repeat(30) }],
+    ['表示名の前後に空白（取って数える）', { displayName: ' ' + 'あ'.repeat(30) + IDEOGRAPHIC_SPACE }],
+  ]
+  it.each(good)('登録: %s なら、送れる', async (_n, over) => {
+    const ctx = await mountAt('/register')
+    await fillRegister(ctx, { ...NEW_USER, ...over })
+    await ctx.press('登録する')
+    await settle(6)
+    expect(ctx.api.callsTo('POST /api/auth/register')).toHaveLength(1)
+    expect(ctx.pathname()).toBe('/')
+  })
+})
+
 describe('ログイン', () => {
-  it('F5: ログインの失敗（401 bad_credentials）は札の取り直しに回さず、そのまま欄の下に出す', async () => {
+  it('6 節・2.4 節: ログインの失敗（401 bad_credentials）は札の取り直しに回さず、そのまま欄の下に出す', async () => {
     const api = createFakeApi()
     const u = api.seedUser()
     const ctx = await mountAt('/login', { api })
@@ -249,7 +345,7 @@ describe('ログイン', () => {
     expect(ctx.field('メールアドレス').value).toBe(u.email)
   })
 
-  it('F5: 429（試しすぎ）の文言はそのまま出す', async () => {
+  it('6 節: 429（試しすぎ）の文言はそのまま出す', async () => {
     const api = createFakeApi()
     const u = api.seedUser()
     api.replyError('POST /api/auth/login', 429, 'too_many', MSG.tooMany)
@@ -259,7 +355,7 @@ describe('ログイン', () => {
     expect(ctx.pathname()).toBe('/login')
   })
 
-  it('F5: ログイン成功でリフレッシュトークンが localStorage に入り、アクセストークンは入らない', async () => {
+  it('F31: ログイン成功でリフレッシュトークンが localStorage に入り、アクセストークンは入らない', async () => {
     const api = createFakeApi()
     const u = api.seedUser()
     const ctx = await mountAt('/login', { api })
@@ -307,13 +403,39 @@ describe('F6: ログインなしで見られる／投稿だけログインが要
     expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
   })
 
-  it('F6: ログインなしのヘッダーには「ログイン」があり「＋ 投稿」はない。登録はメニュー（☰）か帯から開ける', async () => {
+  it('F6: スマホ幅のログインなしの帯には「ログイン」と ☰ があり、「登録」も「＋ 投稿」もない。「登録」は ☰（名前は「メニュー」）の中にある', async () => {
     const ctx = await mountAt('/', { viewport: 'mobile' })
     expect(ctx.find('ログイン')).not.toBeNull()
     expect(ctx.find('＋ 投稿')).toBeNull()
-    if (!ctx.find('登録')) await ctx.openMenu()
+    expect(ctx.find('登録')).toBeNull() // 帯には登録を置く場所がない
+    expect(ctx.find('メニュー')).not.toBeNull()
+    await ctx.openMenu()
     await ctx.press('登録')
     expect(ctx.pathname()).toBe('/register')
+  })
+
+  it('F6: パソコン幅のログインなしの帯には「ログイン」と「登録」の両方がある（「＋ 投稿」はない）。ログイン中のメニューの名前は「アカウントのメニュー」', async () => {
+    const ctx = await mountAt('/', { viewport: 'desktop' })
+    expect(ctx.find('ログイン')).not.toBeNull()
+    expect(ctx.find('登録')).not.toBeNull()
+    expect(ctx.find('＋ 投稿')).toBeNull()
+    expect(ctx.find('アカウントのメニュー')).toBeNull() // ログインなしには「名前 ▾」がない
+    await ctx.press('登録')
+    expect(ctx.pathname()).toBe('/register')
+
+    const me = await mountAt('/', { user: true, viewport: 'desktop' })
+    expect(me.find('アカウントのメニュー')).not.toBeNull()
+    expect(me.find('ログイン')).toBeNull()
+    await me.openMenu()
+    expect(me.find('ログアウト')).not.toBeNull()
+  })
+
+  it('F6: スマホ幅のログイン中の ☰ は「メニュー」という名前で、開くと「ログアウト」がある', async () => {
+    const ctx = await mountAt('/', { user: true, viewport: 'mobile' })
+    expect(ctx.find('メニュー')).not.toBeNull()
+    expect(ctx.find('アカウントのメニュー')).toBeNull()
+    await ctx.openMenu()
+    expect(ctx.find('ログアウト')).not.toBeNull()
   })
 
   it('F6: ログイン中のヘッダーには「＋ 投稿」があり、押すと投稿画面。「ログイン」はない', async () => {
@@ -348,6 +470,10 @@ describe('F23: ログイン後の戻り先の安全', () => {
     ['/login', '/login'],
     ['/login にクエリ', '/login?redirect=/recipes/new'],
     ['/register', '/register'],
+    ['/Login（大文字がまじる）', '/Login'],
+    ['/LOGIN（大文字）', '/LOGIN'],
+    ['/login/（末尾の /）', '/login/'],
+    ['/register/（末尾の /）', '/register/'],
     ['制御文字（改行）をふくむ', '/recipes/new' + ctrl(0x0a)],
     ['制御文字（タブ）で // を隠す', '/' + ctrl(0x09) + '/evil.com'],
     ['制御文字（NUL）をふくむ', '/recipes' + ctrl(0x00) + '/new'],

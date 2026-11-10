@@ -59,6 +59,7 @@ export const MSG = {
   conflict: 'ほかの画面で先に変更されました。開き直してください',
   server: 'サーバーでエラーが起きました。しばらくしてからやり直してください',
   invalid: '入力内容を確認してください',
+  unsupportedMedia: '送られてきた内容の形が正しくありません',
   titleEmpty: 'タイトルを入力してください',
   ingredientsEmpty: '材料を 1 行以上入力してください',
   ingredientNameEmpty: '名前が空の材料の行があります',
@@ -225,17 +226,35 @@ export function createFakeApi() {
   }
 
   // ---------- 認証 ----------
+  // 札は本物と同じ header.payload.signature の JWT の形にする（exp・sub を持つ。署名はでたらめ）。
+  // 画面が札の中身を読んで期限を判断する作りでも、形でつまずかないようにするため。
+  const b64url = (s: string) => btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  function makeJwt(userId: number, kind: 'access' | 'refresh', lifeSeconds: number) {
+    const n = ++seq
+    const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
+    const payload = b64url(
+      JSON.stringify({ sub: String(userId), exp: Math.floor(nowMs / 1000) + lifeSeconds, iat: Math.floor(nowMs / 1000), jti: `${kind}-${n}` }),
+    )
+    const sig = b64url(`fake-signature-${kind}-${n}-${Math.random().toString(36).slice(2)}`)
+    return `${header}.${payload}.${sig}`
+  }
   function issueAccess(userId: number) {
-    const t = `access-${++seq}`
+    const t = makeJwt(userId, 'access', 15 * 60)
     accessTokens.set(t, userId)
     issued.access.push(t)
     return t
   }
   function issueRefresh(userId: number) {
-    const t = `refresh-${++seq}`
+    const t = makeJwt(userId, 'refresh', 7 * 24 * 60 * 60)
     refreshTokens.set(t, { userId, revoked: false, expired: false })
     issued.refresh.push(t)
     return t
+  }
+  /** 本文が JSON でない形（Content-Type が application/json で始まらない）なら 415（API 設計書 2 節） */
+  function unsupportedMedia(req: FakeRequest): Response | undefined {
+    if (req.method !== 'POST' && req.method !== 'PUT') return undefined
+    if (/^application\/json/i.test((req.headers['content-type'] ?? '').trim())) return undefined
+    return errorResponse(415, 'unsupported_media_type', MSG.unsupportedMedia)
   }
   function authed(req: FakeRequest): FakeUser | Response {
     const m = /^Bearer (.+)$/.exec(req.headers['authorization'] ?? '')
@@ -245,6 +264,8 @@ export function createFakeApi() {
   }
 
   function register(req: FakeRequest): Response {
+    const bad415 = unsupportedMedia(req)
+    if (bad415) return bad415
     const b = req.body ?? {}
     const fields: Record<string, string> = {}
     const email = trimInvisible(String(b.email ?? ''))
@@ -268,6 +289,8 @@ export function createFakeApi() {
   }
 
   function login(req: FakeRequest): Response {
+    const bad415 = unsupportedMedia(req)
+    if (bad415) return bad415
     const b = req.body ?? {}
     const email = trimInvisible(String(b.email ?? '')).toLowerCase()
     const pw = String(b.password ?? '')
@@ -281,6 +304,8 @@ export function createFakeApi() {
   }
 
   function refresh(req: FakeRequest): Response {
+    const bad415 = unsupportedMedia(req)
+    if (bad415) return bad415
     const t = req.body?.refreshToken
     if (typeof t !== 'string' || t === '') return errorResponse(400, 'invalid', MSG.invalid, { refreshToken: '必須です' })
     const row = refreshTokens.get(t)
@@ -289,6 +314,8 @@ export function createFakeApi() {
   }
 
   function logout(req: FakeRequest): Response {
+    const bad415 = unsupportedMedia(req)
+    if (bad415) return bad415
     const t = req.body?.refreshToken
     if (typeof t !== 'string' || t === '') return errorResponse(400, 'invalid', MSG.invalid, { refreshToken: '必須です' })
     const row = refreshTokens.get(t)
@@ -313,6 +340,9 @@ export function createFakeApi() {
         return r ? json(200, { recipe: detail(r) }) : errorResponse(404, 'not_found', MSG.notFound)
       }
     }
+    // 番号札が使い済みなら 200 を返したあとなので、415 は番号札の確認より後（API 設計書 2 節）
+    const bad415 = unsupportedMedia(req)
+    if (bad415) return bad415
     const v = validateRecipe(req.body)
     if (!v.ok) return errorResponse(400, 'invalid', MSG.invalid, v.fields)
     const r: FakeRecipe = { id: nextRecipeId++, authorId: u.id, createdAt: now(), updatedAt: now(), version: 1, ...v.value }
@@ -355,6 +385,10 @@ export function createFakeApi() {
     if (req.method !== 'PUT' && req.method !== 'DELETE') return errorResponse(405, 'method_not_allowed', 'この方法は使えません')
     const u = authed(req)
     if (u instanceof Response) return u
+    if (req.method === 'PUT') {
+      const bad415 = unsupportedMedia(req)
+      if (bad415) return bad415
+    }
     if (!r) return errorResponse(404, 'not_found', MSG.notFound)
     if (r.authorId !== u.id) return errorResponse(403, 'forbidden', MSG.forbidden)
     if (req.method === 'DELETE') {

@@ -1,6 +1,6 @@
 # 画面のテストの約束（1-2）
 
-作成：2026-11-10。画面（Vue）のテストを、実装より先に書くための約束。テストは [screen-design.md](screen-design.md) と [scenarios-minimum.md](scenarios-minimum.md)（F1〜F32）・[scenarios-edit-delete.md](scenarios-edit-delete.md) 3.3 節だけから書く。API の形は [api-design-minimum.md](api-design-minimum.md)。
+作成：2026-11-10。画面（Vue）のテストを、実装より先に書くための約束。テストは [screen-design.md](screen-design.md) と [scenarios-minimum.md](scenarios-minimum.md)（F1〜F38）・[scenarios-edit-delete.md](scenarios-edit-delete.md) 3.3 節だけから書く。API の形は [api-design-minimum.md](api-design-minimum.md)。
 
 ## 1. 画面の入口（実装がそろえるもの）
 
@@ -17,7 +17,7 @@ export type Deps = {
 export function createCookShare(deps: Deps): { app: App; router: Router }
 ```
 
-- `src/main.ts` は、本物の `fetch`・`localStorage`・`sessionStorage`・`createWebHistory()`・`crypto.randomUUID` を渡すだけ。画面の部品は、`window` や `localStorage` を直接さわらず、すべて `deps` を通す。
+- `src/main.ts` は、本物の `fetch`・`localStorage`・`sessionStorage`・`createWebHistory()`・`crypto.randomUUID` を渡すだけ。画面の部品は、`localStorage` などを直接さわらず、すべて `deps` を通す（例外は、`window.matchMedia` と `beforeunload` の待ち受けだけ。4 節）。
 - URL は screen-design.md 1 節のとおり（`/`・`/recipes/:id`・`/recipes/new`・`/recipes/:id/edit`・`/register`・`/login`）。
 
 ## 2. テストの置き方

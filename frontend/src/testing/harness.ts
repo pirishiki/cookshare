@@ -1,6 +1,7 @@
 // 画面のテストの道具（frontend-test-contract.md 2 節）。
 // mountAt(url, options) が createCookShare を作り、router.push(url) して、document.body に取り付け、描画を待つ。
-// 要素は「見える文言・ラベル・役割」で探す。設計書に文言がないものは、位置（ほかの要素との前後）で探す。
+// 要素は「見える文言・ラベル・役割」で探す（文言は screen-design.md 10 節で決めてある）。
+// 文字の有無（has / text など）は、目に見えているものだけで判断する（hidden・display:none・閉じた details の中は除く）。
 import { nextTick } from 'vue'
 import { createMemoryHistory } from 'vue-router'
 import { afterEach } from 'vitest'
@@ -47,26 +48,56 @@ export class MemoryStorage implements Storage {
 export const squash = (s: string) => s.replace(/\s+/g, '')
 const collapse = (s: string) => s.replace(/\s+/g, ' ').trim()
 
+// テストの中で vi.useFakeTimers() を使っても待ちが止まらないよう、本物の setTimeout を先に預かっておく
+const realSetTimeout = globalThis.setTimeout.bind(globalThis)
+
 export async function settle(rounds = 4) {
   for (let i = 0; i < rounds; i++) {
     await nextTick()
-    await new Promise((r) => setTimeout(r, 0))
+    await new Promise((r) => realSetTimeout(r, 0))
   }
 }
 
+/** 目に見えない要素か：hidden 属性・display:none（v-show）・visibility:hidden・閉じた details の中（summary は除く） */
 export function isHidden(el: Element | null): boolean {
-  for (let n: Element | null = el; n; n = n.parentElement) {
+  let prev: Element | null = null
+  for (let n: Element | null = el; n; prev = n, n = n.parentElement) {
     if (n.hasAttribute('hidden')) return true
-    if ((n as HTMLElement).style?.display === 'none') return true
+    const st = (n as HTMLElement).style
+    if (st?.display === 'none' || st?.visibility === 'hidden') return true
+    if (n.tagName === 'DETAILS' && !(n as HTMLDetailsElement).open && prev && !(prev.tagName === 'SUMMARY' && prev.parentElement === n)) {
+      return true
+    }
   }
   return false
+}
+/** 画面に見えている文字だけを集める（見えない要素の中の文字は入れない） */
+export function visibleText(root: Element): string {
+  const out: string[] = []
+  const walk = (n: Node) => {
+    if (n.nodeType === 3) {
+      out.push(n.textContent ?? '')
+      return
+    }
+    if (n.nodeType !== 1) return
+    const e = n as Element
+    if (['SCRIPT', 'STYLE'].includes(e.tagName) || isHidden(e)) return
+    const closedDetails = e.tagName === 'DETAILS' && !(e as HTMLDetailsElement).open
+    for (const c of Array.from(e.childNodes)) {
+      // 閉じた details は、先頭の summary だけが見える
+      if (closedDetails && !(c.nodeType === 1 && (c as Element).tagName === 'SUMMARY')) continue
+      walk(c)
+    }
+  }
+  walk(root)
+  return out.join(' ')
 }
 export function isDisabled(el: Element | null | undefined): boolean {
   if (!el) throw new Error('押せない状態を確かめたい要素が見つからない')
   return (el as HTMLButtonElement).disabled === true || el.getAttribute('aria-disabled') === 'true'
 }
 
-const CONTROL_SEL = 'button, a, [role="button"], [role="tab"], [role="radio"], [role="link"], input[type="submit"], input[type="button"]'
+const CONTROL_SEL = 'button, a, summary,[role="button"], [role="tab"], [role="radio"], [role="link"], input[type="submit"], input[type="button"]'
 
 function nameMatches(el: Element, name: string | RegExp): boolean {
   const cands = [el.getAttribute('aria-label'), el.textContent, el.getAttribute('title'), (el as HTMLInputElement).value]
@@ -115,18 +146,20 @@ export function newTexts(before: Set<string>, root: ParentNode): string[] {
   return Array.from(textSet(root)).filter((t) => !before.has(t))
 }
 
-export function fieldByLabel(root: ParentNode, label: string): HTMLInputElement | HTMLTextAreaElement | null {
+/** ラベルで入力欄を探す。exact なら、ラベルの字がちょうど一致するものだけ（「手順 1」が「手順 10」に当たらないように） */
+export function fieldByLabel(root: ParentNode, label: string, exact = false): HTMLInputElement | HTMLTextAreaElement | null {
   const want = squash(label)
+  const ok = (s: string) => (exact ? squash(s) === want : squash(s).startsWith(want))
   for (const lab of Array.from(root.querySelectorAll('label'))) {
-    if (!squash(lab.textContent ?? '').startsWith(want)) continue
+    if (!ok(lab.textContent ?? '')) continue
     const id = lab.getAttribute('for')
     const el = id ? document.getElementById(id) : lab.querySelector('input, textarea, select')
     if (el) return el as HTMLInputElement
   }
   for (const el of Array.from(root.querySelectorAll<HTMLInputElement>('input, textarea'))) {
-    if (squash(el.getAttribute('aria-label') ?? '').startsWith(want)) return el
+    if (ok(el.getAttribute('aria-label') ?? '')) return el
     const by = el.getAttribute('aria-labelledby')
-    if (by && squash(document.getElementById(by)?.textContent ?? '').startsWith(want)) return el
+    if (by && ok(document.getElementById(by)?.textContent ?? '')) return el
   }
   return null
 }
@@ -152,10 +185,45 @@ export function messageBelow(root: ParentNode, input: Element, text: string): bo
   )
 }
 
+/** 新しく出た文字（before にないもの）が、その入力欄の下（次の入力欄より前。limit があればそこまで、null なら末尾まで）にあるか */
+export function newTextBelow(root: ParentNode, before: Set<string>, input: Element, limit?: Element | null): boolean {
+  const all = Array.from(root.querySelectorAll('input, textarea, select'))
+  const next = limit === undefined ? all[all.indexOf(input) + 1] : limit
+  return visibleElements(root).some((e) => {
+    if (e.children.length !== 0) return false
+    const t = squash(ownText(e))
+    if (!t || before.has(t)) return false
+    return (
+      !!(input.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      (!next || !!(next.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_PRECEDING))
+    )
+  })
+}
+
+/** 2 つの要素が近くにあるか（両方をふくむ一番小さい枠の見える文字が、2 つの文字にあまり足されていない） */
+export function nearEachOther(a: Element, b: Element, slack = 40): boolean {
+  let n: Element | null = a
+  while (n && !n.contains(b)) n = n.parentElement
+  if (!n) return false
+  return squash(visibleText(n)).length <= squash(a.textContent ?? '').length + squash(b.textContent ?? '').length + slack
+}
+
+/** 見た目の手がかり（クラス・style・role・aria-invalid）。赤字などの「見た目の切りかわり」を比べるのに使う */
+export function appearance(el: Element): string {
+  const own = (e: Element | null) =>
+    e ? [e.getAttribute('class'), e.getAttribute('style'), e.getAttribute('role'), e.getAttribute('aria-invalid')].join('|') : ''
+  return own(el) + '||' + own(el.parentElement)
+}
+
+/** タブを閉じる・再読み込みの確認（beforeunload）。BeforeUnloadEvent で作り、止められたか返事の文字があれば「確認を出した」と数える */
 export function fireBeforeUnload(): boolean {
-  const ev = new Event('beforeunload', { cancelable: true })
+  const Ctor = (window as any).BeforeUnloadEvent
+  if (!Ctor) throw new Error('この jsdom には BeforeUnloadEvent がない')
+  const ev = new Ctor('beforeunload', { cancelable: true })
   window.dispatchEvent(ev)
-  return ev.defaultPrevented || (ev as any).returnValue === false
+  // jsdom の returnValue は真偽値。画面が returnValue に字を入れても false（止めた）になって返る
+  const rv = (ev as any).returnValue
+  return ev.defaultPrevented || (typeof rv === 'string' ? rv !== '' : rv === false)
 }
 
 // ---------------------------------------------------------------- 投稿・編集フォームの部品
@@ -170,7 +238,7 @@ export type FormSection = { rows: FormRow[]; add: HTMLElement | null; grips: HTM
 function findHeading(root: ParentNode, text: string): HTMLElement | null {
   return exactText(root, text).find((e) => !['BUTTON', 'INPUT', 'A'].includes(e.tagName)) ?? null
 }
-/** 「材料」「手順」の見出しを目印に、その区画にある行を集める（行の名前欄に文言がないため） */
+/** 「材料」「手順」の見出しを目印に、その区画にある行を集める。入力欄は 10 節のラベル（「材料 1 の名前」「材料 1 の量」「手順 1」）で探す */
 export function formSection(root: ParentNode, name: '材料' | '手順'): FormSection {
   const heading = findHeading(root, name)
   if (!heading) throw new Error(`「${name}」の見出しが見つからない`)
@@ -180,18 +248,17 @@ export function formSection(root: ParentNode, name: '材料' | '手順'): FormSe
       !!(heading.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING) &&
       (!nextHeading || (!e.contains(nextHeading) && !!(nextHeading.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_PRECEDING))),
   )
-  const inputs = elements.filter(
-    (e): e is HTMLInputElement | HTMLTextAreaElement =>
-      (e.tagName === 'INPUT' && !['hidden', 'checkbox', 'radio', 'button', 'submit'].includes((e as HTMLInputElement).type)) ||
-      e.tagName === 'TEXTAREA',
-  )
   const ctl = (t: string) => elements.filter((e) => e.matches(CONTROL_SEL) && nameMatches(e, t))
   const ups = ctl('↑')
   const downs = ctl('↓')
   const removes = ctl('✕')
-  const per = ups.length > 0 ? inputs.length / ups.length : name === '材料' ? 2 : 1
+  const labelsOf = (n: number) => (name === '材料' ? [`材料 ${n} の名前`, `材料 ${n} の量`] : [`手順 ${n}`])
   const rows: FormRow[] = ups.map((up, i) => ({
-    fields: inputs.slice(i * per, (i + 1) * per),
+    fields: labelsOf(i + 1).map((label) => {
+      const f = fieldByLabel(root, label, true)
+      if (!f) throw new Error(`ラベル「${label}」の入力欄が見つからない`)
+      return f
+    }),
     up,
     down: downs[i],
     remove: removes[i],
@@ -339,12 +406,13 @@ function buildCtx(opts: MountOptions) {
     query(): Record<string, any> {
       return state.router.currentRoute.value.query
     },
+    /** 画面に見えている文字（見えない要素の中は除く） */
     text(): string {
-      return state.container.textContent ?? ''
+      return visibleText(state.container)
     },
-    /** 空白を無視して、画面にその文字があるか */
+    /** 空白を無視して、画面に（目に見える形で）その文字があるか */
     has(text: string): boolean {
-      return squash(state.container.textContent ?? '').includes(squash(text))
+      return squash(visibleText(state.container)).includes(squash(text))
     },
     /** その文字がちょうどになっている要素の数（カードのタイトルを数えるのに使う） */
     count(text: string): number {
@@ -358,7 +426,7 @@ function buildCtx(opts: MountOptions) {
     get(name: string | RegExp, index = 0): HTMLElement {
       const found = controls(state.container, name)
       if (!found[index]) {
-        throw new Error(`「${String(name)}」のボタン／リンクが見つからない。画面の文字：${collapse(state.container.textContent ?? '').slice(0, 400)}`)
+        throw new Error(`「${String(name)}」のボタン／リンクが見つからない。画面の文字：${collapse(visibleText(state.container)).slice(0, 400)}`)
       }
       return found[index]
     },
@@ -367,7 +435,7 @@ function buildCtx(opts: MountOptions) {
     },
     field(label: string): HTMLInputElement | HTMLTextAreaElement {
       const f = fieldByLabel(state.container, label)
-      if (!f) throw new Error(`ラベル「${label}」の入力欄が見つからない。画面の文字：${collapse(state.container.textContent ?? '').slice(0, 400)}`)
+      if (!f) throw new Error(`ラベル「${label}」の入力欄が見つからない。画面の文字：${collapse(visibleText(state.container)).slice(0, 400)}`)
       return f
     },
     /** 入力欄に打つ（ラベルで探す） */
@@ -381,7 +449,7 @@ function buildCtx(opts: MountOptions) {
       click(el)
       await settle()
     },
-    /** フォームの送信ボタン（文言のないものは位置で探す：フォームの中の submit 型で、補助のボタンを除く） */
+    /** フォームの送信ボタン（投稿は「投稿する」、編集は「保存する」。名前を決めずに探したいときの、フォームの中の submit 型。補助のボタンは除く） */
     submitButton(): HTMLElement {
       const skip = /^(↑|↓|✕|＋|⋮|☰|やめる|パスワードを表示する)/
       const btn = Array.from(state.container.querySelectorAll<HTMLButtonElement>('form button')).find(
@@ -398,9 +466,9 @@ function buildCtx(opts: MountOptions) {
     mainButtons(name: string | RegExp): HTMLElement[] {
       return controls(state.container, name).filter((e) => !e.closest('header'))
     },
-    /** ☰ か「名前 ▾」のメニューを開く */
+    /** メニューを開く。スマホの ☰ は「メニュー」、パソコンの「名前 ▾」は「アカウントのメニュー」という名前（10 節） */
     async openMenu() {
-      click(ctx.get(/☰|▾/))
+      click(ctx.get(media.viewport === 'mobile' ? 'メニュー' : 'アカウントのメニュー'))
       await settle()
     },
     /** 「ログイン」画面で入力して送る */
@@ -425,9 +493,11 @@ function buildCtx(opts: MountOptions) {
     async setRows(name: '材料' | '手順', values: string[][]) {
       let sec = formSection(state.container, name)
       while (sec.rows.length < values.length) {
+        const had = sec.rows.length
         click(sec.add)
         await settle(2)
         sec = formSection(state.container, name)
+        if (sec.rows.length === had) throw new Error(`「${name}」の行が増えない（${had} 行で止まった）`)
       }
       while (sec.rows.length > values.length && sec.rows.length > 1) {
         click(sec.rows[sec.rows.length - 1].remove)

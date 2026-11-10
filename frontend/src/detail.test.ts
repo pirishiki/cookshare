@@ -1,6 +1,6 @@
-// 詳細画面の場面：F17・F22（詳細）・F28・F29（詳細の読み込み失敗）（画面設計書 4 節）
+// 詳細画面の場面：F17・F22（詳細）・F28・F29（詳細の読み込み失敗）・F33（古い返事。編集画面の分は form.test.ts）（画面設計書 2.2・4 節）
 import { describe, it, expect } from 'vitest'
-import { mountAt, settle, isDisabled, localDate, squash, newTexts, textSet, type Ctx } from './testing/harness'
+import { mountAt, settle, isDisabled, localDate, squash, nearEachOther, type Ctx } from './testing/harness'
 import { createFakeApi, MSG, type FakeRequest } from './testing/fakeApi'
 
 const isDelete = (r: FakeRequest) => r.method === 'DELETE' && /^\/api\/recipes\/\d+$/.test(r.path)
@@ -53,10 +53,23 @@ describe('詳細の表示', () => {
     } else {
       expect(squash(ctx.text())).toMatch(/1[.．、)）]?じゃがいもを切る.*2[.．、)）]?肉を炒める.*3[.．、)）]?煮る/)
     }
-    // 投稿日と、編集されていれば更新日（日本時間の朝に 1 日ずれて見えない）
-    expect(ctx.has(localDate('2026-11-09T23:30:00Z'))).toBe(true)
-    expect(ctx.has(localDate('2026-11-12T20:10:00Z'))).toBe(true)
+    // 日付の見出し「投稿日」「更新日」（10 節）。端末のタイムゾーン（テストは日本時間に固定）で、UTC の夜が翌日に見える
+    // 2026-11-09 23:30Z は日本時間で 11-10、2026-11-12 20:10Z は 11-13。UTC のまま切り出すと 1 日ずれて落ちる
+    expect(localDate('2026-11-09T23:30:00Z')).toBe('2026-11-10') // テストの時刻設定（TZ=Asia/Tokyo）が効いている
+    expect(squash(ctx.text())).toMatch(/投稿日[:：]?2026-11-10/)
+    expect(squash(ctx.text())).toMatch(/更新日[:：]?2026-11-13/)
+    expect(ctx.has('2026-11-09')).toBe(false)
+    expect(ctx.has('2026-11-12')).toBe(false)
     expect(ctx.hrefOf(ctx.get(/一覧へ/))).toBe('/')
+  })
+
+  it('F6: 編集されていない（更新日が投稿日と同じ）レシピには「投稿日」だけで、「更新日」は出さない', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '卵焼き', createdAt: '2026-11-09T23:30:00Z', updatedAt: '2026-11-09T23:30:00Z' })
+    const ctx = await mountAt(`/recipes/${r.id}`, { api })
+    expect(squash(ctx.text())).toMatch(/投稿日[:：]?2026-11-10/)
+    expect(ctx.has('更新日')).toBe(false)
   })
 
   it('F6: description・cookingMinutes・servings がないときは、その行を出さない', async () => {
@@ -83,7 +96,11 @@ describe('詳細の表示', () => {
     const { api } = setup()
     const ctx = await mountAt(url, { api })
     expect(ctx.has('このレシピは見つかりませんでした')).toBe(true)
-    expect(ctx.container.querySelector('a[href="/"]')).not.toBeNull()
+    // 一覧へのリンク「← 一覧へ」が、メッセージの近くにある（ヘッダーのロゴなど、離れたところのリンクでは通らない）
+    const message = ctx.containing('このレシピは見つかりませんでした')[0]
+    const links = ctx.buttons(/一覧へ/).filter((l) => ctx.hrefOf(l) === '/')
+    expect(links.length).toBeGreaterThan(0)
+    expect(links.some((l) => nearEachOther(message, l))).toBe(true)
   })
 
   it.each([
@@ -98,6 +115,73 @@ describe('詳細の表示', () => {
     await ctx.press('もう一度読み込む')
     expect(ctx.has('じゃがいもを切る')).toBe(true)
     expect(ctx.has('読み込めませんでした')).toBe(false)
+  })
+})
+
+describe('F33: 番号を変えて続けて開いたときの古い返事（詳細）', () => {
+  const isGetOf = (id: number) => (r: FakeRequest) => r.method === 'GET' && r.path === `/api/recipes/${id}`
+  function twoRecipes() {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const a = api.seedRecipe({
+      author: me,
+      title: '前のレシピ（カレー）',
+      description: '前のレシピの説明',
+      cookingMinutes: 50,
+      servings: 4,
+      ingredients: [{ name: 'カレールウ', amount: '1 箱' }],
+      steps: ['カレーを煮込む'],
+    })
+    const b = api.seedRecipe({
+      author: me,
+      title: '肉じゃが',
+      description: 'しっかり味がしみる定番です。',
+      cookingMinutes: 30,
+      servings: 2,
+      ingredients: [{ name: 'じゃがいも', amount: '3 個' }],
+      steps: ['じゃがいもを切る'],
+    })
+    return { api, me, a, b }
+  }
+  const noTraceOfA = (ctx: Ctx) => {
+    for (const t of ['前のレシピ', 'カレー', '前のレシピの説明', '50 分', '4 人分']) expect(ctx.has(t), t).toBe(false)
+  }
+
+  it('F33: 前の番号（a）の返事が、いまの番号（b）の返事のあとから届いても、画面は b のまま。a の内容は入らない', async () => {
+    const { api, a, b } = twoRecipes()
+    const ctx = await mountAt('/', { api })
+    const gate = api.hold(isGetOf(a.id))
+    void ctx.router.push(`/recipes/${a.id}`)
+    await settle()
+    expect(gate.pending).toBe(1)
+    void ctx.router.push(`/recipes/${b.id}`)
+    await settle(6)
+    expect(ctx.pathname()).toBe(`/recipes/${b.id}`)
+    expect(ctx.has('じゃがいもを切る')).toBe(true)
+    gate.release() // a の返事があとから届く
+    await settle(8)
+    expect(ctx.pathname()).toBe(`/recipes/${b.id}`)
+    expect(ctx.has('肉じゃが')).toBe(true)
+    expect(ctx.has('しっかり味がしみる定番です。')).toBe(true)
+    expect(ctx.has('じゃがいもを切る')).toBe(true)
+    expect(ctx.has('30 分')).toBe(true)
+    noTraceOfA(ctx)
+  })
+
+  it('F33: b を開いたまま a へ移ろうとして、すぐ b へ戻ったあとに a の返事が届いても、b のまま。a の返事は、いま開いていない番号なので捨てる', async () => {
+    const { api, a, b } = twoRecipes()
+    const ctx = await mountAt(`/recipes/${b.id}`, { api })
+    // b を開いている間に、a へ移ろうとして、a の返事を止める。すぐ b へ戻る
+    const gate = api.hold(isGetOf(a.id))
+    void ctx.router.push(`/recipes/${a.id}`)
+    await settle()
+    void ctx.router.push(`/recipes/${b.id}`)
+    await settle(6)
+    gate.release()
+    await settle(8)
+    expect(ctx.pathname()).toBe(`/recipes/${b.id}`)
+    expect(ctx.has('肉じゃが')).toBe(true)
+    noTraceOfA(ctx)
   })
 })
 
@@ -153,6 +237,10 @@ describe('F17: 自分のレシピを削除する', () => {
     const cancel = frameButton(ctx, 'やめる')
     await ctx.press(del)
     expect(gate.pending).toBe(1)
+    // 送っている間は、枠の「削除する」が「削除しています…」に変わる（10 節）
+    expect(ctx.has('削除しています…')).toBe(true)
+    expect(isDisabled(ctx.get('削除しています…'))).toBe(true)
+    expect(frameButton(ctx, '削除する')).toBeFalsy()
     const frameButtons = () => Array.from(ctx.box(FRAME)?.querySelectorAll('button') ?? [])
     expect(frameButtons().length).toBeGreaterThanOrEqual(2)
     for (const b of frameButtons()) expect(isDisabled(b)).toBe(true)
@@ -223,12 +311,12 @@ describe('F28: 先に削除されていた／サーバーの失敗', () => {
     fail(api)
     const ctx = await mountAt(`/recipes/${mine.id}`, { api, user: me })
     await ctx.press('削除する')
-    const before = textSet(ctx.container)
     await ctx.press(frameButton(ctx, '削除する'))
     await settle(4)
     expect(ctx.pathname()).toBe(`/recipes/${mine.id}`)
     expect(api.recipes).toHaveLength(1)
-    expect(newTexts(before, ctx.container).length).toBeGreaterThan(0) // 理由の文言が出た
+    expect(ctx.has('削除できませんでした。もう一度お試しください')).toBe(true) // 赤の帯の文言（10 節）
+    expect(ctx.has('削除しています…')).toBe(false) // 送り終わって、押せる状態に戻った
     // 押せる状態に戻っている
     await confirmDelete(ctx)
     await settle(6)
