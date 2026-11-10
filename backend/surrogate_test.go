@@ -65,6 +65,38 @@ func TestSurrogate_ValidPairsAndEscapedBackslashAreAccepted(t *testing.T) {
 	}
 }
 
+// バックスラッシュの数え方と、対を飛ばす長さ（i += 11）が、将来の変更で壊れても気づけるようにする
+func TestSurrogate_BackslashCountingAndPairSkipping(t *testing.T) {
+	reject := []struct{ name, display string }{
+		{"バックスラッシュ 3 つのあとの \\ud800（\\\\ は文字、\\ud800 がエスケープ）", `た\\\ud800`},
+		{"対のあとに対でない \\ud800 が続く", `😀\ud800`},
+		{"上位の次の \\ が別の \\ に潰される（\\ud83d\\\\ude00）", `\ud83d\\ude00`},
+		{"本文の最後の字が \\ud800（直後が引用符）", `\ud800`},
+	}
+	for _, c := range reject {
+		t.Run("断る："+c.name, func(t *testing.T) {
+			e := newTestEnv(t)
+			assertErr(t, e.register(regBody(c.display, `abcdefg1`)), 400, "invalid")
+		})
+	}
+	accept := []struct{ name, display string }{
+		{"バックスラッシュ 4 つのあとの ud800（文字として）", `た\\\\ud800`},
+		{"対の絵文字が続く", `😀😁`},
+		{"下位が大文字の対（\\uD83D\\uDE00）", `😀`},
+	}
+	for _, c := range accept {
+		t.Run("通る："+c.name, func(t *testing.T) {
+			e := newTestEnv(t)
+			assertStatus(t, e.register(regBody(c.display, `abcdefg1`)), 201)
+		})
+	}
+	// 本文が途中で切れているものは、400（壊れた JSON）
+	for _, cut := range []string{`{"email":"a@example.com","password":"abcdefg1","username":"u_1","displayName":"\ud800`, `{"email":"a@example.com","password":"abcdefg1","username":"u_1","displayName":"た\`} {
+		e := newTestEnv(t)
+		assertErr(t, e.register(cut), 400, "invalid")
+	}
+}
+
 func TestSurrogate_RecipeBodiesAreRejectedToo(t *testing.T) {
 	e := newTestEnv(t)
 	s := e.signup(t, 1)
