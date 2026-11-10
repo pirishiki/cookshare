@@ -1,0 +1,207 @@
+<script setup lang="ts">
+// 詳細（画面設計書 4 節）：材料・手順の表示、本人だけの「編集する」「削除する」、削除の確認の枠
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { useCookShare } from '../context'
+import { ApiError, SessionExpiredError } from '../session'
+import { localDate } from '../format'
+
+type Recipe = {
+  id: number
+  title: string
+  description: string
+  ingredients: { name: string; amount: string }[]
+  steps: string[]
+  cookingMinutes: number | null
+  servings: number | null
+  author: { id: number; username: string; displayName: string }
+  createdAt: string
+  updatedAt: string
+  version: number
+}
+
+const cs = useCookShare()
+const route = useRoute()
+const router = useRouter()
+
+const idParam = computed(() => String(route.params.id ?? ''))
+const phase = ref<'loading' | 'ready' | 'notfound' | 'error'>('loading')
+const recipe = ref<Recipe | null>(null)
+const confirming = ref(false) // 削除の確認の枠を出しているか
+const deleting = ref(false) // 削除を送っている間（2 回押しを防ぐ）
+const banner = ref('')
+
+// 返事が来たとき「いま開いているレシピの番号と同じか」を確かめるための番号。
+// 番号を変えて続けて開いたとき、前のレシピの内容を別のレシピの画面に入れない
+let loadId = 0
+let alive = true
+onBeforeUnmount(() => {
+  alive = false
+  loadId++
+})
+
+async function load() {
+  const id = ++loadId
+  const wanted = idParam.value
+  recipe.value = null
+  confirming.value = false
+  deleting.value = false
+  banner.value = ''
+  // 番号として読めないもの（abc・0・符号つき）は、サーバーに聞かずに「見つからない」
+  if (!/^[1-9]\d*$/.test(wanted)) {
+    phase.value = 'notfound'
+    return
+  }
+  phase.value = 'loading'
+  try {
+    const { data } = await cs.session.call<{ recipe: Recipe }>('GET', `/api/recipes/${wanted}`)
+    if (!alive || id !== loadId || wanted !== idParam.value) return // 古い返事は捨てる
+    recipe.value = data.recipe
+    phase.value = 'ready'
+  } catch (e) {
+    if (!alive || id !== loadId || wanted !== idParam.value) return
+    phase.value = e instanceof ApiError && e.status === 404 ? 'notfound' : 'error'
+  }
+}
+watch(idParam, () => void load(), { immediate: true })
+
+// ---- 削除 ----
+const isOwner = computed(() => !!recipe.value && cs.session.state.user?.id === recipe.value.author.id)
+
+// レシピが削除されたと分かったら、全画面に知らせる。削除を送っている間に画面を離れて、同じレシピをまた開き直していた場合
+// （別の詳細の画面）でも、消えたレシピを出したままにせず、読み直して「見つかりませんでした」にする
+function announceGone(id: number) {
+  // 番号は一覧に積む（続けて 2 件届いても、片方を取りこぼさない）。古いものは捨てる
+  cs.gone.ids.push(id)
+  if (cs.gone.ids.length > 50) cs.gone.ids.splice(0, cs.gone.ids.length - 50)
+  cs.gone.n++
+}
+watch(
+  () => cs.gone.n,
+  (now, before) => {
+    // 削除を送った本人の画面は、このあと一覧へ移る（または自分で扱う）ので読み直さない
+    if (deleting.value) return
+    // 今回の合図で増えた番号だけを見る。表示中だけでなく、読み込み中の番号とも比べる
+    // （読み込みの返事が、削除の前の内容で届いて、消えたレシピが出るのを防ぐ。load() は古い返事を捨てる）
+    const fresh = cs.gone.ids.slice(-(now - before))
+    if (fresh.some((id) => String(id) === idParam.value)) void load()
+  },
+)
+
+async function remove() {
+  const r = recipe.value
+  if (!r || deleting.value) return // 2 回押し
+  deleting.value = true
+  banner.value = ''
+  // 送っている間に、別の画面（一覧・別のレシピ・投稿など）へ移ることがある。
+  // 返事が来たとき「まだこの画面か」を確かめ、ちがえば、移動・赤の帯など画面を動かすことはしない
+  const myLoad = loadId
+  const same = () => alive && myLoad === loadId
+  try {
+    await cs.session.call('DELETE', `/api/recipes/${r.id}`, { auth: true })
+    // 消えたので、一覧が開いていても古くならないよう、読み直させる
+    cs.listVersion.n++
+    announceGone(r.id)
+    if (same()) {
+      cs.flash.show('削除しました', 'done', { navigating: true })
+      await router.push('/')
+    } else {
+      cs.flash.show('削除しました', 'done') // いま開いている画面の上に出す（引き戻さない）
+    }
+  } catch (e) {
+    if (e instanceof SessionExpiredError) {
+      if (same()) await cs.goLogin()
+      else if (cs.session.state.user) cs.flash.show('ログインが切りかわったため、削除は送られませんでした。もう一度お試しください', 'error')
+      else cs.flash.show('もう一度ログインしてください', 'notice')
+    } else if (e instanceof ApiError && e.status === 404) {
+      // 別のタブで先に削除されていた：削除が成功したときと同じ扱い
+      cs.listVersion.n++
+      announceGone(r.id)
+      if (same()) {
+        cs.flash.show('すでに削除されています', 'notice', { navigating: true })
+        await router.push('/')
+      } else {
+        cs.flash.show('すでに削除されています', 'notice')
+      }
+    } else if (!same()) {
+      // 別の画面にいる：その画面に、前の画面の失敗を出さない。失敗は知らせだけ出す
+      if (e instanceof ApiError && e.status === 403) cs.flash.show(`「${r.title}」は削除できません`, 'error') // 何度やっても失敗するので「もう一度」とは言わない
+      else cs.flash.show(`「${r.title}」の削除に失敗しました。もう一度お試しください`, 'error')
+    } else if (e instanceof ApiError && e.status === 403) {
+      confirming.value = false
+      banner.value = 'このレシピは削除できません'
+    } else {
+      // 500・通信切れ：レシピは詳細に残し、もう一度「削除する」を押せる
+      banner.value = '削除できませんでした。もう一度お試しください'
+    }
+  } finally {
+    if (same()) deleting.value = false
+  }
+}
+
+const meta = computed(() => {
+  const r = recipe.value
+  if (!r) return ''
+  const parts = [r.author.displayName]
+  if (r.cookingMinutes != null) parts.push(`${r.cookingMinutes} 分`)
+  if (r.servings != null) parts.push(`${r.servings} 人分`)
+  return parts.join('／')
+})
+const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recipe.value.createdAt)
+</script>
+
+<template>
+  <div v-if="phase === 'loading'">
+    <RouterLink to="/">← 一覧へ</RouterLink>
+    <p class="muted">読み込んでいます…</p>
+  </div>
+
+  <div v-else-if="phase === 'notfound'">
+    <p class="banner banner-notice">このレシピは見つかりませんでした</p>
+    <RouterLink to="/">← 一覧へ</RouterLink>
+  </div>
+
+  <div v-else-if="phase === 'error'">
+    <RouterLink to="/">← 一覧へ</RouterLink>
+    <p class="banner banner-error" role="alert">読み込めませんでした</p>
+    <button type="button" class="btn btn-block" @click="load">もう一度読み込む</button>
+  </div>
+
+  <article v-else-if="recipe">
+    <RouterLink to="/">← 一覧へ</RouterLink>
+    <h1>{{ recipe.title }}</h1>
+    <p class="muted">{{ meta }}</p>
+    <p class="muted">
+      投稿日 {{ localDate(recipe.createdAt) }}<template v-if="edited">／更新日 {{ localDate(recipe.updatedAt) }}</template>
+    </p>
+    <p v-if="banner" class="banner banner-error" role="alert">{{ banner }}</p>
+    <!-- 入れた改行を、表示でも改行のまま見せる -->
+    <p v-if="recipe.description" style="white-space: pre-wrap">{{ recipe.description }}</p>
+
+    <h2>材料</h2>
+    <ul class="ingredients">
+      <li v-for="(ing, i) in recipe.ingredients" :key="i">
+        <span>{{ ing.name }}</span>
+        <span v-if="ing.amount" class="muted">{{ ing.amount }}</span>
+      </li>
+    </ul>
+
+    <h2>手順</h2>
+    <ol>
+      <li v-for="(s, i) in recipe.steps" :key="i" style="white-space: pre-wrap">{{ s }}</li>
+    </ol>
+
+    <template v-if="isOwner">
+      <div v-if="confirming" class="confirm" role="group" aria-label="削除の確認">
+        <p><strong>このレシピを削除しますか？</strong></p>
+        <p>元に戻せません。</p>
+        <button type="button" class="btn btn-danger btn-block" :disabled="deleting" @click="remove">{{ deleting ? '削除しています…' : '削除する' }}</button>
+        <button type="button" class="btn btn-block" :disabled="deleting" @click="confirming = false">やめる</button>
+      </div>
+      <div v-else class="actions">
+        <RouterLink :to="`/recipes/${recipe.id}/edit`" class="btn btn-primary">編集する</RouterLink>
+        <button type="button" class="btn" @click="confirming = true">削除する</button>
+      </div>
+    </template>
+  </article>
+</template>

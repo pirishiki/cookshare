@@ -1,5 +1,5 @@
 // 画面の入口（frontend-test-contract.md 1 節）。本物の main.ts もテストも、これを通して画面を作る。
-import { createApp } from 'vue'
+import { createApp, reactive } from 'vue'
 import { createRouter } from 'vue-router'
 import type { App, } from 'vue'
 import type { Router, RouterHistory } from 'vue-router'
@@ -10,6 +10,8 @@ import { createDraftStore } from './draft'
 import { COOKSHARE } from './context'
 import type { CookShare } from './context'
 import Placeholder from './views/PlaceholderView.vue'
+import ListView from './views/ListView.vue'
+import DetailView from './views/DetailView.vue'
 import LoginView from './views/LoginView.vue'
 import RegisterView from './views/RegisterView.vue'
 
@@ -28,10 +30,11 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   const router = createRouter({
     history: deps.history,
     routes: [
-      // 一覧・詳細・投稿・編集の中身は、次の PR で作る（いまは入れ物だけ）
-      { path: '/', component: Placeholder },
+      // 投稿・編集の中身は、次の PR で作る（いまは入れ物だけ）
+      { path: '/', component: ListView },
       { path: '/recipes/new', component: Placeholder, meta: { requiresAuth: true } },
-      { path: '/recipes/:id([0-9]+)', component: Placeholder },
+      // 番号として読めない URL（/recipes/abc）も詳細が受けて「見つかりませんでした」を出す
+      { path: '/recipes/:id', component: DetailView },
       { path: '/recipes/:id([0-9]+)/edit', component: Placeholder, meta: { requiresAuth: true } },
       { path: '/register', component: RegisterView },
       { path: '/login', component: LoginView },
@@ -65,6 +68,8 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     router,
     randomId: deps.randomId,
     prefill: { email: '' },
+    listVersion: reactive({ n: 0 }),
+    gone: reactive({ ids: [] as number[], n: 0 }),
     goLogin() {
       // 並んで走った 2 つの操作が、どちらも札切れになったとき、2 回目は何もしない
       // （2 回目は戻り先が「ログイン画面そのもの」になり、ログイン後に元の画面へ戻れなくなる）

@@ -293,6 +293,9 @@ export type MountOptions = {
 
 export type Ctx = ReturnType<typeof buildCtx>
 
+// jsdom が最初から持っていた scrollIntoView（なければ undefined）。dispose で必ずここに戻す
+const ORIGINAL_SCROLL = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+
 const live: Ctx[] = []
 
 afterEach(() => {
@@ -337,9 +340,11 @@ function buildCtx(opts: MountOptions) {
     },
   })
 
-  // jsdom には scrollIntoView がない。何もしない関数を既定で入れ、dispose で元に戻す（F25 のテストは spy に差しかえる）
-  const savedScroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
-  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, writable: true, value: function () {} })
+  // jsdom には scrollIntoView がない。何もしない関数を既定で入れ、dispose で元（なし）に戻す。
+  // F25 のテストは、画面を開く前に spy を入れる：すでに入っているものは上書きしない（上書きすると spy が消えて、呼ばれたか確かめられない）
+  if (!Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')) {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, writable: true, value: function () {} })
+  }
 
   const state = {
     app: null as any,
@@ -547,7 +552,7 @@ function buildCtx(opts: MountOptions) {
       teardown()
       if (savedMatchMedia) Object.defineProperty(window, 'matchMedia', savedMatchMedia)
       else delete (window as any).matchMedia
-      if (savedScroll) Object.defineProperty(Element.prototype, 'scrollIntoView', savedScroll)
+      if (ORIGINAL_SCROLL) Object.defineProperty(Element.prototype, 'scrollIntoView', ORIGINAL_SCROLL)
       else delete (Element.prototype as any).scrollIntoView
     },
   }

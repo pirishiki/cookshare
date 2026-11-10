@@ -170,3 +170,98 @@ a {
 .banner-done {
   background: var(--green-bg);
 }
+
+/* 一覧 */
+.chips {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  overflow-x: auto; /* 横スクロールを許すのは、このチップの行の中だけ */
+}
+.chip {
+  flex: none;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 1rem;
+  cursor: pointer;
+}
+.chip[aria-pressed='true'] {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+}
+.cards {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.card {
+  display: block;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  text-decoration: none;
+  overflow-wrap: anywhere; /* 長いタイトルで横に飛び出さない */
+}
+.card-title {
+  display: block;
+}
+.card-meta {
+  display: block;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.banner-button {
+  display: block;
+  width: 100%;
+  border: 0;
+  font-size: 1rem;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+}
+
+/* 詳細 */
+article {
+  overflow-wrap: anywhere;
+}
+.ingredients {
+  padding-left: 1.2em;
+}
+.ingredients li span + span {
+  margin-left: 1em;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 24px;
+}
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 24px;
+  padding: 16px;
+  border: 1px solid var(--red);
+  border-radius: 8px;
+}
+.btn-danger {
+  background: var(--red);
+  border-color: var(--red);
+  color: #fff;
+}
+
+/* スマホ幅：詳細の「編集する」「削除する」も横いっぱい（画面設計書 2.3 節）。横に並べて 2 つで幅を分ける */
+.actions .btn {
+  flex: 1;
+}
+a.btn-block {
+  display: flex;
+}
