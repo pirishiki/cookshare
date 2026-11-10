@@ -232,8 +232,66 @@ func readBodyPending(w http.ResponseWriter, r *http.Request) ([]byte, *pendingEr
 	return body, nil
 }
 
-// decodeStrict は、JSON を dst に読む。JSON のあとに余計なものが続いていたら、失敗にする
+// hasBrokenText は、本文に「Go の JSON が黙って U+FFFD（�）に置きかえてしまう字」があるかを調べる。
+// - UTF-8 として読めない並び（U+D800 を UTF-8 で書いた ED A0 80 など）
+// - 対になっていないサロゲートの \u エスケープ（\ud800 だけ、\ud800a、\udc00 だけ、など）
+// 置きかえられると、入れた字とちがう字で保存される（パスワードなら、別の字を入れても同じパスワードになる）ので、
+// 置きかえる前に断る。画面でも防ぐが、画面を通らない送り方（curl など）はここで防ぐ
+func hasBrokenText(body []byte) bool {
+	if !utf8.Valid(body) {
+		return true
+	}
+	for i := 0; i < len(body); i++ {
+		if body[i] != '\\' {
+			continue
+		}
+		if i+1 >= len(body) {
+			break
+		}
+		if body[i+1] != 'u' {
+			i++ // \\ や \" など。バックスラッシュとその次の 1 字で 1 組（\\ud800 は「\」と「ud800」という字で、エスケープではない）
+			continue
+		}
+		r, ok := hex4(body, i+2)
+		if !ok {
+			continue // 形のおかしい JSON は、あとの読み取りで断られる
+		}
+		switch {
+		case r >= 0xDC00 && r <= 0xDFFF:
+			return true // 下位だけ
+		case r >= 0xD800 && r <= 0xDBFF:
+			// 上位のすぐあとに、下位の \u が続いていれば対になっている
+			if i+7 < len(body) && body[i+6] == '\\' && body[i+7] == 'u' {
+				if lo, ok := hex4(body, i+8); ok && lo >= 0xDC00 && lo <= 0xDFFF {
+					i += 11
+					continue
+				}
+			}
+			return true
+		}
+		i += 5
+	}
+	return false
+}
+
+// hex4 は、body の at から 4 桁の 16 進数を読む
+func hex4(body []byte, at int) (rune, bool) {
+	if at+4 > len(body) {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(string(body[at:at+4]), 16, 32)
+	if err != nil {
+		return 0, false
+	}
+	return rune(v), true
+}
+
+// decodeStrict は、JSON を dst に読む。JSON のあとに余計なものが続いていたら、失敗にする。
+// 黙って別の字に置きかえられてしまう字（hasBrokenText）がふくまれていても失敗にする
 func decodeStrict(body []byte, dst any) bool {
+	if hasBrokenText(body) {
+		return false
+	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if err := dec.Decode(dst); err != nil {
 		return false
