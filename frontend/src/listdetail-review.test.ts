@@ -161,3 +161,103 @@ describe('#5: 同じ秒の中での変化', () => {
     expect(ctx.has('更新があります。先頭から読み直す')).toBe(true)
   })
 })
+
+// ---- 再レビュー（Sonnet）の指摘（#R1〜#R7）----
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { createFlash } from './flash'
+
+describe('#R1: 古い取り直しでも「変わった」は捨てない', () => {
+  it('1 回目の取り直しの返事が「変わっていた」なら、2 回目の続きが失敗しても「更新があります」が出る', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    api.seedMany(45, me)
+    const ctx = await mountAt('/?sort=updated', { api })
+    const g1 = api.hold(isHeadGet, { times: 1 })
+    await ctx.press('さらに読み込む') // 1 回目：続きは届き、取り直しは止まったまま
+    api.editBehindTheScenes(2)
+    api.replyError((r) => isListGet(r) && r.query.before !== undefined, 500, 'server_error', MSG.server)
+    await ctx.press('さらに読み込む') // 2 回目：続きが失敗
+    g1.release() // 1 回目の取り直しの返事（変わっている）があとから届く
+    await settle(6)
+    expect(ctx.has('更新があります。先頭から読み直す')).toBe(true)
+  })
+})
+
+describe('#R3: 削除を送っている間に同じレシピを開き直したとき', () => {
+  it('削除が成功したら、開き直した画面は「見つかりませんでした」になる（消えたレシピを出したままにしない）', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const a = api.seedRecipe({ author: me, title: 'レシピA' })
+    const ctx = await mountAt(`/recipes/${a.id}`, { api, user: me })
+    await ctx.press('削除する')
+    const gate = api.hold(isDelete)
+    await ctx.press(frameDelete(ctx))
+    await ctx.router.push('/')
+    await settle()
+    await ctx.router.push(`/recipes/${a.id}`) // 同じレシピを開き直す（返事はまだ）
+    await settle()
+    gate.release()
+    await settle(8)
+    expect(ctx.has('このレシピは見つかりませんでした')).toBe(true)
+  })
+})
+
+describe('#R5: 別の画面にいるとき、403 は「削除できません」', () => {
+  it('何度やっても失敗する 403 に「もう一度お試しください」を出さない', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const a = api.seedRecipe({ author: me, title: 'レシピA' })
+    const ctx = await mountAt(`/recipes/${a.id}`, { api, user: me })
+    await ctx.press('削除する')
+    const gate = api.hold(isDelete)
+    await ctx.press(frameDelete(ctx))
+    await ctx.router.push('/')
+    await settle()
+    gate.respond(403, { code: 'forbidden', detail: MSG.forbidden })
+    await settle(6)
+    expect(ctx.has('「レシピA」は削除できません')).toBe(true)
+    expect(ctx.has('もう一度お試しください')).toBe(false)
+  })
+})
+
+describe('#R6: お知らせは複数持てる（別の画面の知らせが上書きしない）', () => {
+  it('移動先に出したい知らせと、いま出す知らせを両方持つ。数えは別々', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: {} }, { path: '/a', component: {} }, { path: '/b', component: {} }] })
+    await router.push('/')
+    const f = createFlash(router)
+    f.show('移動先に出す', 'notice', { navigating: true })
+    f.show('いまの画面に出す', 'error')
+    const texts = () => f.state.items.map((i) => i.text)
+    expect(texts()).toEqual(['移動先に出す', 'いまの画面に出す'])
+    await router.push('/a')
+    expect(texts()).toEqual(['移動先に出す']) // いまの画面の分は、移動で消える
+    await router.push('/b')
+    expect(texts()).toEqual([])
+  })
+  it('同じ文は 1 つにまとめる（同じ知らせが重ならない）', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: {} }] })
+    await router.push('/')
+    const f = createFlash(router)
+    f.show('同じ', 'notice')
+    f.show('同じ', 'notice')
+    expect(f.state.items).toHaveLength(1)
+  })
+})
+
+describe('#R7: 「もう一度読み込む」が 2 つ出ても、下のものは続きを読み直す', () => {
+  it('先頭の読み直しに失敗したあと、続きの読み込みを試せて、成功すると赤の帯は消える', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    api.seedMany(45, me)
+    const ctx = await mountAt('/?sort=updated', { api })
+    api.editBehindTheScenes(2)
+    await ctx.press('さらに読み込む')
+    api.networkDown(isHeadGet, { times: 1 })
+    await ctx.press(/先頭から読み直す/) // 先頭の読み直しが失敗 → 帯（上）
+    const before = titles(ctx).length
+    expect(ctx.has('読み込めませんでした')).toBe(true)
+    await ctx.press('さらに読み込む') // 続きは成功する
+    expect(titles(ctx).length).toBeGreaterThan(before)
+    expect(ctx.has('読み込めませんでした')).toBe(false) // 続きが読めたので、上の赤の帯は古い。消える
+  })
+})

@@ -38,7 +38,8 @@ onBeforeUnmount(() => {
 })
 
 // 日時は秒までしかないので、同じ秒の中で直されても気づけるよう、表示する項目も比べる
-const fingerprint = (xs: Item[]) => xs.map((x) => `${x.id}:${x.updatedAt}:${x.title}:${x.authorDisplayName}:${x.ingredientCount}`).join('|')
+// 項目の境目があいまいにならないよう、JSON の形にする（タイトルに : や | があっても、別の内容が同じ文字にならない）
+const fingerprint = (xs: Item[]) => JSON.stringify(xs.map((x) => [x.id, x.updatedAt, x.title, x.authorDisplayName, x.ingredientCount]))
 
 function listUrl(s: Sort, before?: string | null) {
   const p = new URLSearchParams()
@@ -103,6 +104,7 @@ async function loadMore() {
   const before = nextBefore.value
   moreState.value = 'loading'
   checkFailed.value = false
+  headFailed.value = false // 続きを試すので、先頭の読み直しの失敗の帯は古くなる（「もう一度読み込む」が 2 つ出て食いちがわないように）
   // 先頭の取り直しの結果は、何回目の「さらに読み込む」のものかを確かめて使う（前の返事が新しい結果を上書きしない）
   const mySeq = ++checkSeq
   // 更新順のときだけ、続きと一緒に先頭を取り直す（定期的には見に行かない）
@@ -126,9 +128,13 @@ async function loadMore() {
   if (recheck) {
     const r = await recheck
     if (!alive || id !== loadId) return
-    if (mySeq !== checkSeq) return // もっと新しい取り直しが始まっている
-    if (!r.ok) checkFailed.value = true // 続きの読み込みは止めない
-    else if (fingerprint(r.data.items) !== snapshot) updatedNotice.value = true
+    // 「変わっていた」は、古い取り直しの返事でも事実なので、番号に関係なく知らせる（snapshot は読み直したときしか変わらない）。
+    // 失敗のほうは、新しい取り直しが始まっていたら古い失敗として捨てる（新しい成功の結果を上書きしない）
+    if (r.ok) {
+      if (fingerprint(r.data.items) !== snapshot) updatedNotice.value = true
+    } else if (mySeq === checkSeq) {
+      checkFailed.value = true // 続きの読み込みは止めない
+    }
   }
 }
 

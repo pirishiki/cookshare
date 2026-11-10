@@ -68,6 +68,20 @@ watch(idParam, () => void load(), { immediate: true })
 // ---- 削除 ----
 const isOwner = computed(() => !!recipe.value && cs.session.state.user?.id === recipe.value.author.id)
 
+// レシピが削除されたと分かったら、全画面に知らせる。削除を送っている間に画面を離れて、同じレシピをまた開き直していた場合
+// （別の詳細の画面）でも、消えたレシピを出したままにせず、読み直して「見つかりませんでした」にする
+function announceGone(id: number) {
+  cs.gone.id = id
+  cs.gone.n++
+}
+watch(
+  () => cs.gone.n,
+  () => {
+    // 削除を送った本人の画面は、このあと一覧へ移る（または自分で扱う）ので読み直さない
+    if (!deleting.value && recipe.value?.id === cs.gone.id) void load()
+  },
+)
+
 async function remove() {
   const r = recipe.value
   if (!r || deleting.value) return // 2 回押し
@@ -81,6 +95,7 @@ async function remove() {
     await cs.session.call('DELETE', `/api/recipes/${r.id}`, { auth: true })
     // 消えたので、一覧が開いていても古くならないよう、読み直させる
     cs.listVersion.n++
+    announceGone(r.id)
     if (same()) {
       cs.flash.show('削除しました', 'done', { navigating: true })
       await router.push('/')
@@ -90,10 +105,12 @@ async function remove() {
   } catch (e) {
     if (e instanceof SessionExpiredError) {
       if (same()) await cs.goLogin()
+      else if (cs.session.state.user) cs.flash.show('ログインが切りかわったため、削除は送られませんでした。もう一度お試しください', 'error')
       else cs.flash.show('もう一度ログインしてください', 'notice')
     } else if (e instanceof ApiError && e.status === 404) {
       // 別のタブで先に削除されていた：削除が成功したときと同じ扱い
       cs.listVersion.n++
+      announceGone(r.id)
       if (same()) {
         cs.flash.show('すでに削除されています', 'notice', { navigating: true })
         await router.push('/')
@@ -102,7 +119,8 @@ async function remove() {
       }
     } else if (!same()) {
       // 別の画面にいる：その画面に、前の画面の失敗を出さない。失敗は知らせだけ出す
-      cs.flash.show(`「${r.title}」の削除に失敗しました。もう一度お試しください`, 'error')
+      if (e instanceof ApiError && e.status === 403) cs.flash.show(`「${r.title}」は削除できません`, 'error') // 何度やっても失敗するので「もう一度」とは言わない
+      else cs.flash.show(`「${r.title}」の削除に失敗しました。もう一度お試しください`, 'error')
     } else if (e instanceof ApiError && e.status === 403) {
       confirming.value = false
       banner.value = 'このレシピは削除できません'

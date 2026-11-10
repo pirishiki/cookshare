@@ -69,6 +69,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     randomId: deps.randomId,
     prefill: { email: '' },
     listVersion: reactive({ n: 0 }),
+    gone: reactive({ id: 0, n: 0 }),
     goLogin() {
       // 並んで走った 2 つの操作が、どちらも札切れになったとき、2 回目は何もしない
       // （2 回目は戻り先が「ログイン画面そのもの」になり、ログイン後に元の画面へ戻れなくなる）

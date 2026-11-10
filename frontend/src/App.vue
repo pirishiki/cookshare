@@ -10,8 +10,8 @@ const { flash } = useCookShare()
   <AppHeader />
   <main class="page">
     <!-- お知らせの帯：失敗は赤（読み上げもすぐ）、注意・完了は静かに -->
-    <p v-if="flash.state.text" class="banner" :class="`banner-${flash.state.kind}`" :role="flash.state.kind === 'error' ? 'alert' : 'status'">
-      {{ flash.state.text }}
+    <p v-for="f in flash.state.items" :key="f.text" class="banner" :class="`banner-${f.kind}`" :role="f.kind === 'error' ? 'alert' : 'status'">
+      {{ f.text }}
     </p>
     <RouterView />
   </main>
