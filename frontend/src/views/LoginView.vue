@@ -44,7 +44,12 @@ async function submit() {
         if (k === 'email' || k === 'password') errors[k] = v
         else rest.push(v)
       }
-      banner.value = rest.length ? rest.join(' ') : Object.keys(e.fields).length ? '' : e.detail || 'ログインできませんでした'
+      if (e.code === 'bad_credentials') {
+        // メールかパスワードのまちがい（どちらかは言わない）：パスワード欄の下にそのまま出す（画面設計書 2.4 節）
+        errors.password = e.detail
+      } else {
+        banner.value = rest.length ? rest.join(' ') : Object.keys(e.fields).length ? '' : e.detail || 'ログインできませんでした'
+      }
     } else if (e instanceof NetworkError) {
       banner.value = 'サーバーに届きませんでした。通信を確かめて、もう一度お試しください'
     } else {

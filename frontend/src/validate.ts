@@ -6,14 +6,18 @@ const fromCodes = (codes: number[]) => codes.map((c) => String.fromCodePoint(c))
 
 // 前後から取る「空と見なす字」（API 設計書 2 節）。\s は Unicode の空白（全角の空白もふくむ）
 const EDGE_CHARS = fromCodes([
-  0x00ad, 0x115f, 0x1160, 0x180e, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064,
+  0x0085, 0x00ad, 0x115f, 0x1160, 0x180e, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064,
   0x3164, 0xfeff, 0xffa0,
 ])
 const EDGE_RE = new RegExp(`^[\\s${EDGE_CHARS}]+|[\\s${EDGE_CHARS}]+$`, 'g')
 // 取ったあとに「見えない字」だけが残ったら、空と同じに扱う（書式の字・異体字の選択・点字の空白など）
 const INVISIBLE_ONLY_RE = /^(?:[\s\p{Cf}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u{2800}])*$/u
-// 使えない字：制御文字（改行・タブは、説明や手順の途中なら使えるが、この画面の 1 行の欄では使わない）と、向きを変える字
-const FORBIDDEN_RE = /[\p{Cc}\u{202A}-\u{202E}\u{2066}-\u{2069}]/u
+// 使えない字：制御文字と、向きを変える字。対になっていないサロゲート（\p{Cs}）も入れる
+// （送ると JSON の段階で別の字 U+FFFD に化けて、入れた字とちがう字で保存されるため）。
+// 改行・復帰・タブは、サーバーが説明や手順などの途中で許すので、表示名では許す（サーバーと同じ）
+const FORBIDDEN_RE = /[\p{Cc}\p{Cs}\u{202A}-\u{202E}\u{2066}-\u{2069}]/u
+// メールの途中にあってはいけない字：空白・見えない字・制御文字（見た目が同じで中身がちがうメールを作らせない）
+const HIDDEN_CHAR_RE = /[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u{2800}]/u
 
 /** 前後の「空と見なす字」を取る（途中は変えない） */
 export function trimEdges(s: string): string {
@@ -38,11 +42,13 @@ export const MSG = {
   emailEmpty: 'メールアドレスを入力してください',
   emailBad: '正しいメールアドレスを入力してください',
   passwordEmpty: 'パスワードを入力してください',
-  passwordShort: 'パスワードは 8 文字以上で入力してください',
-  passwordKind: 'パスワードは半角の英字と数字を含めてください',
-  passwordLong: 'パスワードが長すぎます（半角で 72 文字まで）',
+  passwordShort: 'パスワードは8文字以上で入力してください',
+  passwordKind: 'パスワードは英字と数字を含めて入力してください',
+  passwordLong: 'パスワードは 72 バイト以内にしてください',
   usernameBad: 'ユーザー名は半角英数字と _ で 2〜30 文字にしてください',
-  displayNameBad: '表示名は 1〜30 文字で入力してください',
+  usernameReserved: 'このユーザー名は使えません',
+  displayNameEmpty: '表示名を入れてください',
+  displayNameLong: '表示名は30文字以内で入力してください',
   forbidden: '使えない文字がふくまれています',
 }
 
@@ -55,8 +61,11 @@ export function checkEmail(raw: string): { value: string; error?: string } {
   const value = trimEdges(raw)
   if (isBlank(value)) return { value, error: MSG.emailEmpty }
   // メールは、途中に見えない字・空白・使えない字があってもだめ（見た目が同じで中身がちがうメールを作らせない）
-  const hiddenInside = new RegExp(`[\\s${EDGE_CHARS}]`, 'u').test(value)
-  if (hiddenInside || FORBIDDEN_RE.test(value) || !EMAIL_RE.test(value) || cpLen(value) > LIMITS.email) {
+  const hiddenInside = HIDDEN_CHAR_RE.test(value) || new RegExp(`[${EDGE_CHARS}]`, 'u').test(value)
+  const domain = value.slice(value.indexOf('@') + 1)
+  // ドメインは . で始まる・終わるものもだめ（サーバーと同じ）
+  const badDomain = domain.startsWith('.') || domain.endsWith('.')
+  if (hiddenInside || FORBIDDEN_RE.test(value) || !EMAIL_RE.test(value) || badDomain || cpLen(value) > LIMITS.email) {
     return { value, error: MSG.emailBad }
   }
   return { value }
@@ -64,6 +73,8 @@ export function checkEmail(raw: string): { value: string; error?: string } {
 
 export function checkPassword(pw: string): string | undefined {
   if (pw === '') return MSG.passwordEmpty
+  // 対になっていないサロゲートは、送ると別の字に化けて、入れたものとちがうパスワードで登録されてしまう
+  if (FORBIDDEN_RE.test(pw)) return MSG.forbidden
   if (cpLen(pw) < LIMITS.passwordMin) return MSG.passwordShort
   // 全角の英数字は数えない（半角の英字と数字を 1 字以上ずつ）
   if (!/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) return MSG.passwordKind
@@ -75,15 +86,17 @@ export function checkUsername(raw: string): string | undefined {
   if (!/^[A-Za-z0-9_]+$/.test(raw)) return MSG.usernameBad
   const n = raw.length
   if (n < LIMITS.usernameMin || n > LIMITS.usernameMax) return MSG.usernameBad
-  if (['me', 'search'].includes(raw.toLowerCase())) return MSG.usernameBad
+  if (['me', 'search'].includes(raw.toLowerCase())) return MSG.usernameReserved
   return undefined
 }
 
 export function checkDisplayName(raw: string): { value: string; error?: string } {
   const value = trimEdges(raw)
-  if (FORBIDDEN_RE.test(value)) return { value, error: MSG.forbidden }
-  const n = cpLen(value)
-  if (isBlank(value) || n < 1 || n > LIMITS.displayNameMax) return { value, error: MSG.displayNameBad }
+  // 空かどうかを先に見る（サーバーと同じ順）。見えない字だけなら空と同じ
+  if (isBlank(value)) return { value, error: MSG.displayNameEmpty }
+  // 途中の改行・復帰・タブは、サーバーが許すので、ここでも許す
+  if (FORBIDDEN_RE.test(value.replace(/[\t\n\r]/g, ''))) return { value, error: MSG.forbidden }
+  if (cpLen(value) > LIMITS.displayNameMax) return { value, error: MSG.displayNameLong }
   return { value }
 }
 

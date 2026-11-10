@@ -45,13 +45,16 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   router.beforeEach(async (to) => {
     if (!to.meta.requiresAuth) return true
     await session.whenReady()
-    if (await session.verify()) return true
-    if (!session.state.user) {
-      // 確かめている間に札が使えなくなった／最初からログインしていない
-      return { path: '/login', query: { redirect: to.fullPath } }
-    }
-    return true
+    const hadUser = !!session.state.user
+    const ok = await session.verify()
+    // 確かめている間にログアウトされた場合もあるので、確かめたあとにもう一度ログイン中か見る
+    if (ok && session.state.user) return true
+    // 札が使えなくなっていたなら、そのことを伝える（最初からログインしていないときは、何も言わない）
+    if (hadUser) flash.show('もう一度ログインしてください', 'notice', { navigating: true })
+    return { path: '/login', query: { redirect: to.fullPath } }
   })
+
+  let loginMove: Promise<void> | null = null
 
   const cs: CookShare = {
     session,
@@ -60,9 +63,24 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     router,
     randomId: deps.randomId,
     prefill: { email: '' },
-    async goLogin() {
+    goLogin() {
+      // 並んで走った 2 つの操作が、どちらも札切れになったとき、2 回目は何もしない
+      // （2 回目は戻り先が「ログイン画面そのもの」になり、ログイン後に元の画面へ戻れなくなる）
+      if (loginMove) return loginMove
+      if (router.currentRoute.value.path === '/login') return Promise.resolve()
+      // 待っている間に別の人がログインしていたら、その人をログイン画面へ追い出さない（操作だけが送られなかったと伝える）
+      if (session.state.user) {
+        flash.show('ログインが切りかわったため、操作は送られませんでした。もう一度お試しください', 'error')
+        return Promise.resolve()
+      }
       flash.show('もう一度ログインしてください', 'notice', { navigating: true })
-      await router.replace({ path: '/login', query: { redirect: router.currentRoute.value.fullPath } })
+      loginMove = router
+        .replace({ path: '/login', query: { redirect: router.currentRoute.value.fullPath } })
+        .then(() => undefined)
+        .finally(() => {
+          loginMove = null
+        })
+      return loginMove
     },
   }
 
@@ -70,6 +88,14 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   app.use(router)
   app.provide(COOKSHARE, cs)
   // 取り直しは画面を作ったらすぐ始める（ログインなしで見られる画面は、これを待たずに開く）
-  void session.whenReady()
+  void session.whenReady().then(() => {
+    // 開いたとき、通信切れ・500 でログインの状態を確かめられなかったら、黙らずに伝える（札は捨てていない）
+    if (session.state.restoreFailed) {
+      flash.show('ログインの状態を確かめられませんでした。通信を確かめて、ページを開き直してください', 'error', {
+        // 最初の画面を開く移動が終わる前後どちらでも消えないよう、1 回の移動までは出し続ける
+        navigating: true,
+      })
+    }
+  })
   return { app, router }
 }

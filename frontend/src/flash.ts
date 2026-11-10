@@ -24,7 +24,9 @@ export function createFlash(router: Router) {
     state.text = ''
     remaining = 0
   }
-  router.afterEach(() => {
+  router.afterEach((_to, _from, failure) => {
+    // 失敗した移動（同じ場所への重複・取り消し・中止）は、画面が変わっていないので数えない
+    if (failure) return
     if (!state.text) return
     if (remaining > 0) remaining--
     else clear()

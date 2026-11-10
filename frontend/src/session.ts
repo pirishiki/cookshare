@@ -18,7 +18,7 @@ export class ApiError extends Error {
     super(detail || `HTTP ${status}`)
   }
 }
-/** 通信が切れた・サーバーに届かなかった。札は捨てない */
+/** 通信が切れた・時間切れ・サーバーに届かなかった。札は捨てない */
 export class NetworkError extends Error {
   constructor(message = 'サーバーに届きませんでした') {
     super(message)
@@ -32,6 +32,8 @@ export class SessionExpiredError extends Error {
 }
 
 export const REFRESH_KEY = 'cookshare.refreshToken'
+/** 返事が来ないまま待ち続けて、画面が止まったように見えないための時間切れ（ミリ秒） */
+export const REQUEST_TIMEOUT_MS = 30_000
 
 type Raw = { status: number; data: any }
 export type CallOptions = { body?: unknown; headers?: Record<string, string>; auth?: boolean }
@@ -39,12 +41,16 @@ export type CallOptions = { body?: unknown; headers?: Record<string, string>; au
 export type SessionDeps = { fetch: typeof fetch; localStorage: Storage }
 
 export function createSession(deps: SessionDeps) {
-  const state = reactive({ user: null as User | null, ready: false })
+  // restoreFailed … 開いたとき、通信切れ・500 でログインの状態を確かめられなかった（札は捨てていない）
+  const state = reactive({ user: null as User | null, ready: false, restoreFailed: false })
   let accessToken: string | null = null
   // この画面が「自分のもの」と知っているリフレッシュトークン。
-  // 別のタブで別の人がログインして localStorage の中身が変わったとき、気づかずその人として動かないために覚えておく
+  // 別のタブでログインし直されて localStorage の中身が変わったとき、気づかず別の人として動かないために覚えておく
   let ownRefresh: string | null = null
-  // ログイン・ログアウトのたびに増やす。遅れて届いた古い返事で、ログアウトした状態を元に戻さないため
+  // ownRefresh を localStorage に書けたか（容量いっぱいなど）。書けなかったときは、メモリの札で取り直す
+  let persisted = true
+  // ログイン・ログアウトのたびに増やす。遅れて届いた古い返事や、古い操作の取り直しで、
+  // いまログインしている別の人の札を使ったり、ログアウトした状態を元に戻したりしないため
   let generation = 0
   let refreshing: Promise<string> | null = null
 
@@ -56,26 +62,32 @@ export function createSession(deps: SessionDeps) {
     }
   }
 
-  /** 1 回の通信。通信切れは NetworkError にする。返事の本文は JSON として読む（読めなければ null） */
+  /** 1 回の通信。通信切れ・時間切れは NetworkError にする。返事の本文は JSON として読む（読めなければ null） */
   async function raw(method: string, path: string, body: unknown, headers: Record<string, string>, token: string | null): Promise<Raw> {
     const h: Record<string, string> = { ...headers }
     if (body !== undefined) h['Content-Type'] = 'application/json'
     if (token) h['Authorization'] = `Bearer ${token}`
-    let res: Response
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS)
     try {
-      res = await deps.fetch(path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) })
-    } catch {
-      throw new NetworkError()
-    }
-    let data: any = null
-    if (res.status !== 204) {
+      let res: Response
       try {
-        data = await res.json()
+        res = await deps.fetch(path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), signal: ctrl.signal })
       } catch {
-        data = null
+        throw new NetworkError()
       }
+      let data: any = null
+      if (res.status !== 204) {
+        try {
+          data = await res.json()
+        } catch {
+          data = null
+        }
+      }
+      return { status: res.status, data }
+    } finally {
+      clearTimeout(timer)
     }
-    return { status: res.status, data }
   }
 
   function toApiError(r: Raw): ApiError {
@@ -88,7 +100,7 @@ export function createSession(deps: SessionDeps) {
     accessToken = null
     state.user = null
     // localStorage の札は、自分のものと同じときだけ消す（別のタブのログインを消さない）
-    if (ownRefresh !== null && readRefresh() === ownRefresh) {
+    if (ownRefresh !== null && persisted && readRefresh() === ownRefresh) {
       try {
         deps.localStorage.removeItem(REFRESH_KEY)
       } catch {
@@ -96,30 +108,52 @@ export function createSession(deps: SessionDeps) {
       }
     }
     ownRefresh = null
+    persisted = true
+    refreshing = null
     generation++
   }
 
-  /** アクセストークンの取り直し。同時に何本来ても、取り直しは 1 本にまとめる */
+  /** アクセストークンの取り直し。同時に何本来ても、取り直しは 1 本にまとめる（同じ世代の中だけ） */
   function refreshAccess(): Promise<string> {
     if (refreshing) return refreshing
     const myGen = generation
     const p = (async () => {
-      const rt = readRefresh()
-      // 札がない／別のタブで別のログインに変わっている → この画面ではもう続けられない
-      if (!rt || rt !== ownRefresh) {
-        if (myGen === generation) expire()
+      // 書けたときは localStorage の札、書けなかったときはメモリの札で取り直す
+      const stored = persisted ? readRefresh() : ownRefresh
+      if (!stored || ownRefresh === null) {
+        expire()
         throw new SessionExpiredError()
       }
-      const r = await raw('POST', '/api/auth/refresh', { refreshToken: rt }, {}, null)
+      // localStorage の札が自分の知っているものとちがう → 別のタブでログインし直された
+      const foreign = stored !== ownRefresh
+      const r = await raw('POST', '/api/auth/refresh', { refreshToken: stored }, {}, null)
+      if (myGen !== generation) throw new SessionExpiredError() // 取り直しの間に、ログアウト・ログインし直した
       if (r.status === 401 || r.status === 400) {
-        if (myGen === generation) expire()
+        expire()
         throw new SessionExpiredError()
       }
       // 500 など：札は捨てない（次の操作・次の開き直しで使える）
       if (r.status < 200 || r.status >= 300 || typeof r.data?.accessToken !== 'string') throw new NetworkError('サーバーでエラーが起きました')
-      if (myGen !== generation) throw new SessionExpiredError() // 取り直しの間にログアウト・ログインし直した
-      accessToken = r.data.accessToken
-      return r.data.accessToken as string
+      const token: string = r.data.accessToken
+      if (foreign) {
+        // 同じ人が別のタブでログインし直しただけなら、その札を引き継ぐ。別の人なら引き継がず、ログインし直しにする
+        // （別の人の札で、この画面の操作を送ってしまわないため。localStorage の札は別のタブのものなので消さない）
+        const me = await raw('GET', '/api/auth/me', undefined, {}, token)
+        if (myGen !== generation) throw new SessionExpiredError()
+        if (me.status === 401) {
+          expire()
+          throw new SessionExpiredError()
+        }
+        if (me.status !== 200) throw new NetworkError('サーバーでエラーが起きました')
+        if (me.data?.user?.id !== state.user?.id) {
+          expire()
+          throw new SessionExpiredError()
+        }
+        ownRefresh = stored
+        persisted = true
+      }
+      accessToken = token
+      return token
     })()
     refreshing = p
     const clear = () => {
@@ -135,14 +169,19 @@ export function createSession(deps: SessionDeps) {
    */
   async function call<T = any>(method: string, path: string, opts: CallOptions = {}): Promise<{ status: number; data: T }> {
     const headers = opts.headers ?? {}
+    // この操作を始めたときの世代。待っている間にログアウト・別の人のログインがあったら、この操作は続けない
+    // （別の人の札で取り直して、この人が書いた内容を別の人の名前で送ってしまわないため）
+    const gen = generation
     const send = () => raw(method, path, opts.body, headers, opts.auth ? accessToken : null)
     let r = await send()
     if (opts.auth && r.status === 401 && r.data?.code === 'unauthorized') {
+      if (gen !== generation) throw new SessionExpiredError()
       await refreshAccess()
+      if (gen !== generation) throw new SessionExpiredError()
       r = await send()
       if (r.status === 401) {
         // 取り直したのに、また 401：取り直しとやり直しを繰り返さず、ログインし直しにする
-        expire()
+        if (gen === generation) expire()
         throw new SessionExpiredError()
       }
     }
@@ -151,15 +190,25 @@ export function createSession(deps: SessionDeps) {
   }
 
   function setSession(tokens: { accessToken: string; refreshToken: string; user: User }) {
+    // 前の札（取り直しに失敗したまま残っていたものなど）は、サーバーでも使えなくする（7 日間使える札を残さない）
+    const stale = ownRefresh ?? readRefresh()
     generation++
+    refreshing = null
     accessToken = tokens.accessToken
     ownRefresh = tokens.refreshToken
     try {
       deps.localStorage.setItem(REFRESH_KEY, tokens.refreshToken)
+      persisted = true
     } catch {
-      // 保存できない（容量いっぱいなど）：このタブの間はログインしたまま。開き直すとログアウトになる
+      // 保存できない（容量いっぱいなど）：このタブの間は、メモリの札でログインを続ける。開き直すとログアウトになる
+      persisted = false
     }
     state.user = tokens.user
+    if (stale && stale !== tokens.refreshToken) {
+      raw('POST', '/api/auth/logout', { refreshToken: stale }, {}, null).catch(() => {
+        // 伝えられなくても、7 日で使えなくなる
+      })
+    }
   }
 
   async function login(email: string, password: string): Promise<User> {
@@ -178,17 +227,19 @@ export function createSession(deps: SessionDeps) {
     const rt = readRefresh()
     if (rt) {
       ownRefresh = rt
+      persisted = true
       try {
         await refreshAccess()
         // 取り直しは accessToken しか返さないので、自分の情報は別に読む
         const { data } = await call<{ user: User }>('GET', '/api/auth/me', { auth: true })
         if (startGen === generation) state.user = data.user
-      } catch {
+      } catch (e) {
         // 通信切れ・500 は札を捨てず、ログアウトの見た目にする（次の開き直しで続けられる）。
         // 取り直しもだめだったときは、expire() が札を消してある
         if (startGen === generation) {
           accessToken = null
           state.user = null
+          if (!(e instanceof SessionExpiredError)) state.restoreFailed = true
         }
       }
     }
