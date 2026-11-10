@@ -1,0 +1,103 @@
+// 画面の入口（frontend-test-contract.md 1 節）。本物の main.ts もテストも、これを通して画面を作る。
+import { createApp } from 'vue'
+import { createRouter } from 'vue-router'
+import type { App, } from 'vue'
+import type { Router, RouterHistory } from 'vue-router'
+import AppRoot from './App.vue'
+import { createSession } from './session'
+import { createFlash } from './flash'
+import { createDraftStore } from './draft'
+import { COOKSHARE } from './context'
+import type { CookShare } from './context'
+import Placeholder from './views/PlaceholderView.vue'
+import LoginView from './views/LoginView.vue'
+import RegisterView from './views/RegisterView.vue'
+
+export type Deps = {
+  fetch: typeof fetch // API の呼び出し。テストでは偽のサーバーに差しかえる
+  localStorage: Storage // リフレッシュトークン（画面設計書 2.4 節）
+  sessionStorage: Storage // ログイン画面へ移るときの入力の預かり
+  history: RouterHistory // テストでは createMemoryHistory()
+  randomId: () => string // 投稿の Idempotency-Key を作る
+}
+
+export function createCookShare(deps: Deps): { app: App; router: Router } {
+  const session = createSession({ fetch: deps.fetch, localStorage: deps.localStorage })
+  const draft = createDraftStore(deps.sessionStorage)
+
+  const router = createRouter({
+    history: deps.history,
+    routes: [
+      // 一覧・詳細・投稿・編集の中身は、次の PR で作る（いまは入れ物だけ）
+      { path: '/', component: Placeholder },
+      { path: '/recipes/new', component: Placeholder, meta: { requiresAuth: true } },
+      { path: '/recipes/:id([0-9]+)', component: Placeholder },
+      { path: '/recipes/:id([0-9]+)/edit', component: Placeholder, meta: { requiresAuth: true } },
+      { path: '/register', component: RegisterView },
+      { path: '/login', component: LoginView },
+      // 知らない URL は一覧へ
+      { path: '/:rest(.*)*', redirect: '/' },
+    ],
+  })
+  const flash = createFlash(router)
+
+  // ログインが要る画面：取り直しの完了を待ち、札がまだ使えるか確かめてから開く（使えなければログイン画面へ）
+  router.beforeEach(async (to) => {
+    if (!to.meta.requiresAuth) return true
+    await session.whenReady()
+    const hadUser = !!session.state.user
+    const ok = await session.verify()
+    // 確かめている間にログアウト・別の人のログインがあった場合もあるので、確かめたあとにもう一度ログイン中か見る
+    if (ok && session.state.user) return true
+    // 確かめている間に別の人がログインした：その人をログイン画面へ追い出さず、この移動をやめる（一言も出さない）
+    if (!ok && session.state.user) return false
+    // 札が使えなくなっていたなら、そのことを伝える（最初からログインしていない・自分でログアウトしたときは、何も言わない）
+    if (hadUser && !ok) flash.show('もう一度ログインしてください', 'notice', { navigating: true })
+    return { path: '/login', query: { redirect: to.fullPath } }
+  })
+
+  let loginMove: Promise<void> | null = null
+
+  const cs: CookShare = {
+    session,
+    flash,
+    draft,
+    router,
+    randomId: deps.randomId,
+    prefill: { email: '' },
+    goLogin() {
+      // 並んで走った 2 つの操作が、どちらも札切れになったとき、2 回目は何もしない
+      // （2 回目は戻り先が「ログイン画面そのもの」になり、ログイン後に元の画面へ戻れなくなる）
+      if (loginMove) return loginMove
+      if (router.currentRoute.value.path === '/login') return Promise.resolve()
+      // 待っている間に別の人がログインしていたら、その人をログイン画面へ追い出さない（操作だけが送られなかったと伝える）
+      if (session.state.user) {
+        flash.show('ログインが切りかわったため、操作は送られませんでした。もう一度お試しください', 'error')
+        return Promise.resolve()
+      }
+      flash.show('もう一度ログインしてください', 'notice', { navigating: true })
+      loginMove = router
+        .replace({ path: '/login', query: { redirect: router.currentRoute.value.fullPath } })
+        .then(() => undefined)
+        .finally(() => {
+          loginMove = null
+        })
+      return loginMove
+    },
+  }
+
+  const app = createApp(AppRoot)
+  app.use(router)
+  app.provide(COOKSHARE, cs)
+  // 取り直しは画面を作ったらすぐ始める（ログインなしで見られる画面は、これを待たずに開く）
+  void session.whenReady().then(() => {
+    // 開いたとき、通信切れ・500 でログインの状態を確かめられなかったら、黙らずに伝える（札は捨てていない）
+    if (session.state.restoreFailed) {
+      flash.show('ログインの状態を確かめられませんでした。通信を確かめて、ページを開き直してください', 'error', {
+        // 最初の画面を開く移動が終わる前後どちらでも消えないよう、1 回の移動までは出し続ける
+        navigating: true,
+      })
+    }
+  })
+  return { app, router }
+}
