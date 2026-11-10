@@ -1,5 +1,5 @@
 // 画面の入口（frontend-test-contract.md 1 節）。本物の main.ts もテストも、これを通して画面を作る。
-import { createApp } from 'vue'
+import { createApp, reactive } from 'vue'
 import { createRouter } from 'vue-router'
 import type { App, } from 'vue'
 import type { Router, RouterHistory } from 'vue-router'
@@ -68,6 +68,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     router,
     randomId: deps.randomId,
     prefill: { email: '' },
+    listVersion: reactive({ n: 0 }),
     goLogin() {
       // 並んで走った 2 つの操作が、どちらも札切れになったとき、2 回目は何もしない
       // （2 回目は戻り先が「ログイン画面そのもの」になり、ログイン後に元の画面へ戻れなくなる）

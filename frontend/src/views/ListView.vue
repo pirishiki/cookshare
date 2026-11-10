@@ -22,6 +22,7 @@ const phase = ref<'loading' | 'ready' | 'error'>('loading') // 先頭の読み�
 const moreState = ref<'idle' | 'loading' | 'error'>('idle') // 「さらに読み込む」の状態
 const updatedNotice = ref(false) // 更新順で読み進める間に、先頭が変わった
 const checkFailed = ref(false) // 先頭の取り直しに失敗した
+const headFailed = ref(false) // 読み直し（先頭から）に失敗した。出ている一覧は残す
 
 // 返事が来たとき「いまも同じ読み込みか」を確かめるための番号。並びを変える・読み直すたびに増やす。
 // 古い返事（別の並びの返事、別の nextBefore）を画面に使わないため
@@ -29,13 +30,15 @@ let loadId = 0
 let alive = true
 // 先頭 1 ページ目の「id と更新日時」の並び。取り直した先頭と比べて、変わったかを調べる
 let snapshot = ''
+let checkSeq = 0 // 「さらに読み込む」ごとに増やす番号
 
 onBeforeUnmount(() => {
   alive = false
   loadId++
 })
 
-const fingerprint = (xs: Item[]) => xs.map((x) => `${x.id}:${x.updatedAt}`).join(',')
+// 日時は秒までしかないので、同じ秒の中で直されても気づけるよう、表示する項目も比べる
+const fingerprint = (xs: Item[]) => xs.map((x) => `${x.id}:${x.updatedAt}:${x.title}:${x.authorDisplayName}:${x.ingredientCount}`).join('|')
 
 function listUrl(s: Sort, before?: string | null) {
   const p = new URLSearchParams()
@@ -45,7 +48,8 @@ function listUrl(s: Sort, before?: string | null) {
   return '/api/recipes' + (q ? `?${q}` : '')
 }
 
-/** 続きに同じレシピがもう一度出たら、id で 1 つにまとめる。残すのは updatedAt が新しいほう */
+/** 続きに同じレシピがもう一度出たら、id で 1 つにまとめる。残すのは updatedAt が新しいほう。
+ * 同じ値（日時は秒まで）や読めない値のときは、あとから取ったもの（新しい内容）を残す */
 function mergeById(current: Item[], incoming: Item[]): Item[] {
   const out = [...current]
   const at = new Map(out.map((x, i) => [x.id, i]))
@@ -54,22 +58,29 @@ function mergeById(current: Item[], incoming: Item[]): Item[] {
     if (i === undefined) {
       at.set(it.id, out.length)
       out.push(it)
-    } else if (Date.parse(it.updatedAt) > Date.parse(out[i].updatedAt)) {
+    } else if (!(Date.parse(out[i].updatedAt) > Date.parse(it.updatedAt))) {
       out[i] = it
     }
   }
   return out
 }
 
-async function loadHead() {
+/**
+ * 先頭から読む。reset が true（並びを変えたとき・開いたとき）は、出ているものを空にして読み直す。
+ * false（「先頭から読み直す」・「もう一度読み込む」・削除のあと）は、成功するまで出ている分を消さない（失敗しても残す）
+ */
+async function loadHead(reset = true) {
   const id = ++loadId
   const s = sort.value
-  phase.value = 'loading'
-  items.value = []
-  nextBefore.value = null
+  if (reset || items.value.length === 0) {
+    phase.value = 'loading'
+    items.value = []
+    nextBefore.value = null
+  }
   moreState.value = 'idle'
   updatedNotice.value = false
   checkFailed.value = false
+  headFailed.value = false
   try {
     const { data } = await cs.session.call<ListRes>('GET', listUrl(s))
     if (!alive || id !== loadId) return // 古い返事は捨てる
@@ -79,7 +90,9 @@ async function loadHead() {
     phase.value = 'ready'
   } catch {
     if (!alive || id !== loadId) return
-    phase.value = 'error'
+    // 出ている分があれば残して、一覧の上に赤の帯を出す。なければ、画面いっぱいの「読み込めませんでした」
+    if (phase.value === 'ready' && items.value.length > 0) headFailed.value = true
+    else phase.value = 'error'
   }
 }
 
@@ -90,6 +103,8 @@ async function loadMore() {
   const before = nextBefore.value
   moreState.value = 'loading'
   checkFailed.value = false
+  // 先頭の取り直しの結果は、何回目の「さらに読み込む」のものかを確かめて使う（前の返事が新しい結果を上書きしない）
+  const mySeq = ++checkSeq
   // 更新順のときだけ、続きと一緒に先頭を取り直す（定期的には見に行かない）
   const recheck =
     s === 'updated'
@@ -111,12 +126,14 @@ async function loadMore() {
   if (recheck) {
     const r = await recheck
     if (!alive || id !== loadId) return
+    if (mySeq !== checkSeq) return // もっと新しい取り直しが始まっている
     if (!r.ok) checkFailed.value = true // 続きの読み込みは止めない
     else if (fingerprint(r.data.items) !== snapshot) updatedNotice.value = true
   }
 }
 
 function retry() {
+  if (headFailed.value) return void loadHead(false)
   if (phase.value === 'error') void loadHead()
   else void loadMore()
 }
@@ -138,6 +155,11 @@ watch(
   { immediate: true },
 )
 watch(sort, () => void loadHead(), { immediate: true })
+// 削除などで一覧が古くなったと知らされたら、出ている分を残したまま先頭から読み直す
+watch(
+  () => cs.listVersion.n,
+  () => void loadHead(false),
+)
 
 // 選んでいるチップは、スマホ幅でも画面の中に動かす（横スクロールの行の外に隠れないように）
 const chips = { created: ref<HTMLElement | null>(null), updated: ref<HTMLElement | null>(null) }
@@ -152,8 +174,12 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
 </script>
 
 <template>
-  <button v-if="updatedNotice" type="button" class="banner banner-notice banner-button" @click="loadHead">更新があります。先頭から読み直す</button>
+  <button v-if="updatedNotice" type="button" class="banner banner-notice banner-button" @click="loadHead(false)">更新があります。先頭から読み直す</button>
   <p v-if="checkFailed" class="banner banner-error" role="alert">更新を確かめられませんでした</p>
+  <div v-if="headFailed">
+    <p class="banner banner-error" role="alert">読み込めませんでした</p>
+    <button type="button" class="btn btn-block" @click="retry">もう一度読み込む</button>
+  </div>
 
   <div class="chips" role="group" aria-label="並び">
     <button :ref="(el) => (chips.created.value = el as HTMLElement)" type="button" class="chip" :aria-pressed="sort === 'created'" @click="choose('created')">新しい順</button>
@@ -164,12 +190,12 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
 
   <div v-else-if="phase === 'error'">
     <p class="banner banner-error" role="alert">読み込めませんでした</p>
-    <button type="button" class="btn" @click="retry">もう一度読み込む</button>
+    <button type="button" class="btn btn-block" @click="retry">もう一度読み込む</button>
   </div>
 
   <div v-else-if="items.length === 0">
     <p>まだレシピがありません。最初の 1 件を投稿してみましょう</p>
-    <RouterLink to="/recipes/new" class="btn btn-primary">最初のレシピを投稿する</RouterLink>
+    <RouterLink to="/recipes/new" class="btn btn-primary btn-block">最初のレシピを投稿する</RouterLink>
   </div>
 
   <template v-else>
@@ -183,7 +209,7 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
     </ul>
     <div v-if="moreState === 'error'">
       <p class="banner banner-error" role="alert">読み込めませんでした</p>
-      <button type="button" class="btn" @click="retry">もう一度読み込む</button>
+      <button type="button" class="btn btn-block" @click="retry">もう一度読み込む</button>
     </div>
     <button v-else-if="nextBefore" type="button" class="btn btn-block" :disabled="moreState === 'loading'" @click="loadMore">
       {{ moreState === 'loading' ? '読み込んでいます…' : 'さらに読み込む' }}

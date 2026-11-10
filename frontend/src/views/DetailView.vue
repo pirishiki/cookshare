@@ -45,6 +45,7 @@ async function load() {
   const wanted = idParam.value
   recipe.value = null
   confirming.value = false
+  deleting.value = false
   banner.value = ''
   // 番号として読めないもの（abc・0・符号つき）は、サーバーに聞かずに「見つからない」
   if (!/^[1-9]\d*$/.test(wanted)) {
@@ -72,17 +73,36 @@ async function remove() {
   if (!r || deleting.value) return // 2 回押し
   deleting.value = true
   banner.value = ''
+  // 送っている間に、別の画面（一覧・別のレシピ・投稿など）へ移ることがある。
+  // 返事が来たとき「まだこの画面か」を確かめ、ちがえば、移動・赤の帯など画面を動かすことはしない
+  const myLoad = loadId
+  const same = () => alive && myLoad === loadId
   try {
     await cs.session.call('DELETE', `/api/recipes/${r.id}`, { auth: true })
-    cs.flash.show('削除しました', 'done', { navigating: true })
-    await router.push('/')
+    // 消えたので、一覧が開いていても古くならないよう、読み直させる
+    cs.listVersion.n++
+    if (same()) {
+      cs.flash.show('削除しました', 'done', { navigating: true })
+      await router.push('/')
+    } else {
+      cs.flash.show('削除しました', 'done') // いま開いている画面の上に出す（引き戻さない）
+    }
   } catch (e) {
     if (e instanceof SessionExpiredError) {
-      await cs.goLogin()
+      if (same()) await cs.goLogin()
+      else cs.flash.show('もう一度ログインしてください', 'notice')
     } else if (e instanceof ApiError && e.status === 404) {
       // 別のタブで先に削除されていた：削除が成功したときと同じ扱い
-      cs.flash.show('すでに削除されています', 'notice', { navigating: true })
-      await router.push('/')
+      cs.listVersion.n++
+      if (same()) {
+        cs.flash.show('すでに削除されています', 'notice', { navigating: true })
+        await router.push('/')
+      } else {
+        cs.flash.show('すでに削除されています', 'notice')
+      }
+    } else if (!same()) {
+      // 別の画面にいる：その画面に、前の画面の失敗を出さない。失敗は知らせだけ出す
+      cs.flash.show(`「${r.title}」の削除に失敗しました。もう一度お試しください`, 'error')
     } else if (e instanceof ApiError && e.status === 403) {
       confirming.value = false
       banner.value = 'このレシピは削除できません'
@@ -91,7 +111,7 @@ async function remove() {
       banner.value = '削除できませんでした。もう一度お試しください'
     }
   } finally {
-    deleting.value = false
+    if (same()) deleting.value = false
   }
 }
 
@@ -120,7 +140,7 @@ const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recip
   <div v-else-if="phase === 'error'">
     <RouterLink to="/">← 一覧へ</RouterLink>
     <p class="banner banner-error" role="alert">読み込めませんでした</p>
-    <button type="button" class="btn" @click="load">もう一度読み込む</button>
+    <button type="button" class="btn btn-block" @click="load">もう一度読み込む</button>
   </div>
 
   <article v-else-if="recipe">
@@ -131,7 +151,8 @@ const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recip
       投稿日 {{ localDate(recipe.createdAt) }}<template v-if="edited">／更新日 {{ localDate(recipe.updatedAt) }}</template>
     </p>
     <p v-if="banner" class="banner banner-error" role="alert">{{ banner }}</p>
-    <p v-if="recipe.description">{{ recipe.description }}</p>
+    <!-- 入れた改行を、表示でも改行のまま見せる -->
+    <p v-if="recipe.description" style="white-space: pre-wrap">{{ recipe.description }}</p>
 
     <h2>材料</h2>
     <ul class="ingredients">
@@ -143,7 +164,7 @@ const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recip
 
     <h2>手順</h2>
     <ol>
-      <li v-for="(s, i) in recipe.steps" :key="i">{{ s }}</li>
+      <li v-for="(s, i) in recipe.steps" :key="i" style="white-space: pre-wrap">{{ s }}</li>
     </ol>
 
     <template v-if="isOwner">

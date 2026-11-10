@@ -257,3 +257,11 @@ article {
   border-color: var(--red);
   color: #fff;
 }
+
+/* スマホ幅：詳細の「編集する」「削除する」も横いっぱい（画面設計書 2.3 節）。横に並べて 2 つで幅を分ける */
+.actions .btn {
+  flex: 1;
+}
+a.btn-block {
+  display: flex;
+}
