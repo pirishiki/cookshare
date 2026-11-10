@@ -104,7 +104,6 @@ async function loadMore() {
   const before = nextBefore.value
   moreState.value = 'loading'
   checkFailed.value = false
-  headFailed.value = false // 続きを試すので、先頭の読み直しの失敗の帯は古くなる（「もう一度読み込む」が 2 つ出て食いちがわないように）
   // 先頭の取り直しの結果は、何回目の「さらに読み込む」のものかを確かめて使う（前の返事が新しい結果を上書きしない）
   const mySeq = ++checkSeq
   // 更新順のときだけ、続きと一緒に先頭を取り直す（定期的には見に行かない）
@@ -138,11 +137,6 @@ async function loadMore() {
   }
 }
 
-function retry() {
-  if (headFailed.value) return void loadHead(false)
-  if (phase.value === 'error') void loadHead()
-  else void loadMore()
-}
 
 function choose(s: Sort) {
   void router.push({ path: '/', query: s === 'updated' ? { sort: 'updated' } : {} })
@@ -184,7 +178,7 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
   <p v-if="checkFailed" class="banner banner-error" role="alert">更新を確かめられませんでした</p>
   <div v-if="headFailed">
     <p class="banner banner-error" role="alert">読み込めませんでした</p>
-    <button type="button" class="btn btn-block" @click="retry">もう一度読み込む</button>
+    <button type="button" class="btn btn-block" @click="loadHead(false)">もう一度読み込む</button>
   </div>
 
   <div class="chips" role="group" aria-label="並び">
@@ -196,7 +190,7 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
 
   <div v-else-if="phase === 'error'">
     <p class="banner banner-error" role="alert">読み込めませんでした</p>
-    <button type="button" class="btn btn-block" @click="retry">もう一度読み込む</button>
+    <button type="button" class="btn btn-block" @click="loadHead()">もう一度読み込む</button>
   </div>
 
   <div v-else-if="items.length === 0">
@@ -215,7 +209,7 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
     </ul>
     <div v-if="moreState === 'error'">
       <p class="banner banner-error" role="alert">読み込めませんでした</p>
-      <button type="button" class="btn btn-block" @click="retry">もう一度読み込む</button>
+      <button type="button" class="btn btn-block" @click="loadMore">もう一度読み込む</button>
     </div>
     <button v-else-if="nextBefore" type="button" class="btn btn-block" :disabled="moreState === 'loading'" @click="loadMore">
       {{ moreState === 'loading' ? '読み込んでいます…' : 'さらに読み込む' }}

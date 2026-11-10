@@ -244,8 +244,8 @@ describe('#R6: お知らせは複数持てる（別の画面の知らせが上�
   })
 })
 
-describe('#R7: 「もう一度読み込む」が 2 つ出ても、下のものは続きを読み直す', () => {
-  it('先頭の読み直しに失敗したあと、続きの読み込みを試せて、成功すると赤の帯は消える', async () => {
+describe('#R7（再々レビューで見直し）: 「もう一度読み込む」が 2 つ出たとき、それぞれが自分の読み込みをやり直す', () => {
+  it('下のボタンは続きを読み直す。続きが読めても、先頭の読み直しの失敗の帯は（まだ古い一覧が出ているので）残る', async () => {
     const api = createFakeApi()
     const me = api.seedUser()
     api.seedMany(45, me)
@@ -258,6 +258,87 @@ describe('#R7: 「もう一度読み込む」が 2 つ出ても、下のもの�
     expect(ctx.has('読み込めませんでした')).toBe(true)
     await ctx.press('さらに読み込む') // 続きは成功する
     expect(titles(ctx).length).toBeGreaterThan(before)
-    expect(ctx.has('読み込めませんでした')).toBe(false) // 続きが読めたので、上の赤の帯は古い。消える
+    // 古い一覧が出たまま知らせがなくなる、ということがない（先頭の読み直しに成功するまで帯は残る）
+    expect(ctx.has('読み込めませんでした')).toBe(true)
+    await ctx.press('もう一度読み込む') // 上の帯のボタン：先頭の読み直し（今度は成功）
+    expect(ctx.has('読み込めませんでした')).toBe(false)
+  })
+})
+
+// ---- 再々レビュー（Sonnet・2 回目の直しの差分）の指摘（#RR1〜#RR5）----
+describe('#RR1: 同じ文を出し直しても、残り回数は大きいほうを残す', () => {
+  it('移動先に出す知らせを、同じ文でいまの画面用に出し直しても、移動先で消えない', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: {} }, { path: '/a', component: {} }] })
+    await router.push('/')
+    const f = createFlash(router)
+    f.show('もう一度ログインしてください', 'notice', { navigating: true })
+    f.show('もう一度ログインしてください', 'notice') // 同じ文を、移動しない形で出し直す
+    await router.push('/a')
+    expect(f.state.items.map((i) => i.text)).toEqual(['もう一度ログインしてください'])
+  })
+})
+
+describe('#RR2: 上限を超えて捨てるとき、残す必要のある知らせを捨てない', () => {
+  it('移動先に出す知らせ（別アカウントの知らせなど）と赤の失敗は、いまの画面だけの注意から先に捨てる', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: {} }] })
+    await router.push('/')
+    const f = createFlash(router)
+    f.show('別アカウントの知らせ', 'notice', { navigating: true, navs: 2 })
+    f.show('失敗', 'error')
+    f.show('注意その 1', 'notice')
+    f.show('注意その 2', 'notice')
+    const texts = f.state.items.map((i) => i.text)
+    expect(texts).toContain('別アカウントの知らせ')
+    expect(texts).toContain('失敗')
+    expect(texts).toHaveLength(3)
+  })
+})
+
+describe('#RR3: 読み込み中に、同じレシピの削除の合図が来たとき', () => {
+  it('開き直しの読み込みが、削除の前の内容を返しても、消えたレシピを出さず「見つかりませんでした」にする', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const a = api.seedRecipe({ author: me, title: 'レシピA' })
+    const ctx = await mountAt(`/recipes/${a.id}`, { api, user: me })
+    await ctx.press('削除する')
+    const del = api.hold(isDelete)
+    await ctx.press(frameDelete(ctx))
+    await ctx.router.push('/')
+    await settle()
+    const preDelete = await (await api.fetch(`/api/recipes/${a.id}`)).json() // 削除の前の内容
+    const get = api.hold((r) => r.method === 'GET' && r.path === `/api/recipes/${a.id}`)
+    await ctx.router.push(`/recipes/${a.id}`) // 開き直す：読み込み中（返事はまだ）
+    await settle()
+    del.release() // 削除が成功する（合図が届く）
+    await settle(6)
+    get.respond(200, preDelete) // 読み込みの返事が、削除の前の内容で届く
+    await settle(8)
+    expect(ctx.has('このレシピは見つかりませんでした')).toBe(true)
+    expect(ctx.has('レシピA')).toBe(false)
+  })
+})
+
+describe('#RR5: 続けて届いた 2 件の削除の合図を取りこぼさない', () => {
+  it('2 つのレシピの削除が続けて成功しても、その両方を開き直していた画面が読み直す（合図は番号の一覧）', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const a = api.seedRecipe({ author: me, title: 'レシピA' })
+    const b = api.seedRecipe({ author: me, title: 'レシピB' })
+    const ctx = await mountAt(`/recipes/${a.id}`, { api, user: me })
+    await ctx.press('削除する')
+    const g1 = api.hold(isDelete, { times: 1 })
+    await ctx.press(frameDelete(ctx)) // a の削除を送る
+    await ctx.router.push(`/recipes/${b.id}`)
+    await settle()
+    await ctx.press('削除する')
+    const g2 = api.hold(isDelete, { times: 1 })
+    await ctx.press(frameDelete(ctx)) // b の削除を送る
+    await ctx.router.push(`/recipes/${a.id}`) // a を開き直す
+    await settle()
+    g1.release()
+    g2.release() // 2 つの返事が続けて届く（b の合図が、a の合図のすぐあとに来る）
+    await settle(8)
+    expect(ctx.pathname()).toBe(`/recipes/${a.id}`)
+    expect(ctx.has('このレシピは見つかりませんでした')).toBe(true)
   })
 })

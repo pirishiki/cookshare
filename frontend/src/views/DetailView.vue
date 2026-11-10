@@ -71,14 +71,20 @@ const isOwner = computed(() => !!recipe.value && cs.session.state.user?.id === r
 // レシピが削除されたと分かったら、全画面に知らせる。削除を送っている間に画面を離れて、同じレシピをまた開き直していた場合
 // （別の詳細の画面）でも、消えたレシピを出したままにせず、読み直して「見つかりませんでした」にする
 function announceGone(id: number) {
-  cs.gone.id = id
+  // 番号は一覧に積む（続けて 2 件届いても、片方を取りこぼさない）。古いものは捨てる
+  cs.gone.ids.push(id)
+  if (cs.gone.ids.length > 50) cs.gone.ids.splice(0, cs.gone.ids.length - 50)
   cs.gone.n++
 }
 watch(
   () => cs.gone.n,
-  () => {
+  (now, before) => {
     // 削除を送った本人の画面は、このあと一覧へ移る（または自分で扱う）ので読み直さない
-    if (!deleting.value && recipe.value?.id === cs.gone.id) void load()
+    if (deleting.value) return
+    // 今回の合図で増えた番号だけを見る。表示中だけでなく、読み込み中の番号とも比べる
+    // （読み込みの返事が、削除の前の内容で届いて、消えたレシピが出るのを防ぐ。load() は古い返事を捨てる）
+    const fresh = cs.gone.ids.slice(-(now - before))
+    if (fresh.some((id) => String(id) === idParam.value)) void load()
   },
 )
 

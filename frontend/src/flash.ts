@@ -23,11 +23,18 @@ export function createFlash(router: Router) {
    * 同じ文がすでにあれば、1 つにまとめる（あとから出したほうの種類・回数にする）
    */
   function show(text: string, kind: FlashKind = 'notice', opts: { navigating?: boolean; navs?: number } = {}) {
+    // 同じ文を出し直すときは、残り回数の大きいほうを残す（移動先に出したい知らせを、いまの画面用の出し直しで短くして消さない）
+    const left = Math.max(remaining.get(text) ?? 0, opts.navigating ? (opts.navs ?? 1) : 0)
     state.items = state.items.filter((i) => i.text !== text)
     state.items.push({ text, kind })
-    remaining.set(text, opts.navigating ? (opts.navs ?? 1) : 0)
+    remaining.set(text, left)
+    // 上限を超えたら、残す必要が低いものから捨てる：①いまの画面だけの注意・完了（残り 0）→②移動先に出す注意・完了
+    // →③最後まで赤（失敗）。同じ順位の中では古いものから。別アカウントの知らせ（残り 2）や失敗を、先に捨てない
+    const rank = (i: FlashItem) => (i.kind === 'error' ? 2 : (remaining.get(keyOf(i)) ?? 0) > 0 ? 1 : 0)
     while (state.items.length > MAX_ITEMS) {
-      const dropped = state.items.shift()!
+      let victim = 0
+      for (let k = 1; k < state.items.length; k++) if (rank(state.items[k]) < rank(state.items[victim])) victim = k
+      const [dropped] = state.items.splice(victim, 1)
       remaining.delete(keyOf(dropped))
     }
   }
