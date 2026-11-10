@@ -1,0 +1,172 @@
+/* 画面の見た目（画面設計書 2.3 節）。スマホ 360px を基準にし、ボタンは高さ 44px 以上、入力欄の文字は 16px 以上。 */
+:root {
+  --green: #2f7d4f;
+  --red: #b3362b;
+  --red-bg: #fbe9e7;
+  --yellow-bg: #fff6d6;
+  --green-bg: #e3f4e8;
+  --line: #d9d9d9;
+  --text: #222;
+  --muted: #666;
+  --bg: #fff;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #eee;
+    --muted: #aaa;
+    --bg: #1b1b1b;
+    --line: #444;
+    --red-bg: #4a2420;
+    --yellow-bg: #4a4220;
+    --green-bg: #1f3f2b;
+    --red: #ff8a7d;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: sans-serif;
+  line-height: 1.6;
+  /* 画面の高さを 100vh だけで決めない */
+  min-height: 100dvh;
+}
+h1 {
+  font-size: 1.4rem;
+}
+a {
+  color: var(--green);
+}
+.muted {
+  color: var(--muted);
+}
+.page {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+/* 上の帯 */
+.header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.brand {
+  font-weight: bold;
+  font-size: 1.2rem;
+  text-decoration: none;
+}
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px; /* ☰ との間は 8px 以上 */
+}
+.menu {
+  position: absolute;
+  right: 16px;
+  top: 100%;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+/* ボタン：高さ 44px 以上 */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 1rem;
+  text-decoration: none;
+  cursor: pointer;
+}
+.btn-primary {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+}
+.btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.btn-block {
+  width: 100%;
+}
+
+/* フォーム */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.field label {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: bold;
+}
+.field input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 1rem; /* 16px 以上（iPhone の自動拡大を防ぐ） */
+}
+.field input[aria-invalid='true'] {
+  border-color: var(--red);
+}
+.field .row {
+  display: flex;
+  gap: 8px;
+}
+.eye {
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 1.2rem;
+  cursor: pointer;
+}
+.field-error {
+  margin: 4px 0 0;
+  color: var(--red);
+}
+
+/* お知らせの帯：注意＝黄・失敗＝赤・完了＝緑 */
+.banner {
+  margin: 0 0 16px;
+  padding: 12px;
+  border-radius: 8px;
+}
+.banner-notice {
+  background: var(--yellow-bg);
+}
+.banner-error {
+  background: var(--red-bg);
+  color: var(--red);
+}
+.banner-done {
+  background: var(--green-bg);
+}
