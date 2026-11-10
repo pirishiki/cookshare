@@ -42,6 +42,23 @@ describe('#1: 待っている間に別の人がログインしたとき、その
     expect(api.callsTo('POST /api/auth/refresh')).toHaveLength(0)
     expect(ctx.localStorage.holds(taroRefresh)).toBe(true)
     expect(ctx.find('＋ 投稿')).not.toBeNull() // たろうはログインしたまま
+    // みどりの古い確認のせいで、たろうに「もう一度ログインしてください」が出ない
+    expect(ctx.has('もう一度ログインしてください')).toBe(false)
+  })
+
+  it('別のタブの別の人の札が localStorage に残っているとき、ログインし直しても、その札をサーバーで失効させない', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const taro = api.seedUser({ displayName: 'たろう' })
+    const ctx = await mountAt('/', { api, user: me })
+    const other = await loginAs(api, taro) // 別のタブで、たろうがログイン
+    ctx.localStorage.setItem(REFRESH_KEY, other.refreshToken)
+    api.expireAccessTokens()
+    await ctx.press('＋ 投稿') // 別の人の札だと分かって、ログイン画面へ
+    expect(ctx.pathname()).toBe('/login')
+    api.clearCalls()
+    await ctx.logIn(me)
+    expect(api.callsTo('POST /api/auth/logout')).toHaveLength(0)
   })
 })
 
@@ -126,6 +143,31 @@ describe('#9: 返事が来ないまま待ち続けない', () => {
     await settle(4)
     expect(ctx.has('サーバーに届きませんでした')).toBe(true)
     expect(ctx.has('送っています…')).toBe(false)
+  })
+})
+
+describe('#9 の続き: 返事の本文を読んでいる途中の時間切れも、通信切れ', () => {
+  it('ヘッダーは届いたが本文が止まったまま 30 秒たったら、成功にせず、理由を出す', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const ctx = await mountAt('/login')
+    const u = ctx.api.seedUser()
+    ctx.api.fetch = ((_url: string, init: RequestInit) =>
+      Promise.resolve({
+        status: 200,
+        json: () =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+          }),
+      })) as any
+    await ctx.reload('/login')
+    setValue(ctx.field('メールアドレス'), u.email)
+    setValue(ctx.field('パスワード'), u.password)
+    await settle(1)
+    await ctx.submit()
+    await vi.advanceTimersByTimeAsync(30_001)
+    await settle(4)
+    expect(ctx.has('サーバーに届きませんでした')).toBe(true)
+    expect(ctx.pathname()).toBe('/login')
   })
 })
 
@@ -234,6 +276,8 @@ describe('#7 #8 #11: 入力の確認がサーバーと同じ', () => {
     expect(checkDisplayName('た' + LONE).error).toBe('使えない文字がふくまれています')
     expect(checkEmail('a' + LONE + '@example.com').error).toBeTruthy()
     expect(checkPassword('abcdefg1' + LONE)).toBe('使えない文字がふくまれています')
+    // パスワードはサーバーが制御文字を断らないので、タブをふくんでいても画面は断らない
+    expect(checkPassword('abcdefg1\t')).toBeUndefined()
     // 対になっている絵文字は使える
     expect(checkDisplayName(String.fromCodePoint(0x1f600)).error).toBeUndefined()
   })

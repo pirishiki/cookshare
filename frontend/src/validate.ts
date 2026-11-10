@@ -74,7 +74,8 @@ export function checkEmail(raw: string): { value: string; error?: string } {
 export function checkPassword(pw: string): string | undefined {
   if (pw === '') return MSG.passwordEmpty
   // 対になっていないサロゲートは、送ると別の字に化けて、入れたものとちがうパスワードで登録されてしまう
-  if (FORBIDDEN_RE.test(pw)) return MSG.forbidden
+  // パスワードはサーバーが制御文字を断らないので、画面も対になっていないサロゲートだけを断る
+  if (/\p{Cs}/u.test(pw)) return MSG.forbidden
   if (cpLen(pw) < LIMITS.passwordMin) return MSG.passwordShort
   // 全角の英数字は数えない（半角の英字と数字を 1 字以上ずつ）
   if (!/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) return MSG.passwordKind

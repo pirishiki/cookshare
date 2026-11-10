@@ -81,6 +81,9 @@ export function createSession(deps: SessionDeps) {
         try {
           data = await res.json()
         } catch {
+          // 本文を読んでいる途中の時間切れは、成功（本文なし）ではなく通信切れ。
+          // 成功に見せると、保存されたかどうか分からないまま画面が失敗して、二重に送ってしまう
+          if (ctrl.signal.aborted) throw new NetworkError()
           data = null
         }
       }
@@ -190,8 +193,9 @@ export function createSession(deps: SessionDeps) {
   }
 
   function setSession(tokens: { accessToken: string; refreshToken: string; user: User }) {
-    // 前の札（取り直しに失敗したまま残っていたものなど）は、サーバーでも使えなくする（7 日間使える札を残さない）
-    const stale = ownRefresh ?? readRefresh()
+    // この画面が持っていた前の札（取り直しに失敗したまま残っていたものなど）は、サーバーでも使えなくする
+    // （7 日間使える札を残さない）。localStorage にある札は、別のタブのものかもしれないので触らない
+    const stale = ownRefresh
     generation++
     refreshing = null
     accessToken = tokens.accessToken

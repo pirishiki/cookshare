@@ -47,10 +47,12 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     await session.whenReady()
     const hadUser = !!session.state.user
     const ok = await session.verify()
-    // 確かめている間にログアウトされた場合もあるので、確かめたあとにもう一度ログイン中か見る
+    // 確かめている間にログアウト・別の人のログインがあった場合もあるので、確かめたあとにもう一度ログイン中か見る
     if (ok && session.state.user) return true
-    // 札が使えなくなっていたなら、そのことを伝える（最初からログインしていないときは、何も言わない）
-    if (hadUser) flash.show('もう一度ログインしてください', 'notice', { navigating: true })
+    // 確かめている間に別の人がログインした：その人をログイン画面へ追い出さず、この移動をやめる（一言も出さない）
+    if (!ok && session.state.user) return false
+    // 札が使えなくなっていたなら、そのことを伝える（最初からログインしていない・自分でログアウトしたときは、何も言わない）
+    if (hadUser && !ok) flash.show('もう一度ログインしてください', 'notice', { navigating: true })
     return { path: '/login', query: { redirect: to.fullPath } }
   })
 
