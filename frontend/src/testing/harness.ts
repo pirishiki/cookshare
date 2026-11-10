@@ -337,6 +337,10 @@ function buildCtx(opts: MountOptions) {
     },
   })
 
+  // jsdom には scrollIntoView がない。何もしない関数を既定で入れ、dispose で元に戻す（F25 のテストは spy に差しかえる）
+  const savedScroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, writable: true, value: function () {} })
+
   const state = {
     app: null as any,
     router: null as any,
@@ -543,6 +547,8 @@ function buildCtx(opts: MountOptions) {
       teardown()
       if (savedMatchMedia) Object.defineProperty(window, 'matchMedia', savedMatchMedia)
       else delete (window as any).matchMedia
+      if (savedScroll) Object.defineProperty(Element.prototype, 'scrollIntoView', savedScroll)
+      else delete (Element.prototype as any).scrollIntoView
     },
   }
   return ctx

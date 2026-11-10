@@ -205,24 +205,18 @@ describe('F25: ?sort= の読み方', () => {
   })
 
   it('F25: 選んでいるチップは、画面の中に動かす（scrollIntoView が、そのチップに対して呼ばれる）。スマホ幅でも', async () => {
-    const proto = Element.prototype as any
-    const saved = Object.getOwnPropertyDescriptor(proto, 'scrollIntoView')
+    // harness.ts が何もしない既定の scrollIntoView を入れている。ここでは呼ばれたかを記録する spy に差しかえる（テストごとに harness が元に戻す）
     const spy = vi.fn()
-    proto.scrollIntoView = spy // jsdom には scrollIntoView がないので、呼ばれたかを記録するものに差しかえる
-    try {
-      const { api } = setup(3)
-      const ctx = await mountAt('/?sort=updated', { api, viewport: 'mobile' })
-      const chip = ctx.get('更新順')
-      const touched = (el: Element) => spy.mock.contexts.some((c) => c === el || (c as Element)?.contains?.(el) || el.contains(c as Element))
-      expect(touched(chip), '開いたとき、選ばれている「更新順」が画面の中へ動く').toBe(true)
-      spy.mockClear()
-      await ctx.press('新しい順')
-      await settle(2)
-      expect(touched(ctx.get('新しい順')), '選びなおした「新しい順」が画面の中へ動く').toBe(true)
-    } finally {
-      if (saved) Object.defineProperty(proto, 'scrollIntoView', saved)
-      else delete proto.scrollIntoView
-    }
+    ;(Element.prototype as any).scrollIntoView = spy
+    const { api } = setup(3)
+    const ctx = await mountAt('/?sort=updated', { api, viewport: 'mobile' })
+    // 呼び先は、チップそのもの、またはチップの中の要素だけ（祖先に対して呼んだものは数えない）
+    const touched = (el: Element) => spy.mock.contexts.some((c) => c === el || el.contains(c as Element))
+    expect(touched(ctx.get('更新順')), '開いたとき、選ばれている「更新順」が画面の中へ動く').toBe(true)
+    spy.mockClear()
+    await ctx.press('新しい順')
+    await settle(2)
+    expect(touched(ctx.get('新しい順')), '選びなおした「新しい順」が画面の中へ動く').toBe(true)
   })
 })
 

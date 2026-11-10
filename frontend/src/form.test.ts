@@ -1,4 +1,4 @@
-// 投稿・編集画面の場面：F7・F8・F9・F12・F15・F16・F22（編集）・F26・F29（編集）・F30・F33（編集）・F34・F37（画面設計書 1・2.2・2.4・5 節、10 節）。
+// 投稿・編集画面の場面：F7・F8・F9・F10（投稿・編集の保存でのやり直し。札の取り直し全般は session.test.ts）・F12・F15・F16・F22（編集）・F26・F29（編集）・F30・F33（編集）・F34・F37（画面設計書 1・2.2・2.4・5 節、10 節）。
 // F1〜F38 のうち、F35（投稿し直す）・F38（409 のあと）は conflict.test.ts、F36（別の人のログイン）は session.test.ts、F33（詳細）は detail.test.ts
 import { describe, it, expect } from 'vitest'
 import {
@@ -548,9 +548,9 @@ describe('入力の確認（画面の部品。サーバーと同じ規則）', (
     expect(ctx.read().title).toBe('肉じゃが')
   })
 
-  it('F7: 材料が 31 行・手順が 21 個になったら送らない（理由が一覧の下に出る）。ちょうど 30 行・20 個なら送れる', async () => {
+  it('F7: 材料が 30 行・手順が 20 個に達したら「足す」が押せなくなり、理由が横に出る（31 行・21 個は作れない）。ちょうど 30 行・20 個なら送れる', async () => {
     const grow = async (ctx: Ctx, name: '材料' | '手順', n: number) => {
-      // 行を n になるまで足す。足せなくなったら（上限で「足す」が押せない作りなら）そこで止める
+      // 行を n になるまで足す。上限で「足す」が押せなくなったら、そこで止める
       for (let guard = 0; ctx.section(name).rows.length < n && guard < n + 2; guard++) {
         const had = ctx.section(name).rows.length
         await ctx.press(ctx.section(name).add!)
@@ -579,29 +579,22 @@ describe('入力の確認（画面の部品。サーバーと同じ規則）', (
     expect(posts(ok.api)[0].body.ingredients).toHaveLength(30)
     expect(posts(ok.api)[0].body.steps).toHaveLength(20)
 
-    // 31 行・21 個は送らない
+    // 画面設計書 5 節：30 行・20 個に達したら「足す」を押せなくし、理由を横に出す。31 行目・21 個目は作れない
     for (const name of ['材料', '手順'] as const) {
       const { api, ctx } = await openNew()
       await ctx.fill({ title: '多すぎる', ingredients: [['A', '']], steps: ['一'] })
       const limit = name === '材料' ? 30 : 20
-      const got = await grow(ctx, name, limit + 1)
-      await fillAll(ctx, name)
-      if (name === '材料') await ctx.fill({ steps: ['一'] })
-      else await ctx.fill({ ingredients: [['A', '']] })
-      if (got <= limit) {
-        // 上限で「足す」が押せなくなる作り：31 行目は作れず、送ることもない
-        expect(isDisabled(ctx.section(name).add), `${name}の上限`).toBe(true)
-        expect(posts(api)).toHaveLength(0)
-        continue
-      }
-      const before = textSet(ctx.container)
-      await ctx.press('投稿する')
-      await settle(2)
-      expect(posts(api), `${name} ${limit + 1}`).toHaveLength(0)
-      const sec = ctx.section(name)
-      const last = sec.rows[sec.rows.length - 1].fields[sec.rows[0].fields.length - 1]
-      const limitEl = name === '材料' ? ctx.section('手順').heading : null
-      expect(newTextBelow(ctx.container, before, last, limitEl), `${name}の一覧の下に理由が出る`).toBe(true)
+      expect(isDisabled(ctx.section(name).add), `${name}：上限の手前では押せる`).toBe(false)
+      expect(await grow(ctx, name, limit + 1)).toBe(limit) // 足そうとしても上限で止まる
+      const add = ctx.section(name).add!
+      expect(isDisabled(add), `${name}：${limit} に達したら「足す」が押せない`).toBe(true)
+      const reason = ctx.containing('上限')[0]
+      expect(reason, `${name}：「上限です」のような理由の字が出る`).toBeTruthy()
+      expect(nearEachOther(add, reason), `${name}：理由が「足す」ボタンの横に出る`).toBe(true)
+      // 押せないボタンを押しても行は増えず、何も送られない
+      await ctx.press(add)
+      expect(ctx.section(name).rows.length).toBe(limit)
+      expect(posts(api)).toHaveLength(0)
     }
   })
 

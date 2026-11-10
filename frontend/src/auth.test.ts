@@ -1,4 +1,5 @@
-// 登録・ログイン画面の場面：F1〜F6・F13・F14・F23（画面設計書 1・6 節、場面の一覧 4 節）
+// 登録・ログイン画面の場面：F1〜F4・F5（「登録する」「ログイン」の 2 回押し。scenarios-minimum.md の F5 と同じ）・F6（未ログインで一覧・詳細を開く）・F13・F14・F23、
+// と F31 のうち「登録・ログイン成功で札が localStorage に入る」分（再読み込み後の続きは session.test.ts）（画面設計書 1・6 節、場面の一覧 4 節）
 import { describe, it, expect } from 'vitest'
 import { mountAt, settle, setValue, isDisabled, messageBelow, newTextBelow, textSet, type Ctx } from './testing/harness'
 import { createFakeApi, MSG } from './testing/fakeApi'

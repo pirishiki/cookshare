@@ -35,3 +35,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router }
 ## 4. 画面の幅の判定
 
 「パソコン幅（ドラッグの「⋮⋮」を出す）」は、`window.matchMedia('(min-width: 481px) and (pointer: fine)')` が真のとき。画面はこの 1 つの問い合わせだけで判定し、テストは `window.matchMedia` を差しかえて、パソコン幅とスマホ幅を作る。
+
+## 5. jsdom にないもの
+
+`Element.prototype.scrollIntoView` は jsdom にない。`src/testing/harness.ts` が、何もしない既定のものを入れる（チップを画面の中に動かすテストだけが、spy に差しかえる）。実装は `?.` を使わず、普通に呼んでよい。

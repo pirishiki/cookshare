@@ -385,16 +385,15 @@ export function createFakeApi() {
     if (req.method !== 'PUT' && req.method !== 'DELETE') return errorResponse(405, 'method_not_allowed', 'この方法は使えません')
     const u = authed(req)
     if (u instanceof Response) return u
-    if (req.method === 'PUT') {
-      const bad415 = unsupportedMedia(req)
-      if (bad415) return bad415
-    }
+    // 確認の順番：①id ②札 ③レシピなし 404 ④本人か 403 ⑤本文の形 400・415
     if (!r) return errorResponse(404, 'not_found', MSG.notFound)
     if (r.authorId !== u.id) return errorResponse(403, 'forbidden', MSG.forbidden)
     if (req.method === 'DELETE') {
       recipes.splice(recipes.indexOf(r), 1)
       return json(204)
     }
+    const bad415 = unsupportedMedia(req)
+    if (bad415) return bad415
     const v = validateRecipe(req.body)
     const ver = req.body?.version
     const fields: Record<string, string> = v.ok ? {} : { ...v.fields }

@@ -62,7 +62,8 @@ describe('F18: 保存で 409', () => {
     expect(squash(ctx.text())).not.toMatch(/人数分自分：/)
     expect(squash(ctx.text())).not.toMatch(/説明自分：/)
     // 先に保存された内容の全体は、折りたたまれていて見えない。開くと見える（aria-expanded などの作りには頼らず、見えるかどうかで確かめる）
-    const hiddenStep = '肉を炒める' // 先に保存された内容の全体にだけある字（入力欄の値は字として数えない）
+    // 食いちがわない欄（説明）の字。差分の表には出ないので、折りたたみの中にだけ出る（入力欄の値は「見える字」として数えない）
+    const hiddenStep = 'しっかり味がしみる定番です。'
     expect(ctx.has(hiddenStep)).toBe(false)
     await ctx.press(/先に保存された内容を全部見る/)
     expect(ctx.has(hiddenStep)).toBe(true)
@@ -349,8 +350,12 @@ describe('F19: 保存しようとしたら、レシピがすでに削除され�
     const { api, ctx } = await deletedElsewhere()
     const btn = ctx.get(REPOST)
     // 描画を待たずに続けて押す（開くまでの間の 2 回押し）
+    const keysBefore = ctx.randomIds.length
     click(btn)
+    // 1 回目の直後（settle の前）：もう押せない状態か、このボタンが作った番号札が 1 回分までのどちらか
+    const disabledNow = isDisabled(btn)
     click(btn)
+    expect(disabledNow || ctx.randomIds.length - keysBefore <= 1, '1 回押した直後は押せない状態か、番号札は 1 回分まで').toBe(true)
     await settle(4)
     expect(ctx.pathname()).toBe('/recipes/new')
     expect(ctx.has(CONFIRM)).toBe(false)

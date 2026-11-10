@@ -352,6 +352,7 @@ describe('F36: ログイン画面へ移ったあと、別の人がログイン�
     api.clearCalls()
     await ctx.logIn(other)
     // たろうは他人のレシピを直せない（5 節）ので詳細へ移る。みどりの直していた内容はどこにも出ず、送られず、残らない
+    expect(ctx.has(MISMATCH)).toBe(true) // 移った先の画面で、戻さなかった理由が出る
     expect(ctx.has('直している途中')).toBe(false)
     expect(ctx.sessionStorage.holds('直している途中')).toBe(false)
     expect(ctx.sessionStorage.length).toBe(0)
