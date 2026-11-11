@@ -39,3 +39,9 @@ export function createCookShare(deps: Deps): { app: App; router: Router }
 ## 5. jsdom にないもの
 
 `Element.prototype.scrollIntoView` は jsdom にない。`src/testing/harness.ts` が、何もしない既定のものを入れる（チップを画面の中に動かすテストだけが、spy に差しかえる）。実装は `?.` を使わず、普通に呼んでよい。
+
+`BeforeUnloadEvent` は、HTML の決まりどおり `new` で作れない（jsdom 31 は「Illegal constructor」）。`fireBeforeUnload()` は `document.createEvent('BeforeUnloadEvent')` で作る。`returnValue` は jsdom の版によって真偽値か文字なので、どちらでも「止めた」を数える。
+
+## 6. 時間切れ
+
+`settle()` は `setTimeout(0)` を 4 回待つ。Windows ではタイマーの細かさが約 15ms なので、1 回の `press()` に約 50ms かかる。ボタンを 100 回ほど押すテスト（材料 30 行・手順 20 個の上限）は、画面の作りによらず既定の 5 秒を超えるので、そのテストだけ時間切れを 30 秒にする。

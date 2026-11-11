@@ -17,12 +17,20 @@ export const DRAFT_KEY = 'cookshare.draft'
 export const DRAFT_MISMATCH = '前に書いていた内容は別のアカウントのものなので、戻しませんでした'
 
 export function createDraftStore(storage: Storage) {
-  /** 預ける。預けられなかったら false（容量いっぱい・保存禁止のブラウザ） */
+  // sessionStorage に書けなかったとき（容量いっぱいなど）の、この画面のメモリの預かり。
+  // ログイン画面へ移ってログインし直すのは同じ画面の中なので、再読み込みしない限りこれで戻せる
+  // （書けなかったからといって、書いていた入力を黙って捨てない）
+  let memory: string | null = null
+
+  /** 預ける。sessionStorage に書けなかったら、この画面のメモリに預けて false（再読み込みすると消える） */
   function save(d: Draft): boolean {
+    const text = JSON.stringify(d)
     try {
-      storage.setItem(DRAFT_KEY, JSON.stringify(d))
+      storage.setItem(DRAFT_KEY, text)
+      memory = null
       return true
     } catch {
+      memory = text
       return false
     }
   }
@@ -32,8 +40,9 @@ export function createDraftStore(storage: Storage) {
     try {
       text = storage.getItem(DRAFT_KEY)
     } catch {
-      return null
+      text = null
     }
+    if (text === null) text = memory
     if (text === null) return null
     try {
       const d = JSON.parse(text)
@@ -45,6 +54,7 @@ export function createDraftStore(storage: Storage) {
     return null
   }
   function clear() {
+    memory = null
     try {
       storage.removeItem(DRAFT_KEY)
     } catch {
