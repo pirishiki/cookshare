@@ -4,7 +4,7 @@
 // ⑤sessionStorage に書けなくても入力を黙って捨てない ⑥送っている間に離れたときの結果の知らせ（結果が分からない失敗は言い分ける）
 // ⑦randomUUID が使えなくても番号札を作れる ⑧字数は前後の空白を取って数える ⑨見えない字の判定がサーバーと同じ
 // ⑩読み込み中のログアウトで「編集できません」を出さない ⑪行を消したあとの入力の印 ⑫ドラッグの取り消しで並びを戻す
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { mountAt, settle, MemoryStorage, rowValues } from './testing/harness'
 import { createFakeApi, networkError, type FakeApi, type FakeRequest, type Matcher } from './testing/fakeApi'
 import { DRAFT_KEY, DRAFT_MISMATCH } from './draft'
@@ -410,6 +410,241 @@ describe('⑥-2 編集の保存・詳細の削除でも、送っている間に�
   })
 })
 
+describe('⑥-3 送っている間に離れ、2xx なのに本文が読めない返事（途中の機械が HTML を返した）が来たとき', () => {
+  // サーバーは処理を済ませたが、途中のプロキシ・無料 Wi-Fi のログイン画面などが、本文を HTML に差しかえた場面
+  function htmlLater(api: FakeApi, match: Matcher, status = 200) {
+    let go!: () => void
+    const opened = new Promise<void>((r) => (go = r))
+    api.intercept(
+      match,
+      async (_req, next) => {
+        await opened
+        await next()
+        return new Response('<html><body>ログインしてください</body></html>', { status, headers: { 'Content-Type': 'text/html' } })
+      },
+      { times: 1 },
+    )
+    return { go }
+  }
+
+  it('投稿：「保存できませんでした」とは言わず「確かめられませんでした」。一覧を読み直して、できたレシピが出る', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const ctx = await mountAt('/recipes/new', { api, user: me })
+    await ctx.fill({ title: '肉じゃが', ingredients: [['じゃがいも', '3 個']], steps: ['切る'] })
+    const html = htmlLater(api, isPost, 201)
+    await ctx.press('投稿する')
+    const nav = ctx.router.push('/')
+    await settle()
+    await ctx.press('移る')
+    await nav
+    await settle(4)
+    html.go()
+    await settle(10)
+    expect(api.recipes).toHaveLength(1)
+    expect(ctx.has(NEW_UNSURE('肉じゃが'))).toBe(true)
+    expect(ctx.has('保存できませんでした')).toBe(false)
+    expect(ctx.count('肉じゃが')).toBe(1)
+  })
+
+  // 2xx でも、途中の機械が返した HTML なら、サーバーに届いていないこともある。「保存しました」「削除しました」とは言わない
+  it('編集：「…を保存しました」とは言わず「確かめられませんでした」。一覧を読み直して、本当の状態（ここでは保存済み）が出る', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '直した肉じゃが' })
+    const html = htmlLater(api, isPut)
+    await ctx.press('保存する')
+    const nav = ctx.router.push('/')
+    await settle()
+    await ctx.press('移る')
+    await nav
+    await settle(4)
+    html.go()
+    await settle(10)
+    expect(ctx.has(EDIT_UNSURE('直した肉じゃが'))).toBe(true)
+    expect(ctx.has('を保存しました')).toBe(false)
+    expect(ctx.has('保存できませんでした')).toBe(false)
+    expect(ctx.count('直した肉じゃが')).toBe(1)
+  })
+
+  it('削除：「削除しました」とは言わず「確かめられませんでした」。一覧を読み直して、本当の状態（ここでは削除済み）が出る', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt(`/recipes/${r.id}`, { api, user: me })
+    const html = htmlLater(api, isDelete)
+    await ctx.press('削除する')
+    await ctx.press('削除する')
+    await ctx.router.push('/')
+    await settle(4)
+    html.go()
+    await settle(10)
+    expect(api.recipes).toHaveLength(0)
+    expect(ctx.has(DELETE_UNSURE('肉じゃが'))).toBe(true)
+    expect(ctx.has('削除に失敗しました')).toBe(false)
+    expect(ctx.count('肉じゃが')).toBe(0)
+  })
+
+  it('途中の機械が返しただけで、サーバーに届いていない（無料 Wi-Fi のログイン画面）：編集は保存されておらず、「保存しました」と言わない', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '直した肉じゃが' })
+    api.intercept(isPut, () => new Response('<html>Wi-Fi</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }), { times: 1 })
+    await ctx.press('保存する')
+    await settle(8)
+    // 同じ画面のまま：入力は残り、成功の移動はしない
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+    expect(ctx.field('タイトル').value).toBe('直した肉じゃが')
+    expect(api.recipes[0].title).toBe('肉じゃが')
+  })
+
+  it('編集：2xx で JSON だが、このレシピが入っていない（{}）ときも「確かめられませんでした」', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '直した肉じゃが' })
+    const gate = api.hold(isPut)
+    await ctx.press('保存する')
+    const nav = ctx.router.push('/')
+    await settle()
+    await ctx.press('移る')
+    await nav
+    gate.respond(200, {})
+    await settle(8)
+    expect(ctx.has(EDIT_UNSURE('直した肉じゃが'))).toBe(true)
+  })
+
+  it('同じ形：返事の本文が JSON でも recipe がない（{}）ときも、投稿は「確かめられませんでした」', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const ctx = await mountAt('/recipes/new', { api, user: me })
+    await ctx.fill({ title: '肉じゃが', ingredients: [['じゃがいも', '3 個']], steps: ['切る'] })
+    const gate = api.hold(isPost)
+    await ctx.press('投稿する')
+    const nav = ctx.router.push('/')
+    await settle()
+    await ctx.press('移る')
+    await nav
+    gate.respond(201, {})
+    await settle(8)
+    expect(ctx.has(NEW_UNSURE('肉じゃが'))).toBe(true)
+  })
+})
+
+describe('⑥-4 時間切れ（30 秒）のときは、サーバーがまだ処理の途中のことがあるので、少しあとにも一覧を読み直す', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** match の要求は、返事を返さずに時間切れを待つ。時間切れのあと delay ミリ秒たってから、サーバーで処理が済む */
+  async function slowServer(url: string, match: (method: string, path: string) => boolean, delay = 1000) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt(url.replace(':id', String(r.id)), { api, user: me })
+    const real = api.fetch
+    api.fetch = ((input: string, init: RequestInit) => {
+      const path = new URL(input, 'http://localhost').pathname
+      if (!match((init?.method ?? 'GET').toUpperCase(), path)) return real(input, init)
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => {
+          reject(new Error('aborted'))
+          // 画面は時間切れであきらめたが、サーバーは少しあとで処理を済ませる
+          setTimeout(() => void real(input, { ...init, signal: undefined }), delay)
+        })
+      })
+    }) as any
+    await ctx.reload()
+    return { api, ctx, r }
+  }
+  async function leaveTo(ctx: Awaited<ReturnType<typeof mountAt>>, confirm: boolean) {
+    const nav = ctx.router.push('/')
+    await settle()
+    if (confirm) await ctx.press('移る')
+    await nav
+    await settle(4)
+  }
+
+  it('投稿：時間切れの直後はまだ一覧にないが、少しあとの読み直しで出る', async () => {
+    const { api, ctx } = await slowServer('/recipes/new', (m, p) => m === 'POST' && p === '/api/recipes')
+    await ctx.fill({ title: '鶏のさっぱり煮', ingredients: [['鶏肉', '300g']], steps: ['煮る'] })
+    await ctx.press('投稿する')
+    await leaveTo(ctx, true)
+    await vi.advanceTimersByTimeAsync(30_001)
+    await settle(6)
+    expect(ctx.has(NEW_UNSURE('鶏のさっぱり煮'))).toBe(true)
+    expect(ctx.count('鶏のさっぱり煮')).toBe(0) // まだ保存の途中
+    await vi.advanceTimersByTimeAsync(15_000)
+    await settle(6)
+    expect(api.recipes).toHaveLength(2)
+    expect(ctx.count('鶏のさっぱり煮')).toBe(1)
+  })
+
+  it('編集：少しあとの読み直しで、直したタイトルが一覧に出る', async () => {
+    const { ctx } = await slowServer('/recipes/:id/edit', (m) => m === 'PUT')
+    await ctx.fill({ title: '直した肉じゃが' })
+    await ctx.press('保存する')
+    await leaveTo(ctx, true)
+    await vi.advanceTimersByTimeAsync(30_001)
+    await settle(6)
+    expect(ctx.has(EDIT_UNSURE('直した肉じゃが'))).toBe(true)
+    await vi.advanceTimersByTimeAsync(15_000)
+    await settle(6)
+    expect(ctx.count('直した肉じゃが')).toBe(1)
+  })
+
+  it('削除：少しあとの読み直しで、一覧から消える', async () => {
+    const { ctx } = await slowServer('/recipes/:id', (m) => m === 'DELETE')
+    await ctx.press('削除する')
+    await ctx.press('削除する')
+    await leaveTo(ctx, false)
+    await vi.advanceTimersByTimeAsync(30_001)
+    await settle(6)
+    expect(ctx.has(DELETE_UNSURE('肉じゃが'))).toBe(true)
+    expect(ctx.count('肉じゃが')).toBe(1) // まだ削除の途中
+    await vi.advanceTimersByTimeAsync(15_000)
+    await settle(6)
+    expect(ctx.count('肉じゃが')).toBe(0)
+  })
+
+  it('画面（アプリ）を外したあとは、残っていた読み直しをしない（古いタイマーが動かない）', async () => {
+    const { api, ctx } = await slowServer('/recipes/new', (m, p) => m === 'POST' && p === '/api/recipes', 0)
+    await ctx.fill({ title: '鶏のさっぱり煮', ingredients: [['鶏肉', '300g']], steps: ['煮る'] })
+    await ctx.press('投稿する')
+    await leaveTo(ctx, true)
+    await vi.advanceTimersByTimeAsync(30_001)
+    await settle(6)
+    ctx.dispose()
+    api.clearCalls()
+    await vi.advanceTimersByTimeAsync(60_000)
+    await settle(4)
+    expect(api.calls.filter((c) => c.method === 'GET' && c.path === '/api/recipes')).toHaveLength(0)
+  })
+
+  it('通信切れ（時間切れではない）のときは、すぐの読み直しだけ（あとからは読みに行かない）', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const ctx = await mountAt('/recipes/new', { api, user: me })
+    await ctx.fill({ title: '肉じゃが', ingredients: [['じゃがいも', '3 個']], steps: ['切る'] })
+    const gate = api.hold(isPost)
+    await ctx.press('投稿する')
+    await leaveTo(ctx, true)
+    gate.fail()
+    await settle(8)
+    api.clearCalls()
+    await vi.advanceTimersByTimeAsync(60_000)
+    await settle(4)
+    expect(api.calls.filter((c) => c.method === 'GET' && c.path === '/api/recipes')).toHaveLength(0)
+  })
+})
+
 describe('⑦ crypto.randomUUID が使えない場所（HTTPS でも localhost でもない）でも、番号札を作れる', () => {
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -556,16 +791,65 @@ describe('⑫ ドラッグの途中で Esc（または落とせない所で離�
     return { ctx, grip }
   }
 
-  it('取り消し（dropEffect が none）なら、つかむ前の並びに戻す', async () => {
+  it('落とさずに終わった（Esc・落とせない所で離した）なら、つかむ前の並びに戻す', async () => {
     const { ctx, grip } = await draggedDown()
     drag(grip, 'dragend', 'none')
     await settle()
     expect(rowValues(ctx.section('手順'))).toEqual([['切る'], ['焼く'], ['盛る']])
   })
 
-  it('落としたなら（dropEffect が move）、動かした並びのまま', async () => {
+  it('行の上に落としたなら、動かした並びのまま', async () => {
     const { ctx, grip } = await draggedDown()
+    drag(ctx.container.querySelectorAll('.step-row')[2], 'drop')
     drag(grip, 'dragend', 'move')
+    await settle()
+    expect(rowValues(ctx.section('手順'))).toEqual([['焼く'], ['盛る'], ['切る']])
+  })
+
+  it('落としたのに dragend の dropEffect が none になるブラウザ（Safari など）でも、戻さない（並びが黙って消えない）', async () => {
+    const { ctx, grip } = await draggedDown()
+    drag(ctx.container.querySelectorAll('.step-row')[2], 'drop', 'none')
+    drag(grip, 'dragend', 'none')
+    await settle()
+    expect(rowValues(ctx.section('手順'))).toEqual([['焼く'], ['盛る'], ['切る']])
+  })
+
+  it('行と行のすき間（一覧の中）で落としても、動かした並びのまま', async () => {
+    const { ctx, grip } = await draggedDown()
+    drag(ctx.container.querySelectorAll('.step-row')[0].parentElement!, 'drop', 'none')
+    drag(grip, 'dragend', 'none')
+    await settle()
+    expect(rowValues(ctx.section('手順'))).toEqual([['焼く'], ['盛る'], ['切る']])
+  })
+
+  it('材料の行は、手順の一覧に落としても「落とした」にならない（つかむ前に戻る）', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const ctx = await mountAt('/recipes/new', { api, user: me })
+    await ctx.setRows('材料', [['卵', ''], ['塩', '']])
+    const ing = () => Array.from(ctx.container.querySelectorAll('.ing-row'))
+    const grip = ing()[0].querySelector('.grip')!
+    drag(grip, 'dragstart')
+    drag(ing()[1], 'dragover')
+    await settle()
+    drag(ctx.container.querySelectorAll('.step-row')[0], 'drop', 'none')
+    drag(grip, 'dragend', 'none')
+    await settle()
+    expect(rowValues(ctx.section('材料'))).toEqual([['卵', ''], ['塩', '']])
+  })
+
+  it('落としたあと、次のドラッグを取り消したら、その 2 回目をつかむ前の並びに戻す（前の「落とした」を引きずらない）', async () => {
+    const { ctx, grip } = await draggedDown()
+    drag(ctx.container.querySelectorAll('.step-row')[2], 'drop')
+    drag(grip, 'dragend', 'move')
+    await settle()
+    const rows = () => Array.from(ctx.container.querySelectorAll('.step-row'))
+    const g2 = rows()[0].querySelector('.grip')!
+    drag(g2, 'dragstart')
+    drag(rows()[1], 'dragover')
+    await settle()
+    expect(rowValues(ctx.section('手順'))).toEqual([['盛る'], ['焼く'], ['切る']])
+    drag(g2, 'dragend', 'none')
     await settle()
     expect(rowValues(ctx.section('手順'))).toEqual([['焼く'], ['盛る'], ['切る']])
   })

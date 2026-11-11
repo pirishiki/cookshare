@@ -20,7 +20,11 @@ export class ApiError extends Error {
 }
 /** 通信が切れた・時間切れ・サーバーに届かなかった。札は捨てない */
 export class NetworkError extends Error {
-  constructor(message = 'サーバーに届きませんでした') {
+  constructor(
+    message = 'サーバーに届きませんでした',
+    /** 30 秒の時間切れで、こちらからあきらめたか（サーバーはまだ処理の途中のことがある） */
+    public readonly timedOut = false,
+  ) {
     super(message)
   }
 }
@@ -74,7 +78,8 @@ export function createSession(deps: SessionDeps) {
       try {
         res = await deps.fetch(path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), signal: ctrl.signal })
       } catch {
-        throw new NetworkError()
+        // 中止の合図が出ていれば、こちらの時間切れ（ほかは通信切れ）
+        throw new NetworkError(undefined, ctrl.signal.aborted)
       }
       let data: any = null
       if (res.status !== 204) {
@@ -83,7 +88,7 @@ export function createSession(deps: SessionDeps) {
         } catch {
           // 本文を読んでいる途中の時間切れは、成功（本文なし）ではなく通信切れ。
           // 成功に見せると、保存されたかどうか分からないまま画面が失敗して、二重に送ってしまう
-          if (ctrl.signal.aborted) throw new NetworkError()
+          if (ctrl.signal.aborted) throw new NetworkError(undefined, true)
           data = null
         }
       }
@@ -189,6 +194,9 @@ export function createSession(deps: SessionDeps) {
       }
     }
     if (r.status < 200 || r.status >= 300) throw toApiError(r)
+    // 2xx なのに本文が JSON として読めない（204 以外）：途中の機械（無料 Wi-Fi のログイン画面・プロキシ）が HTML を返したことがある。
+    // そのときは、サーバーに届いたかも分からないので「成功」にせず、結果が分からない失敗（通信切れと同じ）にする
+    if (r.status !== 204 && (r.data === null || typeof r.data !== 'object')) throw new NetworkError('サーバーの返事を読めませんでした')
     return { status: r.status, data: r.data as T }
   }
 

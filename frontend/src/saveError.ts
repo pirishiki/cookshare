@@ -1,7 +1,7 @@
 // 投稿・編集の保存に失敗したときの、画面に出す理由の組み立て（画面設計書 2.2 節）。
 // - 欄に対応する理由（fields）は、その欄の下に出す。
 // - 対応する欄がない理由（idempotencyKey・version・sort・before・refreshToken など）は、捨てずに赤の帯にまとめる。
-import { ApiError, NetworkError } from './session'
+import { ApiError, NetworkError, SessionExpiredError } from './session'
 import type { RecipeErrors } from './validate'
 
 export const FAIL_BANNER = '保存できませんでした。入力は残してあります。'
@@ -15,11 +15,21 @@ export const CANNOT_EDIT = 'このレシピは編集できません'
 export const DELETED_WHILE_EDITING = 'このレシピは削除されました'
 
 /**
- * 結果が分からない失敗か（通信切れ・時間切れ・5xx）。サーバーでは保存（削除）が済んでいて、返事だけが消えたことがある。
- * 400・403・404・409・札切れは、サーバーが断ったと分かっているので「できませんでした」と言ってよい
+ * 結果が分からない失敗か。判定は「サーバーが断ったと確かなもの」だけを外す形にする（逆向きに、分からないものを
+ * 1 つずつ数える形にすると、思いつかなかった失敗が「できませんでした」になり、投稿し直して 2 件になる）。
+ * - 確か：4xx（400・403・404・409 など。サーバーが断った）、札切れ（SessionExpiredError。送っていない／断られた）
+ * - 分からない：それ以外の全部。通信切れ・時間切れ・5xx・3xx、2xx なのに本文が読めない（途中の機械が HTML に差しかえた）
+ *   ことで起きた TypeError など。サーバーでは保存（削除）が済んでいて、返事だけが消えたことがある
  */
 export function isUncertain(e: unknown): boolean {
-  return e instanceof NetworkError || (e instanceof ApiError && e.status >= 500)
+  if (e instanceof SessionExpiredError) return false
+  if (e instanceof ApiError && e.status >= 400 && e.status < 500) return false
+  return true
+}
+
+/** 時間切れ（30 秒）か。サーバーはまだ処理の途中のことがある */
+export function isTimeout(e: unknown): boolean {
+  return e instanceof NetworkError && e.timedOut
 }
 
 /**

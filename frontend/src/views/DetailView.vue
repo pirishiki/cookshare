@@ -129,9 +129,9 @@ async function remove() {
       // 別の画面にいる：その画面に、前の画面の失敗を出さない。失敗は知らせだけ出す
       if (e instanceof ApiError && e.status === 403) cs.flash.show(`「${r.title}」は削除できません`, 'error') // 何度やっても失敗するので「もう一度」とは言わない
       else if (isUncertain(e)) {
-        // 通信切れ・5xx：サーバーでは削除が済んでいて、返事だけが消えたことがある。「失敗しました」とは言わず、
-        // いまの一覧を読み直させて（済んでいたなら一覧から消える）、一覧で確かめてもらう
-        cs.listVersion.n++
+        // 通信切れ・時間切れ・5xx・読めない返事（サーバーが断ったと確かでないもの全部）：サーバーでは削除が済んでいて、返事だけが消えたことがある。「失敗しました」とは言わず、
+        // いまの一覧を読み直させて（済んでいたなら一覧から消える）、一覧で確かめてもらう。時間切れなら少しあとにも読み直す
+        cs.rereadListAfter(e)
         cs.flash.show(`「${r.title}」は削除できたか確かめられませんでした。一覧で確かめてください`, 'error')
       } else cs.flash.show(`「${r.title}」の削除に失敗しました。もう一度お試しください`, 'error')
     } else if (e instanceof ApiError && e.status === 403) {

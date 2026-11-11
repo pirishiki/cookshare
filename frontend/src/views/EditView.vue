@@ -4,7 +4,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterLink, isNavigationFailure, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
-import { ApiError, SessionExpiredError } from '../session'
+import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { DRAFT_MISMATCH } from '../draft'
 import { checkRecipe, formFingerprint } from '../validate'
 import { emptyForm, formFromRecipe, fromPlain, plainForm, readDraftForm } from '../recipeForm'
@@ -144,7 +144,10 @@ async function save() {
   const id = recipeId
   const sentVersion = version
   try {
-    await cs.session.call<{ recipe: RecipeDetail }>('PUT', `/api/recipes/${id}`, { auth: true, body: { ...body, version: sentVersion } })
+    const res = await cs.session.call<{ recipe: RecipeDetail }>('PUT', `/api/recipes/${id}`, { auth: true, body: { ...body, version: sentVersion } })
+    // 2xx でも、返事が「このレシピ」でない（途中の機械が別の JSON を返した、など）：保存できたか分からない失敗として扱う
+    // （「保存しました」と言って、実は届いていなかった、にしない）
+    if (res.data?.recipe?.id !== id) throw new NetworkError('サーバーの返事を読めませんでした')
     cs.listVersion.n++
     if (!same()) {
       // 送っている間に別の画面へ移った：引き戻さず、いまの画面の上に知らせだけ出す
@@ -158,7 +161,7 @@ async function save() {
     if (!same()) {
       // 送っている間に別の画面へ移った：通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い分け、
       // いまの一覧も読み直させる（済んでいたなら、直したタイトルが一覧に出る）
-      if (isUncertain(e)) cs.listVersion.n++
+      if (isUncertain(e)) cs.rereadListAfter(e)
       cs.flash.show(leftSaveMessage(e, body.title, 'edit'), 'error')
       return
     }

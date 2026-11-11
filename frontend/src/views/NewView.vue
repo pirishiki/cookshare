@@ -3,7 +3,7 @@
 import { onBeforeUnmount, reactive, ref } from 'vue'
 import { RouterLink, isNavigationFailure, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
-import { ApiError, SessionExpiredError } from '../session'
+import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { DRAFT_MISMATCH } from '../draft'
 import { checkRecipe, formFingerprint, sameRecipe } from '../validate'
 import { emptyForm, fromPlain, plainForm, readDraftForm } from '../recipeForm'
@@ -68,7 +68,9 @@ async function submit() {
       body,
       headers: { 'Idempotency-Key': sentKey },
     })
-    const saved = res.data.recipe
+    const saved = res.data?.recipe
+    // 2xx でも、返事にできたレシピがない（途中の機械が別の JSON を返した、など）：保存できたか分からない失敗として扱う
+    if (!saved || typeof saved.id !== 'number') throw new NetworkError('サーバーの返事を読めませんでした')
     cs.listVersion.n++ // 一覧が開いていても古くならないよう、読み直させる
     if (!alive) {
       // 送っている間に別の画面へ移った：引き戻さず、いまの画面の上に知らせだけ出す
@@ -91,7 +93,7 @@ async function submit() {
       // 送っている間に別の画面へ移った（「移る」を選んだ）。結果だけは黙らずに伝える。
       // 通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い、いまの一覧も読み直させる
       // （「一覧で確かめて」と言ったとき、開いている一覧が古いままにならないように）
-      if (isUncertain(e)) cs.listVersion.n++
+      if (isUncertain(e)) cs.rereadListAfter(e)
       cs.flash.show(leftSaveMessage(e, body.title, 'new'), 'error')
       return
     }

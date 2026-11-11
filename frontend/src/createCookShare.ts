@@ -16,6 +16,7 @@ import EditView from './views/EditView.vue'
 import LoginView from './views/LoginView.vue'
 import RegisterView from './views/RegisterView.vue'
 import { parseRecipeId } from './recipeId'
+import { isTimeout } from './saveError'
 
 export type Deps = {
   fetch: typeof fetch // API の呼び出し。テストでは偽のサーバーに差しかえる
@@ -68,6 +69,12 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
 
   let loginMove: Promise<void> | null = null
 
+  // 時間切れのあとの「少しあとの読み直し」のタイマー。アプリを外すときに全部止める（外したあとに古い読み直しをしない）
+  const listVersion = reactive({ n: 0 })
+  const rereadTimers = new Set<ReturnType<typeof setTimeout>>()
+  let unmounted = false
+  const REREAD_LATER_MS = [5_000, 15_000]
+
   const cs: CookShare = {
     session,
     flash,
@@ -75,8 +82,20 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     router,
     randomId: deps.randomId,
     prefill: { email: '' },
-    listVersion: reactive({ n: 0 }),
+    listVersion,
     gone: reactive({ ids: [] as number[], n: 0 }),
+    rereadListAfter(e) {
+      if (unmounted) return
+      listVersion.n++
+      if (!isTimeout(e)) return
+      for (const ms of REREAD_LATER_MS) {
+        const t = setTimeout(() => {
+          rereadTimers.delete(t)
+          if (!unmounted) listVersion.n++
+        }, ms)
+        rereadTimers.add(t)
+      }
+    },
     goLogin() {
       // 並んで走った 2 つの操作が、どちらも札切れになったとき、2 回目は何もしない
       // （2 回目は戻り先が「ログイン画面そのもの」になり、ログイン後に元の画面へ戻れなくなる）
@@ -101,6 +120,11 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   const app = createApp(AppRoot)
   app.use(router)
   app.provide(COOKSHARE, cs)
+  app.onUnmount(() => {
+    unmounted = true
+    for (const t of rereadTimers) clearTimeout(t)
+    rereadTimers.clear()
+  })
   // 取り直しは画面を作ったらすぐ始める（ログインなしで見られる画面は、これを待たずに開く）
   void session.whenReady().then(() => {
     // 開いたとき、通信切れ・500 でログインの状態を確かめられなかったら、黙らずに伝える（札は捨てていない）

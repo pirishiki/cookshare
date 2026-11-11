@@ -108,15 +108,15 @@ function addStep() {
 
 // ---- ドラッグ（パソコン幅だけ。jsdom では確かめられないので、ブラウザで確かめる） ----
 // つかんでいる行。上を通った行の位置へ、その場で入れかえていく（離したところが行き先）
-const dragging = ref<{ kind: Kind; key: number; from: number } | null>(null)
+const dragging = ref<{ kind: Kind; key: number; from: number; dropped: boolean } | null>(null)
 function onDragStart(kind: Kind, i: number, e: DragEvent) {
   if (props.disabled) {
     e.preventDefault()
     return
   }
   const row = list(kind)[i]
-  // from：つかむ前の位置（取り消されたら、ここへ戻す）
-  dragging.value = { kind, key: row.key, from: i }
+  // from：つかむ前の位置（取り消されたら、ここへ戻す）。dropped：行の上に落としたか（毎回 false から始める）
+  dragging.value = { kind, key: row.key, from: i, dropped: false }
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = 'move'
     // Firefox は何か入れないとドラッグが始まらない
@@ -138,16 +138,29 @@ function onDragOver(kind: Kind, i: number, e: DragEvent) {
   const [row] = rows.splice(at, 1)
   rows.splice(i, 0, row as any)
 }
-function onDragEnd(e: DragEvent) {
+/** 行と行のすき間（一覧の中）も落とせる場所にする（すき間で離して、入れかえた並びが戻らないように） */
+function onListOver(kind: Kind, e: DragEvent) {
+  const d = dragging.value
+  if (!d || d.kind !== kind) return
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+}
+/** 行の上（または一覧の中）に落とした：その場で入れかえた並びのまま決める（dragend で戻さない） */
+function onDrop(kind: Kind) {
+  const d = dragging.value
+  if (d && d.kind === kind) d.dropped = true
+}
+function onDragEnd() {
   const d = dragging.value
   dragging.value = null
   if (!d) return
   const rows = list(d.kind)
   const at = rows.findIndex((r) => r.key === d.key)
   if (at < 0) return
-  // 上を通った行の位置へ、その場で入れかえているので、Esc で取り消した（または落とせない所で離した）ときは
-  // dropEffect が 'none' になる。そのときは、つかむ前の位置へ戻す（取り消したのに並びが変わったままにしない）
-  if (e.dataTransfer?.dropEffect === 'none') {
+  // 上を通った行の位置へ、その場で入れかえているので、落とさずに終わった（Esc で取り消した・落とせない所で離した）ときは、
+  // つかむ前の位置へ戻す。「落としたか」は drop の出来事で決める（dragend の dropEffect は、Safari などでは落としたあとも
+  // 'none' になることがあり、それで判断すると、落とした並びが毎回黙って戻ってしまう）
+  if (!d.dropped) {
     if (at !== d.from) {
       const [row] = rows.splice(at, 1)
       rows.splice(Math.min(d.from, rows.length), 0, row as any)
@@ -205,14 +218,14 @@ function onDragEnd(e: DragEvent) {
       <p class="muted drag-hint">⋮⋮ をつかんで上下に動かすと、並びを変えられます</p>
       <p class="muted drag-hint">（↑ ↓ ボタンでも動かせます）</p>
     </template>
-    <ol class="rows">
+    <ol class="rows" @dragover="onListOver('ingredient', $event)" @drop.prevent="onDrop('ingredient')">
       <li
         v-for="(row, i) in f.ingredients"
         :key="row.key"
         class="row ing-row"
         :class="{ 'row-dragging': dragging?.key === row.key, 'has-grip': desktop }"
         @dragover="onDragOver('ingredient', i, $event)"
-        @drop.prevent
+        @drop.prevent="onDrop('ingredient')"
       >
         <span
           v-if="desktop"
@@ -262,14 +275,14 @@ function onDragEnd(e: DragEvent) {
       <p class="muted drag-hint">⋮⋮ をつかんで上下に動かすと、並びを変えられます</p>
       <p class="muted drag-hint">（↑ ↓ ボタンでも動かせます）</p>
     </template>
-    <ol class="rows">
+    <ol class="rows" @dragover="onListOver('step', $event)" @drop.prevent="onDrop('step')">
       <li
         v-for="(row, i) in f.steps"
         :key="row.key"
         class="row step-row"
         :class="{ 'row-dragging': dragging?.key === row.key, 'has-grip': desktop }"
         @dragover="onDragOver('step', i, $event)"
-        @drop.prevent
+        @drop.prevent="onDrop('step')"
       >
         <span
           v-if="desktop"
