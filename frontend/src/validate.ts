@@ -195,7 +195,7 @@ function hasBadText(s: string): boolean {
 }
 
 /** 全角の数字（０〜９）を半角にする。全角で打った「３０」を、黙って捨てずに 30 として読むため */
-const toHalfDigits = (s: string) => s.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+export const toHalfDigits = (s: string) => s.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
 
 /** 数の欄：空なら null。整数で範囲内なら数。それ以外は「まちがい」（undefined） */
 function parseIntField(raw: string, min: number, max: number): number | null | undefined {

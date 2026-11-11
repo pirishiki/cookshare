@@ -385,3 +385,52 @@ describe('F19: 保存しようとしたら、レシピがすでに削除され�
     expect(ctx.has(MSG.notFound)).toBe(false)
   })
 })
+
+// PR③ から持ち越し（#3）：保存の返事だけが消えて、もう一度押したとき。サーバーでは自分の保存が済んで version が進んでいるので、
+// 送り直しは 409 になる。そのとき、先に保存された内容が自分の送った内容と同じなら、成功として扱う（409 の画面にしない）
+describe('F39: 保存の返事が消えて、送り直した', () => {
+  async function lostThenRetry() {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({
+      author: me,
+      title: '肉じゃが',
+      cookingMinutes: 30,
+      servings: 2,
+      ingredients: [{ name: 'じゃがいも', amount: '3 個' }],
+      steps: ['じゃがいもを切る'],
+    })
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '肉じゃが（改）', minutes: 40 })
+    api.lostReply(isPut) // 1 回目：サーバーでは保存が済み（version 2）、返事だけが届かない
+    await ctx.press('保存する')
+    await settle(4)
+    return { api, ctx, r }
+  }
+
+  it('F39: 1 回目は「保存できませんでした」で入力が残る。2 回目は 409 になるが、中身が同じなので成功して詳細へ移る（version は進めすぎない）', async () => {
+    const { api, ctx, r } = await lostThenRetry()
+    expect(ctx.has('保存できませんでした')).toBe(true)
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+    expect(api.recipes[0].version).toBe(2) // 返事は消えたが、保存は済んでいる
+    await ctx.press('保存する')
+    await settle(4)
+    expect(puts(api)).toHaveLength(2)
+    expect(puts(api)[1].body.version).toBe(1) // 送り直しは、読んだ version のまま
+    expect(ctx.has('保存する前に、別の場所で変更')).toBe(false) // 409 の画面は出ない
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}`)
+    expect(ctx.has('肉じゃが（改）')).toBe(true)
+    expect(api.recipes[0].version).toBe(2) // 2 回目で、さらに保存されてはいない
+  })
+
+  it('F39: 送り直すまでの間に、別の場所でさらに変えられていたら（中身がちがう）、ふつうの 409 の画面になる（黙って上書きしない）', async () => {
+    const { api, ctx, r } = await lostThenRetry()
+    api.editBehindTheScenes(r.id, { cookingMinutes: 35 }) // version 3
+    await ctx.press('保存する')
+    await settle(4)
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+    expect(ctx.has('保存する前に、別の場所で変更')).toBe(true)
+    expect(ctx.has('調理時間：35')).toBe(true)
+    expect(api.recipes[0].cookingMinutes).toBe(35) // サーバーの内容は上書きされていない
+  })
+})

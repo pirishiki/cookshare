@@ -589,3 +589,37 @@ describe('F32: ログアウト', () => {
     expect(api.recipes).toHaveLength(0)
   })
 })
+
+// PR③ から持ち越し（#2）：編集中に札が切れてログイン画面へ移り、その間に別のタブでレシピが削除された。
+// ログインし直したとき、「見つかりませんでした」だけにして預けた直しかけを黙って消さない
+describe('F40: ログイン画面にいる間に、編集していたレシピが削除された', () => {
+  it('F40: ログインし直すと、「このレシピは削除されました」が出て、預けた入力が画面に残る。「新しいレシピとして投稿し直す」で引き継げる', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({
+      author: me,
+      title: '肉じゃが',
+      cookingMinutes: 30,
+      servings: 2,
+      ingredients: [{ name: 'じゃがいも', amount: '3 個' }],
+      steps: ['切る'],
+    })
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '直している途中' })
+    api.revokeAllSessions()
+    await ctx.press('保存する')
+    await settle(6)
+    expect(ctx.pathname()).toBe('/login')
+    api.removeBehindTheScenes(r.id) // ログイン画面にいる間に、別のタブで削除された
+    await ctx.logIn(me)
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+    expect(ctx.has('このレシピは削除されました')).toBe(true)
+    expect(ctx.has(MSG.notFound)).toBe(false) // 「見つかりませんでした」のページに切りかえて入力を失わない
+    expect(ctx.field('タイトル').value).toBe('直している途中')
+    expect(ctx.sessionStorage.length).toBe(0) // 預かりは戻したので、置き場には残らない
+    await ctx.press('新しいレシピとして投稿し直す')
+    await settle(4)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.field('タイトル').value).toBe('直している途中')
+  })
+})

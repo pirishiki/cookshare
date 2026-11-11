@@ -5,8 +5,10 @@
 // - ログインの期限切れによる移動・保存が済んだあとの移動は、release() してから移る（確認を出さない）。
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
+import type { RouteLocationNormalized } from 'vue-router'
 
-export function useLeaveGuard(isDirty: () => boolean) {
+/** skip：その移動先なら確認を出さない（「新しいレシピとして投稿し直す」が、入力を引き継いで投稿画面へ移るとき） */
+export function useLeaveGuard(isDirty: () => boolean, skip?: (to: RouteLocationNormalized) => boolean) {
   const asking = ref(false)
   // いま出している確認の答えを返す関数（答えるまで、移動は止まったまま）
   let answer: ((ok: boolean) => void) | null = null
@@ -20,8 +22,8 @@ export function useLeaveGuard(isDirty: () => boolean) {
     a?.(ok)
   }
 
-  const guard = () => {
-    if (released || !isDirty()) return true
+  const guard = (to: RouteLocationNormalized) => {
+    if (released || !isDirty() || skip?.(to)) return true
     // 確認を出している間に、別の移動が始まった（「← 戻る」を続けて押した、など）：
     // 前の移動は「移らない」で閉じて、確認は 1 つだけにする（router は前の移動を取り消している）
     if (answer) settle(false)

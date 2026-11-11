@@ -15,6 +15,8 @@ export type Draft = {
 
 export const DRAFT_KEY = 'cookshare.draft'
 export const DRAFT_MISMATCH = '前に書いていた内容は別のアカウントのものなので、戻しませんでした'
+/** 同じ人の預かりなのに、形がちがう・version がない（別の版の画面が預けたもの、壊れたもの）ので戻せない */
+export const DRAFT_UNREADABLE = '前に書いていた内容を読み取れなかったので、戻せませんでした'
 
 export function createDraftStore(storage: Storage) {
   // sessionStorage に書けなかったとき（容量いっぱいなど）の、この画面のメモリの預かり。

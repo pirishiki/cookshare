@@ -535,3 +535,81 @@ fieldset.plain > .drag-hint + .rows {
     width: auto;
   }
 }
+
+/* 409（同時編集）の食いちがいの画面（画面設計書 5.1 節） */
+.conflict {
+  margin: 0 0 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--yellow-bg);
+}
+.conflict-title {
+  margin: 0 0 12px;
+  font-size: 1.1rem;
+}
+.conflict-title:focus {
+  outline: none;
+}
+.conflict-cols {
+  display: flex;
+  gap: 16px;
+}
+.conflict-col {
+  flex: 1;
+  min-width: 0;
+}
+.conflict h3 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+.conflict dl,
+.kept dl {
+  margin: 0;
+}
+.conflict dt,
+.kept dt {
+  margin-top: 8px;
+  font-weight: bold;
+}
+.conflict dd,
+.kept dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+  /* 説明の改行は、改行のまま見せる（画面設計書 9 節 ⑧）。ちがいが改行だけのとき、見た目が同じにならないように */
+  white-space: pre-wrap;
+}
+.conflict-lines li {
+  white-space: pre-wrap;
+}
+.conflict-who {
+  color: var(--muted);
+}
+.conflict-lines {
+  margin: 0;
+  padding-left: 1.2em;
+}
+.conflict-all {
+  margin: 8px 0;
+}
+.conflict-actions {
+  margin-top: 12px;
+}
+.conflict-note {
+  margin: 4px 0 12px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.btn-link {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--green);
+  font-size: 1rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.kept {
+  margin: 0 0 16px;
+}
