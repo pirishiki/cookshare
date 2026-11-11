@@ -17,7 +17,7 @@ export type Deps = {
 export function createCookShare(deps: Deps): { app: App; router: Router }
 ```
 
-- `src/main.ts` は、本物の `fetch`・`localStorage`・`sessionStorage`・`createWebHistory()`・`crypto.randomUUID` を渡すだけ。画面の部品は、`localStorage` などを直接さわらず、すべて `deps` を通す（例外は、`window.matchMedia` と `beforeunload` の待ち受けだけ。4 節）。
+- `src/main.ts` は、本物の `fetch`・`localStorage`・`sessionStorage`・`createWebHistory()`・番号札を作る関数（`crypto.randomUUID`。HTTPS・localhost 以外では `crypto.getRandomValues` で作る＝`src/randomId.ts`）を渡すだけ。画面の部品は、`localStorage` などを直接さわらず、すべて `deps` を通す（例外は、`window.matchMedia` と `beforeunload` の待ち受けだけ。4 節）。
 - URL は screen-design.md 1 節のとおり（`/`・`/recipes/:id`・`/recipes/new`・`/recipes/:id/edit`・`/register`・`/login`）。
 
 ## 2. テストの置き方
