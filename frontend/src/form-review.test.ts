@@ -9,7 +9,9 @@ import { mountAt, settle, MemoryStorage, rowValues } from './testing/harness'
 import { createFakeApi, networkError, type FakeApi, type FakeRequest, type Matcher } from './testing/fakeApi'
 import { DRAFT_KEY, DRAFT_MISMATCH } from './draft'
 import { makeRandomId } from './randomId'
-import { checkRecipe, cleanText } from './validate'
+import { checkRecipe, cleanText, RECIPE_MSG } from './validate'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 const isPost = (r: FakeRequest) => r.method === 'POST' && r.path === '/api/recipes'
 const isPut = (r: FakeRequest) => r.method === 'PUT'
@@ -663,6 +665,20 @@ describe('⑦ crypto.randomUUID が使えない場所（HTTPS でも localhost �
     expect(make()).toBe('11111111-2222-4333-8444-555555555555')
   })
 
+  it('randomUUID も getRandomValues もない crypto（{}）でも、1000 個作って全部ちがい、全部 UUID 第 4 版の形', () => {
+    const make = makeRandomId({})
+    const ids = Array.from({ length: 1000 }, () => make())
+    expect(new Set(ids).size).toBe(1000)
+    for (const id of ids) expect(id).toMatch(UUID_RE)
+  })
+
+  it('getRandomValues で作った札も、1000 個作って全部ちがう', () => {
+    const make = makeRandomId({ getRandomValues: (a: Uint8Array<ArrayBuffer>) => globalThis.crypto.getRandomValues(a) })
+    const ids = Array.from({ length: 1000 }, () => make())
+    expect(new Set(ids).size).toBe(1000)
+    for (const id of ids) expect(id).toMatch(UUID_RE)
+  })
+
   it('crypto そのものがなくても、例外にせず札を作る（投稿画面が開かなくならない）', () => {
     const make = makeRandomId(undefined)
     const a = make()
@@ -715,6 +731,70 @@ describe('⑨ 見えない字の判定がサーバー（backend/validate.go）�
     expect(cleanText(s)).toBe('')
     const r = checkRecipe({ title: s, description: '', minutes: '', servings: '', ingredients: [{ name: '卵', amount: '' }], steps: ['焼く'] })
     expect(r.errors.title).toBe('タイトルを入れてください')
+  })
+})
+
+describe('⑨-2 レシピの文言が、本物のサーバー（backend/recipes.go）・画面・偽のサーバーで同じ', () => {
+  // 本物のサーバーの文言を、ソースから読む（食いちがえば、ここで落ちる）
+  const goSrc = readFileSync(resolve(__dirname, '../../backend/recipes.go'), 'utf8')
+  const SERVER = {
+    titleEmpty: 'タイトルを入れてください',
+    titleLong: 'タイトルは100文字以内で入力してください',
+    descriptionLong: '説明は1000文字以内で入力してください',
+    ingredientNameEmpty: '材料の名前を入れてください',
+    ingredientNameLong: '材料の名前は50文字以内で入力してください',
+    ingredientAmountLong: '材料の量は30文字以内で入力してください',
+    ingredientsEmpty: '材料を1行以上入れてください',
+    ingredientsTooMany: '材料は30行までです',
+    stepLong: '手順は1つ500文字以内で入力してください',
+    stepsEmpty: '手順を1つ以上入れてください',
+    stepsTooMany: '手順は20個までです',
+    minutesBad: '調理時間は1〜1440分の整数で入力してください',
+    servingsBad: '何人分かは1〜100の整数で入力してください',
+  } as const
+
+  it('ここに書いた文言は、すべて backend/recipes.go にある', () => {
+    for (const [k, v] of Object.entries(SERVER)) expect(goSrc.includes(`"${v}"`), k).toBe(true)
+  })
+
+  it('画面の文言（RECIPE_MSG）は、本物のサーバーと同じ', () => {
+    for (const [k, v] of Object.entries(SERVER)) expect(RECIPE_MSG[k as keyof typeof RECIPE_MSG], k).toBe(v)
+  })
+
+  /** 偽のサーバーに投稿を送って、返ってきた fields を読む */
+  async function fakeFields(body: Record<string, unknown>) {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const login = await api.fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: me.email, password: me.password }),
+    })
+    const { accessToken } = await login.json()
+    const res = await api.fetch('/api/recipes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ title: '肉じゃが', ingredients: [{ name: '卵', amount: '' }], steps: ['焼く'], ...body }),
+    })
+    return ((await res.json()).fields ?? {}) as Record<string, string>
+  }
+
+  it.each([
+    ['タイトルが空', { title: '' }, 'title', SERVER.titleEmpty],
+    ['タイトルが 101 字', { title: 'あ'.repeat(101) }, 'title', SERVER.titleLong],
+    ['説明が 1001 字', { description: 'あ'.repeat(1001) }, 'description', SERVER.descriptionLong],
+    ['名前が空で量だけ', { ingredients: [{ name: '', amount: '1 個' }] }, 'ingredients', SERVER.ingredientNameEmpty],
+    ['名前が 51 字', { ingredients: [{ name: 'あ'.repeat(51), amount: '' }] }, 'ingredients', SERVER.ingredientNameLong],
+    ['量が 31 字', { ingredients: [{ name: '卵', amount: 'あ'.repeat(31) }] }, 'ingredients', SERVER.ingredientAmountLong],
+    ['材料が 0 行', { ingredients: [] }, 'ingredients', SERVER.ingredientsEmpty],
+    ['材料が 31 行', { ingredients: Array.from({ length: 31 }, () => ({ name: '卵', amount: '' })) }, 'ingredients', SERVER.ingredientsTooMany],
+    ['手順が 501 字', { steps: ['あ'.repeat(501)] }, 'steps', SERVER.stepLong],
+    ['手順が 0 個', { steps: [] }, 'steps', SERVER.stepsEmpty],
+    ['手順が 21 個', { steps: Array.from({ length: 21 }, () => '焼く') }, 'steps', SERVER.stepsTooMany],
+    ['調理時間が 0', { cookingMinutes: 0 }, 'cookingMinutes', SERVER.minutesBad],
+    ['人数分が 101', { servings: 101 }, 'servings', SERVER.servingsBad],
+  ] as const)('偽のサーバーも同じ文言：%s', async (_n, body, field, want) => {
+    expect((await fakeFields(body as Record<string, unknown>))[field]).toBe(want)
   })
 })
 
