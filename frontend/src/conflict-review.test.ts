@@ -221,3 +221,89 @@ describe('参考: 預かった直しかけが読めないとき（同じ人の�
     expect(ctx.field('タイトル').value).toBe('肉じゃが')
   })
 })
+
+// ---- 差分の再レビュー（Sonnet）で見つかったもの
+describe('再レビュー 1: 投稿し直すの待ち中に札が切れた', () => {
+  it('確認の枠は出ず、ログイン画面へ移る。預かりは捨てず、ログインし直すと投稿画面に入力が戻る', async () => {
+    const api = createFakeApi()
+    const { me, r } = seed(api)
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '直している途中' })
+    api.removeBehindTheScenes(r.id)
+    await ctx.press('保存する')
+    await settle(4)
+    const gate = api.hold(isMe)
+    await ctx.press(REPOST)
+    api.revokeAllSessions() // 待っている間に、札が使えなくなった
+    gate.releaseAll()
+    await settle(8)
+    expect(ctx.pathname()).toBe('/login')
+    expect(ctx.has('入力が消えます。移りますか？')).toBe(false)
+    expect(ctx.sessionStorage.holds('直している途中')).toBe(true)
+    await ctx.logIn(me)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.field('タイトル').value).toBe('直している途中')
+  })
+})
+
+describe('再レビュー 2・3: 投稿し直すが例外で終わる／待っている間の見え方', () => {
+  async function deletedScreen() {
+    const api = createFakeApi()
+    const { me, r } = seed(api)
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '直している途中' })
+    api.removeBehindTheScenes(r.id)
+    await ctx.press('保存する')
+    await settle(4)
+    return { api, ctx, r }
+  }
+  it('移動が例外で終わっても、入力欄が押せないまま戻らないことはない（預かりも捨てる）', async () => {
+    const { ctx } = await deletedScreen()
+    ctx.router.beforeEach((to: { path: string }) => {
+      if (to.path === '/recipes/new') throw new Error('こわれた')
+      return true
+    })
+    await ctx.press(REPOST)
+    await settle(6)
+    expect(ctx.field('タイトル').matches(':disabled')).toBe(false)
+    expect(ctx.field('タイトル').value).toBe('直している途中')
+    expect(ctx.sessionStorage.length).toBe(0)
+    expect(ctx.find(REPOST)).not.toBeNull() // また押せる
+  })
+  it('待っている間は、ボタンに「投稿画面を開いています…」が出る（押しても何も起きないように見えない）', async () => {
+    const { api, ctx } = await deletedScreen()
+    const gate = api.hold(isMe)
+    await ctx.press(REPOST)
+    expect(ctx.has('投稿画面を開いています…')).toBe(true)
+    gate.releaseAll()
+    await settle(6)
+    expect(ctx.pathname()).toBe('/recipes/new')
+  })
+})
+
+describe('再レビュー 4: 投稿画面でも、同じ人の預かりが読めないときは黙って捨てない', () => {
+  it('「前に書いていた内容を読み取れなかったので、戻せませんでした」を出す', async () => {
+    const api = createFakeApi()
+    const { me } = seed(api)
+    const ctx = await mountAt('/', { api, user: me })
+    ctx.sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ userId: me.id, kind: 'new', form: { title: 'こわれている' } }))
+    await ctx.router.push('/recipes/new')
+    await settle(4)
+    expect(ctx.has('前に書いていた内容を読み取れなかったので、戻せませんでした')).toBe(true)
+    expect(ctx.sessionStorage.length).toBe(0)
+  })
+})
+
+describe('再レビュー 5: 材料の「名前と量の分け方」だけのちがいは、左右で見た目もちがう', () => {
+  it('塩 少々（量なし）と 塩（少々）が、同じ字に見えない', async () => {
+    const api = createFakeApi()
+    const { me, r } = seed(api)
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me, viewport: 'mobile' })
+    api.editBehindTheScenes(r.id, { ingredients: [{ name: 'じゃがいも', amount: '3 個' }, { name: '塩 少々', amount: '' }] })
+    await ctx.press('保存する')
+    await settle(4)
+    const t = squash(ctx.text())
+    expect(t).toContain(squash('塩（少々）'))
+    expect(t).toContain(squash('塩 少々'))
+  })
+})

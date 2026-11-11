@@ -37,7 +37,11 @@ export function fieldLines(f: RecipeForm, key: FieldKey): string[] {
       break
     }
     case 'ingredients':
-      lines = f.ingredients.filter((r) => !isBlankIngredient(r)).map((r) => [cleanText(r.name), cleanText(r.amount)].filter(Boolean).join(' '))
+      lines = f.ingredients.filter((r) => !isBlankIngredient(r)).map((r) => {
+        // 「名前（量）」：名前と量の分け方がちがうだけのときも、左右で見た目がちがって見える
+        const amount = cleanText(r.amount)
+        return cleanText(r.name) + (amount ? `（${amount}）` : '')
+      })
       break
     case 'steps':
       lines = f.steps.filter((s) => !isBlankStep(s)).map((s, i) => `${i + 1}. ${cleanText(s)}`)

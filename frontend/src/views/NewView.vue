@@ -4,7 +4,7 @@ import { onBeforeUnmount, reactive, ref } from 'vue'
 import { RouterLink, isNavigationFailure, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
-import { DRAFT_MISMATCH } from '../draft'
+import { DRAFT_MISMATCH, DRAFT_UNREADABLE } from '../draft'
 import { checkRecipe, formFingerprint, sameRecipe } from '../validate'
 import { emptyForm, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
@@ -40,6 +40,9 @@ if (d && d.kind === 'new' && ownerId !== null) {
   } else if (saved) {
     Object.assign(form, fromPlain(saved))
     if (typeof d.idempotencyKey === 'string' && d.idempotencyKey !== '') key = d.idempotencyKey
+  } else {
+    // 同じ人の預かりなのに読めない（形がちがう）：黙って捨てず、戻せなかったと伝える
+    cs.flash.show(DRAFT_UNREADABLE, 'notice')
   }
   cs.draft.clear()
 }

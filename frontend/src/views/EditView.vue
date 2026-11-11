@@ -63,7 +63,9 @@ onBeforeUnmount(() => {
   alive = false
   loadId++
   // 「投稿し直す」で預けたのに、投稿画面以外へ移った（待っている間に別の移動を選んだ）：預かりを捨てる（あとの投稿画面に急に出さない）
-  if (reposting.value && router.currentRoute.value.path !== '/recipes/new') cs.draft.clear()
+  // （投稿画面へ移るとき・札が切れてログイン画面へ移るときは、預かりを残す）
+  const dest = router.currentRoute.value.path
+  if (reposting.value && dest !== '/recipes/new' && dest !== '/login') cs.draft.clear()
 })
 
 // 印（フォーカス）が行き場を失わないように使う（focus.ts）
@@ -85,8 +87,9 @@ const errorBox = ref<HTMLElement | null>(null)
 // 編集画面は開いた時点で入力が入っているので、「読み込んだ内容から変えたか」で判定する
 // 「先に保存された内容を使う」のあとも、自分の入力を残してあるあいだは「入力がある」と見なす（離れるときに確認を出す）
 const dirty = () => phase.value === 'ready' && (formFingerprint(plainForm(form)) !== baseline || kept.value !== null)
-// 投稿し直すの移動（/recipes/new へ）だけは、入力を引き継ぐので確認を出さない。それ以外の移動は、待っている間も確認を出す
-const leave = useLeaveGuard(dirty, (to) => reposting.value && to.path === '/recipes/new')
+// 投稿し直すの移動（/recipes/new へ。待っている間に札が切れたときの /login も）は、入力を引き継ぐ・預けてあるので確認を出さない
+// （期限切れの移動は確認を出さない決まり。ログインし直すと投稿画面に戻る）。それ以外の移動は、待っている間も確認を出す
+const leave = useLeaveGuard(dirty, (to) => reposting.value && (to.path === '/recipes/new' || to.path === '/login'))
 
 const backTo = computed(() => (parseRecipeId(idParam.value) === null ? '/' : `/recipes/${parseRecipeId(idParam.value)}`))
 
@@ -353,8 +356,13 @@ async function repost() {
   // 入力を引き継ぐので、投稿画面へ移るときだけ書きかけの確認を出さない（leave の skip）
   cs.draft.save({ userId: ownerId, kind: 'new', form: plainForm(form) })
   const my = loadId
-  const nav = await router.replace('/recipes/new')
-  if (isNavigationFailure(nav) && alive && my === loadId) {
+  let failed = false
+  try {
+    failed = isNavigationFailure(await router.replace('/recipes/new'))
+  } catch {
+    failed = true // 移動が例外で終わった：入力欄が押せないまま戻らないようにする
+  }
+  if (failed && alive && my === loadId) {
     // 移れなかった（別の移動が先に入った、など）：入力はここに残っているので、預かりを捨てて、また押せるようにする
     cs.draft.clear()
     reposting.value = false
@@ -419,7 +427,7 @@ function cancel() {
       <div class="form-actions">
         <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは save() の sending で止める -->
         <!-- 食いちがいの画面・「削除されました」のあいだは、保存する代わりに、その画面のボタンで選んでもらう -->
-        <button v-if="deleted" ref="repostBtn" type="button" class="btn btn-primary btn-block" :aria-disabled="reposting ? 'true' : undefined" @click="repost">新しいレシピとして投稿し直す</button>
+        <button v-if="deleted" ref="repostBtn" type="button" class="btn btn-primary btn-block" :aria-disabled="reposting ? 'true' : undefined" @click="repost">{{ reposting ? '投稿画面を開いています…' : '新しいレシピとして投稿し直す' }}</button>
         <button v-else-if="!conflict" ref="submitBtn" type="submit" class="btn btn-primary btn-block" :aria-disabled="sending ? 'true' : undefined">{{ sending ? '送っています…' : '保存する' }}</button>
         <button type="button" class="btn btn-block" :aria-disabled="reposting ? 'true' : undefined" @click="cancel">やめる</button>
       </div>
