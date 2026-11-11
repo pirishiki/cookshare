@@ -8,6 +8,7 @@ import { useDesktop } from '../media'
 import { cleanText, cpLen, RECIPE_LIMITS as L } from '../validate'
 import type { RecipeErrors } from '../validate'
 import { newKey } from '../recipeForm'
+import { focusQuietly } from '../focus'
 import type { FormState } from '../recipeForm'
 
 const props = defineProps<{
@@ -73,7 +74,7 @@ async function move(kind: Kind, i: number, dir: -1 | 1) {
   // 押したのと同じ向きのボタンに印を戻す。端に着いてそのボタンが押せないときは、反対側へ（10 節）
   const atEdge = (dir === -1 && j === 0) || (dir === 1 && j === rows.length - 1)
   const which = (dir === -1) !== atEdge ? 'up' : 'down'
-  buttons.get(`${kind}:${row.key}:${which}`)?.focus()
+  focusQuietly(buttons.get(`${kind}:${row.key}:${which}`))
 }
 
 // 行の印ごとの最初の入力欄（材料は名前、手順は本文）。「✕」が押せなくなった行へ、入力の印を移すため
@@ -93,8 +94,8 @@ async function remove(kind: Kind, i: number) {
   // 1 行だけ残ったときは、その「✕」は押せない（押せないボタンには印を置けず、印がページの先頭へ飛ぶ）ので、その行の入力欄へ移す
   const next = rows[Math.min(i, rows.length - 1)]
   const btn = buttons.get(`${kind}:${next.key}:remove`)
-  if (btn && !btn.disabled) btn.focus()
-  else inputs.get(`${kind}:${next.key}`)?.focus()
+  if (btn && !btn.disabled) focusQuietly(btn)
+  else focusQuietly(inputs.get(`${kind}:${next.key}`))
 }
 
 function addIngredient() {

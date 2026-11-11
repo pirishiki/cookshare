@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // 詳細（画面設計書 4 節）：材料・手順の表示、本人だけの「編集する」「削除する」、削除の確認の枠
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { focusIfLost, focusInside, focusLost } from '../focus'
+import { focusAfter, focusQuietly, takeFocusTicket } from '../focus'
+import type { FocusTicket } from '../focus'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, SessionExpiredError } from '../session'
@@ -38,6 +39,10 @@ const banner = ref('')
 // 番号を変えて続けて開いたとき、前のレシピの内容を別のレシピの画面に入れない
 let loadId = 0
 let alive = true
+// 確認の枠を閉じる操作をした時点の控え（「やめる」・Esc のとき、または「削除する」を押したとき＝403 で閉じる場合）。
+// 閉じたとき、この控えで「印が枠の中にあり、そのあと別の場所を押していない」ときだけ、元の「削除する」へ戻す（focus.ts）。
+// 開いたときにすぐ読み込み（load）が動くので、load より前に置く
+let closeTicket: FocusTicket | null = null
 onBeforeUnmount(() => {
   alive = false
   loadId++
@@ -47,6 +52,7 @@ async function load() {
   const id = ++loadId
   const wanted = idParam.value
   recipe.value = null
+  closeTicket = null // 開き直しで枠が閉じるときは、印を動かさない
   confirming.value = false
   deleting.value = false
   banner.value = ''
@@ -76,23 +82,26 @@ const confirmBox = ref<HTMLElement | null>(null)
 const openDeleteBtn = ref<HTMLButtonElement | null>(null)
 /** 「もう一度読み込む」：押したボタンは読み込むと消えるので、読めたら見出し・見つからなければ「← 一覧へ」・また失敗なら出し直したボタンへ */
 async function retry() {
+  // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない）
+  const ticket = takeFocusTicket()
   await load()
   await nextTick()
-  focusIfLost(heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
+  focusAfter(ticket, heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
 }
-// 確認の枠を開いたら枠の中の最初のボタンへ、閉じたら（やめる・Esc・403）元の「削除する」へ印を移す。
-// 押したボタンが消えると、印がページの先頭へ飛ぶため。閉じるときは、印が枠の中にあったときだけ戻す（ほかへ動かしていたら触らない）
+// 確認の枠を開いたら枠の中の最初のボタンへ、閉じたら元の「削除する」へ印を移す（押したボタンが消えると、印がページの先頭へ飛ぶため）
 watch(confirming, async (open) => {
-  const wasInside = !open && (focusInside(confirmBox.value) || focusLost())
+  const ticket = closeTicket
+  closeTicket = null
   await nextTick()
-  if (open) confirmBox.value?.querySelector('button')?.focus()
-  else if (wasInside) focusIfLost(openDeleteBtn.value)
+  if (open) focusQuietly(confirmBox.value?.querySelector('button'))
+  else if (ticket) focusAfter(ticket, openDeleteBtn.value)
 })
 function openConfirm() {
   confirming.value = true
 }
 function closeConfirm() {
   if (deleting.value) return // 送っている間は閉じない（押せない見た目と同じ）
+  closeTicket = takeFocusTicket(confirmBox.value)
   confirming.value = false
 }
 
@@ -124,6 +133,8 @@ async function remove() {
   if (!r || deleting.value) return // 2 回押し
   deleting.value = true
   banner.value = ''
+  // 403 で枠が閉じるときのための控え（押した時点で印が枠の中にあったか）
+  closeTicket = takeFocusTicket(confirmBox.value)
   // 送っている間に、別の画面（一覧・別のレシピ・投稿など）へ移ることがある。
   // 返事が来たとき「まだこの画面か」を確かめ、ちがえば、移動・赤の帯など画面を動かすことはしない
   const myLoad = loadId

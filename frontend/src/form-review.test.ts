@@ -543,11 +543,13 @@ describe('⑥-4 時間切れ（30 秒）のときは、サーバーがまだ処�
   })
 
   /** match の要求は、返事を返さずに時間切れを待つ。時間切れのあと delay ミリ秒たってから、サーバーで処理が済む */
-  async function slowServer(url: string, match: (method: string, path: string) => boolean, delay = 1000) {
+  async function slowServer(url: string, match: (method: string, path: string) => boolean, delay = 1000, extra = 0) {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const api = createFakeApi()
     const me = api.seedUser()
     const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    // 一覧を読み進める場面のために、あとから作ったレシピを足す（レシピ01〜。新しい順では肉じゃがより上）
+    if (extra > 0) api.seedMany(extra, me)
     const ctx = await mountAt(url.replace(':id', String(r.id)), { api, user: me })
     const real = api.fetch
     api.fetch = ((input: string, init: RequestInit) => {
@@ -628,6 +630,88 @@ describe('⑥-4 時間切れ（30 秒）のときは、サーバーがまだ処�
     expect(api.calls.filter((c) => c.method === 'GET' && c.path === '/api/recipes')).toHaveLength(0)
   })
 
+  const cards = (ctx: Awaited<ReturnType<typeof mountAt>>) => ctx.container.querySelectorAll('.cards li').length
+  const UPDATED = '更新があります。先頭から読み直す'
+
+  it('一覧を読み進めていたら、遅れた読み直しで、出ている分を先頭 1 ページに置きかえない（変わっていれば「更新があります」）', async () => {
+    const { ctx } = await slowServer('/recipes/new', (m, p) => m === 'POST' && p === '/api/recipes', 1000, 25)
+    await ctx.fill({ title: '鶏のさっぱり煮', ingredients: [['鶏肉', '300g']], steps: ['煮る'] })
+    await ctx.press('投稿する')
+    await leaveTo(ctx, true)
+    expect(cards(ctx)).toBe(20)
+    await ctx.press('さらに読み込む')
+    await settle(6)
+    expect(cards(ctx)).toBe(26)
+    await vi.advanceTimersByTimeAsync(30_001)
+    await settle(6)
+    expect(ctx.has(NEW_UNSURE('鶏のさっぱり煮'))).toBe(true)
+    expect(cards(ctx)).toBe(26) // すぐの読み直しでも、読み進めた分は消えない
+    await vi.advanceTimersByTimeAsync(15_000)
+    await settle(6)
+    expect(cards(ctx)).toBe(26) // 遅れた読み直しでも消えない
+    expect(ctx.has(UPDATED)).toBe(true) // 先頭が変わったことは知らせる
+    expect(ctx.count('鶏のさっぱり煮')).toBe(0)
+    await ctx.press(UPDATED)
+    await settle(6)
+    expect(ctx.count('鶏のさっぱり煮')).toBe(1)
+  })
+
+  it('「さらに読み込む」の返事を待っている間に遅れた読み直しが来ても、その返事を捨てず、出ている分も置きかえない', async () => {
+    const { api, ctx } = await slowServer('/recipes/new', (m, p) => m === 'POST' && p === '/api/recipes', 1000, 25)
+    await ctx.fill({ title: '鶏のさっぱり煮', ingredients: [['鶏肉', '300g']], steps: ['煮る'] })
+    await ctx.press('投稿する')
+    await leaveTo(ctx, true)
+    const more = api.hold((r) => r.method === 'GET' && r.path === '/api/recipes' && 'before' in r.query)
+    await ctx.press('さらに読み込む')
+    await settle()
+    expect(more.pending).toBe(1)
+    await vi.advanceTimersByTimeAsync(30_001 + 15_000)
+    await settle(6)
+    expect(cards(ctx)).toBe(20)
+    more.release()
+    await settle(6)
+    expect(cards(ctx)).toBe(26) // 続きの返事は捨てられていない
+    expect(ctx.has(UPDATED)).toBe(true)
+  })
+
+  it('遅れた読み直しが失敗しても、赤の帯を勝手に出さない（出ている一覧はそのまま）', async () => {
+    const { api, ctx } = await slowServer('/recipes/new', (m, p) => m === 'POST' && p === '/api/recipes')
+    await ctx.fill({ title: '鶏のさっぱり煮', ingredients: [['鶏肉', '300g']], steps: ['煮る'] })
+    await ctx.press('投稿する')
+    await leaveTo(ctx, true)
+    await vi.advanceTimersByTimeAsync(30_001)
+    await settle(6)
+    expect(ctx.has('読み込めませんでした')).toBe(false)
+    api.networkDown('GET /api/recipes', { times: Infinity })
+    await vi.advanceTimersByTimeAsync(15_000)
+    await settle(6)
+    expect(ctx.has('読み込めませんでした')).toBe(false)
+    expect(ctx.count('肉じゃが')).toBe(1)
+  })
+
+  it('同じ形：削除が成功した合図（すぐの読み直し）でも、読み進めた分は消さず、消えたレシピだけ外す', async () => {
+    vi.useRealTimers()
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const all = api.seedMany(25, me)
+    const target = all[2] // レシピ03（2 ページ目にある）
+    const ctx = await mountAt(`/recipes/${target.id}`, { api, user: me })
+    const gate = api.hold((r) => r.method === 'DELETE')
+    await ctx.press('削除する')
+    await ctx.press('削除する')
+    await ctx.router.push('/')
+    await settle(4)
+    await ctx.press('さらに読み込む')
+    await settle(6)
+    expect(cards(ctx)).toBe(25)
+    gate.release()
+    await settle(8)
+    expect(ctx.has('削除しました')).toBe(true)
+    expect(cards(ctx)).toBe(24) // 消えた 1 件だけ外れ、読み進めた分は残る
+    expect(ctx.count('レシピ03')).toBe(0)
+    expect(ctx.count('レシピ01')).toBe(1)
+  })
+
   it('通信切れ（時間切れではない）のときは、すぐの読み直しだけ（あとからは読みに行かない）', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const api = createFakeApi()
@@ -643,6 +727,144 @@ describe('⑥-4 時間切れ（30 秒）のときは、サーバーがまだ処�
     await vi.advanceTimersByTimeAsync(60_000)
     await settle(4)
     expect(api.calls.filter((c) => c.method === 'GET' && c.path === '/api/recipes')).toHaveLength(0)
+  })
+})
+
+describe('⑥-5 4xx でも、本物のサーバーの形（JSON で code あり）でない返事は、サーバーが断ったとは言わない', () => {
+  // 途中の機械（プロキシの 403・404、ログイン画面の 404 など）が返した HTML。サーバーには届いていない
+  const html = (status: number) => () => new Response('<html>Not Found</html>', { status, headers: { 'Content-Type': 'text/html' } })
+  const FAIL = '保存できませんでした。入力は残してあります。'
+
+  it('削除：HTML の 404 は「すでに削除されています」にせず、詳細に残して赤の帯。押し直せば消せる', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt(`/recipes/${r.id}`, { api, user: me })
+    api.intercept(isDelete, html(404), { times: 1 })
+    await ctx.press('削除する')
+    await ctx.press('削除する')
+    await settle(6)
+    expect(ctx.has('すでに削除されています')).toBe(false)
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}`)
+    expect(ctx.has('削除できませんでした。もう一度お試しください')).toBe(true)
+    expect(api.recipes).toHaveLength(1)
+    await ctx.press('削除する')
+    await settle(6)
+    expect(api.recipes).toHaveLength(0)
+    expect(ctx.has('削除しました')).toBe(true)
+  })
+
+  it('削除：送っている間に離れたときも、HTML の 404・403 は「確かめられませんでした」', async () => {
+    for (const status of [404, 403]) {
+      const api = createFakeApi()
+      const me = api.seedUser()
+      const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+      const ctx = await mountAt(`/recipes/${r.id}`, { api, user: me })
+      const gate = api.hold(isDelete)
+      await ctx.press('削除する')
+      await ctx.press('削除する')
+      await ctx.router.push('/')
+      await settle(4)
+      gate.respond(status, '<html></html>' as any)
+      await settle(8)
+      expect(ctx.has(DELETE_UNSURE('肉じゃが')), String(status)).toBe(true)
+      expect(ctx.has('すでに削除されています'), String(status)).toBe(false)
+      expect(ctx.has('は削除できません'), String(status)).toBe(false)
+      ctx.dispose()
+    }
+  })
+
+  it.each([404, 403, 409])('編集：HTML の %s は、削除・編集できない・別の場所で変更、のどれにもせず、入力を残して赤の帯。押し直せば保存できる', async (status) => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '直した肉じゃが' })
+    api.intercept(isPut, html(status), { times: 1 })
+    await ctx.press('保存する')
+    await settle(6)
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+    expect(ctx.has('このレシピは削除されました')).toBe(false)
+    expect(ctx.has('このレシピは編集できません')).toBe(false)
+    expect(ctx.has('ほかの画面で先に変更されました')).toBe(false)
+    expect(ctx.has(FAIL)).toBe(true)
+    expect(ctx.field('タイトル').value).toBe('直した肉じゃが')
+    await ctx.press('保存する')
+    await settle(6)
+    expect(api.recipes[0].title).toBe('直した肉じゃが')
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}`)
+  })
+
+  it('投稿：HTML の 404 は「前の投稿は削除された」にせず、番号札も変えない（押し直しは同じ札）', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const ctx = await mountAt('/recipes/new', { api, user: me })
+    await ctx.fill({ title: '肉じゃが', ingredients: [['じゃがいも', '3 個']], steps: ['切る'] })
+    api.intercept(isPost, html(404), { times: 1 })
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(ctx.has('前の投稿は削除されたので')).toBe(false)
+    expect(ctx.has(FAIL)).toBe(true)
+    await ctx.press('投稿する')
+    await settle(6)
+    const posts = api.calls.filter(isPost)
+    expect(posts).toHaveLength(2)
+    expect(posts[1].headers['idempotency-key']).toBe(posts[0].headers['idempotency-key'])
+    expect(api.recipes).toHaveLength(1)
+  })
+
+  it('JSON でも code のない 404（{ detail } だけ）は、本物のサーバーの返事ではないので同じ扱い', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '直した肉じゃが' })
+    api.replyWith(isPut, 404, { detail: 'Not Found' })
+    await ctx.press('保存する')
+    await settle(6)
+    expect(ctx.has('このレシピは削除されました')).toBe(false)
+    expect(ctx.has(FAIL)).toBe(true)
+  })
+
+  it('同じ形：札の取り直しが HTML の 401 でも、札を捨ててログアウトにしない', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const ctx = await mountAt('/recipes/new', { api, user: me })
+    await ctx.fill({ title: '肉じゃが', ingredients: [['じゃがいも', '3 個']], steps: ['切る'] })
+    api.expireAccessTokens()
+    api.intercept('POST /api/auth/refresh', html(401), { times: 1 })
+    await ctx.press('投稿する')
+    await settle(8)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.localStorage.holds(api.issued.refresh[0])).toBe(true)
+    // 直ったあとは、同じ札で取り直して投稿できる
+    await ctx.press('投稿する')
+    await settle(8)
+    expect(api.recipes).toHaveLength(1)
+  })
+
+  it('同じ形：HTML の 401（札を付けた要求）でも、ログイン画面へ回さない', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const ctx = await mountAt('/recipes/new', { api, user: me })
+    await ctx.fill({ title: '肉じゃが', ingredients: [['じゃがいも', '3 個']], steps: ['切る'] })
+    api.intercept(isPost, html(401), { times: 1 })
+    await ctx.press('投稿する')
+    await settle(8)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.has(FAIL)).toBe(true)
+  })
+
+  it('本物のサーバーの断り（JSON で code あり）は、今までどおり：削除の 404 は「すでに削除されています」', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt(`/recipes/${r.id}`, { api, user: me })
+    api.removeBehindTheScenes(r.id)
+    await ctx.press('削除する')
+    await ctx.press('削除する')
+    await settle(6)
+    expect(ctx.has('すでに削除されています')).toBe(true)
   })
 })
 

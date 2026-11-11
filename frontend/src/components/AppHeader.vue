@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { focusIfLost } from '../focus'
+import { focusAfter, takeFocusTicket } from '../focus'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { useDesktop } from '../media'
@@ -20,6 +20,8 @@ watch(() => route.fullPath, () => (menuOpen.value = false))
 const navEl = ref<HTMLElement | null>(null)
 
 async function logout() {
+  // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない。focus.ts）
+  const ticket = takeFocusTicket()
   menuOpen.value = false
   const told = await session.logout()
   // ログインが要る画面にいたら、一覧へ（札がないまま開いておかない）
@@ -27,7 +29,7 @@ async function logout() {
   if (!told) flash.show('ログアウトしました。ただし、サーバーに伝えられませんでした（7 日で自動的に使えなくなります）', 'notice')
   // 押した「ログアウト」はメニューごと消えるので、印がページの先頭へ飛ばないよう、上の帯の「ログイン」へ移す
   await nextTick()
-  focusIfLost(navEl.value?.querySelector<HTMLElement>('a.btn-primary') ?? null)
+  focusAfter(ticket, navEl.value?.querySelector<HTMLElement>('a.btn-primary') ?? null)
 }
 </script>
 

@@ -71,6 +71,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
 
   // 時間切れのあとの「少しあとの読み直し」のタイマー。アプリを外すときに全部止める（外したあとに古い読み直しをしない）
   const listVersion = reactive({ n: 0 })
+  const listCheck = reactive({ n: 0 })
   const rereadTimers = new Set<ReturnType<typeof setTimeout>>()
   let unmounted = false
   const REREAD_LATER_MS = [5_000, 15_000]
@@ -83,6 +84,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     randomId: deps.randomId,
     prefill: { email: '' },
     listVersion,
+    listCheck,
     gone: reactive({ ids: [] as number[], n: 0 }),
     rereadListAfter(e) {
       if (unmounted) return
@@ -91,7 +93,8 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
       for (const ms of REREAD_LATER_MS) {
         const t = setTimeout(() => {
           rereadTimers.delete(t)
-          if (!unmounted) listVersion.n++
+          // 遅れた分は、そっと確かめるだけ（読み進めた分を置きかえない・失敗しても帯を出さない）
+          if (!unmounted) listCheck.n++
         }, ms)
         rereadTimers.add(t)
       }

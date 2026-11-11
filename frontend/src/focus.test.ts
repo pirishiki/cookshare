@@ -1,7 +1,7 @@
 // 入力の印（フォーカス）が行き場を失わないこと（画面設計書 2.3 節・2.4 節。2026-11-11 にユーザーが「直す」と決定）。
 // A：送っている間のボタンは disabled にせず aria-disabled（押せない見た目・読み上げは保つ）。印はボタンに残る
 // B：確認の枠を開く・閉じる、押したボタンが消える読み直しのあとも、印を決めた場所へ移す
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { mountAt, settle, setValue } from './testing/harness'
 import { createFakeApi, type FakeRequest } from './testing/fakeApi'
 
@@ -16,6 +16,11 @@ function focusAndClick(el: HTMLElement) {
 }
 function keyEsc(el: Element) {
   el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+}
+/** 読み込みを待っている間に、画面の何もない所をクリックした（印は body に戻る） */
+function clickAway() {
+  document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  ;(document.activeElement as HTMLElement | null)?.blur()
 }
 
 describe('A 送っている間のボタン：押せないが、印はボタンに残る', () => {
@@ -273,6 +278,19 @@ describe('B 確認の枠・消えるボタンのあとの印', () => {
     expect(active()?.textContent).toBe('更新順')
   })
 
+  it('離れる確認：枠の外をクリックして印が外れたあとに「このまま書く」を押したら、印は動かさない（押した時点で枠の中になかった）', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const ctx = await mountAt('/recipes/new', { api, user: me })
+    await ctx.fill({ title: '肉じゃが' })
+    focusAndClick(ctx.get('やめる'))
+    await settle()
+    clickAway()
+    ctx.get('このまま書く').click() // Safari などは、押しても印をボタンに置かない
+    await settle()
+    expect(active()).toBe(document.body)
+  })
+
   it('ログアウト：メニューのボタンが消えたら、上の帯の「ログイン」へ印を移す', async () => {
     const api = createFakeApi()
     const me = api.seedUser()
@@ -282,4 +300,146 @@ describe('B 確認の枠・消えるボタンのあとの印', () => {
     await settle(6)
     expect(active()?.textContent?.trim()).toBe('ログイン')
   })
+})
+
+describe('C 待っている間に別の場所をクリックしたら、終わったときに印を奪わない。印を移すときは画面を動かさない（preventScroll）', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('「さらに読み込む」：待っている間にクリックで印が外れたら、続きが出ても印を動かさない', async () => {
+    const api = createFakeApi()
+    api.seedMany(25)
+    const ctx = await mountAt('/', { api })
+    const gate = api.hold((r) => r.method === 'GET' && r.path === '/api/recipes' && 'before' in r.query)
+    focusAndClick(ctx.get('さらに読み込む'))
+    await settle()
+    clickAway()
+    gate.release()
+    await settle(6)
+    expect(active()).toBe(document.body)
+  })
+
+  it('「先頭から読み直す」：待っている間にクリックで印が外れたら、チップへ動かさない', async () => {
+    const api = createFakeApi()
+    const all = api.seedMany(25)
+    const ctx = await mountAt('/?sort=updated', { api })
+    api.editBehindTheScenes(all[0].id, { title: '直した' })
+    await ctx.press('さらに読み込む')
+    await settle(6)
+    const gate = api.hold((r) => r.method === 'GET' && r.path === '/api/recipes' && !('before' in r.query))
+    focusAndClick(ctx.get('更新があります。先頭から読み直す'))
+    await settle()
+    clickAway()
+    gate.release()
+    await settle(6)
+    expect(active()).toBe(document.body)
+  })
+
+  it('詳細の「もう一度読み込む」：待っている間にクリックで印が外れたら、見出しへ動かさない', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    api.networkDown('GET /api/recipes/:id')
+    const ctx = await mountAt(`/recipes/${r.id}`, { api })
+    const gate = api.hold('GET /api/recipes/:id')
+    focusAndClick(ctx.get('もう一度読み込む'))
+    await settle()
+    clickAway()
+    gate.release()
+    await settle(6)
+    expect(active()).toBe(document.body)
+  })
+
+  it('編集の「もう一度読み込む」も同じ', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt('/', { api, user: me })
+    api.networkDown('GET /api/recipes/:id')
+    await ctx.router.push(`/recipes/${r.id}/edit`)
+    await settle(6)
+    const gate = api.hold('GET /api/recipes/:id')
+    focusAndClick(ctx.get('もう一度読み込む'))
+    await settle()
+    clickAway()
+    gate.release()
+    await settle(6)
+    expect(active()).toBe(document.body)
+  })
+
+  it('削除の 403：待っている間にクリックで印が外れたら、「削除する」へ動かさない', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt(`/recipes/${r.id}`, { api, user: me })
+    focusAndClick(ctx.get('削除する'))
+    await settle()
+    const gate = api.hold((q) => q.method === 'DELETE')
+    focusAndClick(ctx.container.querySelector('.confirm button') as HTMLElement)
+    await settle()
+    clickAway()
+    gate.respond(403, { code: 'forbidden', detail: 'この操作は許可されていません' })
+    await settle(6)
+    expect(ctx.container.querySelector('.confirm')).toBeNull()
+    expect(active()).toBe(document.body)
+  })
+
+  it('ログアウト：待っている間にクリックで印が外れたら、「ログイン」へ動かさない', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const ctx = await mountAt('/', { api, user: me })
+    await ctx.openMenu()
+    const gate = api.hold('POST /api/auth/logout')
+    focusAndClick(ctx.get('ログアウト'))
+    await settle()
+    clickAway()
+    gate.release()
+    await settle(6)
+    expect(active()).toBe(document.body)
+  })
+
+  it('印を移すときは、どこでも preventScroll を付ける（画面が飛ばない）', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    api.seedMany(25, me)
+    api.networkDown('GET /api/recipes/:id')
+    const ctx = await mountAt(`/recipes/${r.id}`, { api, user: me })
+    const spy = vi.spyOn(HTMLElement.prototype, 'focus')
+    const press = async (el: HTMLElement) => {
+      el.focus()
+      spy.mockClear()
+      el.click()
+      await settle(6)
+      for (const call of spy.mock.calls) expect(call[0], el.textContent ?? '').toEqual({ preventScroll: true })
+      return spy.mock.calls.length
+    }
+    // 詳細の「もう一度読み込む」→ 見出しへ
+    expect(await press(ctx.get('もう一度読み込む'))).toBeGreaterThan(0)
+    // 削除の確認の枠を開く → 枠の中へ、「やめる」→ 元の「削除する」へ
+    expect(await press(ctx.get('削除する'))).toBeGreaterThan(0)
+    expect(await press(ctx.get('やめる'))).toBeGreaterThan(0)
+    // 一覧の「さらに読み込む」→ 新しいカードへ
+    await ctx.router.push('/')
+    await settle(6)
+    expect(await press(ctx.get('さらに読み込む'))).toBeGreaterThan(0)
+    // 投稿画面：行を消す → 入力欄へ、離れる確認 → 「このまま書く」へ、閉じる → 「やめる」へ
+    await ctx.router.push('/recipes/new')
+    await settle(6)
+    await ctx.setRows('手順', [['切る'], ['焼く']])
+    expect(await press(ctx.get('手順 2 を消す'))).toBeGreaterThan(0)
+    expect(await press(ctx.get('やめる'))).toBeGreaterThan(0)
+    expect(await press(ctx.get('このまま書く'))).toBeGreaterThan(0)
+    // 書きかけがあるので、一覧へは確認の「移る」で移る
+    ctx.get('やめる').click()
+    await settle()
+    ctx.get('移る').click()
+    await settle(6)
+    expect(ctx.pathname()).toBe('/')
+    // ログアウト → 「ログイン」へ
+    await ctx.openMenu()
+    expect(await press(ctx.get('ログアウト'))).toBeGreaterThan(0)
+    // 画面をいくつも開くので、既定の 5 秒では足りない（Windows はタイマーが粗い）
+  }, 30_000)
 })

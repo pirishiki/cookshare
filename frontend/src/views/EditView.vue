@@ -2,7 +2,7 @@
 // 編集（画面設計書 1 節・2.4 節・5 節）：開いたときに詳細を読み、作者だけが直せる。読んだ version を持って保存する。
 // 409（同時編集）の画面は次の段階で作る。いまは入力を消さずに、赤の帯で理由を出す（黙って上書きしない）
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { focusIfLost, moveFocusToSubmit } from '../focus'
+import { focusAfter, moveFocusToSubmit, takeFocusTicket } from '../focus'
 import { RouterLink, isNavigationFailure, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
@@ -54,10 +54,12 @@ const submitBtn = ref<HTMLButtonElement | null>(null)
 const heading = ref<HTMLElement | null>(null)
 /** 「もう一度読み込む」：押したボタンは読み込むと消えるので、読めたら見出しへ、見つからなければ「← 一覧へ」へ印を移す */
 async function retry() {
+  // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない。focus.ts）
+  const ticket = takeFocusTicket()
   await load()
   await nextTick()
   // また失敗したときは、出し直した「もう一度読み込む」へ
-  focusIfLost(heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
+  focusAfter(ticket,heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
 }
 const notFoundBox = ref<HTMLElement | null>(null)
 const errorBox = ref<HTMLElement | null>(null)
