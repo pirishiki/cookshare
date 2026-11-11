@@ -1,19 +1,15 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
+import { useDesktop } from '../media'
 
 const { session, flash } = useCookShare()
 const route = useRoute()
 const router = useRouter()
 
-// パソコン幅の判定は、この 1 つの問い合わせだけ（契約書 4 節）
-const DESKTOP_QUERY = '(min-width: 481px) and (pointer: fine)'
-const mql = window.matchMedia(DESKTOP_QUERY)
-const desktop = ref(mql.matches)
-const onChange = (e: { matches: boolean }) => (desktop.value = e.matches)
-mql.addEventListener('change', onChange)
-onBeforeUnmount(() => mql.removeEventListener('change', onChange))
+// パソコン幅の判定は、この 1 つの問い合わせだけ（契約書 4 節）。フォームの「⋮⋮」と同じ部品を使う
+const desktop = useDesktop()
 
 const user = computed(() => session.state.user)
 const menuOpen = ref(false)

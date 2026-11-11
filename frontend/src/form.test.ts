@@ -596,7 +596,9 @@ describe('入力の確認（画面の部品。サーバーと同じ規則）', (
       expect(ctx.section(name).rows.length).toBe(limit)
       expect(posts(api)).toHaveLength(0)
     }
-  })
+    // 「足す」を 100 回ほど押す。1 回ごとの settle() が setTimeout(0) を 4 回待つので、
+    // Windows（タイマーの細かさが約 15ms）では画面の作りによらず 5 秒の既定を超える。時間切れだけを延ばす
+  }, 30_000)
 
   it('F7: 上限ちょうど（材料の名前 50 字・量 30 字・手順 500 字・調理時間 1440・人数分 100）は送れる', async () => {
     const { api, ctx } = await openNew()

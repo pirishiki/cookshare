@@ -328,6 +328,8 @@ describe('F36: ログイン画面へ移ったあと、別の人がログイン�
     expect(v.steps).toEqual([['じゃがいもを切る'], ['肉を炒める']])
     expect(ctx.sessionStorage.length).toBe(0)
     // 番号札も戻る：そのまま投稿すると、預ける前と同じ番号札で送る
+    // （ログイン画面へ移る前に送って 401 になった 1 本は数えない。F11 の同じ形のテストと同じく、ここで記録を空にする）
+    ctx.api.clearCalls()
     const post = await (async () => {
       await ctx.press('投稿する')
       await settle(6)

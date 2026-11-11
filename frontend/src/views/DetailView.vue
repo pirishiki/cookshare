@@ -5,6 +5,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, SessionExpiredError } from '../session'
 import { localDate } from '../format'
+import { parseRecipeId } from '../recipeId'
 
 type Recipe = {
   id: number
@@ -47,8 +48,8 @@ async function load() {
   confirming.value = false
   deleting.value = false
   banner.value = ''
-  // 番号として読めないもの（abc・0・符号つき）は、サーバーに聞かずに「見つからない」
-  if (!/^[1-9]\d*$/.test(wanted)) {
+  // 番号として読めないもの（abc・0・符号つき・桁あふれ）は、サーバーに聞かずに「見つからない」（編集の画面と同じ判定）
+  if (parseRecipeId(wanted) === null) {
     phase.value = 'notfound'
     return
   }

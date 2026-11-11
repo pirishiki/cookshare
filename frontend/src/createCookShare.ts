@@ -9,11 +9,13 @@ import { createFlash } from './flash'
 import { createDraftStore } from './draft'
 import { COOKSHARE } from './context'
 import type { CookShare } from './context'
-import Placeholder from './views/PlaceholderView.vue'
 import ListView from './views/ListView.vue'
 import DetailView from './views/DetailView.vue'
+import NewView from './views/NewView.vue'
+import EditView from './views/EditView.vue'
 import LoginView from './views/LoginView.vue'
 import RegisterView from './views/RegisterView.vue'
+import { parseRecipeId } from './recipeId'
 
 export type Deps = {
   fetch: typeof fetch // API の呼び出し。テストでは偽のサーバーに差しかえる
@@ -30,12 +32,12 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   const router = createRouter({
     history: deps.history,
     routes: [
-      // 投稿・編集の中身は、次の PR で作る（いまは入れ物だけ）
       { path: '/', component: ListView },
-      { path: '/recipes/new', component: Placeholder, meta: { requiresAuth: true } },
-      // 番号として読めない URL（/recipes/abc）も詳細が受けて「見つかりませんでした」を出す
+      { path: '/recipes/new', component: NewView, meta: { requiresAuth: true } },
+      // 番号として読めない URL（/recipes/abc・/recipes/abc/edit）も、詳細・編集の画面が受けて
+      // 「このレシピは見つかりませんでした」を出す（番号の判定は recipeId.ts の 1 か所）
       { path: '/recipes/:id', component: DetailView },
-      { path: '/recipes/:id([0-9]+)/edit', component: Placeholder, meta: { requiresAuth: true } },
+      { path: '/recipes/:id/edit', component: EditView, meta: { requiresAuth: true, recipeIdParam: true } },
       { path: '/register', component: RegisterView },
       { path: '/login', component: LoginView },
       // 知らない URL は一覧へ
@@ -47,6 +49,9 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   // ログインが要る画面：取り直しの完了を待ち、札がまだ使えるか確かめてから開く（使えなければログイン画面へ）
   router.beforeEach(async (to) => {
     if (!to.meta.requiresAuth) return true
+    // 番号として読めない編集の URL は、ログインを求めずに「見つかりませんでした」を出す
+    // （サーバーも、番号として読めないものは札より先に 404。ログインさせてから「ない」と言わない）
+    if (to.meta.recipeIdParam && parseRecipeId(to.params.id) === null) return true
     await session.whenReady()
     const hadUser = !!session.state.user
     const ok = await session.verify()
