@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // 編集（画面設計書 1 節・2.4 節・5 節）：開いたときに詳細を読み、作者だけが直せる。読んだ version を持って保存する。
 // 409（同時編集）の画面は次の段階で作る。いまは入力を消さずに、赤の帯で理由を出す（黙って上書きしない）
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { focusIfLost, moveFocusToSubmit } from '../focus'
 import { RouterLink, isNavigationFailure, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
@@ -46,6 +47,20 @@ onBeforeUnmount(() => {
   alive = false
   loadId++
 })
+
+// 印（フォーカス）が行き場を失わないように使う（focus.ts）
+const formEl = ref<HTMLFormElement | null>(null)
+const submitBtn = ref<HTMLButtonElement | null>(null)
+const heading = ref<HTMLElement | null>(null)
+/** 「もう一度読み込む」：押したボタンは読み込むと消えるので、読めたら見出しへ、見つからなければ「← 一覧へ」へ印を移す */
+async function retry() {
+  await load()
+  await nextTick()
+  // また失敗したときは、出し直した「もう一度読み込む」へ
+  focusIfLost(heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
+}
+const notFoundBox = ref<HTMLElement | null>(null)
+const errorBox = ref<HTMLElement | null>(null)
 
 // 編集画面は開いた時点で入力が入っているので、「読み込んだ内容から変えたか」で判定する
 const dirty = () => phase.value === 'ready' && formFingerprint(plainForm(form)) !== baseline
@@ -138,6 +153,7 @@ async function save() {
   errors.value = found
   banner.value = null
   if (!ok) return
+  moveFocusToSubmit(formEl.value, submitBtn.value)
   sending.value = true
   const myLoad = loadId
   const same = () => alive && myLoad === loadId
@@ -205,27 +221,29 @@ async function save() {
     <p class="muted">読み込んでいます…</p>
   </div>
 
-  <div v-else-if="phase === 'notfound'">
+  <div v-else-if="phase === 'notfound'" ref="notFoundBox">
     <p class="banner banner-notice">このレシピは見つかりませんでした</p>
     <RouterLink to="/">← 一覧へ</RouterLink>
   </div>
 
-  <div v-else-if="phase === 'error'">
+  <div v-else-if="phase === 'error'" ref="errorBox">
     <RouterLink :to="backTo">← 戻る</RouterLink>
     <p class="banner banner-error" role="alert">読み込めませんでした</p>
-    <button type="button" class="btn btn-block" @click="load">もう一度読み込む</button>
+    <button type="button" class="btn btn-block" @click="retry">もう一度読み込む</button>
   </div>
 
   <template v-else>
     <RouterLink :to="backTo">← 戻る</RouterLink>
-    <h1>レシピを編集する</h1>
-    <form class="form recipe-form" novalidate @submit.prevent="save">
+    <!-- tabindex="-1"：「もう一度読み込む」が消えたあと、印をここへ移せるように（Tab の順には入れない） -->
+    <h1 ref="heading" tabindex="-1">レシピを編集する</h1>
+    <form ref="formEl" class="form recipe-form" novalidate @submit.prevent="save">
       <div v-if="banner" class="banner" :class="`banner-${banner.kind}`" :role="banner.kind === 'error' ? 'alert' : 'status'">
         <p v-for="(line, i) in banner.lines" :key="i" class="banner-line">{{ line }}</p>
       </div>
       <RecipeFields :form="form" :errors="errors" :disabled="sending" id-prefix="edit" />
       <div class="form-actions">
-        <button type="submit" class="btn btn-primary btn-block" :disabled="sending">{{ sending ? '送っています…' : '保存する' }}</button>
+        <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは save() の sending で止める -->
+        <button ref="submitBtn" type="submit" class="btn btn-primary btn-block" :aria-disabled="sending ? 'true' : undefined">{{ sending ? '送っています…' : '保存する' }}</button>
         <button type="button" class="btn btn-block" @click="router.push(backTo)">やめる</button>
       </div>
     </form>

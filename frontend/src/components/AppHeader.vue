@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import { focusIfLost } from '../focus'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { useDesktop } from '../media'
@@ -16,12 +17,17 @@ const menuOpen = ref(false)
 // 画面を移ったらメニューを閉じる
 watch(() => route.fullPath, () => (menuOpen.value = false))
 
+const navEl = ref<HTMLElement | null>(null)
+
 async function logout() {
   menuOpen.value = false
   const told = await session.logout()
   // ログインが要る画面にいたら、一覧へ（札がないまま開いておかない）
   if (route.meta.requiresAuth) await router.replace('/')
   if (!told) flash.show('ログアウトしました。ただし、サーバーに伝えられませんでした（7 日で自動的に使えなくなります）', 'notice')
+  // 押した「ログアウト」はメニューごと消えるので、印がページの先頭へ飛ばないよう、上の帯の「ログイン」へ移す
+  await nextTick()
+  focusIfLost(navEl.value?.querySelector<HTMLElement>('a.btn-primary') ?? null)
 }
 </script>
 
@@ -29,7 +35,7 @@ async function logout() {
   <header class="header">
     <RouterLink to="/" class="brand">CookShare</RouterLink>
     <!-- 取り直しが終わるまでは、ログイン中かどうか分からないので、ボタンを出さない（一瞬ログアウトに見えるのを防ぐ） -->
-    <nav v-if="session.state.ready" class="header-actions">
+    <nav v-if="session.state.ready" ref="navEl" class="header-actions">
       <template v-if="user">
         <RouterLink to="/recipes/new" class="btn btn-primary">＋ 投稿</RouterLink>
         <button v-if="desktop" type="button" class="btn" aria-label="アカウントのメニュー" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">

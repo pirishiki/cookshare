@@ -11,6 +11,7 @@ import type { RecipeDetail } from '../recipeForm'
 import { DELETED_NOTICE, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
 import type { FormBanner } from '../saveError'
 import { useLeaveGuard } from '../leaveGuard'
+import { moveFocusToSubmit } from '../focus'
 import RecipeFields from '../components/RecipeFields.vue'
 import LeaveConfirm from '../components/LeaveConfirm.vue'
 
@@ -54,12 +55,17 @@ onBeforeUnmount(() => {
   alive = false
 })
 
+// 送っている間も、印（フォーカス）が行き場を失わないように使う（focus.ts）
+const formEl = ref<HTMLFormElement | null>(null)
+const submitBtn = ref<HTMLButtonElement | null>(null)
+
 async function submit() {
   if (sending.value) return // 2 回押し
   const { body, errors: found, ok } = checkRecipe(plainForm(form))
   errors.value = found
   banner.value = null
   if (!ok) return
+  moveFocusToSubmit(formEl.value, submitBtn.value)
   sending.value = true
   const sentKey = key
   try {
@@ -125,13 +131,14 @@ async function submit() {
 <template>
   <RouterLink to="/">← 戻る</RouterLink>
   <h1>レシピを投稿する</h1>
-  <form class="form recipe-form" novalidate @submit.prevent="submit">
+  <form ref="formEl" class="form recipe-form" novalidate @submit.prevent="submit">
     <div v-if="banner" class="banner" :class="`banner-${banner.kind}`" :role="banner.kind === 'error' ? 'alert' : 'status'">
       <p v-for="(line, i) in banner.lines" :key="i" class="banner-line">{{ line }}</p>
     </div>
     <RecipeFields :form="form" :errors="errors" :disabled="sending" id-prefix="new" />
     <div class="form-actions">
-      <button type="submit" class="btn btn-primary btn-block" :disabled="sending">{{ sending ? '送っています…' : '投稿する' }}</button>
+      <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは submit() の sending で止める -->
+      <button ref="submitBtn" type="submit" class="btn btn-primary btn-block" :aria-disabled="sending ? 'true' : undefined">{{ sending ? '送っています…' : '投稿する' }}</button>
       <button type="button" class="btn btn-block" @click="router.push('/')">やめる</button>
     </div>
   </form>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 詳細（画面設計書 4 節）：材料・手順の表示、本人だけの「編集する」「削除する」、削除の確認の枠
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { focusIfLost, focusInside, focusLost } from '../focus'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, SessionExpiredError } from '../session'
@@ -66,6 +67,34 @@ async function load() {
   }
 }
 watch(idParam, () => void load(), { immediate: true })
+
+// ---- 入力の印（フォーカス）の行き先（focus.ts） ----
+const heading = ref<HTMLElement | null>(null)
+const notFoundBox = ref<HTMLElement | null>(null)
+const errorBox = ref<HTMLElement | null>(null)
+const confirmBox = ref<HTMLElement | null>(null)
+const openDeleteBtn = ref<HTMLButtonElement | null>(null)
+/** 「もう一度読み込む」：押したボタンは読み込むと消えるので、読めたら見出し・見つからなければ「← 一覧へ」・また失敗なら出し直したボタンへ */
+async function retry() {
+  await load()
+  await nextTick()
+  focusIfLost(heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
+}
+// 確認の枠を開いたら枠の中の最初のボタンへ、閉じたら（やめる・Esc・403）元の「削除する」へ印を移す。
+// 押したボタンが消えると、印がページの先頭へ飛ぶため。閉じるときは、印が枠の中にあったときだけ戻す（ほかへ動かしていたら触らない）
+watch(confirming, async (open) => {
+  const wasInside = !open && (focusInside(confirmBox.value) || focusLost())
+  await nextTick()
+  if (open) confirmBox.value?.querySelector('button')?.focus()
+  else if (wasInside) focusIfLost(openDeleteBtn.value)
+})
+function openConfirm() {
+  confirming.value = true
+}
+function closeConfirm() {
+  if (deleting.value) return // 送っている間は閉じない（押せない見た目と同じ）
+  confirming.value = false
+}
 
 // ---- 削除 ----
 const isOwner = computed(() => !!recipe.value && cs.session.state.user?.id === recipe.value.author.id)
@@ -163,20 +192,21 @@ const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recip
     <p class="muted">読み込んでいます…</p>
   </div>
 
-  <div v-else-if="phase === 'notfound'">
+  <div v-else-if="phase === 'notfound'" ref="notFoundBox">
     <p class="banner banner-notice">このレシピは見つかりませんでした</p>
     <RouterLink to="/">← 一覧へ</RouterLink>
   </div>
 
-  <div v-else-if="phase === 'error'">
+  <div v-else-if="phase === 'error'" ref="errorBox">
     <RouterLink to="/">← 一覧へ</RouterLink>
     <p class="banner banner-error" role="alert">読み込めませんでした</p>
-    <button type="button" class="btn btn-block" @click="load">もう一度読み込む</button>
+    <button type="button" class="btn btn-block" @click="retry">もう一度読み込む</button>
   </div>
 
   <article v-else-if="recipe">
     <RouterLink to="/">← 一覧へ</RouterLink>
-    <h1>{{ recipe.title }}</h1>
+    <!-- tabindex="-1"：「もう一度読み込む」が消えたあと、印をここへ移せるように（Tab の順には入れない） -->
+    <h1 ref="heading" tabindex="-1">{{ recipe.title }}</h1>
     <p class="muted">{{ meta }}</p>
     <p class="muted">
       投稿日 {{ localDate(recipe.createdAt) }}<template v-if="edited">／更新日 {{ localDate(recipe.updatedAt) }}</template>
@@ -199,15 +229,16 @@ const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recip
     </ol>
 
     <template v-if="isOwner">
-      <div v-if="confirming" class="confirm" role="group" aria-label="削除の確認">
+      <!-- 送っている間のボタンは disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。押しても何もしない -->
+      <div v-if="confirming" ref="confirmBox" class="confirm" role="group" aria-label="削除の確認" @keydown.esc="closeConfirm">
         <p><strong>このレシピを削除しますか？</strong></p>
         <p>元に戻せません。</p>
-        <button type="button" class="btn btn-danger btn-block" :disabled="deleting" @click="remove">{{ deleting ? '削除しています…' : '削除する' }}</button>
-        <button type="button" class="btn btn-block" :disabled="deleting" @click="confirming = false">やめる</button>
+        <button type="button" class="btn btn-danger btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="remove">{{ deleting ? '削除しています…' : '削除する' }}</button>
+        <button type="button" class="btn btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="closeConfirm">やめる</button>
       </div>
       <div v-else class="actions">
         <RouterLink :to="`/recipes/${recipe.id}/edit`" class="btn btn-primary">編集する</RouterLink>
-        <button type="button" class="btn" @click="confirming = true">削除する</button>
+        <button ref="openDeleteBtn" type="button" class="btn" @click="openConfirm">削除する</button>
       </div>
     </template>
   </article>

@@ -4,6 +4,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { localDate } from '../format'
+import { focusIfLost } from '../focus'
 
 type Sort = 'created' | 'updated'
 type Item = { id: number; title: string; authorDisplayName: string; ingredientCount: number; createdAt: string; updatedAt: string }
@@ -97,8 +98,31 @@ async function loadHead(reset = true) {
   }
 }
 
+// ---- 入力の印（フォーカス）の行き先（focus.ts） ----
+// 押したボタンが読み直しで消えたとき、印がページの先頭へ飛ばないよう、選んでいる並びのチップへ移す
+const cardList = ref<HTMLElement | null>(null)
+const moreError = ref<HTMLElement | null>(null)
+async function reloadFromButton(reset: boolean) {
+  await loadHead(reset)
+  await nextTick()
+  focusIfLost(chips[sort.value].value)
+}
+
 async function loadMore() {
   if (moreState.value === 'loading' || !nextBefore.value) return // 2 回押し
+  const shownBefore = items.value.length
+  try {
+    await loadMoreInner()
+  } finally {
+    // 続きがなくなって「さらに読み込む」が消えたら、新しく出た最初のカードへ印を移す（なければチップへ）
+    await nextTick()
+    // 失敗したときは、出てきた「もう一度読み込む」へ
+    const first = cardList.value?.querySelectorAll('li')[shownBefore]?.querySelector('a') as HTMLElement | undefined
+    focusIfLost(moreError.value?.querySelector('button') ?? first ?? chips[sort.value].value)
+  }
+}
+
+async function loadMoreInner() {
   const id = loadId
   const s = sort.value
   const before = nextBefore.value
@@ -174,11 +198,11 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
 </script>
 
 <template>
-  <button v-if="updatedNotice" type="button" class="banner banner-notice banner-button" @click="loadHead(false)">更新があります。先頭から読み直す</button>
+  <button v-if="updatedNotice" type="button" class="banner banner-notice banner-button" @click="reloadFromButton(false)">更新があります。先頭から読み直す</button>
   <p v-if="checkFailed" class="banner banner-error" role="alert">更新を確かめられませんでした</p>
   <div v-if="headFailed">
     <p class="banner banner-error" role="alert">読み込めませんでした</p>
-    <button type="button" class="btn btn-block" @click="loadHead(false)">もう一度読み込む</button>
+    <button type="button" class="btn btn-block" @click="reloadFromButton(false)">もう一度読み込む</button>
   </div>
 
   <div class="chips" role="group" aria-label="並び">
@@ -190,7 +214,7 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
 
   <div v-else-if="phase === 'error'">
     <p class="banner banner-error" role="alert">読み込めませんでした</p>
-    <button type="button" class="btn btn-block" @click="loadHead()">もう一度読み込む</button>
+    <button type="button" class="btn btn-block" @click="reloadFromButton(true)">もう一度読み込む</button>
   </div>
 
   <div v-else-if="items.length === 0">
@@ -199,7 +223,7 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
   </div>
 
   <template v-else>
-    <ul class="cards">
+    <ul ref="cardList" class="cards">
       <li v-for="r in items" :key="r.id">
         <RouterLink :to="`/recipes/${r.id}`" class="card">
           <strong class="card-title">{{ r.title }}</strong>
@@ -207,11 +231,12 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
         </RouterLink>
       </li>
     </ul>
-    <div v-if="moreState === 'error'">
+    <div v-if="moreState === 'error'" ref="moreError">
       <p class="banner banner-error" role="alert">読み込めませんでした</p>
       <button type="button" class="btn btn-block" @click="loadMore">もう一度読み込む</button>
     </div>
-    <button v-else-if="nextBefore" type="button" class="btn btn-block" :disabled="moreState === 'loading'" @click="loadMore">
+    <!-- 読み込んでいる間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは loadMore() で止める -->
+    <button v-else-if="nextBefore" type="button" class="btn btn-block" :aria-disabled="moreState === 'loading' ? 'true' : undefined" @click="loadMore">
       {{ moreState === 'loading' ? '読み込んでいます…' : 'さらに読み込む' }}
     </button>
   </template>
