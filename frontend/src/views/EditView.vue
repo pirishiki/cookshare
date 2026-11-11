@@ -9,7 +9,7 @@ import { DRAFT_MISMATCH } from '../draft'
 import { checkRecipe, formFingerprint } from '../validate'
 import { emptyForm, formFromRecipe, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
-import { CANNOT_EDIT, DELETED_WHILE_EDITING, describeFailure, noErrors } from '../saveError'
+import { CANNOT_EDIT, DELETED_WHILE_EDITING, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
 import type { FormBanner } from '../saveError'
 import { parseRecipeId } from '../recipeId'
 import { useLeaveGuard } from '../leaveGuard'
@@ -73,7 +73,14 @@ async function load() {
     if (!alive || my !== loadId) return // 古い返事は捨てる
     const r = data.recipe
     const me = cs.session.state.user
-    if (!me || r.author.id !== me.id) {
+    if (!me) {
+      // 読んでいる間にログアウトした（またはログインが切れた）：作者でないのではないので「編集できません」とは言わない。
+      // 何も出さずに詳細へ戻る（「← 戻る」と同じ行き先。「読み込んでいます…」のまま止まらないように、ここで移す）
+      leave.release()
+      await router.replace(`/recipes/${r.id}`)
+      return
+    }
+    if (r.author.id !== me.id) {
       // 作者でない：保存を待たずに伝えて、詳細へ戻る
       cs.flash.show(CANNOT_EDIT, 'error', { navigating: true })
       leave.release()
@@ -149,7 +156,10 @@ async function save() {
     if (isNavigationFailure(nav) && same()) leave.hold()
   } catch (e) {
     if (!same()) {
-      cs.flash.show(`「${body.title}」は保存できませんでした`, 'error')
+      // 送っている間に別の画面へ移った：通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い分け、
+      // いまの一覧も読み直させる（済んでいたなら、直したタイトルが一覧に出る）
+      if (isUncertain(e)) cs.listVersion.n++
+      cs.flash.show(leftSaveMessage(e, body.title, 'edit'), 'error')
       return
     }
     if (e instanceof SessionExpiredError) {

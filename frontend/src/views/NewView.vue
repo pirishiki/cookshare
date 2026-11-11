@@ -8,7 +8,7 @@ import { DRAFT_MISMATCH } from '../draft'
 import { checkRecipe, formFingerprint, sameRecipe } from '../validate'
 import { emptyForm, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
-import { DELETED_NOTICE, DIFFERENT_NOTICE, describeFailure, noErrors } from '../saveError'
+import { DELETED_NOTICE, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
 import type { FormBanner } from '../saveError'
 import { useLeaveGuard } from '../leaveGuard'
 import RecipeFields from '../components/RecipeFields.vue'
@@ -88,8 +88,11 @@ async function submit() {
     if (isNavigationFailure(nav) && alive) leave.hold()
   } catch (e) {
     if (!alive) {
-      // 送っている間に別の画面へ移った（「移る」を選んだ）。結果だけは黙らずに伝える
-      cs.flash.show(`「${body.title}」は保存できませんでした`, 'error')
+      // 送っている間に別の画面へ移った（「移る」を選んだ）。結果だけは黙らずに伝える。
+      // 通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い、いまの一覧も読み直させる
+      // （「一覧で確かめて」と言ったとき、開いている一覧が古いままにならないように）
+      if (isUncertain(e)) cs.listVersion.n++
+      cs.flash.show(leftSaveMessage(e, body.title, 'new'), 'error')
       return
     }
     if (e instanceof SessionExpiredError) {

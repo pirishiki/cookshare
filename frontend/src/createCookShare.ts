@@ -49,8 +49,10 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   // ログインが要る画面：取り直しの完了を待ち、札がまだ使えるか確かめてから開く（使えなければログイン画面へ）
   router.beforeEach(async (to) => {
     if (!to.meta.requiresAuth) return true
-    // 番号として読めない編集の URL は、ログインを求めずに「見つかりませんでした」を出す
-    // （サーバーも、番号として読めないものは札より先に 404。ログインさせてから「ない」と言わない）
+    // 番号として読めない編集の URL は、ログインを求めずに「見つかりませんでした」を出す（ログインさせてから「ない」と言わない）。
+    // サーバーとの関係：abc・0・符号つき・2^63 以上（int64 に入らない）は、サーバーも札を確かめる前に 404。
+    // 2^53 以上 2^63 未満は、サーバーは番号として読み、札を確かめてから（そのレシピがないので）404。
+    // 画面はこの範囲も「読めない」とする（JS の数では正確に表せず、別の番号に化けるため。recipeId.ts）
     if (to.meta.recipeIdParam && parseRecipeId(to.params.id) === null) return true
     await session.whenReady()
     const hadUser = !!session.state.user

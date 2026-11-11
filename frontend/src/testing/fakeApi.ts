@@ -60,9 +60,10 @@ export const MSG = {
   server: 'サーバーでエラーが起きました。しばらくしてからやり直してください',
   invalid: '入力内容を確認してください',
   unsupportedMedia: '送られてきた内容の形が正しくありません',
-  titleEmpty: 'タイトルを入力してください',
+  // 空のタイトル・名前の空の材料は、本物のサーバー（backend/recipes.go）と同じ文言（画面も同じ文言で先に止める）
+  titleEmpty: 'タイトルを入れてください',
   ingredientsEmpty: '材料を 1 行以上入力してください',
-  ingredientNameEmpty: '名前が空の材料の行があります',
+  ingredientNameEmpty: '材料の名前を入れてください',
   stepsEmpty: '手順を 1 個以上入力してください',
 }
 

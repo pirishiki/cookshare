@@ -14,6 +14,25 @@ export const CANNOT_EDIT = 'このレシピは編集できません'
 /** 保存しようとしたら（または開いている間に）、レシピが削除されていた（画面設計書 5.1 節） */
 export const DELETED_WHILE_EDITING = 'このレシピは削除されました'
 
+/**
+ * 結果が分からない失敗か（通信切れ・時間切れ・5xx）。サーバーでは保存（削除）が済んでいて、返事だけが消えたことがある。
+ * 400・403・404・409・札切れは、サーバーが断ったと分かっているので「できませんでした」と言ってよい
+ */
+export function isUncertain(e: unknown): boolean {
+  return e instanceof NetworkError || (e instanceof ApiError && e.status >= 500)
+}
+
+/**
+ * 送っている間に別の画面へ移ったときの、結果の知らせ（画面設計書 9 節 ⑧）。
+ * 結果が分からない失敗に「保存できませんでした」と言うと、もう一度投稿して 2 件になるので、言い分ける
+ */
+export function leftSaveMessage(e: unknown, title: string, kind: 'new' | 'edit'): string {
+  if (!isUncertain(e)) return `「${title}」は保存できませんでした`
+  return kind === 'new'
+    ? `「${title}」は保存できたか確かめられませんでした。一覧で確かめてください`
+    : `「${title}」は保存できたか確かめられませんでした。レシピを開いて確かめてください`
+}
+
 /** 帯の中身。kind は色（失敗＝赤・注意＝黄） */
 export type FormBanner = { kind: 'error' | 'notice'; lines: string[] } | null
 

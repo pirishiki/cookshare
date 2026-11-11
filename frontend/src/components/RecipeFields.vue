@@ -5,7 +5,7 @@
 // - 並べかえ：パソコン幅はドラッグ（「⋮⋮」）と「↑ ↓」、スマホ幅・指で触る端末は「↑ ↓」だけ。
 import { computed, nextTick, ref } from 'vue'
 import { useDesktop } from '../media'
-import { cpLen, RECIPE_LIMITS as L } from '../validate'
+import { cleanText, cpLen, RECIPE_LIMITS as L } from '../validate'
 import type { RecipeErrors } from '../validate'
 import { newKey } from '../recipeForm'
 import type { FormState } from '../recipeForm'
@@ -24,7 +24,9 @@ const f = props.form
 const id = (s: string) => `${props.idPrefix}-${s}`
 
 // ---- 字数の表示 ----
-const over = (s: string, max: number) => cpLen(s) > max
+// 送るときと同じく、前後の空白・見えない字を取ってから数える（送れるのに赤字になる・数がずれるのを防ぐ）
+const count = (s: string) => cpLen(cleanText(s))
+const over = (s: string, max: number) => count(s) > max
 
 // ---- 行の上限（増やせない形にする。送るときに止めるのではない） ----
 const ingFull = computed(() => f.ingredients.length >= L.ingredients)
@@ -74,14 +76,25 @@ async function move(kind: Kind, i: number, dir: -1 | 1) {
   buttons.get(`${kind}:${row.key}:${which}`)?.focus()
 }
 
+// 行の印ごとの最初の入力欄（材料は名前、手順は本文）。「✕」が押せなくなった行へ、入力の印を移すため
+const inputs = new Map<string, HTMLInputElement | HTMLTextAreaElement>()
+const setInput = (kind: Kind, key: number) => (el: unknown) => {
+  const k = `${kind}:${key}`
+  if (el) inputs.set(k, el as HTMLInputElement)
+  else inputs.delete(k)
+}
+
 async function remove(kind: Kind, i: number) {
   const rows = list(kind)
   if (props.disabled || rows.length <= 1) return // 最後の 1 行は消せない（F8）
   rows.splice(i, 1)
   await nextTick()
-  // 消した場所の行（なければ 1 つ上の行）の「✕」に印を移す（印が画面の外へ飛ばないように）
+  // 消した場所の行（なければ 1 つ上の行）の「✕」に印を移す（印が画面の外へ飛ばないように）。
+  // 1 行だけ残ったときは、その「✕」は押せない（押せないボタンには印を置けず、印がページの先頭へ飛ぶ）ので、その行の入力欄へ移す
   const next = rows[Math.min(i, rows.length - 1)]
-  buttons.get(`${kind}:${next.key}:remove`)?.focus()
+  const btn = buttons.get(`${kind}:${next.key}:remove`)
+  if (btn && !btn.disabled) btn.focus()
+  else inputs.get(`${kind}:${next.key}`)?.focus()
 }
 
 function addIngredient() {
@@ -102,6 +115,7 @@ function onDragStart(kind: Kind, i: number, e: DragEvent) {
     return
   }
   const row = list(kind)[i]
+  // from：つかむ前の位置（取り消されたら、ここへ戻す）
   dragging.value = { kind, key: row.key, from: i }
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = 'move'
@@ -116,19 +130,31 @@ function onDragOver(kind: Kind, i: number, e: DragEvent) {
   const d = dragging.value
   if (!d || d.kind !== kind) return // 材料の行を手順の一覧へ落とすことはできない
   e.preventDefault()
+  // ここは落とせる場所（「動かす」）。dragend で「落としたか、取り消したか」を見分けられるように明示する
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
   const rows = list(kind)
   const at = rows.findIndex((r) => r.key === d.key)
   if (at < 0 || at === i) return
   const [row] = rows.splice(at, 1)
   rows.splice(i, 0, row as any)
 }
-function onDragEnd() {
+function onDragEnd(e: DragEvent) {
   const d = dragging.value
   dragging.value = null
   if (!d) return
   const rows = list(d.kind)
   const at = rows.findIndex((r) => r.key === d.key)
-  if (at >= 0 && at !== d.from) tell(d.kind, labelOf(d.kind, rows[at]), at)
+  if (at < 0) return
+  // 上を通った行の位置へ、その場で入れかえているので、Esc で取り消した（または落とせない所で離した）ときは
+  // dropEffect が 'none' になる。そのときは、つかむ前の位置へ戻す（取り消したのに並びが変わったままにしない）
+  if (e.dataTransfer?.dropEffect === 'none') {
+    if (at !== d.from) {
+      const [row] = rows.splice(at, 1)
+      rows.splice(Math.min(d.from, rows.length), 0, row as any)
+    }
+    return
+  }
+  if (at !== d.from) tell(d.kind, labelOf(d.kind, rows[at]), at)
 }
 </script>
 
@@ -137,7 +163,7 @@ function onDragEnd() {
     <div class="field">
       <label :for="id('title')">タイトル（必須）</label>
       <input :id="id('title')" v-model="f.title" type="text" autocomplete="off" :aria-invalid="errors.title || over(f.title, L.title) ? 'true' : undefined" />
-      <p class="counter" :class="{ 'counter-over': over(f.title, L.title) }">{{ cpLen(f.title) }} / {{ L.title }}</p>
+      <p class="counter" :class="{ 'counter-over': over(f.title, L.title) }">{{ count(f.title) }} / {{ L.title }}</p>
       <p v-if="errors.title" class="field-error">{{ errors.title }}</p>
     </div>
 
@@ -149,7 +175,7 @@ function onDragEnd() {
         rows="3"
         :aria-invalid="errors.description || over(f.description, L.description) ? 'true' : undefined"
       ></textarea>
-      <p class="counter" :class="{ 'counter-over': over(f.description, L.description) }">{{ cpLen(f.description) }} / {{ L.description }}</p>
+      <p class="counter" :class="{ 'counter-over': over(f.description, L.description) }">{{ count(f.description) }} / {{ L.description }}</p>
       <p v-if="errors.description" class="field-error">{{ errors.description }}</p>
     </div>
 
@@ -198,6 +224,7 @@ function onDragEnd() {
           @dragend="onDragEnd"
         >⋮⋮</span>
         <input
+          :ref="setInput('ingredient', row.key)"
           v-model="row.name"
           class="ing-name"
           type="text"
@@ -219,8 +246,8 @@ function onDragEnd() {
         <button :ref="setBtn('ingredient', row.key, 'down')" type="button" class="icon-btn b-down" :aria-label="`材料 ${i + 1} を下へ`" :disabled="disabled || i === f.ingredients.length - 1" @click="move('ingredient', i, 1)">↓</button>
         <button :ref="setBtn('ingredient', row.key, 'remove')" type="button" class="icon-btn b-remove" :aria-label="`材料 ${i + 1} を消す`" :disabled="disabled || f.ingredients.length <= 1" @click="remove('ingredient', i)">✕</button>
         <!-- 材料の字数は、行が多くて見づらくなるので、上限を超えたときだけ出す（題・説明・手順はいつも出す） -->
-        <p v-if="over(row.name, L.ingredientName)" class="counter counter-over c-name">{{ cpLen(row.name) }} / {{ L.ingredientName }}</p>
-        <p v-if="over(row.amount, L.ingredientAmount)" class="counter counter-over c-amount">{{ cpLen(row.amount) }} / {{ L.ingredientAmount }}</p>
+        <p v-if="over(row.name, L.ingredientName)" class="counter counter-over c-name">{{ count(row.name) }} / {{ L.ingredientName }}</p>
+        <p v-if="over(row.amount, L.ingredientAmount)" class="counter counter-over c-amount">{{ count(row.amount) }} / {{ L.ingredientAmount }}</p>
         <p v-if="errors.ingredientRows[i]" class="field-error row-error">{{ errors.ingredientRows[i] }}</p>
       </li>
     </ol>
@@ -255,6 +282,7 @@ function onDragEnd() {
         >⋮⋮</span>
         <span class="step-num" aria-hidden="true">{{ i + 1 }}</span>
         <textarea
+          :ref="setInput('step', row.key)"
           v-model="row.text"
           class="step-text"
           rows="2"
@@ -264,7 +292,7 @@ function onDragEnd() {
         <button :ref="setBtn('step', row.key, 'up')" type="button" class="icon-btn b-up" :aria-label="`手順 ${i + 1} を上へ`" :disabled="disabled || i === 0" @click="move('step', i, -1)">↑</button>
         <button :ref="setBtn('step', row.key, 'down')" type="button" class="icon-btn b-down" :aria-label="`手順 ${i + 1} を下へ`" :disabled="disabled || i === f.steps.length - 1" @click="move('step', i, 1)">↓</button>
         <button :ref="setBtn('step', row.key, 'remove')" type="button" class="icon-btn b-remove" :aria-label="`手順 ${i + 1} を消す`" :disabled="disabled || f.steps.length <= 1" @click="remove('step', i)">✕</button>
-        <p class="counter c-step" :class="{ 'counter-over': over(row.text, L.step) }">{{ cpLen(row.text) }} / {{ L.step }}</p>
+        <p class="counter c-step" :class="{ 'counter-over': over(row.text, L.step) }">{{ count(row.text) }} / {{ L.step }}</p>
         <p v-if="errors.stepRows[i]" class="field-error row-error">{{ errors.stepRows[i] }}</p>
       </li>
     </ol>

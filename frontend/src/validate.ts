@@ -10,8 +10,10 @@ const EDGE_CHARS = fromCodes([
   0x3164, 0xfeff, 0xffa0,
 ])
 const EDGE_RE = new RegExp(`^[\\s${EDGE_CHARS}]+|[\\s${EDGE_CHARS}]+$`, 'g')
-// 取ったあとに「見えない字」だけが残ったら、空と同じに扱う（書式の字・異体字の選択・点字の空白など）
-const INVISIBLE_ONLY_RE = /^(?:[\s\p{Cf}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u{2800}])*$/u
+// 取ったあとに「見えない字」だけが残ったら、空と同じに扱う（書式の字・異体字の選択・点字の空白など）。
+// サーバーの isInvisibleRune と同じ集まり：Go の unicode.IsSpace は U+0085（次の行）をふくむが、JS の \s はふくまないので足す。
+// （2026-11-11 に全コードポイントで Go と突き合わせ、ちがいはこの 1 字だけだった。Unicode 17・Node 24 で確認）
+const INVISIBLE_ONLY_RE = /^(?:[\s\u{0085}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u{2800}])*$/u
 // 使えない字：制御文字と、向きを変える字。対になっていないサロゲート（\p{Cs}）も入れる
 // （送ると JSON の段階で別の字 U+FFFD に化けて、入れた字とちがう字で保存されるため）。
 // 改行・復帰・タブは、サーバーが説明や手順などの途中で許すので、表示名では許す（サーバーと同じ）
@@ -134,11 +136,11 @@ export const RECIPE_LIMITS = {
 }
 
 export const RECIPE_MSG = {
-  // 画面設計書 5 節の図・2.2 節の文言（サーバーの文言とは別に、画面で先に止めるときの文言）
-  titleEmpty: 'タイトルを入力してください',
+  // サーバー（backend/recipes.go の cleanAndValidate）と同じ文言。画面で先に止めても、サーバーが断っても、同じ欄には同じ文が出る
+  titleEmpty: 'タイトルを入れてください',
   titleLong: 'タイトルは100文字以内で入力してください',
   descriptionLong: '説明は1000文字以内で入力してください',
-  ingredientNameEmpty: '名前を入力してください',
+  ingredientNameEmpty: '材料の名前を入れてください',
   ingredientNameLong: '材料の名前は50文字以内で入力してください',
   ingredientAmountLong: '材料の量は30文字以内で入力してください',
   ingredientsEmpty: '材料を1行以上入れてください',

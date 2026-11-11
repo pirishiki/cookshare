@@ -1,5 +1,6 @@
 import { createWebHistory } from 'vue-router'
 import { createCookShare } from './createCookShare'
+import { makeRandomId } from './randomId'
 import './style.css'
 
 // ブラウザの設定で保存が禁止されていると、window.localStorage を読むだけで例外になる。
@@ -30,6 +31,7 @@ const { app } = createCookShare({
   localStorage: pickStorage('localStorage'),
   sessionStorage: pickStorage('sessionStorage'),
   history: createWebHistory(),
-  randomId: () => crypto.randomUUID(),
+  // randomUUID は HTTPS・localhost でしか使えないので、使えないときは getRandomValues で作る（randomId.ts）
+  randomId: makeRandomId(globalThis.crypto),
 })
 app.mount('#app')
