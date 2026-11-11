@@ -1,6 +1,6 @@
 # 画面のテストの約束（1-2）
 
-作成：2026-11-10。画面（Vue）のテストを、実装より先に書くための約束。テストは [screen-design.md](screen-design.md) と [scenarios-minimum.md](scenarios-minimum.md)（F1〜F38）・[scenarios-edit-delete.md](scenarios-edit-delete.md) 3.3 節だけから書く。API の形は [api-design-minimum.md](api-design-minimum.md)。
+作成：2026-11-10。画面（Vue）のテストを、実装より先に書くための約束。テストは [screen-design.md](screen-design.md) と [scenarios-minimum.md](scenarios-minimum.md)（F1〜F40）・[scenarios-edit-delete.md](scenarios-edit-delete.md) 3.3 節だけから書く。API の形は [api-design-minimum.md](api-design-minimum.md)。
 
 ## 1. 画面の入口（実装がそろえるもの）
 

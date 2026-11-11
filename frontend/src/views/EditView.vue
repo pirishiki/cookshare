@@ -1,13 +1,14 @@
 <script setup lang="ts">
 // 編集（画面設計書 1 節・2.4 節・5 節）：開いたときに詳細を読み、作者だけが直せる。読んだ version を持って保存する。
-// 409（同時編集）の画面は次の段階で作る。いまは入力を消さずに、赤の帯で理由を出す（黙って上書きしない）
+// 409（同時編集）：入力は消さず、食いちがいの画面（ConflictPanel）で「自分の入力で保存する」か「先に保存された内容を使う」を選んでもらう（黙って上書きしない）
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { focusAfter, moveFocusToSubmit, takeFocusTicket } from '../focus'
+import { focusAfter, focusQuietly, moveFocusToSubmit, takeFocusTicket } from '../focus'
 import { RouterLink, isNavigationFailure, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { DRAFT_MISMATCH } from '../draft'
-import { checkRecipe, formFingerprint } from '../validate'
+import { checkRecipe, formFingerprint, sameRecipe } from '../validate'
+import type { RecipeForm } from '../validate'
 import { emptyForm, formFromRecipe, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
 import { CANNOT_EDIT, DELETED_WHILE_EDITING, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
@@ -16,6 +17,8 @@ import { parseRecipeId } from '../recipeId'
 import { useLeaveGuard } from '../leaveGuard'
 import RecipeFields from '../components/RecipeFields.vue'
 import LeaveConfirm from '../components/LeaveConfirm.vue'
+import ConflictPanel from '../components/ConflictPanel.vue'
+import { FIELDS, fieldLines } from '../conflictDiff'
 
 const cs = useCookShare()
 const route = useRoute()
@@ -27,10 +30,18 @@ const form = reactive(emptyForm())
 const errors = ref(noErrors())
 const banner = ref<FormBanner>(null)
 const sending = ref(false)
-/** 保存しようとしたら（または開いている間に）削除されていた。入力は残す（次の段階で「新しいレシピとして投稿し直す」を足す） */
+/** 保存しようとしたら（または開いている間に）削除されていた。入力は残し、「新しいレシピとして投稿し直す」を出す */
 const deleted = ref(false)
-/** 409 のときの「いまの詳細」（次の段階の、食いちがいの画面で使う） */
+/** 409 のときの「先に保存された内容（いまの詳細）」。あるあいだ、食いちがいの画面を出す */
 const conflict = ref<RecipeDetail | null>(null)
+/** 「先に保存された内容を使う」を押したあとも残してある、自分の入力（「自分の入力を見る」で見られる） */
+const kept = ref<RecipeForm | null>(null)
+const showKept = ref(false)
+/** 「新しいレシピとして投稿し直す」を押して、開くまでの間（2 回押しを止める） */
+const reposting = ref(false)
+const theirsForm = computed(() => (conflict.value ? formFromRecipe(conflict.value) : null))
+const mineForm = computed(() => plainForm(form))
+const conflictBox = ref<HTMLElement | null>(null)
 
 // 読んだレシピの番号・version と、読んだ内容（「変えたか」を比べる元）
 let recipeId = 0
@@ -65,7 +76,8 @@ const notFoundBox = ref<HTMLElement | null>(null)
 const errorBox = ref<HTMLElement | null>(null)
 
 // 編集画面は開いた時点で入力が入っているので、「読み込んだ内容から変えたか」で判定する
-const dirty = () => phase.value === 'ready' && formFingerprint(plainForm(form)) !== baseline
+// 「先に保存された内容を使う」のあとも、自分の入力を残してあるあいだは「入力がある」と見なす（離れるときに確認を出す）
+const dirty = () => phase.value === 'ready' && (formFingerprint(plainForm(form)) !== baseline || kept.value !== null)
 const leave = useLeaveGuard(dirty)
 
 const backTo = computed(() => (parseRecipeId(idParam.value) === null ? '/' : `/recipes/${parseRecipeId(idParam.value)}`))
@@ -75,6 +87,9 @@ async function load() {
   sending.value = false
   deleted.value = false
   conflict.value = null
+  kept.value = null
+  showKept.value = false
+  reposting.value = false
   banner.value = null
   errors.value = noErrors()
   leave.hold()
@@ -126,8 +141,34 @@ async function load() {
     phase.value = 'ready'
   } catch (e) {
     if (!alive || my !== loadId) return
+    // 開いたら削除されていた：ログイン画面へ移る前に預けた直しかけがあれば、入力を残して「削除されました」を出す
+    if (e instanceof ApiError && e.status === 404 && restoreForDeleted(id)) return
     phase.value = e instanceof ApiError && e.status === 404 ? 'notfound' : 'error'
   }
+}
+
+/** 読み込みが 404 のとき、預かった直しかけを戻して「このレシピは削除されました」の状態にする。戻したら true */
+function restoreForDeleted(id: number): boolean {
+  const d = cs.draft.peek()
+  const me = cs.session.state.user
+  if (!d || d.kind !== 'edit' || d.recipeId !== id || !me) return false
+  cs.draft.clear()
+  if (d.userId !== me.id) {
+    // 別のアカウントの入力は戻さない
+    cs.flash.show(DRAFT_MISMATCH, 'notice')
+    return false
+  }
+  const saved = readDraftForm(d.form)
+  if (!saved) return false
+  recipeId = id
+  version = typeof d.version === 'number' ? d.version : 0
+  ownerId = me.id
+  baseline = '' // 預かった入力は「変えた」扱い（離れるとき確認を出す）
+  Object.assign(form, fromPlain(saved))
+  deleted.value = true
+  banner.value = { kind: 'error', lines: [DELETED_WHILE_EDITING] }
+  phase.value = 'ready'
+  return true
 }
 watch(idParam, () => void load(), { immediate: true })
 
@@ -149,8 +190,26 @@ watch(
   },
 )
 
-async function save() {
+/** 保存が済んだあとの動き（成功の返事のときも、409 で先に保存された内容が自分の送った内容と同じだったときも同じ） */
+async function afterSaved(id: number, title: string, same: () => boolean) {
+  cs.listVersion.n++
+  if (!same()) {
+    // 送っている間に別の画面へ移った：引き戻さず、いまの画面の上に知らせだけ出す
+    cs.flash.show(`「${title}」を保存しました`, 'done')
+    return
+  }
+  leave.release()
+  const nav = await router.replace(`/recipes/${id}`)
+  if (isNavigationFailure(nav) && same()) leave.hold()
+}
+
+/**
+ * 保存：fromPanel は食いちがいの画面の「自分の入力で保存する」から呼ぶとき。
+ * 食いちがいの画面・「削除されました」が出ているあいだは、Enter で送っても何もしない（その画面のボタンで選んでもらう）
+ */
+async function save(fromPanel = false) {
   if (sending.value || phase.value !== 'ready') return // 2 回押し
+  if (!fromPanel && (conflict.value || deleted.value)) return
   const { body, errors: found, ok } = checkRecipe(plainForm(form))
   errors.value = found
   banner.value = null
@@ -166,16 +225,14 @@ async function save() {
     // 2xx でも、返事が「このレシピ」でない（途中の機械が別の JSON を返した、など）：保存できたか分からない失敗として扱う
     // （「保存しました」と言って、実は届いていなかった、にしない）
     if (res.data?.recipe?.id !== id) throw new NetworkError('サーバーの返事を読めませんでした')
-    cs.listVersion.n++
-    if (!same()) {
-      // 送っている間に別の画面へ移った：引き戻さず、いまの画面の上に知らせだけ出す
-      cs.flash.show(`「${body.title}」を保存しました`, 'done')
+    await afterSaved(id, body.title, same)
+  } catch (e) {
+    // 409 でも、先に保存された内容が自分の送った内容と同じなら成功（返事だけが消えて送り直したとき、自分の保存で version が進んでいる）
+    const theirs409 = e instanceof ApiError && e.status === 409 ? (e.body?.recipe as RecipeDetail | undefined) : undefined
+    if (theirs409 && theirs409.id === id && sameRecipe(body, theirs409)) {
+      await afterSaved(id, body.title, same)
       return
     }
-    leave.release()
-    const nav = await router.replace(`/recipes/${id}`)
-    if (isNavigationFailure(nav) && same()) leave.hold()
-  } catch (e) {
     if (!same()) {
       // 送っている間に別の画面へ移った：通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い分け、
       // いまの一覧も読み直させる（済んでいたなら、直したタイトルが一覧に出る）
@@ -200,12 +257,21 @@ async function save() {
     } else if (e instanceof ApiError && e.status === 404) {
       // 先に削除されていた：入力は画面に残す（「見つかりませんでした」のページに切りかえない）
       cs.listVersion.n++
+      conflict.value = null
       deleted.value = true
       banner.value = { kind: 'error', lines: [DELETED_WHILE_EDITING] }
     } else if (e instanceof ApiError && e.status === 409) {
-      // 別の場所で先に直されていた：入力は消さず、version も進めない（もう一度押しても 409 のまま。黙って上書きしない）
-      conflict.value = (e.body?.recipe as RecipeDetail) ?? null
-      banner.value = { kind: 'error', lines: [e.detail || 'ほかの画面で先に変更されました。開き直してください'] }
+      // 別の場所で先に直されていた：入力は消さず、食いちがいの画面を出す。次に送る version は、返事の（いまの）version
+      if (theirs409 && theirs409.id === id && typeof theirs409.version === 'number') {
+        version = theirs409.version
+        conflict.value = theirs409
+        await nextTick()
+        // 押したボタンが消えるので、印を食いちがいの画面へ移す
+        focusQuietly(conflictBox.value?.querySelector<HTMLElement>('h2') ?? null)
+      } else {
+        // 返事に「いまの詳細」がない（途中の機械の返事など）：比べられないので、入力も version も変えず、理由だけ出す
+        banner.value = { kind: 'error', lines: [e.detail || 'ほかの画面で先に変更されました。開き直してください'] }
+      }
     } else {
       const r = describeFailure(e)
       errors.value = r.errors
@@ -213,6 +279,36 @@ async function save() {
     }
   } finally {
     if (same()) sending.value = false
+  }
+}
+
+/** 「先に保存された内容を使う」：API は呼ばない。自分の入力は残しておき（「自分の入力を見る」）、画面を先に保存された内容に切りかえる */
+function useTheirs() {
+  const theirs = conflict.value
+  if (sending.value || !theirs) return
+  kept.value = plainForm(form)
+  showKept.value = false
+  Object.assign(form, fromPlain(formFromRecipe(theirs)))
+  baseline = formFingerprint(formFromRecipe(theirs))
+  version = theirs.version
+  conflict.value = null
+  errors.value = noErrors()
+  banner.value = null
+}
+
+/** 「新しいレシピとして投稿し直す」：入力を預けて、新しい投稿画面を開く（番号札は投稿画面で新しく作る）。開くまでは 2 回押せない */
+async function repost() {
+  if (reposting.value || sending.value || ownerId === null) return
+  reposting.value = true
+  cs.draft.save({ userId: ownerId, kind: 'new', form: plainForm(form) })
+  leave.release() // 入力を引き継ぐので、この移動では書きかけの確認を出さない
+  const my = loadId
+  const nav = await router.replace('/recipes/new')
+  if (isNavigationFailure(nav) && alive && my === loadId) {
+    // 移れなかった：入力はここに残っているので、預かりを捨てて、また押せるようにする
+    cs.draft.clear()
+    leave.hold()
+    reposting.value = false
   }
 }
 </script>
@@ -238,14 +334,32 @@ async function save() {
     <RouterLink :to="backTo">← 戻る</RouterLink>
     <!-- tabindex="-1"：「もう一度読み込む」が消えたあと、印をここへ移せるように（Tab の順には入れない） -->
     <h1 ref="heading" tabindex="-1">レシピを編集する</h1>
-    <form ref="formEl" class="form recipe-form" novalidate @submit.prevent="save">
+    <!-- 409：食いちがいの画面。入力欄はこの下に残っていて、消えていない -->
+    <div v-if="conflict && theirsForm" ref="conflictBox" tabindex="-1">
+      <ConflictPanel :mine="mineForm" :theirs="theirsForm" :sending="sending" @save-mine="save(true)" @use-theirs="useTheirs" />
+    </div>
+    <!-- 「先に保存された内容を使う」のあとも、自分の入力を見られる -->
+    <div v-if="kept" class="kept">
+      <button type="button" class="btn-link" :aria-expanded="showKept ? 'true' : 'false'" @click="showKept = !showKept">自分の入力を見る</button>
+      <dl v-if="showKept" class="conflict-all">
+        <template v-for="f in FIELDS" :key="f.key">
+          <dt>{{ f.label }}</dt>
+          <dd>
+            <ul class="conflict-lines"><li v-for="(l, i) in fieldLines(kept, f.key)" :key="i">{{ l }}</li></ul>
+          </dd>
+        </template>
+      </dl>
+    </div>
+    <form ref="formEl" class="form recipe-form" novalidate @submit.prevent="save()">
       <div v-if="banner" class="banner" :class="`banner-${banner.kind}`" :role="banner.kind === 'error' ? 'alert' : 'status'">
         <p v-for="(line, i) in banner.lines" :key="i" class="banner-line">{{ line }}</p>
       </div>
       <RecipeFields :form="form" :errors="errors" :disabled="sending" id-prefix="edit" />
       <div class="form-actions">
         <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは save() の sending で止める -->
-        <button ref="submitBtn" type="submit" class="btn btn-primary btn-block" :aria-disabled="sending ? 'true' : undefined">{{ sending ? '送っています…' : '保存する' }}</button>
+        <!-- 食いちがいの画面・「削除されました」のあいだは、保存する代わりに、その画面のボタンで選んでもらう -->
+        <button v-if="deleted" type="button" class="btn btn-primary btn-block" :aria-disabled="reposting ? 'true' : undefined" @click="repost">新しいレシピとして投稿し直す</button>
+        <button v-else-if="!conflict" ref="submitBtn" type="submit" class="btn btn-primary btn-block" :aria-disabled="sending ? 'true' : undefined">{{ sending ? '送っています…' : '保存する' }}</button>
         <button type="button" class="btn btn-block" @click="router.push(backTo)">やめる</button>
       </div>
     </form>
