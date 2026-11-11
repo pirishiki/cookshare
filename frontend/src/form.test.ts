@@ -417,7 +417,7 @@ describe('F26: 欄のない理由・全体への理由・名前が空の行', ()
     expect(ctx.containing('手順全体についての理由').some((e) => follows(lastStep, e))).toBe(true)
   })
 
-  it('F26: 名前が空で量だけある材料の行は、黙って取りのぞかず送らない。その行に「名前を入力してください」が出る', async () => {
+  it('F26: 名前が空で量だけある材料の行は、黙って取りのぞかず送らない。その行に「材料の名前を入れてください」が出る（サーバーと同じ文言）', async () => {
     const { api, ctx } = await openNew()
     await ctx.fill({ title: '肉じゃが', ingredients: [['じゃがいも', '3 個'], ['', '200g']], steps: ['切る'] })
     await ctx.press('投稿する')
@@ -425,7 +425,7 @@ describe('F26: 欄のない理由・全体への理由・名前が空の行', ()
     expect(posts(api)).toHaveLength(0)
     const sec = ctx.section('材料')
     const bad = sec.rows[1].fields[0]
-    expect(ctx.containing('名前を入力してください').some((e) => follows(bad, e) && follows(e, ctx.section('手順').heading))).toBe(true)
+    expect(ctx.containing('材料の名前を入れてください').some((e) => follows(bad, e) && follows(e, ctx.section('手順').heading))).toBe(true)
     // 入力は残る
     expect(rowValues(ctx.section('材料'))).toEqual([['じゃがいも', '3 個'], ['', '200g']])
   })
@@ -449,14 +449,14 @@ describe('入力の確認（画面の部品。サーバーと同じ規則）', (
     expect(b.steps).toEqual(['切る'])
   })
 
-  it('F7: タイトルが見えない字や空白だけなら、送らずに「タイトルを入力してください」を欄の下に出す', async () => {
+  it('F7: タイトルが見えない字や空白だけなら、送らずに「タイトルを入れてください」を欄の下に出す（サーバーと同じ文言）', async () => {
     const { api, ctx } = await openNew()
     await ctx.fill({ title: ZW + '  ' + IDEOGRAPHIC_SPACE, ingredients: [['牛肉', '']], steps: ['切る'] })
     await ctx.press('投稿する')
     await settle(2)
     expect(posts(api)).toHaveLength(0)
     const t = ctx.field('タイトル')
-    expect(ctx.containing('タイトルを入力してください').some((e) => follows(t, e) && !follows(ctx.field('説明'), e))).toBe(true)
+    expect(ctx.containing('タイトルを入れてください').some((e) => follows(t, e) && !follows(ctx.field('説明'), e))).toBe(true)
     expect(ctx.has('送っています…')).toBe(false)
   })
 
@@ -596,7 +596,9 @@ describe('入力の確認（画面の部品。サーバーと同じ規則）', (
       expect(ctx.section(name).rows.length).toBe(limit)
       expect(posts(api)).toHaveLength(0)
     }
-  })
+    // 「足す」を 100 回ほど押す。1 回ごとの settle() が setTimeout(0) を 4 回待つので、
+    // Windows（タイマーの細かさが約 15ms）では画面の作りによらず 5 秒の既定を超える。時間切れだけを延ばす
+  }, 30_000)
 
   it('F7: 上限ちょうど（材料の名前 50 字・量 30 字・手順 500 字・調理時間 1440・人数分 100）は送れる', async () => {
     const { api, ctx } = await openNew()

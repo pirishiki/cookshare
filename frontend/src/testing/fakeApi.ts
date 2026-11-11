@@ -60,10 +60,21 @@ export const MSG = {
   server: 'サーバーでエラーが起きました。しばらくしてからやり直してください',
   invalid: '入力内容を確認してください',
   unsupportedMedia: '送られてきた内容の形が正しくありません',
-  titleEmpty: 'タイトルを入力してください',
-  ingredientsEmpty: '材料を 1 行以上入力してください',
-  ingredientNameEmpty: '名前が空の材料の行があります',
-  stepsEmpty: '手順を 1 個以上入力してください',
+  // レシピの欄の文言は、本物のサーバー（backend/recipes.go の cleanAndValidate）と同じ（画面も同じ文言で先に止める）。
+  // 食いちがうと form-review.test.ts の ⑨-2 が落ちる
+  titleEmpty: 'タイトルを入れてください',
+  titleLong: 'タイトルは100文字以内で入力してください',
+  descriptionLong: '説明は1000文字以内で入力してください',
+  ingredientsEmpty: '材料を1行以上入れてください',
+  ingredientNameEmpty: '材料の名前を入れてください',
+  ingredientNameLong: '材料の名前は50文字以内で入力してください',
+  ingredientAmountLong: '材料の量は30文字以内で入力してください',
+  ingredientsTooMany: '材料は30行までです',
+  stepLong: '手順は1つ500文字以内で入力してください',
+  stepsEmpty: '手順を1つ以上入れてください',
+  stepsTooMany: '手順は20個までです',
+  minutesBad: '調理時間は1〜1440分の整数で入力してください',
+  servingsBad: '何人分かは1〜100の整数で入力してください',
 }
 
 export const EXISTING_LIST_PAGE = 20
@@ -173,10 +184,10 @@ export function createFakeApi() {
     b = b ?? {}
     const title = typeof b.title === 'string' ? trimInvisible(b.title) : ''
     if (!title) fields.title = MSG.titleEmpty
-    else if (cpLen(title) > 100) fields.title = 'タイトルは 100 文字までです'
+    else if (cpLen(title) > 100) fields.title = MSG.titleLong
     const description = typeof b.description === 'string' ? trimInvisible(b.description) : ''
     if (b.description != null && typeof b.description !== 'string') fields.description = MSG.invalid
-    else if (cpLen(description) > 1000) fields.description = '説明は 1000 文字までです'
+    else if (cpLen(description) > 1000) fields.description = MSG.descriptionLong
 
     const ingredients: Ingredient[] = []
     let ingErr = ''
@@ -190,11 +201,13 @@ export function createFakeApi() {
           ingErr = MSG.ingredientNameEmpty
           break
         }
-        if (cpLen(name) > 50 || cpLen(amount) > 30) ingErr = '材料の名前は 50 文字、量は 30 文字までです'
+        // 本物と同じく、最初に見つかった理由を 1 つだけ（名前の長さ → 量の長さの順）
+        if (!ingErr && cpLen(name) > 50) ingErr = MSG.ingredientNameLong
+        else if (!ingErr && cpLen(amount) > 30) ingErr = MSG.ingredientAmountLong
         ingredients.push({ name, amount })
       }
       if (!ingErr && ingredients.length === 0) ingErr = MSG.ingredientsEmpty
-      if (!ingErr && ingredients.length > 30) ingErr = '材料は 30 行までです'
+      if (!ingErr && ingredients.length > 30) ingErr = MSG.ingredientsTooMany
     }
     if (ingErr) fields.ingredients = ingErr
 
@@ -206,21 +219,23 @@ export function createFakeApi() {
         const t = trimInvisible(String(s ?? ''))
         if (t) steps.push(t)
       }
-      if (steps.length === 0) stepErr = MSG.stepsEmpty
-      else if (steps.length > 20 || steps.some((s) => cpLen(s) > 500)) stepErr = '手順は 20 個まで、1 つ 500 文字までです'
+      // 本物と同じ順：1 つの長さ → 0 個 → 個数
+      if (steps.some((s) => cpLen(s) > 500)) stepErr = MSG.stepLong
+      else if (steps.length === 0) stepErr = MSG.stepsEmpty
+      else if (steps.length > 20) stepErr = MSG.stepsTooMany
     }
     if (stepErr) fields.steps = stepErr
 
-    const num = (v: unknown, min: number, max: number, label: string, key: string) => {
+    const num = (v: unknown, min: number, max: number, message: string, key: string) => {
       if (v === undefined || v === null) return null
       if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) {
-        fields[key] = `${label}は ${min}〜${max} の整数で入力してください`
+        fields[key] = message
         return null
       }
       return v
     }
-    const cookingMinutes = num(b.cookingMinutes, 1, 1440, '調理時間', 'cookingMinutes')
-    const servings = num(b.servings, 1, 100, '人数分', 'servings')
+    const cookingMinutes = num(b.cookingMinutes, 1, 1440, MSG.minutesBad, 'cookingMinutes')
+    const servings = num(b.servings, 1, 100, MSG.servingsBad, 'servings')
     if (Object.keys(fields).length) return { ok: false, fields }
     return { ok: true, value: { title, description, ingredients, steps, cookingMinutes, servings } }
   }

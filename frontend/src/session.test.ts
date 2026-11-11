@@ -17,6 +17,18 @@ const INPUT = {
   steps: ['じゃがいもを切る', '肉を炒める'],
 }
 
+/**
+ * 記録を空にする（clearCalls）前に、それまでの書きこみが「札切れで断られた 1 本だけ」だったことを確かめる。
+ * 記録ごと消すと、余分に送った 1 本（2 件になる元）を見のがすため。断られた 1 本を返す
+ */
+function expectOnly401(api: FakeApi, match: (r: FakeRequest) => boolean): FakeRequest {
+  const sent = api.calls.filter(match)
+  expect(sent).toHaveLength(1)
+  // 送った 1 本は、使えなくなった札を付けていた（取り直しのあとのやり直しは出ていない）
+  expect(api.callsTo('POST /api/auth/refresh').length).toBeLessThanOrEqual(1)
+  return sent[0]
+}
+
 async function openNew(api = createFakeApi()) {
   const me = api.users[0] ?? api.seedUser()
   const ctx = await mountAt('/recipes/new', { api, user: me })
@@ -141,6 +153,8 @@ describe('F11: 取り直しもだめ（7 日たった・ログアウト済み）
     expect(v.ingredients).toEqual([['じゃがいも', '3 個'], ['牛肉', '200g']])
     expect(v.steps).toEqual([['じゃがいもを切る'], ['肉を炒める']])
     expect(ctx.sessionStorage.length).toBe(0)
+    // 記録を空にする前に、それまでの投稿が「401 になった 1 本だけ」だったことを確かめる
+    expectOnly401(api, isPost)
     api.clearCalls()
     await ctx.press('投稿する')
     await settle(6)
@@ -204,6 +218,7 @@ describe('F11: 取り直しもだめ（7 日たった・ログアウト済み）
     await ctx.logIn(me)
     expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
     expect(ctx.field('タイトル').value).toBe('直している途中')
+    expectOnly401(api, isPut)
     api.clearCalls()
     await ctx.press('保存する')
     await settle(6)
@@ -270,6 +285,7 @@ describe('F36: ログイン画面へ移ったあと、別の人がログイン�
     }
     expect(ctx.sessionStorage.length).toBe(0)
     // 別の人が書いて投稿する：前の人の番号札は使わない
+    expectOnly401(api, isPost)
     api.clearCalls()
     await ctx.fill({ title: 'たろうの卵焼き', ingredients: [['卵', '2 個']], steps: ['焼く'] })
     await ctx.press('投稿する')
@@ -328,6 +344,12 @@ describe('F36: ログイン画面へ移ったあと、別の人がログイン�
     expect(v.steps).toEqual([['じゃがいもを切る'], ['肉を炒める']])
     expect(ctx.sessionStorage.length).toBe(0)
     // 番号札も戻る：そのまま投稿すると、預ける前と同じ番号札で送る
+    // （ログイン画面へ移る前に送って 401 になった 1 本は数えない。F11 の同じ形のテストと同じく、ここで記録を空にする）
+    // 空にする前に、それまでの投稿が「401 になった 1 本だけ」だったことを確かめる（ほかの投稿を記録ごと消して見のがさない）
+    const before = expectOnly401(ctx.api, isPost)
+    expect(before.headers['idempotency-key']).toBe(oldKey)
+    expect(ctx.api.recipes).toHaveLength(0)
+    ctx.api.clearCalls()
     const post = await (async () => {
       await ctx.press('投稿する')
       await settle(6)
@@ -349,6 +371,7 @@ describe('F36: ログイン画面へ移ったあと、別の人がログイン�
     await settle(6)
     expect(ctx.pathname()).toBe('/login')
     expect(ctx.sessionStorage.holds('直している途中')).toBe(true)
+    expectOnly401(api, isPut)
     api.clearCalls()
     await ctx.logIn(other)
     // たろうは他人のレシピを直せない（5 節）ので詳細へ移る。みどりの直していた内容はどこにも出ず、送られず、残らない

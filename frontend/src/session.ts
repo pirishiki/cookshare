@@ -20,7 +20,11 @@ export class ApiError extends Error {
 }
 /** 通信が切れた・時間切れ・サーバーに届かなかった。札は捨てない */
 export class NetworkError extends Error {
-  constructor(message = 'サーバーに届きませんでした') {
+  constructor(
+    message = 'サーバーに届きませんでした',
+    /** 30 秒の時間切れで、こちらからあきらめたか（サーバーはまだ処理の途中のことがある） */
+    public readonly timedOut = false,
+  ) {
     super(message)
   }
 }
@@ -74,7 +78,8 @@ export function createSession(deps: SessionDeps) {
       try {
         res = await deps.fetch(path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), signal: ctrl.signal })
       } catch {
-        throw new NetworkError()
+        // 中止の合図が出ていれば、こちらの時間切れ（ほかは通信切れ）
+        throw new NetworkError(undefined, ctrl.signal.aborted)
       }
       let data: any = null
       if (res.status !== 204) {
@@ -83,7 +88,7 @@ export function createSession(deps: SessionDeps) {
         } catch {
           // 本文を読んでいる途中の時間切れは、成功（本文なし）ではなく通信切れ。
           // 成功に見せると、保存されたかどうか分からないまま画面が失敗して、二重に送ってしまう
-          if (ctrl.signal.aborted) throw new NetworkError()
+          if (ctrl.signal.aborted) throw new NetworkError(undefined, true)
           data = null
         }
       }
@@ -91,6 +96,15 @@ export function createSession(deps: SessionDeps) {
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  /**
+   * 本物のサーバーの断りの形か。CookShare のサーバーは、4xx・5xx を必ず JSON のオブジェクトで返し、code を入れる
+   * （backend/handler.go の writeError と、409 の conflictBody）。HTML や code のない返事は、途中の機械
+   * （プロキシの 403・404、無料 Wi-Fi のログイン画面など）が返したもので、サーバーには届いていないことがある
+   */
+  function fromServer(r: Raw): boolean {
+    return !!r.data && typeof r.data === 'object' && typeof r.data.code === 'string' && r.data.code !== ''
   }
 
   function toApiError(r: Raw): ApiError {
@@ -131,7 +145,8 @@ export function createSession(deps: SessionDeps) {
       const foreign = stored !== ownRefresh
       const r = await raw('POST', '/api/auth/refresh', { refreshToken: stored }, {}, null)
       if (myGen !== generation) throw new SessionExpiredError() // 取り直しの間に、ログアウト・ログインし直した
-      if (r.status === 401 || r.status === 400) {
+      // 札を捨てるのは、本物のサーバーが断ったと分かるときだけ（途中の機械の HTML の 401 で、7 日使える札を捨てない）
+      if ((r.status === 401 || r.status === 400) && fromServer(r)) {
         expire()
         throw new SessionExpiredError()
       }
@@ -143,7 +158,7 @@ export function createSession(deps: SessionDeps) {
         // （別の人の札で、この画面の操作を送ってしまわないため。localStorage の札は別のタブのものなので消さない）
         const me = await raw('GET', '/api/auth/me', undefined, {}, token)
         if (myGen !== generation) throw new SessionExpiredError()
-        if (me.status === 401) {
+        if (me.status === 401 && fromServer(me)) {
           expire()
           throw new SessionExpiredError()
         }
@@ -182,13 +197,21 @@ export function createSession(deps: SessionDeps) {
       await refreshAccess()
       if (gen !== generation) throw new SessionExpiredError()
       r = await send()
-      if (r.status === 401) {
+      if (r.status === 401 && fromServer(r)) {
         // 取り直したのに、また 401：取り直しとやり直しを繰り返さず、ログインし直しにする
         if (gen === generation) expire()
         throw new SessionExpiredError()
       }
     }
-    if (r.status < 200 || r.status >= 300) throw toApiError(r)
+    if (r.status < 200 || r.status >= 300) {
+      // 4xx でも、本物のサーバーの形（JSON で code あり）でなければ、サーバーが断ったとは言えない。
+      // 「すでに削除されています」「このレシピは削除されました」などにせず、結果が分からない失敗（通信切れと同じ）にする
+      if (r.status >= 400 && r.status < 500 && !fromServer(r)) throw new NetworkError('サーバーの返事を読めませんでした')
+      throw toApiError(r)
+    }
+    // 2xx なのに本文が JSON として読めない（204 以外）：途中の機械（無料 Wi-Fi のログイン画面・プロキシ）が HTML を返したことがある。
+    // そのときは、サーバーに届いたかも分からないので「成功」にせず、結果が分からない失敗（通信切れと同じ）にする
+    if (r.status !== 204 && (r.data === null || typeof r.data !== 'object')) throw new NetworkError('サーバーの返事を読めませんでした')
     return { status: r.status, data: r.data as T }
   }
 

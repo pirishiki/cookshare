@@ -91,7 +91,8 @@ function showError(e: unknown) {
     <TextField id="reg-username" v-model="form.username" label="ユーザー名（半角英数字と _）" :error="errors.username" autocomplete="username" />
     <TextField id="reg-display" v-model="form.displayName" label="表示名" :error="errors.displayName" autocomplete="nickname" />
     <PasswordField id="reg-password" v-model="form.password" v-model:shown="shown" label="パスワード" :error="errors.password" autocomplete="new-password" />
-    <button type="submit" class="btn btn-primary btn-block" :disabled="sending">{{ sending ? '送っています…' : '登録する' }}</button>
+    <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは submit() の sending で止める -->
+    <button type="submit" class="btn btn-primary btn-block" :aria-disabled="sending ? 'true' : undefined">{{ sending ? '送っています…' : '登録する' }}</button>
   </form>
   <p><RouterLink :to="loginTo()">登録済みの方はログイン</RouterLink></p>
 </template>

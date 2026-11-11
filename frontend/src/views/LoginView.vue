@@ -67,7 +67,8 @@ async function submit() {
     <p v-if="banner" class="banner banner-error" role="alert">{{ banner }}</p>
     <TextField id="login-email" v-model="email" label="メールアドレス" :error="errors.email" autocomplete="email" inputmode="email" />
     <PasswordField id="login-password" v-model="password" v-model:shown="shown" label="パスワード" :error="errors.password" autocomplete="current-password" />
-    <button type="submit" class="btn btn-primary btn-block" :disabled="sending">{{ sending ? '送っています…' : 'ログイン' }}</button>
+    <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは submit() の sending で止める -->
+    <button type="submit" class="btn btn-primary btn-block" :aria-disabled="sending ? 'true' : undefined">{{ sending ? '送っています…' : 'ログイン' }}</button>
   </form>
   <p><RouterLink :to="registerTo()">登録はこちら</RouterLink></p>
 </template>

@@ -1,10 +1,14 @@
 <script setup lang="ts">
 // 詳細（画面設計書 4 節）：材料・手順の表示、本人だけの「編集する」「削除する」、削除の確認の枠
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { focusAfter, focusQuietly, takeFocusTicket } from '../focus'
+import type { FocusTicket } from '../focus'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, SessionExpiredError } from '../session'
 import { localDate } from '../format'
+import { parseRecipeId } from '../recipeId'
+import { isUncertain } from '../saveError'
 
 type Recipe = {
   id: number
@@ -35,6 +39,10 @@ const banner = ref('')
 // 番号を変えて続けて開いたとき、前のレシピの内容を別のレシピの画面に入れない
 let loadId = 0
 let alive = true
+// 確認の枠を閉じる操作をした時点の控え（「やめる」・Esc のとき、または「削除する」を押したとき＝403 で閉じる場合）。
+// 閉じたとき、この控えで「印が枠の中にあり、そのあと別の場所を押していない」ときだけ、元の「削除する」へ戻す（focus.ts）。
+// 開いたときにすぐ読み込み（load）が動くので、load より前に置く
+let closeTicket: FocusTicket | null = null
 onBeforeUnmount(() => {
   alive = false
   loadId++
@@ -44,11 +52,12 @@ async function load() {
   const id = ++loadId
   const wanted = idParam.value
   recipe.value = null
+  closeTicket = null // 開き直しで枠が閉じるときは、印を動かさない
   confirming.value = false
   deleting.value = false
   banner.value = ''
-  // 番号として読めないもの（abc・0・符号つき）は、サーバーに聞かずに「見つからない」
-  if (!/^[1-9]\d*$/.test(wanted)) {
+  // 番号として読めないもの（abc・0・符号つき・桁あふれ）は、サーバーに聞かずに「見つからない」（編集の画面と同じ判定）
+  if (parseRecipeId(wanted) === null) {
     phase.value = 'notfound'
     return
   }
@@ -64,6 +73,37 @@ async function load() {
   }
 }
 watch(idParam, () => void load(), { immediate: true })
+
+// ---- 入力の印（フォーカス）の行き先（focus.ts） ----
+const heading = ref<HTMLElement | null>(null)
+const notFoundBox = ref<HTMLElement | null>(null)
+const errorBox = ref<HTMLElement | null>(null)
+const confirmBox = ref<HTMLElement | null>(null)
+const openDeleteBtn = ref<HTMLButtonElement | null>(null)
+/** 「もう一度読み込む」：押したボタンは読み込むと消えるので、読めたら見出し・見つからなければ「← 一覧へ」・また失敗なら出し直したボタンへ */
+async function retry() {
+  // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない）
+  const ticket = takeFocusTicket()
+  await load()
+  await nextTick()
+  focusAfter(ticket, heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
+}
+// 確認の枠を開いたら枠の中の最初のボタンへ、閉じたら元の「削除する」へ印を移す（押したボタンが消えると、印がページの先頭へ飛ぶため）
+watch(confirming, async (open) => {
+  const ticket = closeTicket
+  closeTicket = null
+  await nextTick()
+  if (open) focusQuietly(confirmBox.value?.querySelector('button'))
+  else if (ticket) focusAfter(ticket, openDeleteBtn.value)
+})
+function openConfirm() {
+  confirming.value = true
+}
+function closeConfirm() {
+  if (deleting.value) return // 送っている間は閉じない（押せない見た目と同じ）
+  closeTicket = takeFocusTicket(confirmBox.value)
+  confirming.value = false
+}
 
 // ---- 削除 ----
 const isOwner = computed(() => !!recipe.value && cs.session.state.user?.id === recipe.value.author.id)
@@ -93,6 +133,8 @@ async function remove() {
   if (!r || deleting.value) return // 2 回押し
   deleting.value = true
   banner.value = ''
+  // 403 で枠が閉じるときのための控え（押した時点で印が枠の中にあったか）
+  closeTicket = takeFocusTicket(confirmBox.value)
   // 送っている間に、別の画面（一覧・別のレシピ・投稿など）へ移ることがある。
   // 返事が来たとき「まだこの画面か」を確かめ、ちがえば、移動・赤の帯など画面を動かすことはしない
   const myLoad = loadId
@@ -126,7 +168,12 @@ async function remove() {
     } else if (!same()) {
       // 別の画面にいる：その画面に、前の画面の失敗を出さない。失敗は知らせだけ出す
       if (e instanceof ApiError && e.status === 403) cs.flash.show(`「${r.title}」は削除できません`, 'error') // 何度やっても失敗するので「もう一度」とは言わない
-      else cs.flash.show(`「${r.title}」の削除に失敗しました。もう一度お試しください`, 'error')
+      else if (isUncertain(e)) {
+        // 通信切れ・時間切れ・5xx・読めない返事（サーバーが断ったと確かでないもの全部）：サーバーでは削除が済んでいて、返事だけが消えたことがある。「失敗しました」とは言わず、
+        // いまの一覧を読み直させて（済んでいたなら一覧から消える）、一覧で確かめてもらう。時間切れなら少しあとにも読み直す
+        cs.rereadListAfter(e)
+        cs.flash.show(`「${r.title}」は削除できたか確かめられませんでした。一覧で確かめてください`, 'error')
+      } else cs.flash.show(`「${r.title}」の削除に失敗しました。もう一度お試しください`, 'error')
     } else if (e instanceof ApiError && e.status === 403) {
       confirming.value = false
       banner.value = 'このレシピは削除できません'
@@ -156,20 +203,21 @@ const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recip
     <p class="muted">読み込んでいます…</p>
   </div>
 
-  <div v-else-if="phase === 'notfound'">
+  <div v-else-if="phase === 'notfound'" ref="notFoundBox">
     <p class="banner banner-notice">このレシピは見つかりませんでした</p>
     <RouterLink to="/">← 一覧へ</RouterLink>
   </div>
 
-  <div v-else-if="phase === 'error'">
+  <div v-else-if="phase === 'error'" ref="errorBox">
     <RouterLink to="/">← 一覧へ</RouterLink>
     <p class="banner banner-error" role="alert">読み込めませんでした</p>
-    <button type="button" class="btn btn-block" @click="load">もう一度読み込む</button>
+    <button type="button" class="btn btn-block" @click="retry">もう一度読み込む</button>
   </div>
 
   <article v-else-if="recipe">
     <RouterLink to="/">← 一覧へ</RouterLink>
-    <h1>{{ recipe.title }}</h1>
+    <!-- tabindex="-1"：「もう一度読み込む」が消えたあと、印をここへ移せるように（Tab の順には入れない） -->
+    <h1 ref="heading" tabindex="-1">{{ recipe.title }}</h1>
     <p class="muted">{{ meta }}</p>
     <p class="muted">
       投稿日 {{ localDate(recipe.createdAt) }}<template v-if="edited">／更新日 {{ localDate(recipe.updatedAt) }}</template>
@@ -192,15 +240,16 @@ const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recip
     </ol>
 
     <template v-if="isOwner">
-      <div v-if="confirming" class="confirm" role="group" aria-label="削除の確認">
+      <!-- 送っている間のボタンは disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。押しても何もしない -->
+      <div v-if="confirming" ref="confirmBox" class="confirm" role="group" aria-label="削除の確認" @keydown.esc="closeConfirm">
         <p><strong>このレシピを削除しますか？</strong></p>
         <p>元に戻せません。</p>
-        <button type="button" class="btn btn-danger btn-block" :disabled="deleting" @click="remove">{{ deleting ? '削除しています…' : '削除する' }}</button>
-        <button type="button" class="btn btn-block" :disabled="deleting" @click="confirming = false">やめる</button>
+        <button type="button" class="btn btn-danger btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="remove">{{ deleting ? '削除しています…' : '削除する' }}</button>
+        <button type="button" class="btn btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="closeConfirm">やめる</button>
       </div>
       <div v-else class="actions">
         <RouterLink :to="`/recipes/${recipe.id}/edit`" class="btn btn-primary">編集する</RouterLink>
-        <button type="button" class="btn" @click="confirming = true">削除する</button>
+        <button ref="openDeleteBtn" type="button" class="btn" @click="openConfirm">削除する</button>
       </div>
     </template>
   </article>

@@ -219,9 +219,12 @@ export function appearance(el: Element): string {
 export function fireBeforeUnload(): boolean {
   const Ctor = (window as any).BeforeUnloadEvent
   if (!Ctor) throw new Error('この jsdom には BeforeUnloadEvent がない')
-  const ev = new Ctor('beforeunload', { cancelable: true })
+  // BeforeUnloadEvent は決まり（HTML の仕様）では new で作れない（jsdom 31 は「Illegal constructor」になる）。
+  // 仕様どおり document.createEvent で作り、止められる（cancelable）イベントとして初期化する
+  const ev = document.createEvent('BeforeUnloadEvent')
+  ev.initEvent('beforeunload', false, true)
   window.dispatchEvent(ev)
-  // jsdom の returnValue は真偽値。画面が returnValue に字を入れても false（止めた）になって返る
+  // jsdom の版によって returnValue は真偽値か文字。真偽値なら false（止めた）、文字なら空でないとき「止めた」
   const rv = (ev as any).returnValue
   return ev.defaultPrevented || (typeof rv === 'string' ? rv !== '' : rv === false)
 }

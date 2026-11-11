@@ -1,0 +1,86 @@
+// 投稿・編集の保存に失敗したときの、画面に出す理由の組み立て（画面設計書 2.2 節）。
+// - 欄に対応する理由（fields）は、その欄の下に出す。
+// - 対応する欄がない理由（idempotencyKey・version・sort・before・refreshToken など）は、捨てずに赤の帯にまとめる。
+import { ApiError, NetworkError, SessionExpiredError } from './session'
+import type { RecipeErrors } from './validate'
+
+export const FAIL_BANNER = '保存できませんでした。入力は残してあります。'
+/** 投稿の送り直し（同じ番号札）が 404：前の投稿が削除されていた（画面設計書 2.4 節） */
+export const DELETED_NOTICE = '前の投稿は削除されたので、新しい投稿として送ります。内容を確かめて、もう一度「投稿する」を押してください'
+/** 投稿の送り直しが 200 で、保存されていた中身が入力とちがう（画面設計書 2.4 節） */
+export const DIFFERENT_NOTICE = '前の送信がすでに保存されていました。内容がちがうので、編集して直してください'
+/** 編集画面：作者でない・PUT が 403（画面設計書 1 節） */
+export const CANNOT_EDIT = 'このレシピは編集できません'
+/** 保存しようとしたら（または開いている間に）、レシピが削除されていた（画面設計書 5.1 節） */
+export const DELETED_WHILE_EDITING = 'このレシピは削除されました'
+
+/**
+ * 結果が分からない失敗か。判定は「サーバーが断ったと確かなもの」だけを外す形にする（逆向きに、分からないものを
+ * 1 つずつ数える形にすると、思いつかなかった失敗が「できませんでした」になり、投稿し直して 2 件になる）。
+ * - 確か：4xx（400・403・404・409 など。サーバーが断った）、札切れ（SessionExpiredError。送っていない／断られた）
+ * - 分からない：それ以外の全部。通信切れ・時間切れ・5xx・3xx、2xx なのに本文が読めない（途中の機械が HTML に差しかえた）
+ *   ことで起きた TypeError など。サーバーでは保存（削除）が済んでいて、返事だけが消えたことがある
+ */
+export function isUncertain(e: unknown): boolean {
+  if (e instanceof SessionExpiredError) return false
+  if (e instanceof ApiError && e.status >= 400 && e.status < 500) return false
+  return true
+}
+
+/** 時間切れ（30 秒）か。サーバーはまだ処理の途中のことがある */
+export function isTimeout(e: unknown): boolean {
+  return e instanceof NetworkError && e.timedOut
+}
+
+/**
+ * 送っている間に別の画面へ移ったときの、結果の知らせ（画面設計書 9 節 ⑧）。
+ * 結果が分からない失敗に「保存できませんでした」と言うと、もう一度投稿して 2 件になるので、言い分ける
+ */
+export function leftSaveMessage(e: unknown, title: string, kind: 'new' | 'edit'): string {
+  if (!isUncertain(e)) return `「${title}」は保存できませんでした`
+  return kind === 'new'
+    ? `「${title}」は保存できたか確かめられませんでした。一覧で確かめてください`
+    : `「${title}」は保存できたか確かめられませんでした。レシピを開いて確かめてください`
+}
+
+/** 帯の中身。kind は色（失敗＝赤・注意＝黄） */
+export type FormBanner = { kind: 'error' | 'notice'; lines: string[] } | null
+
+const FIELD_OF: Record<string, keyof Omit<RecipeErrors, 'ingredientRows' | 'stepRows'>> = {
+  title: 'title',
+  description: 'description',
+  cookingMinutes: 'cookingMinutes',
+  servings: 'servings',
+  ingredients: 'ingredients',
+  steps: 'steps',
+}
+
+/** 空の理由（欄ごと・行ごとに何も出ていない状態） */
+export const noErrors = (): RecipeErrors => ({ ingredientRows: {}, stepRows: {} })
+
+/** サーバーの fields を、欄の理由と、帯に出す残りに分ける */
+export function splitFields(fields: Record<string, string>): { errors: RecipeErrors; rest: string[] } {
+  const errors = noErrors()
+  const rest: string[] = []
+  for (const [k, v] of Object.entries(fields ?? {})) {
+    const to = FIELD_OF[k]
+    if (to) errors[to] = String(v)
+    else rest.push(String(v))
+  }
+  return { errors, rest }
+}
+
+/** 保存の失敗（403・404・409・札切れ以外）を、欄の理由と赤の帯に分ける */
+export function describeFailure(e: unknown): { errors: RecipeErrors; banner: FormBanner } {
+  if (e instanceof ApiError) {
+    const { errors, rest } = splitFields(e.fields)
+    // 欄の理由がなく、帯に出す理由もないときは、サーバーの detail を出す（何も出ずに終わらせない）
+    const lines = rest.length ? rest : Object.keys(e.fields ?? {}).length ? [] : [e.detail || `サーバーでエラーが起きました（${e.status}）`]
+    return { errors, banner: { kind: 'error', lines: [FAIL_BANNER, ...lines] } }
+  }
+  if (e instanceof NetworkError) {
+    const why = e.message === 'サーバーに届きませんでした' ? 'サーバーに届きませんでした。通信を確かめて、もう一度お試しください' : e.message
+    return { errors: noErrors(), banner: { kind: 'error', lines: [FAIL_BANNER, why] } }
+  }
+  return { errors: noErrors(), banner: { kind: 'error', lines: [FAIL_BANNER, 'もう一度お試しください'] } }
+}

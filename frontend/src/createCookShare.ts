@@ -9,11 +9,14 @@ import { createFlash } from './flash'
 import { createDraftStore } from './draft'
 import { COOKSHARE } from './context'
 import type { CookShare } from './context'
-import Placeholder from './views/PlaceholderView.vue'
 import ListView from './views/ListView.vue'
 import DetailView from './views/DetailView.vue'
+import NewView from './views/NewView.vue'
+import EditView from './views/EditView.vue'
 import LoginView from './views/LoginView.vue'
 import RegisterView from './views/RegisterView.vue'
+import { parseRecipeId } from './recipeId'
+import { isTimeout } from './saveError'
 
 export type Deps = {
   fetch: typeof fetch // API の呼び出し。テストでは偽のサーバーに差しかえる
@@ -30,12 +33,12 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   const router = createRouter({
     history: deps.history,
     routes: [
-      // 投稿・編集の中身は、次の PR で作る（いまは入れ物だけ）
       { path: '/', component: ListView },
-      { path: '/recipes/new', component: Placeholder, meta: { requiresAuth: true } },
-      // 番号として読めない URL（/recipes/abc）も詳細が受けて「見つかりませんでした」を出す
+      { path: '/recipes/new', component: NewView, meta: { requiresAuth: true } },
+      // 番号として読めない URL（/recipes/abc・/recipes/abc/edit）も、詳細・編集の画面が受けて
+      // 「このレシピは見つかりませんでした」を出す（番号の判定は recipeId.ts の 1 か所）
       { path: '/recipes/:id', component: DetailView },
-      { path: '/recipes/:id([0-9]+)/edit', component: Placeholder, meta: { requiresAuth: true } },
+      { path: '/recipes/:id/edit', component: EditView, meta: { requiresAuth: true, recipeIdParam: true } },
       { path: '/register', component: RegisterView },
       { path: '/login', component: LoginView },
       // 知らない URL は一覧へ
@@ -47,6 +50,11 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   // ログインが要る画面：取り直しの完了を待ち、札がまだ使えるか確かめてから開く（使えなければログイン画面へ）
   router.beforeEach(async (to) => {
     if (!to.meta.requiresAuth) return true
+    // 番号として読めない編集の URL は、ログインを求めずに「見つかりませんでした」を出す（ログインさせてから「ない」と言わない）。
+    // サーバーとの関係：abc・0・符号つき・2^63 以上（int64 に入らない）は、サーバーも札を確かめる前に 404。
+    // 2^53 以上 2^63 未満は、サーバーは番号として読み、札を確かめてから（そのレシピがないので）404。
+    // 画面はこの範囲も「読めない」とする（JS の数では正確に表せず、別の番号に化けるため。recipeId.ts）
+    if (to.meta.recipeIdParam && parseRecipeId(to.params.id) === null) return true
     await session.whenReady()
     const hadUser = !!session.state.user
     const ok = await session.verify()
@@ -61,6 +69,13 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
 
   let loginMove: Promise<void> | null = null
 
+  // 時間切れのあとの「少しあとの読み直し」のタイマー。アプリを外すときに全部止める（外したあとに古い読み直しをしない）
+  const listVersion = reactive({ n: 0 })
+  const listCheck = reactive({ n: 0 })
+  const rereadTimers = new Set<ReturnType<typeof setTimeout>>()
+  let unmounted = false
+  const REREAD_LATER_MS = [5_000, 15_000]
+
   const cs: CookShare = {
     session,
     flash,
@@ -68,8 +83,22 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     router,
     randomId: deps.randomId,
     prefill: { email: '' },
-    listVersion: reactive({ n: 0 }),
+    listVersion,
+    listCheck,
     gone: reactive({ ids: [] as number[], n: 0 }),
+    rereadListAfter(e) {
+      if (unmounted) return
+      listVersion.n++
+      if (!isTimeout(e)) return
+      for (const ms of REREAD_LATER_MS) {
+        const t = setTimeout(() => {
+          rereadTimers.delete(t)
+          // 遅れた分は、そっと確かめるだけ（読み進めた分を置きかえない・失敗しても帯を出さない）
+          if (!unmounted) listCheck.n++
+        }, ms)
+        rereadTimers.add(t)
+      }
+    },
     goLogin() {
       // 並んで走った 2 つの操作が、どちらも札切れになったとき、2 回目は何もしない
       // （2 回目は戻り先が「ログイン画面そのもの」になり、ログイン後に元の画面へ戻れなくなる）
@@ -94,6 +123,11 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   const app = createApp(AppRoot)
   app.use(router)
   app.provide(COOKSHARE, cs)
+  app.onUnmount(() => {
+    unmounted = true
+    for (const t of rereadTimers) clearTimeout(t)
+    rereadTimers.clear()
+  })
   // 取り直しは画面を作ったらすぐ始める（ログインなしで見られる画面は、これを待たずに開く）
   void session.whenReady().then(() => {
     // 開いたとき、通信切れ・500 でログインの状態を確かめられなかったら、黙らずに伝える（札は捨てていない）

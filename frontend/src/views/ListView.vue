@@ -4,6 +4,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { localDate } from '../format'
+import { focusAfter, takeFocusTicket } from '../focus'
 
 type Sort = 'created' | 'updated'
 type Item = { id: number; title: string; authorDisplayName: string; ingredientCount: number; createdAt: string; updatedAt: string }
@@ -31,6 +32,7 @@ let alive = true
 // 先頭 1 ページ目の「id と更新日時」の並び。取り直した先頭と比べて、変わったかを調べる
 let snapshot = ''
 let checkSeq = 0 // 「さらに読み込む」ごとに増やす番号
+let headCount = 0 // 先頭から読んだときの件数（これより多く出ていれば、読み進めている）
 
 onBeforeUnmount(() => {
   alive = false
@@ -88,6 +90,7 @@ async function loadHead(reset = true) {
     items.value = data.items
     nextBefore.value = data.nextBefore ?? null
     snapshot = fingerprint(data.items)
+    headCount = data.items.length
     phase.value = 'ready'
   } catch {
     if (!alive || id !== loadId) return
@@ -97,8 +100,34 @@ async function loadHead(reset = true) {
   }
 }
 
+// ---- 入力の印（フォーカス）の行き先（focus.ts） ----
+// 押したボタンが読み直しで消えたとき、印がページの先頭へ飛ばないよう、選んでいる並びのチップへ移す
+const cardList = ref<HTMLElement | null>(null)
+const moreError = ref<HTMLElement | null>(null)
+async function reloadFromButton(reset: boolean) {
+  // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない）
+  const ticket = takeFocusTicket()
+  await loadHead(reset)
+  await nextTick()
+  focusAfter(ticket, chips[sort.value].value)
+}
+
 async function loadMore() {
   if (moreState.value === 'loading' || !nextBefore.value) return // 2 回押し
+  const shownBefore = items.value.length
+  const ticket = takeFocusTicket()
+  try {
+    await loadMoreInner()
+  } finally {
+    // 続きがなくなって「さらに読み込む」が消えたら、新しく出た最初のカードへ印を移す（なければチップへ）
+    await nextTick()
+    // 失敗したときは、出てきた「もう一度読み込む」へ
+    const first = cardList.value?.querySelectorAll('li')[shownBefore]?.querySelector('a') as HTMLElement | undefined
+    focusAfter(ticket, moreError.value?.querySelector('button') ?? first ?? chips[sort.value].value)
+  }
+}
+
+async function loadMoreInner() {
   const id = loadId
   const s = sort.value
   const before = nextBefore.value
@@ -155,10 +184,59 @@ watch(
   { immediate: true },
 )
 watch(sort, () => void loadHead(), { immediate: true })
-// 削除などで一覧が古くなったと知らされたら、出ている分を残したまま先頭から読み直す
+// ---- 別の画面からの「一覧が古くなった」の合図 ----
+/** 先頭 1 ページより先まで読み進めているか（または続きを読んでいる途中か） */
+const readDeep = () => moreState.value === 'loading' || items.value.length > headCount
+/** 削除されたと分かっているレシピを、出ている分から外す（読み進めた分と位置はそのまま） */
+function dropGone() {
+  const gone = new Set(cs.gone.ids)
+  if (items.value.some((x) => gone.has(x.id))) items.value = items.value.filter((x) => !gone.has(x.id))
+}
+/**
+ * 先頭 1 ページをそっと取り直して比べる。失敗しても帯は出さない（頼まれていない読み込みの失敗で、赤の帯を勝手に出さない）。
+ * - 変わっていない：何もしない
+ * - 変わった・先頭 1 ページだけ出している：先頭を差しかえる（位置は先頭のまま）
+ * - 変わった・読み進めている（続きの返事を待っている間もふくむ）：出ている分は変えず「更新があります」を出す
+ */
+async function checkHead() {
+  if (phase.value !== 'ready') return // 読み込み中・失敗の画面は、そちらの読み込みに任せる
+  const id = loadId
+  const s = sort.value
+  let data: ListRes
+  try {
+    ;({ data } = await cs.session.call<ListRes>('GET', listUrl(s)))
+  } catch {
+    return
+  }
+  if (!alive || id !== loadId || phase.value !== 'ready') return // 並びを変えた・読み直した：古い返事は捨てる
+  if (fingerprint(data.items) === snapshot) return
+  if (!readDeep()) {
+    items.value = data.items
+    nextBefore.value = data.nextBefore ?? null
+    snapshot = fingerprint(data.items)
+    headCount = data.items.length
+    return
+  }
+  updatedNotice.value = true
+}
+// 削除などで一覧が古くなったと知らされたら：先頭 1 ページだけなら、出ている分を残したまま先頭から読み直す。
+// 読み進めているなら、読み進めた分と位置を突然消さないよう、消えたレシピだけ外して、先頭が変わっていれば知らせる
 watch(
   () => cs.listVersion.n,
-  () => void loadHead(false),
+  () => {
+    if (phase.value === 'ready' && readDeep()) {
+      dropGone()
+      void checkHead()
+    } else void loadHead(false)
+  },
+)
+// 時間切れのあとの遅れた読み直し：そっと確かめるだけ
+watch(
+  () => cs.listCheck.n,
+  () => {
+    dropGone()
+    void checkHead()
+  },
 )
 
 // 選んでいるチップは、スマホ幅でも画面の中に動かす（横スクロールの行の外に隠れないように）
@@ -174,11 +252,11 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
 </script>
 
 <template>
-  <button v-if="updatedNotice" type="button" class="banner banner-notice banner-button" @click="loadHead(false)">更新があります。先頭から読み直す</button>
+  <button v-if="updatedNotice" type="button" class="banner banner-notice banner-button" @click="reloadFromButton(false)">更新があります。先頭から読み直す</button>
   <p v-if="checkFailed" class="banner banner-error" role="alert">更新を確かめられませんでした</p>
   <div v-if="headFailed">
     <p class="banner banner-error" role="alert">読み込めませんでした</p>
-    <button type="button" class="btn btn-block" @click="loadHead(false)">もう一度読み込む</button>
+    <button type="button" class="btn btn-block" @click="reloadFromButton(false)">もう一度読み込む</button>
   </div>
 
   <div class="chips" role="group" aria-label="並び">
@@ -190,7 +268,7 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
 
   <div v-else-if="phase === 'error'">
     <p class="banner banner-error" role="alert">読み込めませんでした</p>
-    <button type="button" class="btn btn-block" @click="loadHead()">もう一度読み込む</button>
+    <button type="button" class="btn btn-block" @click="reloadFromButton(true)">もう一度読み込む</button>
   </div>
 
   <div v-else-if="items.length === 0">
@@ -199,7 +277,7 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
   </div>
 
   <template v-else>
-    <ul class="cards">
+    <ul ref="cardList" class="cards">
       <li v-for="r in items" :key="r.id">
         <RouterLink :to="`/recipes/${r.id}`" class="card">
           <strong class="card-title">{{ r.title }}</strong>
@@ -207,11 +285,12 @@ const dateLabel = (r: Item) => (sort.value === 'updated' ? `更新 ${localDate(r
         </RouterLink>
       </li>
     </ul>
-    <div v-if="moreState === 'error'">
+    <div v-if="moreState === 'error'" ref="moreError">
       <p class="banner banner-error" role="alert">読み込めませんでした</p>
       <button type="button" class="btn btn-block" @click="loadMore">もう一度読み込む</button>
     </div>
-    <button v-else-if="nextBefore" type="button" class="btn btn-block" :disabled="moreState === 'loading'" @click="loadMore">
+    <!-- 読み込んでいる間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは loadMore() で止める -->
+    <button v-else-if="nextBefore" type="button" class="btn btn-block" :aria-disabled="moreState === 'loading' ? 'true' : undefined" @click="loadMore">
       {{ moreState === 'loading' ? '読み込んでいます…' : 'さらに読み込む' }}
     </button>
   </template>

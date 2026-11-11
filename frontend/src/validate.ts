@@ -10,8 +10,11 @@ const EDGE_CHARS = fromCodes([
   0x3164, 0xfeff, 0xffa0,
 ])
 const EDGE_RE = new RegExp(`^[\\s${EDGE_CHARS}]+|[\\s${EDGE_CHARS}]+$`, 'g')
-// 取ったあとに「見えない字」だけが残ったら、空と同じに扱う（書式の字・異体字の選択・点字の空白など）
-const INVISIBLE_ONLY_RE = /^(?:[\s\p{Cf}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u{2800}])*$/u
+// 取ったあとに「見えない字」だけが残ったら、空と同じに扱う（書式の字・異体字の選択・点字の空白など）。
+// サーバーの isInvisibleRune と同じ集まり：Go の unicode.IsSpace は U+0085（次の行）をふくむが、JS の \s はふくまないので足す。
+// （2026-11-11 に全コードポイントで Go と突き合わせ、ちがいはこの 1 字だけだった。Go 1.27・Unicode 17・Node 24 で確認）。
+// Go か Node（ブラウザ）の版を上げて Unicode の版が変わったら、同じ突き合わせをやり直す（docs/checklist-before-writing.md）
+const INVISIBLE_ONLY_RE = /^(?:[\s\u{0085}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u{2800}])*$/u
 // 使えない字：制御文字と、向きを変える字。対になっていないサロゲート（\p{Cs}）も入れる
 // （送ると JSON の段階で別の字 U+FFFD に化けて、入れた字とちがう字で保存されるため）。
 // 改行・復帰・タブは、サーバーが説明や手順などの途中で許すので、表示名では許す（サーバーと同じ）
@@ -114,6 +117,198 @@ export function checkRegister(input: RegisterInput): { value: RegisterInput; err
   const pw = checkPassword(input.password)
   if (pw) errors.password = pw
   return { value: { email: email.value, username: input.username, displayName: dn.value, password: input.password }, errors }
+}
+
+// ---------------------------------------------------------------- レシピ（画面設計書 5 節・API 設計書 2.2）
+// サーバーの backend/recipes.go の cleanAndValidate と同じ規則・同じ順番。画面の判定はここ 1 か所だけ
+
+export const RECIPE_LIMITS = {
+  title: 100,
+  description: 1000,
+  ingredientName: 50,
+  ingredientAmount: 30,
+  step: 500,
+  ingredients: 30,
+  steps: 20,
+  minutesMin: 1,
+  minutesMax: 1440,
+  servingsMin: 1,
+  servingsMax: 100,
+}
+
+export const RECIPE_MSG = {
+  // サーバー（backend/recipes.go の cleanAndValidate）と同じ文言。画面で先に止めても、サーバーが断っても、同じ欄には同じ文が出る
+  titleEmpty: 'タイトルを入れてください',
+  titleLong: 'タイトルは100文字以内で入力してください',
+  descriptionLong: '説明は1000文字以内で入力してください',
+  ingredientNameEmpty: '材料の名前を入れてください',
+  ingredientNameLong: '材料の名前は50文字以内で入力してください',
+  ingredientAmountLong: '材料の量は30文字以内で入力してください',
+  ingredientsEmpty: '材料を1行以上入れてください',
+  ingredientsTooMany: '材料は30行までです',
+  stepLong: '手順は1つ500文字以内で入力してください',
+  stepsEmpty: '手順を1つ以上入れてください',
+  stepsTooMany: '手順は20個までです',
+  minutesBad: '調理時間は1〜1440分の整数で入力してください',
+  servingsBad: '何人分かは1〜100の整数で入力してください',
+  forbidden: MSG.forbidden,
+}
+
+/** フォームに入っている値（入力欄の文字のまま） */
+export type RecipeForm = {
+  title: string
+  description: string
+  minutes: string
+  servings: string
+  ingredients: { name: string; amount: string }[]
+  steps: string[]
+}
+/** API に送る形（投稿・編集で同じ。編集は version を足す） */
+export type RecipeBody = {
+  title: string
+  description: string
+  ingredients: { name: string; amount: string }[]
+  steps: string[]
+  cookingMinutes: number | null
+  servings: number | null
+}
+export type RecipeErrors = {
+  title?: string
+  description?: string
+  cookingMinutes?: string
+  servings?: string
+  /** 材料・手順の一覧全体への理由（一覧の下に出す） */
+  ingredients?: string
+  steps?: string
+  /** 行ごとの理由。添え字はフォームの行の位置（空の行を取りのぞく前） */
+  ingredientRows: Record<number, string>
+  stepRows: Record<number, string>
+}
+
+/** 前後の「空と見なす字」を取り、残りが見えない字だけなら空にする（サーバーの cleanText と同じ） */
+export function cleanText(s: string): string {
+  return isBlank(s) ? '' : trimEdges(s)
+}
+/** 使えない字があるか。改行・復帰・タブは、どの欄でも途中なら許す（サーバーの hasBadText と同じ） */
+function hasBadText(s: string): boolean {
+  return FORBIDDEN_RE.test(s.replace(/[\t\n\r]/g, ''))
+}
+
+/** 全角の数字（０〜９）を半角にする。全角で打った「３０」を、黙って捨てずに 30 として読むため */
+const toHalfDigits = (s: string) => s.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+
+/** 数の欄：空なら null。整数で範囲内なら数。それ以外は「まちがい」（undefined） */
+function parseIntField(raw: string, min: number, max: number): number | null | undefined {
+  const v = toHalfDigits(trimEdges(raw))
+  if (v === '') return null
+  // 小数・符号・指数（1e3）は通さない。桁が多すぎるものは、数にする前に止める（範囲外なのは明らか）
+  if (!/^\d+$/.test(v) || v.length > 6) return undefined
+  const n = Number(v)
+  return n >= min && n <= max ? n : undefined
+}
+
+/** 材料・手順の行で、何も入っていない（送る前に取りのぞかれる）行か */
+export const isBlankIngredient = (r: { name: string; amount: string }) => cleanText(r.name) === '' && cleanText(r.amount) === ''
+export const isBlankStep = (s: string) => cleanText(s) === ''
+
+/**
+ * レシピの入力をまとめて確かめる。送る形（前後を取り、空の行を取りのぞいたもの）と、欄ごとの理由を返す。
+ * 理由が 1 つでもあれば送らない。
+ */
+export function checkRecipe(f: RecipeForm): { body: RecipeBody; errors: RecipeErrors; ok: boolean } {
+  const L = RECIPE_LIMITS
+  const M = RECIPE_MSG
+  const errors: RecipeErrors = { ingredientRows: {}, stepRows: {} }
+
+  const title = cleanText(f.title)
+  if (title === '') errors.title = M.titleEmpty
+  else if (hasBadText(title)) errors.title = M.forbidden
+  else if (cpLen(title) > L.title) errors.title = M.titleLong
+
+  const description = cleanText(f.description)
+  if (hasBadText(description)) errors.description = M.forbidden
+  else if (cpLen(description) > L.description) errors.description = M.descriptionLong
+
+  // 材料：名前も量も空の行は取りのぞく。名前が空で量だけある行は、黙って取りのぞかず、その行に理由を出す
+  const ingredients: RecipeBody['ingredients'] = []
+  f.ingredients.forEach((row, i) => {
+    const name = cleanText(row.name)
+    const amount = cleanText(row.amount)
+    if (name === '' && amount === '') return
+    if (name === '') errors.ingredientRows[i] = M.ingredientNameEmpty
+    else if (hasBadText(name) || hasBadText(amount)) errors.ingredientRows[i] = M.forbidden
+    else if (cpLen(name) > L.ingredientName) errors.ingredientRows[i] = M.ingredientNameLong
+    else if (cpLen(amount) > L.ingredientAmount) errors.ingredientRows[i] = M.ingredientAmountLong
+    ingredients.push({ name, amount })
+  })
+  if (Object.keys(errors.ingredientRows).length === 0) {
+    if (ingredients.length === 0) errors.ingredients = M.ingredientsEmpty
+    else if (ingredients.length > L.ingredients) errors.ingredients = M.ingredientsTooMany
+  }
+
+  // 手順：空の文字は取りのぞく
+  const steps: string[] = []
+  f.steps.forEach((raw, i) => {
+    const body = cleanText(raw)
+    if (body === '') return
+    if (hasBadText(body)) errors.stepRows[i] = M.forbidden
+    else if (cpLen(body) > L.step) errors.stepRows[i] = M.stepLong
+    steps.push(body)
+  })
+  if (Object.keys(errors.stepRows).length === 0) {
+    if (steps.length === 0) errors.steps = M.stepsEmpty
+    else if (steps.length > L.steps) errors.steps = M.stepsTooMany
+  }
+
+  const cookingMinutes = parseIntField(f.minutes, L.minutesMin, L.minutesMax)
+  if (cookingMinutes === undefined) errors.cookingMinutes = M.minutesBad
+  const servings = parseIntField(f.servings, L.servingsMin, L.servingsMax)
+  if (servings === undefined) errors.servings = M.servingsBad
+
+  const ok =
+    !errors.title &&
+    !errors.description &&
+    !errors.cookingMinutes &&
+    !errors.servings &&
+    !errors.ingredients &&
+    !errors.steps &&
+    Object.keys(errors.ingredientRows).length === 0 &&
+    Object.keys(errors.stepRows).length === 0
+  return {
+    body: { title, description, ingredients, steps, cookingMinutes: cookingMinutes ?? null, servings: servings ?? null },
+    errors,
+    ok,
+  }
+}
+
+/**
+ * 「変えたか」を比べるための形（画面設計書 5 節）。前後の空白を取り、空の行を取りのぞく。
+ * 空の行を足しただけは「変えた」と数えない。文字を入れる・消す・行を消す・並びを変えるのは「変えた」。
+ * 数の欄は、送れない値（1.5 など）も「入力がある」として、打った字のまま比べる
+ */
+export function formFingerprint(f: RecipeForm): string {
+  return JSON.stringify([
+    cleanText(f.title),
+    cleanText(f.description),
+    toHalfDigits(trimEdges(f.minutes)),
+    toHalfDigits(trimEdges(f.servings)),
+    f.ingredients.filter((r) => !isBlankIngredient(r)).map((r) => [cleanText(r.name), cleanText(r.amount)]),
+    f.steps.filter((s) => !isBlankStep(s)).map(cleanText),
+  ])
+}
+
+/** 送った形と、サーバーが返したレシピが同じ中身か（投稿の送り直しで 200 が返ったとき。画面設計書 2.4 節） */
+export function sameRecipe(a: RecipeBody, b: RecipeBody): boolean {
+  const pick = (r: RecipeBody) =>
+    JSON.stringify([
+      r.title,
+      r.description ?? '',
+      (r.ingredients ?? []).map((i) => [i.name, i.amount ?? '']),
+      r.steps ?? [],
+      r.cookingMinutes ?? null,
+      r.servings ?? null,
+    ])
+  return pick(a) === pick(b)
 }
 
 /**
