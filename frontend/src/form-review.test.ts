@@ -11,7 +11,6 @@ import { DRAFT_KEY, DRAFT_MISMATCH } from './draft'
 import { makeRandomId } from './randomId'
 import { checkRecipe, cleanText, RECIPE_MSG } from './validate'
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 
 const isPost = (r: FakeRequest) => r.method === 'POST' && r.path === '/api/recipes'
 const isPut = (r: FakeRequest) => r.method === 'PUT'
@@ -736,7 +735,7 @@ describe('⑨ 見えない字の判定がサーバー（backend/validate.go）�
 
 describe('⑨-2 レシピの文言が、本物のサーバー（backend/recipes.go）・画面・偽のサーバーで同じ', () => {
   // 本物のサーバーの文言を、ソースから読む（食いちがえば、ここで落ちる）
-  const goSrc = readFileSync(resolve(__dirname, '../../backend/recipes.go'), 'utf8')
+  const goSrc = readFileSync(`${__dirname}/../../backend/recipes.go`, 'utf8')
   const SERVER = {
     titleEmpty: 'タイトルを入れてください',
     titleLong: 'タイトルは100文字以内で入力してください',
