@@ -29,7 +29,8 @@ export function createCookShare(deps: Deps): { app: App; router: Router }
 
 ## 3. テストで確かめられないこと
 
-- ドラッグ（⋮⋮）の動きは、jsdom では確かめられない。「↑ ↓」ボタンの動きと、ドラッグ用の「⋮⋮」がパソコン幅で出てスマホ幅で出ないことだけをテストにし、ドラッグそのものはブラウザで動かして確かめる。ただし「落としたら並びを保つ・落とさずに終わったら（Esc など）戻す」の判定は、ふつうの Event に `dataTransfer` を付けて dragstart・dragover・drop・dragend を送るテストで確かめる（form-review.test.ts ⑫。本物のブラウザ、とくに Safari での動きは、ブラウザで確かめる）。入力の印（フォーカス）は `document.activeElement` で確かめる（focus.test.ts）。
+- ドラッグ（⋮⋮）の動きは、jsdom では確かめられない。「↑ ↓」ボタンの動きと、ドラッグ用の「⋮⋮」がパソコン幅で出てスマホ幅で出ないことだけをテストにし、ドラッグそのものはブラウザで動かして確かめる。ただし「落としたら並びを保つ・落とさずに終わったら（Esc など）戻す」の判定は、ふつうの Event に `dataTransfer` を付けて dragstart・dragover・drop・dragend を送るテストで確かめる（form-review.test.ts ⑫。本物のブラウザ、とくに Safari での動きは、ブラウザで確かめる）。入力の印（フォーカス）は `document.activeElement` で確かめる（focus.test.ts）。待っている間のクリックは、body への mousedown と blur で作る。
+- 結果が分からない失敗の場面は、偽のサーバーの返事を差しかえて作る：2xx なのに読めない返事（HTML）・別の JSON の返事（`{}`）・4xx で `code` のない返事（HTML、`{ detail }` だけ）は、どれも「確かめられませんでした」になる（本物のサーバーの 4xx は必ず `code` を持つので、偽のサーバーの `errorResponse` も必ず `code` を入れる）。
 - 見た目（360px で横スクロールが出ない・44px・16px）は、jsdom では計算されない。通しのテスト（4-2、Playwright）で確かめる。F16 は、ここでは「スマホ幅の条件でドラッグの「⋮⋮」が出ない」ところまで。
 
 ## 4. 画面の幅の判定
