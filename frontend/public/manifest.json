@@ -3,6 +3,7 @@
   "short_name": "CookShare",
   "lang": "ja",
   "display": "standalone",
+  "id": "/",
   "start_url": "/",
   "scope": "/",
   "theme_color": "#2f7d4f",

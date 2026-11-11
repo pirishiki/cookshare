@@ -30,8 +30,9 @@ function useTheirs() {
   <section class="conflict" aria-label="編集が重なりました">
     <h2 class="conflict-title">{{ desktop ? '保存する前に、別の場所で変更されました' : '別の場所で変更されました' }}</h2>
 
+    <p v-if="!differing.length" class="conflict-note">画面に出る欄には、ちがいがありません。「先に保存された内容を全部見る」で確かめてください。</p>
     <!-- パソコン：食いちがう欄を左右に並べる -->
-    <div v-if="desktop" class="conflict-cols">
+    <div v-else-if="desktop" class="conflict-cols">
       <div class="conflict-col">
         <h3>自分の入力</h3>
         <dl>

@@ -576,6 +576,11 @@ fieldset.plain > .drag-hint + .rows {
 .kept dd {
   margin: 2px 0 0;
   overflow-wrap: anywhere;
+  /* 説明の改行は、改行のまま見せる（画面設計書 9 節 ⑧）。ちがいが改行だけのとき、見た目が同じにならないように */
+  white-space: pre-wrap;
+}
+.conflict-lines li {
+  white-space: pre-wrap;
 }
 .conflict-who {
   color: var(--muted);

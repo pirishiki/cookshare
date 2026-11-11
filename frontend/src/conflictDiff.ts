@@ -46,7 +46,29 @@ export function fieldLines(f: RecipeForm, key: FieldKey): string[] {
   return lines.length ? lines : ['なし']
 }
 
-/** 食いちがう欄（二つの内容で、見せる字が 1 行でもちがうところ）。並びだけのちがいも拾う */
+/**
+ * 比べるための値。見せる字（fieldLines）ではなく、そろえた値そのものを使う。
+ * 見せる字で比べると、材料の「名前＝塩 少々／量＝空」と「名前＝塩／量＝少々」、説明が空と「なし」という字が、同じに見えて
+ * 食いちがいに出ず、相手の保存を見せないまま上書きしてしまう
+ */
+function fieldValue(f: RecipeForm, key: FieldKey): string {
+  switch (key) {
+    case 'title':
+      return cleanText(f.title)
+    case 'description':
+      return cleanText(f.description)
+    case 'minutes':
+      return toHalfDigits(trimEdges(f.minutes))
+    case 'servings':
+      return toHalfDigits(trimEdges(f.servings))
+    case 'ingredients':
+      return JSON.stringify(f.ingredients.filter((r) => !isBlankIngredient(r)).map((r) => [cleanText(r.name), cleanText(r.amount)]))
+    case 'steps':
+      return JSON.stringify(f.steps.filter((s) => !isBlankStep(s)).map(cleanText))
+  }
+}
+
+/** 食いちがう欄（二つの内容で、そろえた値がちがうところ）。並びだけ・分け方だけのちがいも拾う */
 export function diffFields(mine: RecipeForm, theirs: RecipeForm): FieldKey[] {
-  return FIELDS.map((f) => f.key).filter((key) => JSON.stringify(fieldLines(mine, key)) !== JSON.stringify(fieldLines(theirs, key)))
+  return FIELDS.map((f) => f.key).filter((key) => fieldValue(mine, key) !== fieldValue(theirs, key))
 }

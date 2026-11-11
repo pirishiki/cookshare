@@ -2,11 +2,11 @@
 // 編集（画面設計書 1 節・2.4 節・5 節）：開いたときに詳細を読み、作者だけが直せる。読んだ version を持って保存する。
 // 409（同時編集）：入力は消さず、食いちがいの画面（ConflictPanel）で「自分の入力で保存する」か「先に保存された内容を使う」を選んでもらう（黙って上書きしない）
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { focusAfter, focusQuietly, moveFocusToSubmit, takeFocusTicket } from '../focus'
+import { focusAfter, moveFocusToSubmit, takeFocusTicket } from '../focus'
 import { RouterLink, isNavigationFailure, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
-import { DRAFT_MISMATCH } from '../draft'
+import { DRAFT_MISMATCH, DRAFT_UNREADABLE } from '../draft'
 import { checkRecipe, formFingerprint, sameRecipe } from '../validate'
 import type { RecipeForm } from '../validate'
 import { emptyForm, formFromRecipe, fromPlain, plainForm, readDraftForm } from '../recipeForm'
@@ -42,6 +42,11 @@ const reposting = ref(false)
 const theirsForm = computed(() => (conflict.value ? formFromRecipe(conflict.value) : null))
 const mineForm = computed(() => plainForm(form))
 const conflictBox = ref<HTMLElement | null>(null)
+// 押したボタンが消えたあと、印（フォーカス）を移す先
+const repostBtn = ref<HTMLElement | null>(null)
+const keptBtn = ref<HTMLElement | null>(null)
+/** 保存を送っている間に、削除の合図が来た（返事が別の失敗でも、送り終えたあとに「削除されました」にする） */
+let goneDuringSend = false
 
 // 読んだレシピの番号・version と、読んだ内容（「変えたか」を比べる元）
 let recipeId = 0
@@ -57,6 +62,8 @@ let alive = true
 onBeforeUnmount(() => {
   alive = false
   loadId++
+  // 「投稿し直す」で預けたのに、投稿画面以外へ移った（待っている間に別の移動を選んだ）：預かりを捨てる（あとの投稿画面に急に出さない）
+  if (reposting.value && router.currentRoute.value.path !== '/recipes/new') cs.draft.clear()
 })
 
 // 印（フォーカス）が行き場を失わないように使う（focus.ts）
@@ -78,7 +85,8 @@ const errorBox = ref<HTMLElement | null>(null)
 // 編集画面は開いた時点で入力が入っているので、「読み込んだ内容から変えたか」で判定する
 // 「先に保存された内容を使う」のあとも、自分の入力を残してあるあいだは「入力がある」と見なす（離れるときに確認を出す）
 const dirty = () => phase.value === 'ready' && (formFingerprint(plainForm(form)) !== baseline || kept.value !== null)
-const leave = useLeaveGuard(dirty)
+// 投稿し直すの移動（/recipes/new へ）だけは、入力を引き継ぐので確認を出さない。それ以外の移動は、待っている間も確認を出す
+const leave = useLeaveGuard(dirty, (to) => reposting.value && to.path === '/recipes/new')
 
 const backTo = computed(() => (parseRecipeId(idParam.value) === null ? '/' : `/recipes/${parseRecipeId(idParam.value)}`))
 
@@ -90,6 +98,7 @@ async function load() {
   kept.value = null
   showKept.value = false
   reposting.value = false
+  goneDuringSend = false
   banner.value = null
   errors.value = noErrors()
   leave.hold()
@@ -134,6 +143,9 @@ async function load() {
         values = saved
         // 預けたときに読んでいた version で送る（ログイン画面にいる間に別の場所で直されていたら 409 になり、黙って上書きしない）
         version = d.version
+      } else {
+        // 同じ人の預かりなのに読めない（形がちがう・version がない）：黙って捨てず、戻せなかったと伝える
+        cs.flash.show(DRAFT_UNREADABLE, 'notice')
       }
       cs.draft.clear()
     }
@@ -159,7 +171,10 @@ function restoreForDeleted(id: number): boolean {
     return false
   }
   const saved = readDraftForm(d.form)
-  if (!saved) return false
+  if (!saved) {
+    cs.flash.show(DRAFT_UNREADABLE, 'notice')
+    return false
+  }
   recipeId = id
   version = typeof d.version === 'number' ? d.version : 0
   ownerId = me.id
@@ -180,15 +195,29 @@ watch(
     const id = parseRecipeId(idParam.value)
     const fresh = cs.gone.ids.slice(-(now - before))
     if (id === null || !fresh.includes(id)) return
-    if (sending.value) return // 保存を送っている間：その返事（404）が「削除されました」を出す
+    if (sending.value) {
+      // 保存を送っている間：その返事（404）が「削除されました」を出す。返事が通信切れなどでも、送り終えたあとに同じ状態にする
+      goneDuringSend = true
+      return
+    }
     if (dirty()) {
-      deleted.value = true
-      banner.value = { kind: 'error', lines: [DELETED_WHILE_EDITING] }
+      void markDeleted()
     } else {
       void load()
     }
   },
 )
+
+/** 「このレシピは削除されました」の状態にする（入力は残す）。食いちがいの画面が出ていたら閉じる（削除済みの内容に切りかえさせない） */
+async function markDeleted() {
+  // 押していたボタンが「新しいレシピとして投稿し直す」に入れかわるので、印をそこへ移す
+  const ticket = takeFocusTicket()
+  conflict.value = null
+  deleted.value = true
+  banner.value = { kind: 'error', lines: [DELETED_WHILE_EDITING] }
+  await nextTick()
+  focusAfter(ticket, repostBtn.value)
+}
 
 /** 保存が済んだあとの動き（成功の返事のときも、409 で先に保存された内容が自分の送った内容と同じだったときも同じ） */
 async function afterSaved(id: number, title: string, same: () => boolean) {
@@ -213,8 +242,15 @@ async function save(fromPanel = false) {
   const { body, errors: found, ok } = checkRecipe(plainForm(form))
   errors.value = found
   banner.value = null
-  if (!ok) return
+  if (!ok) {
+    // 食いちがいの画面から押したときは、理由が下の欄にしか出ないと「押しても何もしない」に見える。画面の上にも一言出す
+    if (fromPanel) banner.value = { kind: 'error', lines: ['入力にまちがいがあります。下の欄を直してから、もう一度押してください'] }
+    return
+  }
   moveFocusToSubmit(formEl.value, submitBtn.value)
+  // 押した時点の印の控え（押したボタンが消えたあと、決めた場所へ移すため）
+  const ticket = takeFocusTicket()
+  goneDuringSend = false
   sending.value = true
   const myLoad = loadId
   const same = () => alive && myLoad === loadId
@@ -260,6 +296,8 @@ async function save(fromPanel = false) {
       conflict.value = null
       deleted.value = true
       banner.value = { kind: 'error', lines: [DELETED_WHILE_EDITING] }
+      await nextTick()
+      focusAfter(ticket, repostBtn.value)
     } else if (e instanceof ApiError && e.status === 409) {
       // 別の場所で先に直されていた：入力は消さず、食いちがいの画面を出す。次に送る version は、返事の（いまの）version
       if (theirs409 && theirs409.id === id && typeof theirs409.version === 'number') {
@@ -267,7 +305,7 @@ async function save(fromPanel = false) {
         conflict.value = theirs409
         await nextTick()
         // 押したボタンが消えるので、印を食いちがいの画面へ移す
-        focusQuietly(conflictBox.value?.querySelector<HTMLElement>('h2') ?? null)
+        focusAfter(ticket, conflictBox.value)
       } else {
         // 返事に「いまの詳細」がない（途中の機械の返事など）：比べられないので、入力も version も変えず、理由だけ出す
         banner.value = { kind: 'error', lines: [e.detail || 'ほかの画面で先に変更されました。開き直してください'] }
@@ -278,14 +316,22 @@ async function save(fromPanel = false) {
       banner.value = r.banner
     }
   } finally {
-    if (same()) sending.value = false
+    if (same()) {
+      sending.value = false
+      // 送っている間に削除の合図が来ていた：返事がどうでも、「削除されました」の状態にする（もう 1 回むだに押させない）
+      if (goneDuringSend && !deleted.value) {
+        goneDuringSend = false
+        await markDeleted()
+      }
+    }
   }
 }
 
 /** 「先に保存された内容を使う」：API は呼ばない。自分の入力は残しておき（「自分の入力を見る」）、画面を先に保存された内容に切りかえる */
-function useTheirs() {
+async function useTheirs() {
   const theirs = conflict.value
   if (sending.value || !theirs) return
+  const ticket = takeFocusTicket()
   kept.value = plainForm(form)
   showKept.value = false
   Object.assign(form, fromPlain(formFromRecipe(theirs)))
@@ -294,22 +340,31 @@ function useTheirs() {
   conflict.value = null
   errors.value = noErrors()
   banner.value = null
+  // 押したボタンが消えるので、印を「自分の入力を見る」へ移す
+  await nextTick()
+  focusAfter(ticket, keptBtn.value)
 }
 
 /** 「新しいレシピとして投稿し直す」：入力を預けて、新しい投稿画面を開く（番号札は投稿画面で新しく作る）。開くまでは 2 回押せない */
 async function repost() {
   if (reposting.value || sending.value || ownerId === null) return
   reposting.value = true
+  // 開くまでの間は入力欄も押せない（預けたあとに打った字が、引き継がれずに消えないように）。
+  // 入力を引き継ぐので、投稿画面へ移るときだけ書きかけの確認を出さない（leave の skip）
   cs.draft.save({ userId: ownerId, kind: 'new', form: plainForm(form) })
-  leave.release() // 入力を引き継ぐので、この移動では書きかけの確認を出さない
   const my = loadId
   const nav = await router.replace('/recipes/new')
   if (isNavigationFailure(nav) && alive && my === loadId) {
-    // 移れなかった：入力はここに残っているので、預かりを捨てて、また押せるようにする
+    // 移れなかった（別の移動が先に入った、など）：入力はここに残っているので、預かりを捨てて、また押せるようにする
     cs.draft.clear()
-    leave.hold()
     reposting.value = false
   }
+}
+
+/** 「やめる」：投稿し直すの移動を待っている間は押せない（別の移動が入ると、その移動が取り消されるため） */
+function cancel() {
+  if (reposting.value) return
+  void router.push(backTo.value)
 }
 </script>
 
@@ -331,16 +386,22 @@ async function repost() {
   </div>
 
   <template v-else>
-    <RouterLink :to="backTo">← 戻る</RouterLink>
+    <!-- 投稿し直すの移動を待っている間は、リンクにしない（別の移動が入ると、その移動が取り消されるため） -->
+    <RouterLink v-if="!reposting" :to="backTo">← 戻る</RouterLink>
+    <span v-else class="muted">← 戻る</span>
     <!-- tabindex="-1"：「もう一度読み込む」が消えたあと、印をここへ移せるように（Tab の順には入れない） -->
     <h1 ref="heading" tabindex="-1">レシピを編集する</h1>
+    <!-- 409 のあいだの失敗・入力のまちがいは、食いちがいの画面のボタンの近く（上）に出す（フォームの下だけだと、見ている範囲に入らない） -->
+    <div v-if="banner && conflict" class="banner" :class="`banner-${banner.kind}`" :role="banner.kind === 'error' ? 'alert' : 'status'">
+      <p v-for="(line, i) in banner.lines" :key="i" class="banner-line">{{ line }}</p>
+    </div>
     <!-- 409：食いちがいの画面。入力欄はこの下に残っていて、消えていない -->
     <div v-if="conflict && theirsForm" ref="conflictBox" tabindex="-1">
       <ConflictPanel :mine="mineForm" :theirs="theirsForm" :sending="sending" @save-mine="save(true)" @use-theirs="useTheirs" />
     </div>
     <!-- 「先に保存された内容を使う」のあとも、自分の入力を見られる -->
     <div v-if="kept" class="kept">
-      <button type="button" class="btn-link" :aria-expanded="showKept ? 'true' : 'false'" @click="showKept = !showKept">自分の入力を見る</button>
+      <button ref="keptBtn" type="button" class="btn-link" :aria-expanded="showKept ? 'true' : 'false'" @click="showKept = !showKept">自分の入力を見る</button>
       <dl v-if="showKept" class="conflict-all">
         <template v-for="f in FIELDS" :key="f.key">
           <dt>{{ f.label }}</dt>
@@ -351,16 +412,16 @@ async function repost() {
       </dl>
     </div>
     <form ref="formEl" class="form recipe-form" novalidate @submit.prevent="save()">
-      <div v-if="banner" class="banner" :class="`banner-${banner.kind}`" :role="banner.kind === 'error' ? 'alert' : 'status'">
+      <div v-if="banner && !conflict" class="banner" :class="`banner-${banner.kind}`" :role="banner.kind === 'error' ? 'alert' : 'status'">
         <p v-for="(line, i) in banner.lines" :key="i" class="banner-line">{{ line }}</p>
       </div>
-      <RecipeFields :form="form" :errors="errors" :disabled="sending" id-prefix="edit" />
+      <RecipeFields :form="form" :errors="errors" :disabled="sending || reposting" id-prefix="edit" />
       <div class="form-actions">
         <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは save() の sending で止める -->
         <!-- 食いちがいの画面・「削除されました」のあいだは、保存する代わりに、その画面のボタンで選んでもらう -->
-        <button v-if="deleted" type="button" class="btn btn-primary btn-block" :aria-disabled="reposting ? 'true' : undefined" @click="repost">新しいレシピとして投稿し直す</button>
+        <button v-if="deleted" ref="repostBtn" type="button" class="btn btn-primary btn-block" :aria-disabled="reposting ? 'true' : undefined" @click="repost">新しいレシピとして投稿し直す</button>
         <button v-else-if="!conflict" ref="submitBtn" type="submit" class="btn btn-primary btn-block" :aria-disabled="sending ? 'true' : undefined">{{ sending ? '送っています…' : '保存する' }}</button>
-        <button type="button" class="btn btn-block" @click="router.push(backTo)">やめる</button>
+        <button type="button" class="btn btn-block" :aria-disabled="reposting ? 'true' : undefined" @click="cancel">やめる</button>
       </div>
     </form>
   </template>
