@@ -9,7 +9,7 @@ import { checkRecipe, formFingerprint, sameRecipe } from '../validate'
 import type { RecipeForm } from '../validate'
 import { emptyForm, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
-import { DELETED_NOTICE, DIFFERENT_LEFT, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
+import { DELETED_NOTICE, DIFFERENT_BLOCKED, DIFFERENT_LEFT, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
 import type { FormBanner } from '../saveError'
 import { useLeaveGuard } from '../leaveGuard'
 import { moveFocusToSubmit } from '../focus'
@@ -121,10 +121,19 @@ function dropPendingIfUnchanged(k: string, sent: RecipeForm) {
  * U3：前の送信がすでに保存されていて、中身が入力とちがう。入力を、そのレシピの編集の預かりに引き継ぐ（alreadySaved）。
  * ログイン画面へ移るときの預かり（cs.draft・1 件だけ）は使わない（札切れで預けた編集の直しかけを上書きして消さないため）。
  * 編集画面は、開いたときに読んだ内容を「先に保存された内容」、入力を「自分の入力」として 2 択で見せる。
- * 送る version は開いたときに読んだ version なので、返事に version がなくても入力は戻る
+ * 送る version は開いたときに読んだ version なので、返事に version がなくても入力は戻る。
+ * そのレシピに、結果が分からなかった編集の預かりがすでにあるときは、上書きしない（前の編集の入力が黙って消えるため）。
+ * そのときは false を返す（呼ぶ側は、投稿の入力を投稿の預かりに残して、どうすればよいかを伝える）。
+ * ただし、すでにある預かりが、この引き継ぎと同じ入力の引き継ぎ（移れなかったあと押し直した）なら、書き直してよい
  */
-function handOffAlreadySaved(saved: RecipeDetail, f: RecipeForm) {
-  if (ownerId === null) return
+function handOffAlreadySaved(saved: RecipeDetail, f: RecipeForm): boolean {
+  if (ownerId === null) return false
+  const cur = cs.pendingEdit.get(saved.id) as { alreadySaved?: unknown; form?: unknown } | null
+  if (cur !== null) {
+    const curForm = cur && typeof cur === 'object' ? readDraftForm(cur.form) : null
+    const sameHandOff = !!cur && cur.alreadySaved === true && !!curForm && formFingerprint(curForm) === formFingerprint(f)
+    if (!sameHandOff) return false
+  }
   const stored = cs.pendingEdit.save({
     userId: ownerId,
     recipeId: saved.id,
@@ -134,6 +143,7 @@ function handOffAlreadySaved(saved: RecipeDetail, f: RecipeForm) {
     alreadySaved: true,
   })
   if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
+  return true
 }
 /** いまの入力を預かってあるか（離れる確認の文言を「入力は預かってあります」にするか。U15）。メモリだけのときは「消えます」側に倒す */
 const isHeld = () => heldSince !== null && cs.pendingPost.persisted() && cs.pendingPost.has(key)
@@ -187,7 +197,12 @@ async function submit() {
       if (differs) {
         // 前の送信がすでに保存されていて、中身が送った入力とちがう（U3）：「投稿しました」とは言わない（送った内容は保存されていない）。
         // 直した入力は、そのレシピの編集の預かりに引き継ぎ、開いて直してもらう（黙って捨てない）
-        handOffAlreadySaved(saved, sentForm)
+        if (!handOffAlreadySaved(saved, sentForm)) {
+          // そのレシピに前の編集の預かりがあって引き継げない：投稿の預かりに残す（同じ札の預かりがもうあれば書きかえない）
+          if (!cs.pendingPost.has(sentKey)) writePending(sentKey)
+          cs.flash.show(`「${saved.title}」は、${DIFFERENT_BLOCKED}`, 'notice')
+          return
+        }
         cs.flash.show(`「${saved.title}」は、${DIFFERENT_LEFT}`, 'notice')
       } else {
         cs.flash.show(`「${body.title}」を投稿しました`, 'done')
@@ -196,12 +211,18 @@ async function submit() {
       dropPendingIfUnchanged(sentKey, sentForm)
       return
     }
+    if (differs && !handOffAlreadySaved(saved, sentForm)) {
+      // 中身がちがう（U3）が、そのレシピに前の編集の預かりがあって引き継げない：どちらの入力も失わないよう、
+      // 編集の預かりは上書きせず、この入力は画面と投稿の預かり（同じ番号札）に残す。編集の書きかけを先に片づけてもらう
+      writePending(sentKey)
+      banner.value = { kind: 'notice', lines: [DIFFERENT_BLOCKED] }
+      return
+    }
     leave.release()
     let nav
     if (differs) {
-      // 前の送信がすでに保存されていて、中身が入力とちがう（U3）：入力は捨てず、保存済みのレシピの編集画面に引き継ぐ。
+      // 前の送信がすでに保存されていて、中身が入力とちがう（U3）：入力は捨てず、保存済みのレシピの編集画面に引き継ぐ（上で預けた）。
       // 編集画面は、入力欄を自分の入力にし、保存されていた内容を 409 と同じ 2 択で見せる
-      handOffAlreadySaved(saved, sentForm)
       cs.flash.show(DIFFERENT_NOTICE, 'notice', { navigating: true })
       nav = await router.replace(`/recipes/${saved.id}/edit`)
     } else {
@@ -214,6 +235,8 @@ async function submit() {
     if (isNavigationFailure(nav)) {
       // 移れなかった（別の移動が先に入った、など）：入力が残っているのに、確認なしで離れられる状態にしない
       if (alive) leave.hold()
+      // 何も出ずに終わらせない：保存できたことを伝える（中身がちがうときは、上の「前の送信がすでに保存されていました…」が出ている）
+      if (!differs) cs.flash.show(`「${body.title}」を投稿しました`, 'done')
     }
   } catch (e) {
     if (!alive) {

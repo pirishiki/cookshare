@@ -133,6 +133,57 @@ describe('2: 送っている間に離れた古い画面の失敗が、新しく�
   })
 })
 
+// ------------------------------------------------------------------ 2 と同じ形：離れた古い画面の返事が 404
+describe('2 と同じ形：送っている間に離れた古い画面の返事が 404 でも、預かりは残す（入力は、もう預かりにしか残っていない）', () => {
+  it('2-404: 編集。次に開くと読み込みが 404 で、入力が戻り「このレシピは削除されました」。そこで預かりが空になる', async () => {
+    const { api, r, ctx } = await openEdit()
+    await editAndFail(api, ctx)
+    const gate = api.hold(isPut)
+    await ctx.press('保存する')
+    expect(await goTo(ctx, `/recipes/${r.id}`)).toBe(KEPT_CONFIRM)
+    api.removeBehindTheScenes(r.id)
+    gate.release() // サーバーは 404 を返す
+    await settle(8)
+    expect(ctx.sessionStorage.holds(EDITED)).toBe(true)
+    await goTo(ctx, `/recipes/${r.id}/edit`)
+    expect(ctx.has('このレシピは削除されました')).toBe(true)
+    expect(ctx.field('タイトル').value).toBe(EDITED)
+    expect(ctx.find(REPOST)).not.toBeNull()
+    expect(ctx.sessionStorage.holds(EDITED)).toBe(false)
+  })
+
+  it('2-404: 投稿。次に開くと入力が戻り、自動では送らない。送ると 404 で新しい番号札に変わり、もう一度押すと新しい札で投稿できる', async () => {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx, (a) => a.lostReply(isPost)) // 1 回目は保存済み
+    const key1 = posts(api)[0].headers['idempotency-key']
+    const gate = api.hold(isPost)
+    await ctx.press('投稿する')
+    expect(await goTo(ctx, '/')).toBe(KEPT_CONFIRM)
+    api.removeBehindTheScenes(api.recipes[0].id)
+    gate.release() // 番号札のレシピが消されているので 404
+    await settle(8)
+    expect(ctx.sessionStorage.holds('卵焼き')).toBe(true)
+    await goTo(ctx, '/recipes/new')
+    expect(ctx.field('タイトル').value).toBe('卵焼き')
+    await settle(6)
+    expect(posts(api)).toHaveLength(2) // 自動では送らない
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(posts(api)).toHaveLength(3)
+    expect(posts(api)[2].headers['idempotency-key']).toBe(key1) // 戻した札で送る
+    expect(api.recipes).toHaveLength(0)
+    expect(ctx.has('前の投稿は削除されたので、新しい投稿として送ります')).toBe(true)
+    expect(ctx.field('タイトル').value).toBe('卵焼き')
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(posts(api)).toHaveLength(4)
+    expect(posts(api)[3].headers['idempotency-key']).not.toBe(key1) // 新しい番号札
+    expect(api.recipes).toHaveLength(1)
+    expect(ctx.pathname()).toBe(`/recipes/${api.recipes[0].id}`)
+  })
+})
+
 // ------------------------------------------------------------------ 3
 describe('3: 登録を送っている間に画面を離れた', () => {
   const NEW_USER = { email: 'hanako@example.com', password: 'Zx9uniquePw42', username: 'hanako_1', displayName: 'はなこ' }
@@ -190,6 +241,119 @@ describe('3: 登録を送っている間に画面を離れた', () => {
     expect(api.callsTo('POST /api/auth/login')).toHaveLength(1)
     expect(ctx.has('たろう')).toBe(true)
     expect(ctx.has('通信が途中で切れました。ログインを試してください')).toBe(true)
+  })
+})
+
+// ------------------------------------------------------------------ Sonnet レビュー 1・3
+describe('S1: 自動のログインの返事を待つ間に、別の人がログインした', () => {
+  const NEW_USER = { email: 'hanako@example.com', password: 'Zx9uniquePw42', username: 'hanako_1', displayName: 'はなこ' }
+  async function fillRegister(ctx: Ctx) {
+    setValue(ctx.field('メールアドレス'), NEW_USER.email)
+    setValue(ctx.field('ユーザー名'), NEW_USER.username)
+    setValue(ctx.field('表示名'), NEW_USER.displayName)
+    setValue(ctx.field('パスワード'), NEW_USER.password)
+    await settle(1)
+  }
+  /** 自動のログインの返事を止めておき、その間にログイン画面へ移って別の人（たろう）でログインする */
+  async function otherLogsInWhileAutoLogin(arm: (api: FakeApi) => unknown) {
+    const api = createFakeApi()
+    const other = api.seedUser({ displayName: 'たろう' })
+    arm(api)
+    const lg = api.hold('POST /api/auth/login') // 最初の 1 本（はなこの自動のログイン）だけ止める
+    const ctx = await mountAt('/register', { api })
+    await fillRegister(ctx)
+    await ctx.press('登録する')
+    await settle(4)
+    expect(lg.pending).toBe(1)
+    await ctx.router.push('/login')
+    await settle(2)
+    await ctx.logIn(other)
+    expect(ctx.has('たろう')).toBe(true)
+    lg.release() // はなこのログインの返事が、あとから戻る
+    await settle(8)
+    return { api, ctx }
+  }
+
+  it.each<[string, (api: FakeApi) => unknown]>([
+    ['登録が成功したあとの自動のログイン', () => undefined],
+    ['登録の結果が分からないときの 1 回の試し', (api) => api.lostReply('POST /api/auth/register')],
+  ])('S1: %s。あとから戻った返事で、ログイン中の人（たろう）を切りかえない。「登録できました。ログインしてください」を出す', async (_n, arm) => {
+    const { api, ctx } = await otherLogsInWhileAutoLogin(arm)
+    expect(ctx.has('たろう')).toBe(true)
+    expect(ctx.has('はなこ')).toBe(false)
+    expect(ctx.has('登録できました。ログインしてください')).toBe(true)
+    // 使わなかったはなこの札は、サーバーでも使えなくする（7 日間使える札を残さない）
+    expect(api.callsTo('POST /api/auth/logout')).toHaveLength(1)
+  })
+
+  it('S3: ログイン中の人が登録画面から別のアカウントを登録した。切りかえず、だれでログイン中かと、切りかえ方を伝える', async () => {
+    const api = createFakeApi()
+    const other = api.seedUser({ displayName: 'たろう' })
+    const ctx = await mountAt('/register', { api, user: other })
+    await fillRegister(ctx)
+    await ctx.press('登録する')
+    await settle(8)
+    expect(api.users).toHaveLength(2)
+    expect(api.callsTo('POST /api/auth/login')).toHaveLength(0)
+    expect(ctx.has('たろう')).toBe(true)
+    expect(ctx.has('登録できました。いまは「たろう」でログイン中です。新しいアカウントで使うには、ログアウトしてからログインしてください')).toBe(true)
+  })
+})
+
+// ------------------------------------------------------------------ Sonnet レビュー 2
+describe('S2: U3 の引き継ぎ先のレシピに、結果の分からない編集の預かりがすでにある', () => {
+  async function both() {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx, (a) => a.lostReply(isPost)) // 1 回目は保存済み（レシピ X）
+    const x = api.recipes[0]
+    await goTo(ctx, `/recipes/${x.id}/edit`)
+    await editAndFail(api, ctx, undefined, '卵焼き（編集の直し）')
+    await goTo(ctx, '/recipes/new')
+    expect(ctx.field('タイトル').value).toBe('卵焼き')
+    setValue(ctx.field('タイトル'), '卵焼き（投稿の直し）')
+    await settle(2)
+    return { api, ctx, x }
+  }
+
+  it('S2: 画面にいるとき。前の編集の預かりを上書きせず、投稿の入力も預かったまま残す。どうすればよいかを出す', async () => {
+    const { api, ctx } = await both()
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(api.recipes).toHaveLength(1)
+    expect(ctx.sessionStorage.holds('卵焼き（編集の直し）')).toBe(true)
+    expect(ctx.sessionStorage.holds('卵焼き（投稿の直し）')).toBe(true)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.field('タイトル').value).toBe('卵焼き（投稿の直し）')
+    expect(ctx.has('引き継げませんでした')).toBe(true)
+  })
+
+  it('S2: 送っている間に離れたとき。どちらの入力も預かりに残り、どうすればよいかを出す', async () => {
+    const { api, ctx } = await both()
+    const gate = api.hold(isPost)
+    await ctx.press('投稿する')
+    await goTo(ctx, '/')
+    gate.release()
+    await settle(8)
+    expect(ctx.sessionStorage.holds('卵焼き（編集の直し）')).toBe(true)
+    expect(ctx.sessionStorage.holds('卵焼き（投稿の直し）')).toBe(true)
+    expect(ctx.has('引き継げませんでした')).toBe(true)
+    expect(ctx.has('を投稿しました')).toBe(false)
+  })
+})
+
+// ------------------------------------------------------------------ Sonnet レビュー 4
+describe('S4: 投稿が成功したのに画面が移れなかった', () => {
+  it('S4: 何も出ずに終わらず、「「卵焼き」を投稿しました」を出す', async () => {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    const stop = ctx.router.beforeEach((to: any) => !/^\/recipes\/\d+$/.test(to.path))
+    await ctx.press('投稿する')
+    await settle(6)
+    stop()
+    expect(api.recipes).toHaveLength(1)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.has('「卵焼き」を投稿しました')).toBe(true)
   })
 })
 

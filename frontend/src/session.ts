@@ -244,6 +244,24 @@ export function createSession(deps: SessionDeps) {
     return data.user
   }
 
+  /**
+   * 登録画面の自動のログイン用：返事が戻った時点で、だれもログインしていなければ設定する。
+   * 待っている間（最大 30 秒）に別の人がログインしていたら、その人の札を上書きせず（黙って別の人に切りかえない）、
+   * 受け取った札はサーバーでも使えなくして null を返す（7 日間使える札を残さない）。
+   * ログインの送信そのものは login と同じなので、ログインのロックの回数の数え方は変わらない
+   */
+  async function loginIfNone(email: string, password: string): Promise<User | null> {
+    const { data } = await call<{ accessToken: string; refreshToken: string; user: User }>('POST', '/api/auth/login', { body: { email, password } })
+    if (state.user) {
+      raw('POST', '/api/auth/logout', { refreshToken: data.refreshToken }, {}, data.accessToken).catch(() => {
+        // 伝えられなくても、7 日で使えなくなる
+      })
+      return null
+    }
+    setSession(data)
+    return data.user
+  }
+
   async function register(input: { email: string; password: string; username: string; displayName: string }) {
     await call('POST', '/api/auth/register', { body: input })
   }
@@ -308,5 +326,5 @@ export function createSession(deps: SessionDeps) {
   let started: Promise<void> | null = null
   const whenReady = () => (started ??= restore())
 
-  return { state, call, login, register, whenReady, verify, logout }
+  return { state, call, login, loginIfNone, register, whenReady, verify, logout }
 }

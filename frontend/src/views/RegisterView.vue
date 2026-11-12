@@ -25,6 +25,8 @@ const emailTaken = ref(false)
 const REGISTER_NOT_DONE = '登録できていませんでした。もう一度「登録する」を押してください'
 /** 登録の結果が分からず、自動のログインも通信切れ・429 などだった（U7） */
 const REGISTER_UNSURE = '通信が途中で切れました。ログインを試してください'
+/** 登録はできたが、自動ではログインしなかった（できなかった）とき */
+const REGISTERED_LOGIN = '登録できました。ログインしてください'
 
 // 送っている間に別の画面へ移ったか（移っていたら、帯ではなく、いまの画面の上の知らせで結果を伝える）
 let alive = true
@@ -79,13 +81,21 @@ async function submit() {
   // 送っている間に画面を離れた・だれかがログインしている：自動のログインはせず（上と同じ理由）、登録できたことだけ伝える
   if (!canAutoLogin()) {
     cs.prefill.email = checked.value.email
-    cs.flash.show('登録できました。ログインしてください', 'notice')
+    const current = cs.session.state.user
+    if (alive && current) {
+      // ログイン中の人が、この画面（ログイン中でも開ける）から別のアカウントを登録した：切りかえない。
+      // 「ログインしてください」だけだと、いまの人のままなのか分かりにくいので、だれでログイン中かと、切りかえ方を伝える。
+      // もう一度「登録する」を押しても、メールが使われている（409）の理由が出るだけで、2 件にはならない
+      cs.flash.show(`登録できました。いまは「${current.displayName}」でログイン中です。新しいアカウントで使うには、ログアウトしてからログインしてください`, 'notice')
+    } else {
+      cs.flash.show(REGISTERED_LOGIN, 'notice')
+    }
     sending.value = false
     return
   }
   try {
-    const user = await cs.session.login(checked.value.email, checked.value.password)
-    await afterAutoLogin(user.id)
+    const user = await cs.session.loginIfNone(checked.value.email, checked.value.password)
+    await afterAutoLogin(user)
   } catch {
     cs.prefill.email = checked.value.email
     if (alive) {
@@ -110,8 +120,8 @@ async function submit() {
  */
 async function tryLoginOnce(email: string, password: string) {
   try {
-    const user = await cs.session.login(email, password)
-    await afterAutoLogin(user.id)
+    const user = await cs.session.loginIfNone(email, password)
+    await afterAutoLogin(user)
   } catch (e) {
     // 本物のサーバーの 401 だけを「登録できていなかった」とする（code のない 4xx は session が NetworkError にしている）
     const msg = e instanceof ApiError && e.status === 401 ? REGISTER_NOT_DONE : REGISTER_UNSURE
@@ -128,15 +138,23 @@ function canAutoLogin(): boolean {
 }
 
 /**
- * 自動のログインが通ったあと。ログインを待っている間に画面を離れていたら、離れた先の画面を移さず、
- * 預かりの片づけ（別の人の預かりを捨てる）だけして、ログインしたことを伝える
+ * 自動のログインが通ったあと。
+ * - user が null：返事を待っている間に別の人がログインしていた（loginIfNone がその人を切りかえず、札を捨てた）。
+ *   登録はできているので、そのことだけ伝える（何も出ずに終わらせない）
+ * - ログインを待っている間に画面を離れていた：離れた先の画面を移さず、預かりの片づけ（別の人の預かりを捨てる）だけして、
+ *   ログインしたことを伝える
  */
-async function afterAutoLogin(userId: number) {
-  if (alive) {
-    await finishLogin(cs, userId)
+async function afterAutoLogin(user: { id: number } | null) {
+  if (!user) {
+    cs.prefill.email = form.email
+    cs.flash.show(REGISTERED_LOGIN, 'notice')
     return
   }
-  settleDraftsAfterLogin(cs, userId)
+  if (alive) {
+    await finishLogin(cs, user.id)
+    return
+  }
+  settleDraftsAfterLogin(cs, user.id)
   cs.flash.show('登録できました。ログインしました', 'done')
 }
 
