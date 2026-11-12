@@ -6,7 +6,7 @@ import type { Router, RouterHistory } from 'vue-router'
 import AppRoot from './App.vue'
 import { createSession } from './session'
 import { createFlash } from './flash'
-import { createDraftStore, PENDING_POST_KEY } from './draft'
+import { createDraftStore, createPendingEditStore, createPendingPostStore } from './draft'
 import { COOKSHARE } from './context'
 import type { CookShare } from './context'
 import ListView from './views/ListView.vue'
@@ -30,9 +30,11 @@ export type Deps = {
 export function createCookShare(deps: Deps): { app: App; router: Router } {
   const session = createSession({ fetch: deps.fetch, localStorage: deps.localStorage })
   const draft = createDraftStore(deps.sessionStorage)
-  // 投稿の預かりは、ログイン画面へ移るときの預かりと別の置き場（片方が、もう片方を上書きして消さないように）
-  const pendingPost = createDraftStore(deps.sessionStorage, PENDING_POST_KEY)
   const now = deps.now ?? (() => Date.now())
+  // 結果が分からない失敗のあとの預かりは、ログイン画面へ移るときの預かりと別の置き場（片方が、もう片方を上書きして消さないように）。
+  // 投稿は番号札ごとの一覧（U14）、編集はレシピごとに 1 つ（U13）
+  const pendingPost = createPendingPostStore(deps.sessionStorage)
+  const pendingEdit = createPendingEditStore(deps.sessionStorage)
 
   const router = createRouter({
     history: deps.history,
@@ -85,6 +87,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     flash,
     draft,
     pendingPost,
+    pendingEdit,
     router,
     randomId: deps.randomId,
     now,

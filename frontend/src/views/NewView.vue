@@ -4,7 +4,7 @@ import { onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterLink, isNavigationFailure, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
-import { DRAFT_MISMATCH, DRAFT_UNREADABLE, PENDING_EXPIRED, isPendingExpired } from '../draft'
+import { DRAFT_MISMATCH, DRAFT_UNREADABLE, PENDING_DROPPED, PENDING_EXPIRED, PENDING_RESTORED, isPendingExpired } from '../draft'
 import { checkRecipe, formFingerprint, sameRecipe } from '../validate'
 import { emptyForm, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
@@ -55,41 +55,39 @@ if (d && d.kind === 'new' && ownerId !== null) {
   cs.draft.clear()
 }
 
-// ② 結果が分からない失敗のあとの投稿の預かり（U1〜U10）を戻す。再読み込み・開き直しのあとも、入力と同じ番号札で送れるように。
-// 起こりうる組み合わせ：
-// - ① で何も戻していない → 預かりの入力を戻す
+// ② 結果が分からない失敗のあとの投稿の預かり（U1〜U10・U14・U16）を戻す。預かりは番号札ごとの一覧。
+// 再読み込み・開き直しのあとも、入力と同じ番号札で送れるように。起こりうる組み合わせ：
+// - ① で何も戻していない → その人のいちばん新しい預かりを戻し、「前に書いていた内容を戻しました」を出す（残りは次に開いたとき）
 // - ① で同じ番号札の入力を戻した（預けたあと札が切れてログインし直した）→ 入力は ① のもの（新しいほう）で、札の期限だけ預かりで決める
-// - ① で別の入力（「新しいレシピとして投稿し直す」の引き継ぎ＝札なし など）を戻した → 預かりには触らない
-//   （いま開いた入力を優先する。預かりは消さずに残し、次に投稿画面を開いたときに戻る＝黙って消さない）
-const p = ownerId !== null ? cs.pendingPost.peek() : null
+// - ① で別の入力（「新しいレシピとして投稿し直す」の引き継ぎ＝札なし など）を戻した → 預かりには触らない（U16）
+//   （いま開いた入力を優先する。預かりは消さずに残し、次に投稿画面を開いたときに一言つきで戻る＝黙って消さない）
 let pendingNotice: FormBanner = null
-if (p && ownerId !== null && p.kind === 'new') {
-  const pKey = typeof p.idempotencyKey === 'string' && p.idempotencyKey !== '' ? p.idempotencyKey : null
-  if (p.userId !== ownerId) {
-    // 別の人の預かり：戻さずに捨てる（ログインしたときにも捨てているが、すり抜けた場合のため）
-    cs.pendingPost.clear()
-    cs.flash.show(DRAFT_MISMATCH, 'notice')
-  } else if (restored && key !== pKey) {
-    // ① で別の入力を戻した：預かりは残す（上のとおり）
-  } else {
+if (ownerId !== null) {
+  // 別の人の預かり：戻さずに捨てる（ログインしたときにも捨てているが、すり抜けた場合のため）
+  if (cs.pendingPost.discardIfOtherUser(ownerId)) cs.flash.show(DRAFT_MISMATCH, 'notice')
+  const sameKey = restored && key !== '' && cs.pendingPost.has(key)
+  // ① で同じ番号札を戻したときは、その札の預かりを見る。何も戻していないときは、いちばん新しい預かりを見る
+  const p = sameKey ? cs.pendingPost.find(key) : restored ? null : cs.pendingPost.newestFor(ownerId, readDraftForm)
+  if (p) {
     const saved = restored ? plainForm(form) : readDraftForm(p.form)
-    if (!saved || pKey === null) {
-      cs.pendingPost.clear()
-      if (!restored) cs.flash.show(DRAFT_UNREADABLE, 'notice')
-    } else {
+    if (saved) {
       if (!restored) Object.assign(form, fromPlain(saved))
       if (isPendingExpired(p.savedAt, cs.now())) {
         // 6 日を過ぎた・時計が戻った：サーバーで番号札が切れているかもしれないので使わない（入力は戻したまま）。
-        // 番号札は新しく作り、前の投稿が保存されたかを一覧で確かめてもらう（古い札は置き場からも捨てる）
+        // 番号札は新しく作り、前の投稿が保存されたかを一覧で確かめてもらう（古い札は置き場からも外す。ほかの札の預かりは残す）
+        cs.pendingPost.remove(p.idempotencyKey)
         key = ''
-        cs.pendingPost.clear()
         pendingNotice = { kind: 'notice', lines: [PENDING_EXPIRED] }
       } else {
-        key = pKey
-        heldSince = p.savedAt as number
+        key = p.idempotencyKey
+        heldSince = p.savedAt
+        // 預かりから戻した（① の引き継ぎではない）：黙って出さず、一言を付ける（U16）
+        if (!restored) cs.flash.show(PENDING_RESTORED, 'notice')
       }
     }
   }
+  // 預かりの中身が壊れていた（全体・1 件）：黙って捨てず、戻せなかったと伝える
+  if (cs.pendingPost.takeBroken() || cs.draft.takeBroken()) cs.flash.show(DRAFT_UNREADABLE, 'notice')
 }
 if (!key) key = cs.randomId()
 if (pendingNotice) banner.value = pendingNotice
@@ -98,14 +96,17 @@ if (pendingNotice) banner.value = pendingNotice
 function writePending(k: string) {
   if (ownerId === null) return
   if (heldSince === null) heldSince = cs.now()
-  cs.pendingPost.save({ userId: ownerId, kind: 'new', idempotencyKey: k, savedAt: heldSince, form: plainForm(form) })
+  const dropped = cs.pendingPost.upsert({ userId: ownerId, idempotencyKey: k, savedAt: heldSince, form: plainForm(form) })
+  // 上限（5 件）を超えて、最も古い書きかけを捨てた：黙って捨てない（U14）
+  if (dropped > 0) cs.flash.show(PENDING_DROPPED, 'notice')
 }
-/** 番号札を捨てるとき（成功・404）：その札の預かりも空にする。別の札の預かり（② で残したもの）は消さない */
+/** 番号札を捨てるとき（成功・404）：その札の預かりだけを外す。別の札の預かり（② で残したもの）は消さない */
 function dropPending(k: string) {
-  const cur = cs.pendingPost.peek()
-  if (cur && cur.idempotencyKey === k) cs.pendingPost.clear()
+  cs.pendingPost.remove(k)
   if (k === key) heldSince = null
 }
+/** いまの入力を預かってあるか（離れる確認の文言を「入力は預かってあります」にするか。U15） */
+const isHeld = () => heldSince !== null && cs.pendingPost.has(key)
 // 預けているあいだに入力を直したら、預かりも直す（直したあとで再読み込みしても、直した入力が戻るように）
 watch(
   form,
@@ -236,5 +237,5 @@ async function submit() {
       <button type="button" class="btn btn-block" @click="router.push('/')">やめる</button>
     </div>
   </form>
-  <LeaveConfirm v-if="leave.asking.value" @leave="leave.leave" @stay="leave.stay" />
+  <LeaveConfirm v-if="leave.asking.value" :kept="isHeld()" @leave="leave.leave" @stay="leave.stay" />
 </template>
