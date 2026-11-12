@@ -18,20 +18,20 @@
 
 | 区分 | 技術 | バージョン |
 | --- | --- | --- |
-| 実行環境 | Node.js | 24.22.2 |
-| パッケージ管理 | npm | 11.19.1 |
+| 実行環境 | Node.js | 26.13.1 |
+| パッケージ管理 | npm | 11.20.0 |
 | 画面 | Vue | 3.5.45 |
 | 言語 | TypeScript | 6.0.3 |
-| ビルドツール | Vite（`@vitejs/plugin-vue`） | 8.3.6（6.0.10） |
+| ビルドツール | Vite（`@vitejs/plugin-vue`） | 8.3.8（6.0.11） |
 | 型チェック | vue-tsc | 3.3.14 |
 
 ### バックエンド（`backend/`）
 
 | 区分 | 技術 | バージョン |
 | --- | --- | --- |
-| 言語 | Go（標準ライブラリの `net/http` で道を振り分ける。フレームワークは使わない） | 1.27.3 |
+| 言語 | Go（標準ライブラリの `net/http` で道を振り分ける。フレームワークは使わない） | 1.27.4 |
 | API 形式 | REST API（JSON） | - |
-| ログイン（認証） | JWT（HS256。標準ライブラリだけで署名を作る・確かめる）＋ bcrypt（`golang.org/x/crypto`） | `golang.org/x/crypto` 0.58.0 |
+| ログイン（認証） | JWT（HS256。標準ライブラリだけで署名を作る・確かめる）＋ bcrypt（`golang.org/x/crypto`） | `golang.org/x/crypto` 0.59.0 |
 | DB アクセス | 標準の `database/sql`。SQL は Go のコードに直接書く（`?` で値を差し込む）。増えたら sqlc に移す | - |
 | テスト | Go の `testing` ＋ `httptest`（本物の SQLite を一時フォルダーに作る） | - |
 
@@ -39,7 +39,7 @@
 
 | 区分 | 技術 | バージョン |
 | --- | --- | --- |
-| データベース | SQLite（`modernc.org/sqlite`。C のコンパイラーが要らない Go 製）。合わなければ PostgreSQL に切りかえる | 1.61.1 |
+| データベース | SQLite（`modernc.org/sqlite`。C のコンパイラーが要らない Go 製）。合わなければ PostgreSQL に切りかえる | 1.62.0 |
 | 画像の置き場所 | Amazon S3（想定。最初の形には入れない） | - |
 
 ### 開発ツール
