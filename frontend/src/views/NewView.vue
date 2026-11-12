@@ -4,11 +4,12 @@ import { onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterLink, isNavigationFailure, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
-import { DRAFT_MISMATCH, DRAFT_UNREADABLE, PENDING_DROPPED, PENDING_EXPIRED, PENDING_RESTORED, isPendingExpired } from '../draft'
+import { DRAFT_MISMATCH, DRAFT_UNREADABLE, PENDING_DROPPED, PENDING_EXPIRED, PENDING_NOT_STORED, PENDING_RESTORED, isPendingExpired } from '../draft'
 import { checkRecipe, formFingerprint, sameRecipe } from '../validate'
+import type { RecipeForm } from '../validate'
 import { emptyForm, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
-import { DELETED_NOTICE, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
+import { DELETED_NOTICE, DIFFERENT_LEFT, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
 import type { FormBanner } from '../saveError'
 import { useLeaveGuard } from '../leaveGuard'
 import { moveFocusToSubmit } from '../focus'
@@ -96,17 +97,46 @@ if (pendingNotice) banner.value = pendingNotice
 function writePending(k: string) {
   if (ownerId === null) return
   if (heldSince === null) heldSince = cs.now()
-  const dropped = cs.pendingPost.upsert({ userId: ownerId, idempotencyKey: k, savedAt: heldSince, form: plainForm(form) })
+  const { dropped, stored } = cs.pendingPost.upsert({ userId: ownerId, idempotencyKey: k, savedAt: heldSince, form: plainForm(form) })
   // 上限（5 件）を超えて、最も古い書きかけを捨てた：黙って捨てない（U14）
   if (dropped > 0) cs.flash.show(PENDING_DROPPED, 'notice')
+  // sessionStorage に書けず、この画面のメモリにしか預けられなかった：「預かってあります」と黙って思わせない
+  if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
 }
 /** 番号札を捨てるとき（成功・404）：その札の預かりだけを外す。別の札の預かり（② で残したもの）は消さない */
 function dropPending(k: string) {
   cs.pendingPost.remove(k)
   if (k === key) heldSince = null
 }
-/** いまの入力を預かってあるか（離れる確認の文言を「入力は預かってあります」にするか。U15） */
-const isHeld = () => heldSince !== null && cs.pendingPost.has(key)
+/**
+ * 送っている間に離れた画面の後始末で、その札の預かりを外すとき：預かりの中身が、この画面が送った中身のままのときだけ外す。
+ * 新しく開いた画面が同じ札の預かりを戻して直していたら、その直しを消さない（同じ札なので、送ると「中身がちがう」として編集に引き継がれる）
+ */
+function dropPendingIfUnchanged(k: string, sent: RecipeForm) {
+  const cur = cs.pendingPost.find(k)
+  const f = cur ? readDraftForm(cur.form) : null
+  if (!cur || (f && formFingerprint(f) === formFingerprint(sent))) cs.pendingPost.remove(k)
+}
+/**
+ * U3：前の送信がすでに保存されていて、中身が入力とちがう。入力を、そのレシピの編集の預かりに引き継ぐ（alreadySaved）。
+ * ログイン画面へ移るときの預かり（cs.draft・1 件だけ）は使わない（札切れで預けた編集の直しかけを上書きして消さないため）。
+ * 編集画面は、開いたときに読んだ内容を「先に保存された内容」、入力を「自分の入力」として 2 択で見せる。
+ * 送る version は開いたときに読んだ version なので、返事に version がなくても入力は戻る
+ */
+function handOffAlreadySaved(saved: RecipeDetail, f: RecipeForm) {
+  if (ownerId === null) return
+  const stored = cs.pendingEdit.save({
+    userId: ownerId,
+    recipeId: saved.id,
+    version: typeof saved.version === 'number' ? saved.version : 0,
+    savedAt: cs.now(),
+    form: f,
+    alreadySaved: true,
+  })
+  if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
+}
+/** いまの入力を預かってあるか（離れる確認の文言を「入力は預かってあります」にするか。U15）。メモリだけのときは「消えます」側に倒す */
+const isHeld = () => heldSince !== null && cs.pendingPost.persisted() && cs.pendingPost.has(key)
 // 預けているあいだに入力を直したら、預かりも直す（直したあとで再読み込みしても、直した入力が戻るように）
 watch(
   form,
@@ -139,6 +169,8 @@ async function submit() {
   moveFocusToSubmit(formEl.value, submitBtn.value)
   sending.value = true
   const sentKey = key
+  // 送った時点の入力（送っている間は入力欄を押せないので、画面の入力と同じ。離れたあとの後始末で比べるのに使う）
+  const sentForm = plainForm(form)
   try {
     const res = await cs.session.call<{ recipe: RecipeDetail }>('POST', '/api/recipes', {
       auth: true,
@@ -149,35 +181,39 @@ async function submit() {
     // 2xx でも、返事にできたレシピがない（途中の機械が別の JSON を返した、など）：保存できたか分からない失敗として扱う
     if (!saved || typeof saved.id !== 'number') throw new NetworkError('サーバーの返事を読めませんでした')
     cs.listVersion.n++ // 一覧が開いていても古くならないよう、読み直させる
+    const differs = res.status === 200 && !sameRecipe(body, saved)
     if (!alive) {
-      // 送っている間に別の画面へ移った：引き戻さず、いまの画面の上に知らせだけ出す。番号札は使い終えたので、預かりも空にする
-      dropPending(sentKey)
-      cs.flash.show(`「${body.title}」を投稿しました`, 'done')
+      // 送っている間に別の画面へ移った：引き戻さず、いまの画面の上に知らせだけ出す。
+      if (differs) {
+        // 前の送信がすでに保存されていて、中身が送った入力とちがう（U3）：「投稿しました」とは言わない（送った内容は保存されていない）。
+        // 直した入力は、そのレシピの編集の預かりに引き継ぎ、開いて直してもらう（黙って捨てない）
+        handOffAlreadySaved(saved, sentForm)
+        cs.flash.show(`「${saved.title}」は、${DIFFERENT_LEFT}`, 'notice')
+      } else {
+        cs.flash.show(`「${body.title}」を投稿しました`, 'done')
+      }
+      // 番号札は使い終えたので、預かりも外す（新しく開いた画面が同じ札で直していたら、その直しは消さない）
+      dropPendingIfUnchanged(sentKey, sentForm)
       return
     }
     leave.release()
     let nav
-    const differs = res.status === 200 && !sameRecipe(body, saved)
     if (differs) {
       // 前の送信がすでに保存されていて、中身が入力とちがう（U3）：入力は捨てず、保存済みのレシピの編集画面に引き継ぐ。
       // 編集画面は、入力欄を自分の入力にし、保存されていた内容を 409 と同じ 2 択で見せる
-      if (ownerId !== null) {
-        cs.draft.save({ userId: ownerId, kind: 'edit', recipeId: saved.id, version: saved.version, alreadySaved: true, form: plainForm(form) })
-      }
+      handOffAlreadySaved(saved, sentForm)
       cs.flash.show(DIFFERENT_NOTICE, 'notice', { navigating: true })
       nav = await router.replace(`/recipes/${saved.id}/edit`)
     } else {
       nav = await router.replace(`/recipes/${saved.id}`)
     }
+    // 成功した分は、移れたかどうかに関わらず預かりから外す（U14「成功した分だけ外す」）。
+    // 同じ札で押し直しても、サーバーは前の保存を返すだけなので 2 件にはならない。
+    // 中身がちがう（U3）ときの入力は、上で編集の預かりに引き継いであるので、移れなくても消えない
+    dropPending(sentKey)
     if (isNavigationFailure(nav)) {
-      // 移れなかった（別の移動が先に入った、など）：入力はこの画面に残っているので、引き継ぎの預かりは捨てる。
-      // 番号札とその預かりは残す（もう一度押すと、同じ札で前の保存が返る。再読み込みしても札が戻る）
-      if (differs) cs.draft.clear()
-      // 入力が残っているのに、確認なしで離れられる状態にしない
+      // 移れなかった（別の移動が先に入った、など）：入力が残っているのに、確認なしで離れられる状態にしない
       if (alive) leave.hold()
-    } else {
-      // 移れた：番号札は使い終えたので、預かりも空にする（次に投稿画面を開いたとき、前の入力が戻らない）
-      dropPending(sentKey)
     }
   } catch (e) {
     if (!alive) {
@@ -186,11 +222,12 @@ async function submit() {
       // （「一覧で確かめて」と言ったとき、開いている一覧が古いままにならないように）
       if (isUncertain(e)) {
         cs.rereadListAfter(e)
-        // 入力と番号札も預ける（このあと投稿画面を開き直して書き直しても、同じ札で送れて 2 件にならない）
-        writePending(sentKey)
-      } else if (e instanceof ApiError && e.status === 404) {
-        dropPending(sentKey) // 番号札のレシピが削除されていた：この札はもう使わない
+        // 入力と番号札も預ける（このあと投稿画面を開き直して書き直しても、同じ札で送れて 2 件にならない）。
+        // ただし、同じ札の預かりがもうあれば書きかえない（新しく開いた画面がそれを戻して直していたら、古い中身で上書きしない）
+        if (!cs.pendingPost.has(sentKey)) writePending(sentKey)
       }
+      // 404（番号札のレシピが削除されていた）：預かりは外さない。この画面の入力は、もう預かりにしか残っていない
+      // （次に投稿画面を開くと戻り、送ると 404 で新しい番号札に変わる＝黙って消さない）
       cs.flash.show(leftSaveMessage(e, body.title, 'new'), 'error')
       return
     }
@@ -199,7 +236,10 @@ async function submit() {
     if (isUncertain(e)) writePending(sentKey)
     if (e instanceof SessionExpiredError) {
       // 取り直しもだめ：入力と番号札を預けて、ログイン画面へ（この強制的な移動では確認を出さない）
-      if (ownerId !== null) cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form) })
+      // sessionStorage に書けなかったら（メモリだけ）、画面を閉じると消えることを伝える（ログイン画面と戻った画面まで出す）
+      if (ownerId !== null && !cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form) })) {
+        cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: 2 })
+      }
       leave.release()
       await cs.goLogin()
       if (alive && router.currentRoute.value.path === '/recipes/new') {

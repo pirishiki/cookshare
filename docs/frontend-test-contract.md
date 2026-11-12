@@ -10,7 +10,7 @@
 export type Deps = {
   fetch: typeof fetch            // API の呼び出し。テストでは偽のサーバーに差しかえる
   localStorage: Storage          // リフレッシュトークン（画面設計書 2.4 節）
-  sessionStorage: Storage        // ログイン画面へ移るときの入力の預かり
+  sessionStorage: Storage        // ログイン画面へ移るときの入力の預かりと、結果が分からない失敗のあとの預かり（キーは別。scenarios-uncertain-failure.md）
   history: RouterHistory         // テストでは createMemoryHistory()
   randomId: () => string         // 投稿の Idempotency-Key を作る
   now?: () => number             // いまの時刻（ミリ秒）。預かりの期限（6 日）の判定用。省略すると Date.now。テストでは差しかえる（2026-11-13・scenarios-uncertain-failure.md）

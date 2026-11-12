@@ -5,7 +5,7 @@ import { useCookShare } from '../context'
 import { ApiError } from '../session'
 import { isUncertain } from '../saveError'
 import { checkRegister } from '../validate'
-import { finishLogin } from '../afterLogin'
+import { finishLogin, settleDraftsAfterLogin } from '../afterLogin'
 import TextField from '../components/TextField.vue'
 import PasswordField from '../components/PasswordField.vue'
 
@@ -56,7 +56,15 @@ async function submit() {
     await cs.session.register(checked.value)
   } catch (e) {
     if (isUncertain(e)) {
-      // 結果が分からない失敗（通信切れ・30 秒の時間切れ・5xx・読めない返事。U5〜U7）：サーバーで登録が済んでいることがある
+      // 結果が分からない失敗（通信切れ・30 秒の時間切れ・5xx・読めない返事。U5〜U7）：サーバーで登録が済んでいることがある。
+      // ただし、送っている間に画面を離れた・だれかがログインしている：自動のログインはしない
+      // （離れた先の画面を勝手に移さない・ログイン中の別の人を切りかえない・その画面の知らせを消さない）。ログインを試してもらう
+      if (!canAutoLogin()) {
+        if (alive) banner.value = REGISTER_UNSURE
+        else cs.flash.show(REGISTER_UNSURE, 'error')
+        sending.value = false
+        return
+      }
       await tryLoginOnce(checked.value.email, checked.value.password)
       return
     }
@@ -67,14 +75,26 @@ async function submit() {
     sending.value = false
     return
   }
-  // 登録はできた。続けてログインする。ここからの失敗では「登録」を二度と送らない
+  // 登録はできた。続けてログインする。ここからの失敗では「登録」を二度と送らない。
+  // 送っている間に画面を離れた・だれかがログインしている：自動のログインはせず（上と同じ理由）、登録できたことだけ伝える
+  if (!canAutoLogin()) {
+    cs.prefill.email = checked.value.email
+    cs.flash.show('登録できました。ログインしてください', 'notice')
+    sending.value = false
+    return
+  }
   try {
     const user = await cs.session.login(checked.value.email, checked.value.password)
-    await finishLogin(cs, user.id)
+    await afterAutoLogin(user.id)
   } catch {
     cs.prefill.email = checked.value.email
-    cs.flash.show('登録できました。ログインしてください', 'notice', { navigating: true })
-    await cs.router.replace({ path: '/login', query: redirectQuery() })
+    if (alive) {
+      cs.flash.show('登録できました。ログインしてください', 'notice', { navigating: true })
+      await cs.router.replace({ path: '/login', query: redirectQuery() })
+    } else {
+      // ログインを待っている間に離れた：離れた先の画面を移さず、知らせだけ出す
+      cs.flash.show('登録できました。ログインしてください', 'notice')
+    }
   } finally {
     sending.value = false
   }
@@ -91,7 +111,7 @@ async function submit() {
 async function tryLoginOnce(email: string, password: string) {
   try {
     const user = await cs.session.login(email, password)
-    await finishLogin(cs, user.id)
+    await afterAutoLogin(user.id)
   } catch (e) {
     // 本物のサーバーの 401 だけを「登録できていなかった」とする（code のない 4xx は session が NetworkError にしている）
     const msg = e instanceof ApiError && e.status === 401 ? REGISTER_NOT_DONE : REGISTER_UNSURE
@@ -100,6 +120,24 @@ async function tryLoginOnce(email: string, password: string) {
   } finally {
     sending.value = false
   }
+}
+
+/** 自動でログインしてよいか：この画面にまだいて、だれもログインしていないときだけ */
+function canAutoLogin(): boolean {
+  return alive && !cs.session.state.user
+}
+
+/**
+ * 自動のログインが通ったあと。ログインを待っている間に画面を離れていたら、離れた先の画面を移さず、
+ * 預かりの片づけ（別の人の預かりを捨てる）だけして、ログインしたことを伝える
+ */
+async function afterAutoLogin(userId: number) {
+  if (alive) {
+    await finishLogin(cs, userId)
+    return
+  }
+  settleDraftsAfterLogin(cs, userId)
+  cs.flash.show('登録できました。ログインしました', 'done')
 }
 
 function showError(e: unknown) {

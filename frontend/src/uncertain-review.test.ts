@@ -1,0 +1,375 @@
+// 結果が分からない失敗（U1〜U16）の Opus レビューの指摘：1〜6・(a)〜(e)。直す前に書いた落ちるテスト。
+// まれでも、黙って消える・2 件になる・何も出ずに終わる・決まりが崩れるものを残さない（ユーザーの決まり）
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { mountAt, settle, setValue, MemoryStorage, type Ctx } from './testing/harness'
+import { createFakeApi, json, MSG, type FakeApi, type FakeRequest } from './testing/fakeApi'
+
+const clock = vi.hoisted(() => ({ t: 0 }))
+vi.mock('./createCookShare', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('./createCookShare')>()
+  return {
+    ...mod,
+    createCookShare: (deps: any) => mod.createCookShare({ ...deps, now: () => clock.t }),
+  }
+})
+const T0 = Date.parse('2026-11-09T09:00:00Z')
+beforeEach(() => {
+  clock.t = T0
+})
+
+const isPost = (r: FakeRequest) => r.method === 'POST' && r.path === '/api/recipes'
+const isPut = (r: FakeRequest) => r.method === 'PUT' && /^\/api\/recipes\/\d+$/.test(r.path)
+const isDelete = 'DELETE /api/recipes/:id'
+const posts = (api: FakeApi) => api.calls.filter(isPost)
+
+const KEPT_CONFIRM = '入力は預かってあります。移りますか？'
+const LOSE_CONFIRM = '入力が消えます。移りますか？'
+const RESTORED = '前に書いていた内容を戻しました'
+const UNREADABLE = '前に書いていた内容を読み取れなかったので、戻せませんでした'
+const ALREADY_SAVED = '前の送信がすでに保存されていました'
+const NOT_STORED = '入力を預かれませんでした。この画面を閉じると消えます'
+const SAVE_MINE = '自分の入力で保存する'
+const REPOST = '新しいレシピとして投稿し直す'
+const EDITED = '肉じゃが（直した）'
+
+async function goTo(ctx: Ctx, path: string): Promise<string | null> {
+  const nav = ctx.router.push(path)
+  await settle()
+  let shown: string | null = null
+  if (ctx.has(KEPT_CONFIRM)) shown = KEPT_CONFIRM
+  else if (ctx.has(LOSE_CONFIRM)) shown = LOSE_CONFIRM
+  if (shown) await ctx.press('移る')
+  await nav
+  await settle(4)
+  return shown
+}
+async function openEdit(api: FakeApi = createFakeApi(), opts: { sessionStorage?: MemoryStorage } = {}) {
+  const me = api.users[0] ?? api.seedUser()
+  const r = api.seedRecipe({ author: me, title: '肉じゃが', ingredients: [{ name: 'じゃがいも', amount: '3 個' }], steps: ['じゃがいもを切る'] })
+  const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me, ...opts })
+  return { api, me, r, ctx }
+}
+async function editAndFail(api: FakeApi, ctx: Ctx, arm: (api: FakeApi) => unknown = (a) => a.networkDown(isPut), title = EDITED) {
+  setValue(ctx.field('タイトル'), title)
+  await settle(1)
+  arm(api)
+  await ctx.press('保存する')
+  await settle(4)
+}
+async function openNew(api: FakeApi = createFakeApi(), opts: { sessionStorage?: MemoryStorage } = {}) {
+  const me = api.users[0] ?? api.seedUser()
+  const ctx = await mountAt('/recipes/new', { api, user: me, ...opts })
+  return { api, me, ctx }
+}
+const BASIC = { title: '卵焼き', ingredients: [['卵', '2 個']] as [string, string][], steps: ['焼く'] }
+async function postAndCut(api: FakeApi, ctx: Ctx, arm: (api: FakeApi) => unknown = (a) => a.networkDown(isPost)) {
+  arm(api)
+  await ctx.press('投稿する')
+  await settle(4)
+}
+
+// ------------------------------------------------------------------ 1
+describe('1: 送っている間に離れ、返事が 200 で中身がちがった（前の送信がすでに保存されていた）', () => {
+  it('1: 「投稿しました」とは言わず、「前の送信がすでに保存されていました」を出す。直した入力は預かりに残り、そのレシピの編集画面で 2 択として出る', async () => {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx, (a) => a.lostReply(isPost)) // 1 回目は保存済み
+    setValue(ctx.field('タイトル'), '卵焼き（直した）')
+    await settle(2)
+    const gate = api.hold(isPost)
+    await ctx.press('投稿する')
+    expect(await goTo(ctx, '/')).toBe(KEPT_CONFIRM)
+    gate.release()
+    await settle(8)
+    expect(api.recipes).toHaveLength(1)
+    expect(ctx.has(ALREADY_SAVED)).toBe(true)
+    expect(ctx.has('を投稿しました')).toBe(false)
+    expect(ctx.sessionStorage.holds('卵焼き（直した）')).toBe(true)
+    await goTo(ctx, `/recipes/${api.recipes[0].id}/edit`)
+    expect(ctx.field('タイトル').value).toBe('卵焼き（直した）')
+    expect(ctx.find(SAVE_MINE)).not.toBeNull()
+  })
+})
+
+// ------------------------------------------------------------------ 2
+describe('2: 送っている間に離れた古い画面の失敗が、新しく開いた画面で直した預かりを上書きしない', () => {
+  it('2: 編集。古い画面の失敗のあとも、新しい画面で直した入力が預かりに残る', async () => {
+    const { api, r, ctx } = await openEdit()
+    await editAndFail(api, ctx)
+    setValue(ctx.field('タイトル'), '肉じゃが v2')
+    await settle(2)
+    const gate = api.hold(isPut)
+    await ctx.press('保存する')
+    await goTo(ctx, `/recipes/${r.id}`)
+    await goTo(ctx, `/recipes/${r.id}/edit`)
+    expect(ctx.field('タイトル').value).toBe('肉じゃが v2')
+    setValue(ctx.field('タイトル'), '肉じゃが v3')
+    await settle(2)
+    gate.fail()
+    await settle(6)
+    expect(ctx.sessionStorage.holds('肉じゃが v3')).toBe(true)
+    await ctx.reload(`/recipes/${r.id}/edit`)
+    expect(ctx.field('タイトル').value).toBe('肉じゃが v3')
+  })
+
+  it('2: 投稿。古い画面の失敗のあとも、新しい画面で直した入力が預かりに残る', async () => {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx)
+    setValue(ctx.field('タイトル'), '卵焼き v2')
+    await settle(2)
+    const gate = api.hold(isPost)
+    await ctx.press('投稿する')
+    await goTo(ctx, '/')
+    await goTo(ctx, '/recipes/new')
+    expect(ctx.field('タイトル').value).toBe('卵焼き v2')
+    setValue(ctx.field('タイトル'), '卵焼き v3')
+    await settle(2)
+    gate.fail()
+    await settle(6)
+    expect(ctx.sessionStorage.holds('卵焼き v3')).toBe(true)
+    await ctx.reload('/recipes/new')
+    expect(ctx.field('タイトル').value).toBe('卵焼き v3')
+  })
+})
+
+// ------------------------------------------------------------------ 3
+describe('3: 登録を送っている間に画面を離れた', () => {
+  const NEW_USER = { email: 'hanako@example.com', password: 'Zx9uniquePw42', username: 'hanako_1', displayName: 'はなこ' }
+  const isRegister = 'POST /api/auth/register'
+  async function registerHeld(api: FakeApi) {
+    const gate = api.hold(isRegister)
+    const ctx = await mountAt('/register', { api })
+    setValue(ctx.field('メールアドレス'), NEW_USER.email)
+    setValue(ctx.field('ユーザー名'), NEW_USER.username)
+    setValue(ctx.field('表示名'), NEW_USER.displayName)
+    setValue(ctx.field('パスワード'), NEW_USER.password)
+    await settle(1)
+    await ctx.press('登録する')
+    expect(gate.pending).toBe(1)
+    return { ctx, gate }
+  }
+
+  it('3: 結果が分からない失敗。自動のログインはせず、いまの画面に「通信が途中で切れました。ログインを試してください」', async () => {
+    const api = createFakeApi()
+    const { ctx, gate } = await registerHeld(api)
+    await ctx.router.push('/')
+    await settle(2)
+    gate.fail()
+    await settle(8)
+    expect(api.callsTo('POST /api/auth/login')).toHaveLength(0)
+    expect(ctx.pathname()).toBe('/')
+    expect(ctx.has('通信が途中で切れました。ログインを試してください')).toBe(true)
+  })
+
+  it('3: 離れたあと別の人がログインしていたら、登録が成功しても切りかえない（移動もしない）。「登録できました。ログインしてください」を出す', async () => {
+    const api = createFakeApi()
+    const other = api.seedUser({ displayName: 'たろう' })
+    const { ctx, gate } = await registerHeld(api)
+    await ctx.router.push('/login')
+    await settle(2)
+    await ctx.logIn(other)
+    expect(ctx.pathname()).toBe('/')
+    gate.release()
+    await settle(8)
+    expect(api.callsTo('POST /api/auth/login')).toHaveLength(1) // たろうのログインだけ
+    expect(ctx.pathname()).toBe('/')
+    expect(ctx.has('たろう')).toBe(true)
+    expect(ctx.has('登録できました。ログインしてください')).toBe(true)
+  })
+
+  it('3: 離れたあと別の人がログインしていたら、結果が分からない失敗でも自動のログインはしない', async () => {
+    const api = createFakeApi()
+    const other = api.seedUser({ displayName: 'たろう' })
+    const { ctx, gate } = await registerHeld(api)
+    await ctx.router.push('/login')
+    await settle(2)
+    await ctx.logIn(other)
+    gate.respond(500, { code: 'internal', detail: MSG.server })
+    await settle(8)
+    expect(api.callsTo('POST /api/auth/login')).toHaveLength(1)
+    expect(ctx.has('たろう')).toBe(true)
+    expect(ctx.has('通信が途中で切れました。ログインを試してください')).toBe(true)
+  })
+})
+
+// ------------------------------------------------------------------ 4
+describe('4: 戻した編集の画面で、削除の合図が来た', () => {
+  it('4: 「このレシピは削除されました」で入力は画面に残り、預かりは空になる。離れる確認は「入力が消えます」。「新しいレシピとして投稿し直す」で引き継げる', async () => {
+    const { api, r, ctx } = await openEdit()
+    await editAndFail(api, ctx)
+    await goTo(ctx, `/recipes/${r.id}`)
+    const gate = api.hold(isDelete)
+    await ctx.press('削除する')
+    await ctx.press('削除する')
+    await ctx.router.push(`/recipes/${r.id}/edit`)
+    await settle(4)
+    expect(ctx.field('タイトル').value).toBe(EDITED)
+    gate.release()
+    await settle(8)
+    expect(ctx.has('このレシピは削除されました')).toBe(true)
+    expect(ctx.field('タイトル').value).toBe(EDITED)
+    expect(ctx.sessionStorage.holds(EDITED)).toBe(false)
+    await ctx.press('やめる')
+    expect(ctx.has(LOSE_CONFIRM)).toBe(true)
+    await ctx.press('このまま書く')
+    await ctx.press(REPOST)
+    await settle(4)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.field('タイトル').value).toBe(EDITED)
+  })
+})
+
+// ------------------------------------------------------------------ 5
+describe('5: 開き直したあとの 409 でも、前の送信が保存されていたと分かる', () => {
+  it('5: 返事が消えて保存済み → 入力を直して開き直し → 保存で 409。「前の送信がすでに保存されていました」を出す', async () => {
+    const { api, r, ctx } = await openEdit()
+    await editAndFail(api, ctx, (a) => a.lostReply(isPut))
+    setValue(ctx.field('タイトル'), '肉じゃが（もう一度直した）')
+    await settle(2)
+    await ctx.reload(`/recipes/${r.id}/edit`)
+    expect(ctx.field('タイトル').value).toBe('肉じゃが（もう一度直した）')
+    await ctx.press('保存する')
+    await settle(6)
+    expect(ctx.find(SAVE_MINE)).not.toBeNull()
+    expect(ctx.has(ALREADY_SAVED)).toBe(true)
+  })
+})
+
+// ------------------------------------------------------------------ 6
+describe('6: 預かりがサーバーの内容と同じ（保存済み）なら戻さない', () => {
+  it('6: 返事が消えて保存済みのまま開き直すと、「戻しました」は出ず、預かりは空になる', async () => {
+    const { api, r, ctx } = await openEdit()
+    await editAndFail(api, ctx, (a) => a.lostReply(isPut))
+    await ctx.reload(`/recipes/${r.id}/edit`)
+    expect(ctx.field('タイトル').value).toBe(EDITED)
+    expect(ctx.has(RESTORED)).toBe(false)
+    expect(ctx.sessionStorage.holds(EDITED)).toBe(false)
+    // 何も変えていないので、離れても確認は出ない
+    expect(await goTo(ctx, '/')).toBe(null)
+  })
+})
+
+// ------------------------------------------------------------------ (a)
+describe('(a): U3 の引き継ぎが、札切れの編集の直しかけを上書きしない', () => {
+  it('(a): 編集の直しかけを預けたまま投稿で U3 になっても、あとで編集画面を開くと直しかけが戻る', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: 'カレー' })
+    const ctx = await mountAt('/recipes/new', { api, user: me })
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx, (a) => a.lostReply(isPost))
+    await goTo(ctx, `/recipes/${r.id}/edit`)
+    setValue(ctx.field('タイトル'), 'カレー（札切れの直し）')
+    await settle(1)
+    api.revokeAllSessions()
+    await ctx.press('保存する')
+    await settle(6)
+    expect(ctx.pathname()).toBe('/login')
+    // ログインせずに投稿画面へ向かい、そこでログインする（編集の直しかけは預かったまま）
+    await ctx.router.push('/recipes/new')
+    await settle(4)
+    await ctx.logIn(me)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.field('タイトル').value).toBe('卵焼き')
+    setValue(ctx.field('タイトル'), '卵焼き（直した）')
+    await settle(1)
+    await ctx.press('投稿する')
+    await settle(6)
+    const egg = api.recipes.find((x) => x.title === '卵焼き')!
+    expect(ctx.pathname()).toBe(`/recipes/${egg.id}/edit`)
+    await goTo(ctx, `/recipes/${r.id}/edit`)
+    expect(ctx.field('タイトル').value).toBe('カレー（札切れの直し）')
+  })
+})
+
+// ------------------------------------------------------------------ (b)
+describe('(b): 投稿が成功したのに画面が移れなかった', () => {
+  it('(b): 成功した分は預かりから外す', async () => {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx)
+    expect(ctx.sessionStorage.holds('卵焼き')).toBe(true)
+    const stop = ctx.router.beforeEach((to: any) => !/^\/recipes\/\d+$/.test(to.path))
+    await ctx.press('投稿する')
+    await settle(6)
+    stop()
+    expect(api.recipes).toHaveLength(1)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.sessionStorage.holds('卵焼き')).toBe(false)
+  })
+})
+
+// ------------------------------------------------------------------ (c)
+class FullStorage extends MemoryStorage {
+  full = true
+  setItem(k: string, v: string) {
+    if (this.full) throw new DOMException('quota', 'QuotaExceededError')
+    super.setItem(k, v)
+  }
+}
+describe('(c): sessionStorage に書けず、この画面のメモリにしか預けられなかった', () => {
+  it('(c): 投稿。「入力を預かれませんでした。この画面を閉じると消えます」を出し、離れる確認は「入力が消えます」', async () => {
+    const { api, ctx } = await openNew(createFakeApi(), { sessionStorage: new FullStorage() })
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx)
+    expect(ctx.has(NOT_STORED)).toBe(true)
+    await ctx.press('やめる')
+    expect(ctx.has(LOSE_CONFIRM)).toBe(true)
+    expect(ctx.has(KEPT_CONFIRM)).toBe(false)
+  })
+
+  it('(c): 編集。同じ一言を出し、離れる確認は「入力が消えます」', async () => {
+    const { api, ctx } = await openEdit(createFakeApi(), { sessionStorage: new FullStorage() })
+    await editAndFail(api, ctx)
+    expect(ctx.has(NOT_STORED)).toBe(true)
+    await ctx.press('やめる')
+    expect(ctx.has(LOSE_CONFIRM)).toBe(true)
+  })
+})
+
+// ------------------------------------------------------------------ (d)
+describe('(d): ログインしたとき、壊れた預かりを捨てたら、その場で一言を出す', () => {
+  it('(d): 投稿・編集の画面を開かなくても、ログインの直後に「読み取れなかったので、戻せませんでした」が出る', async () => {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx)
+    for (let i = 0; i < ctx.sessionStorage.length; i++) {
+      const k = ctx.sessionStorage.key(i)!
+      if ((ctx.sessionStorage.getItem(k) ?? '').includes('卵焼き')) ctx.sessionStorage.setItem(k, '{壊れた')
+    }
+    ctx.localStorage.clear()
+    await ctx.reload('/login')
+    await ctx.logIn(api.users[0])
+    expect(ctx.pathname()).toBe('/')
+    expect(ctx.has(UNREADABLE)).toBe(true)
+  })
+})
+
+// ------------------------------------------------------------------ (e)
+describe('(e): U3 で、返事のレシピに version がない', () => {
+  it('(e): 編集画面で入力を失わず、2 択の画面（自分の入力を残す形）になる', async () => {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx, (a) => a.lostReply(isPost))
+    setValue(ctx.field('タイトル'), '卵焼き（直した）')
+    await settle(1)
+    api.intercept(
+      isPost,
+      async (_r, next) => {
+        const res = await next()
+        const b = await res.json()
+        delete b.recipe.version
+        return json(res.status, b)
+      },
+      { times: 1 },
+    )
+    await ctx.press('投稿する')
+    await settle(8)
+    expect(ctx.pathname()).toBe(`/recipes/${api.recipes[0].id}/edit`)
+    expect(ctx.has(UNREADABLE)).toBe(false)
+    expect(ctx.field('タイトル').value).toBe('卵焼き（直した）')
+    expect(ctx.find(SAVE_MINE)).not.toBeNull()
+    expect(posts(api)).toHaveLength(2)
+  })
+})

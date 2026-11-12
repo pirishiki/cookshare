@@ -79,6 +79,10 @@ function createSlot(storage: Storage, slot: string) {
         return null
       }
     },
+    /** sessionStorage に入っているか（false＝書けずにこの画面のメモリだけにある。画面を閉じると消える） */
+    persisted(): boolean {
+      return memory === null
+    },
     remove() {
       memory = null
       try {
@@ -138,7 +142,7 @@ export function createDraftStore(storage: Storage, slot: string = DRAFT_KEY) {
     clear()
     return true
   }
-  return { save, peek, clear, discardIfOtherUser, takeBroken: box.takeBroken }
+  return { save, peek, clear, discardIfOtherUser, takeBroken: box.takeBroken, persisted: box.persisted }
 }
 export type DraftStore = ReturnType<typeof createDraftStore>
 
@@ -151,6 +155,8 @@ export const PENDING_POST_LIMIT = 5
 export const PENDING_DROPPED = '古い書きかけを 1 件、保存できませんでした'
 /** 預かりを戻したときの一言（U13・U16） */
 export const PENDING_RESTORED = '前に書いていた内容を戻しました'
+/** sessionStorage に書けず、この画面のメモリにしか預けられなかったときの一言（黙って「預かってあります」と言わない） */
+export const PENDING_NOT_STORED = '入力を預かれませんでした。この画面を閉じると消えます'
 
 /**
  * 投稿の預かり：番号札ごとの一覧（U14）。投稿画面を 2 回開いて両方が結果の分からない失敗になっても、先の預かりを上書きしない。
@@ -175,9 +181,13 @@ export function createPendingPostStore(storage: Storage, slot: string = PENDING_
     box.markBroken()
     return []
   }
-  function writeAll(list: unknown[]) {
-    if (list.length === 0) box.remove()
-    else box.write(JSON.stringify(list))
+  /** 書く。sessionStorage に書けたら true（空にしたときも true） */
+  function writeAll(list: unknown[]): boolean {
+    if (list.length === 0) {
+      box.remove()
+      return true
+    }
+    return box.write(JSON.stringify(list))
   }
   /** 1 件が「この形」か（userId・番号札・入力がある。savedAt は数でなくても期限切れとして扱うので、ここでは問わない） */
   const isEntry = (x: any): x is PendingPost =>
@@ -229,9 +239,9 @@ export function createPendingPostStore(storage: Storage, slot: string = PENDING_
     },
     /**
      * 預ける（同じ番号札があれば、その場所で中身を差しかえる。なければ後ろに足す）。
-     * 上限を超えたら、前から（古いものから）捨てる。捨てた件数を返す（0 でなければ一言を出す）
+     * 上限を超えたら、前から（古いものから）捨てる。捨てた件数（0 でなければ一言を出す）と、sessionStorage に書けたかを返す
      */
-    upsert(entry: PendingPost): number {
+    upsert(entry: PendingPost): { dropped: number; stored: boolean } {
       const list = readAll()
       const i = list.findIndex((x) => keyOf(x) === entry.idempotencyKey)
       if (i >= 0) list[i] = entry
@@ -241,9 +251,10 @@ export function createPendingPostStore(storage: Storage, slot: string = PENDING_
         list.shift()
         dropped++
       }
-      writeAll(list)
-      return dropped
+      return { dropped, stored: writeAll(list) }
     },
+    /** sessionStorage に入っているか（false なら、この画面のメモリだけ） */
+    persisted: box.persisted,
     /** その番号札の預かりだけを外す（成功・404・期限切れ）。ほかの番号札の預かりは消さない */
     remove(key: string) {
       const list = readAll()
@@ -274,8 +285,22 @@ export function createPendingPostStore(storage: Storage, slot: string = PENDING_
 }
 export type PendingPostStore = ReturnType<typeof createPendingPostStore>
 
-/** 編集の預かりの 1 件（レシピごとに 1 つ。U13） */
-export type PendingEdit = { userId: number; recipeId: number; version: number; savedAt: number; form: unknown }
+/**
+ * 編集の預かりの 1 件（レシピごとに 1 つ。U13）。
+ * - sentBody：結果が分からなかった保存で送った中身。開き直したあとの 409 で「先に保存された内容」がこれと同じなら、
+ *   自分の前の送信が保存されていたと分かる（「前の送信がすでに保存されていました…」を出す）
+ * - alreadySaved：投稿の送り直しで「前の送信がすでに保存されていて、中身がちがう」と分かった入力の引き継ぎ（U3）。
+ *   編集画面は 409 と同じ 2 択で見せ、送る version は開いたときに読んだ version（version はここでは使わない）
+ */
+export type PendingEdit = {
+  userId: number
+  recipeId: number
+  version: number
+  savedAt: number
+  form: unknown
+  sentBody?: unknown
+  alreadySaved?: boolean
+}
 export const PENDING_EDIT_KEY = 'cookshare.pendingEdit'
 
 /**
@@ -296,9 +321,13 @@ export function createPendingEditStore(storage: Storage, slot: string = PENDING_
     box.markBroken()
     return {}
   }
-  function writeAll(all: Record<string, unknown>) {
-    if (Object.keys(all).length === 0) box.remove()
-    else box.write(JSON.stringify(all))
+  /** 書く。sessionStorage に書けたら true（空にしたときも true） */
+  function writeAll(all: Record<string, unknown>): boolean {
+    if (Object.keys(all).length === 0) {
+      box.remove()
+      return true
+    }
+    return box.write(JSON.stringify(all))
   }
 
   return {
@@ -306,11 +335,14 @@ export function createPendingEditStore(storage: Storage, slot: string = PENDING_
     get(recipeId: number): unknown {
       return readAll()[String(recipeId)] ?? null
     },
-    save(entry: PendingEdit) {
+    /** 預ける。sessionStorage に書けたら true（false なら、この画面のメモリだけ） */
+    save(entry: PendingEdit): boolean {
       const all = readAll()
       all[String(entry.recipeId)] = entry
-      writeAll(all)
+      return writeAll(all)
     },
+    /** sessionStorage に入っているか（false なら、この画面のメモリだけ） */
+    persisted: box.persisted,
     remove(recipeId: number) {
       const all = readAll()
       if (!(String(recipeId) in all)) return
