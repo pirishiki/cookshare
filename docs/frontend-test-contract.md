@@ -13,6 +13,7 @@ export type Deps = {
   sessionStorage: Storage        // ログイン画面へ移るときの入力の預かり
   history: RouterHistory         // テストでは createMemoryHistory()
   randomId: () => string         // 投稿の Idempotency-Key を作る
+  now?: () => number             // いまの時刻（ミリ秒）。預かりの期限（6 日）の判定用。省略すると Date.now。テストでは差しかえる（2026-11-13・scenarios-uncertain-failure.md）
 }
 export function createCookShare(deps: Deps): { app: App; router: Router }
 ```
