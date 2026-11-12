@@ -342,6 +342,109 @@ describe('S2: U3 の引き継ぎ先のレシピに、結果の分からない編
   })
 })
 
+// ------------------------------------------------------------------ 2.4 節 ⑩：「預かりを捨てる」
+describe('⑩: 編集画面で預かりを戻したときの帯の「預かりを捨てる」', () => {
+  const DISCARD = '預かりを捨てる'
+  async function restored() {
+    const { api, r, ctx } = await openEdit()
+    await editAndFail(api, ctx)
+    await ctx.reload(`/recipes/${r.id}/edit`)
+    expect(ctx.field('タイトル').value).toBe(EDITED)
+    expect(ctx.has(RESTORED)).toBe(true)
+    return { api, r, ctx }
+  }
+
+  it('⑩: 戻したときの帯に「預かりを捨てる」がある（ボタンの形＝高さ 44px の .btn）', async () => {
+    const { ctx } = await restored()
+    const btn = ctx.get(DISCARD)
+    expect(btn.tagName).toBe('BUTTON')
+    expect(btn.classList.contains('btn')).toBe(true)
+  })
+
+  it('⑩: 押すと、入力は読み込んだ内容に戻り、預かりは空になり、帯が消える。離れても確認は出ず、開き直しても戻らない', async () => {
+    const { r, ctx } = await restored()
+    await ctx.press(DISCARD)
+    expect(ctx.field('タイトル').value).toBe('肉じゃが')
+    expect(ctx.sessionStorage.holds(EDITED)).toBe(false)
+    expect(ctx.has(RESTORED)).toBe(false)
+    expect(ctx.find(DISCARD)).toBeNull()
+    expect(await goTo(ctx, `/recipes/${r.id}`)).toBe(null)
+    await goTo(ctx, `/recipes/${r.id}/edit`)
+    expect(ctx.field('タイトル').value).toBe('肉じゃが')
+    expect(ctx.has(RESTORED)).toBe(false)
+  })
+
+  it('⑩: 続けて 2 回押しても壊れない（1 回目で帯ごと消える）', async () => {
+    const { ctx } = await restored()
+    const btn = ctx.get(DISCARD)
+    btn.click()
+    btn.click()
+    await settle(4)
+    expect(ctx.field('タイトル').value).toBe('肉じゃが')
+    expect(ctx.sessionStorage.holds(EDITED)).toBe(false)
+  })
+
+  it('⑩: 捨てたあとに直してから離れると、確認は「入力が消えます」（預かりがないので）', async () => {
+    const { ctx } = await restored()
+    await ctx.press(DISCARD)
+    setValue(ctx.field('タイトル'), '肉じゃが（捨てたあと）')
+    await settle(2)
+    expect(ctx.sessionStorage.holds('肉じゃが（捨てたあと）')).toBe(false) // 捨てたあとの直しは預けない
+    await ctx.press('やめる')
+    expect(ctx.has(LOSE_CONFIRM)).toBe(true)
+    expect(ctx.has(KEPT_CONFIRM)).toBe(false)
+  })
+
+  it('⑩: 捨てたあとは、送った中身・読んだ version などの持ち物も捨てる。保存は読み込んだ version で送り、409 にならない', async () => {
+    const { api, r, ctx } = await openEdit()
+    await editAndFail(api, ctx, (a) => a.lostReply(isPut)) // 保存済み（version 2）
+    setValue(ctx.field('タイトル'), '肉じゃが（もう一度直した）')
+    await settle(2)
+    await ctx.reload(`/recipes/${r.id}/edit`)
+    expect(ctx.field('タイトル').value).toBe('肉じゃが（もう一度直した）')
+    await ctx.press(DISCARD)
+    expect(ctx.field('タイトル').value).toBe(EDITED) // 読み込んだ（保存済みの）内容
+    setValue(ctx.field('タイトル'), '肉じゃが（捨てたあと）')
+    await settle(1)
+    api.clearCalls()
+    await ctx.press('保存する')
+    await settle(6)
+    expect(api.calls.filter(isPut)[0].body.version).toBe(2)
+    expect(ctx.find(SAVE_MINE)).toBeNull()
+    expect(ctx.has(ALREADY_SAVED)).toBe(false)
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}`)
+  })
+
+  it('⑩・⑧: 引き継ぎが止まっていた（編集の預かりがあった）状態から、捨てたあとに投稿し直すと引き継げる', async () => {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx, (a) => a.lostReply(isPost))
+    const x = api.recipes[0]
+    await goTo(ctx, `/recipes/${x.id}/edit`)
+    await editAndFail(api, ctx, undefined, '卵焼き（編集の直し）')
+    await goTo(ctx, '/recipes/new')
+    setValue(ctx.field('タイトル'), '卵焼き（投稿の直し）')
+    await settle(2)
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(ctx.has('引き継げませんでした')).toBe(true)
+    // 編集の書きかけを捨てる
+    await goTo(ctx, `/recipes/${x.id}/edit`)
+    expect(ctx.field('タイトル').value).toBe('卵焼き（編集の直し）')
+    await ctx.press(DISCARD)
+    expect(ctx.sessionStorage.holds('卵焼き（編集の直し）')).toBe(false)
+    // 投稿画面に戻って押し直すと、引き継げる
+    await goTo(ctx, '/recipes/new')
+    expect(ctx.field('タイトル').value).toBe('卵焼き（投稿の直し）')
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(ctx.pathname()).toBe(`/recipes/${x.id}/edit`)
+    expect(ctx.field('タイトル').value).toBe('卵焼き（投稿の直し）')
+    expect(ctx.find(SAVE_MINE)).not.toBeNull()
+    expect(api.recipes).toHaveLength(1)
+  })
+})
+
 // ------------------------------------------------------------------ Sonnet レビュー 4
 describe('S4: 投稿が成功したのに画面が移れなかった', () => {
   it('S4: 何も出ずに終わらず、「「卵焼き」を投稿しました」を出す', async () => {

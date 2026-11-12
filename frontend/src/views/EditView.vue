@@ -71,6 +71,31 @@ let heldVersion = 0
 let heldSentBody: RecipeBody | null = null
 /** 預かりが U3 の引き継ぎ（前の送信がすでに保存されていて、中身がちがう）か。直して書き直しても、この印は保つ */
 let heldAlreadySaved = false
+/** 預かりから入力を戻したときの帯（「前に書いていた内容を戻しました」と「預かりを捨てる」。2.4 節 ⑩）を出しているか */
+const restoredNotice = ref(false)
+/** 読み込んだ内容と version（「預かりを捨てる」で戻す先） */
+let loadedValues: RecipeForm | null = null
+let loadedVersion = 0
+
+/**
+ * 「預かりを捨てる」（2.4 節 ⑩）：入力を読み込んだ内容に戻し、預かり（送った中身などの持ち物も）を空にして、帯を消す。
+ * 戻したあとは読み込んだ内容と同じなので、離れても確認は出ない。預かりが空なので、直してから離れる確認は「入力が消えます」側になる。
+ * 1 回目で帯ごと消えるので、続けて押しても 2 回目は何もしない
+ */
+async function discardPending() {
+  if (!restoredNotice.value || sending.value || !loadedValues) return
+  // 押したボタンが消えるので、印を見出しへ移す（押した時点で印がボタンにあったときだけ。focus.ts）
+  const ticket = takeFocusTicket()
+  restoredNotice.value = false
+  dropPendingEdit(recipeId)
+  unsureBody = null
+  version = loadedVersion
+  Object.assign(form, fromPlain(loadedValues))
+  errors.value = noErrors()
+  banner.value = null
+  await nextTick()
+  focusAfter(ticket, heading.value)
+}
 
 /** いまの入力を、このレシピの編集の預かりに書く */
 function writePendingEdit(id: number, ver: number) {
@@ -96,6 +121,8 @@ function dropPendingEdit(id: number) {
     heldSince = null
     heldSentBody = null
     heldAlreadySaved = false
+    // 預かりがなくなったので、「預かりを捨てる」の帯も消す
+    restoredNotice.value = false
   }
 }
 /** いまの入力を預かってあるか（離れる確認の文言を「入力は預かってあります」にするか。U15）。メモリだけのときは「消えます」側に倒す */
@@ -175,6 +202,8 @@ async function load() {
   heldSince = null
   heldSentBody = null
   heldAlreadySaved = false
+  restoredNotice.value = false
+  loadedValues = null
   banner.value = null
   errors.value = noErrors()
   leave.hold()
@@ -209,6 +238,8 @@ async function load() {
     ownerId = me.id
     let values = formFromRecipe(r)
     baseline = formFingerprint(values)
+    loadedValues = values
+    loadedVersion = r.version
     // U3 の引き継ぎで、開いた時点から食いちがいの画面を出すときの「先に保存された内容」
     let theirsOnOpen: RecipeDetail | null = null
     // ログイン画面へ移る前に預けた、このレシピの直しかけを戻す。預けた人とログイン中の人を、ここでも比べる
@@ -281,7 +312,8 @@ async function load() {
         heldSentBody = pe.sentBody
         // 開き直したあとの 409 でも、先に保存された内容が前に送った中身と同じなら「前の送信がすでに保存されていました」を出す
         unsureBody = pe.sentBody
-        cs.flash.show(PENDING_RESTORED, 'notice')
+        // 「前に書いていた内容を戻しました」は、この画面の帯に「預かりを捨てる」と一緒に出す（2.4 節 ⑩）
+        restoredNotice.value = true
       }
     }
     // 置き場の中身が壊れていて捨てた（全体）：黙らずに伝える
@@ -436,6 +468,9 @@ async function save(fromPanel = false) {
   const ticket = takeFocusTicket()
   goneDuringSend = false
   sending.value = true
+  // 保存を送ったら「預かりを捨てる」の帯は消す（送ったあとに捨てると、409 の画面と読み込んだ内容が食いちがうため。
+  // 預かりは結果が出るまで残り、成功・404・403 で空になる）
+  restoredNotice.value = false
   const myLoad = loadId
   const same = () => alive && myLoad === loadId
   const id = recipeId
@@ -623,6 +658,11 @@ function cancel() {
     <span v-else class="muted">← 戻る</span>
     <!-- tabindex="-1"：「もう一度読み込む」が消えたあと、印をここへ移せるように（Tab の順には入れない） -->
     <h1 ref="heading" tabindex="-1">レシピを編集する</h1>
+    <!-- 預かりから入力を戻したとき（2.4 節 ⑩）。「預かりを捨てる」は高さ 44px の .btn -->
+    <div v-if="restoredNotice" class="banner banner-notice" role="status">
+      <p class="banner-line">{{ PENDING_RESTORED }}</p>
+      <button type="button" class="btn" @click="discardPending">預かりを捨てる</button>
+    </div>
     <!-- 409 のあいだの失敗・入力のまちがいは、食いちがいの画面のボタンの近く（上）に出す（フォームの下だけだと、見ている範囲に入らない） -->
     <div v-if="banner && conflict" class="banner" :class="`banner-${banner.kind}`" :role="banner.kind === 'error' ? 'alert' : 'status'">
       <p v-for="(line, i) in banner.lines" :key="i" class="banner-line">{{ line }}</p>
