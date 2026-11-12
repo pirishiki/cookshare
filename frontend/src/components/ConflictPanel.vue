@@ -3,7 +3,7 @@
 // パソコンは「自分の入力」と「先に保存された内容」を左右に並べ、スマホは食いちがう欄だけを縦に出す。
 // どちらを選ぶかは、この部品は決めない（押されたことを親に伝えるだけ）。送っている間は両方とも押せない
 import { computed, ref } from 'vue'
-import { FIELDS, diffFields, fieldLines } from '../conflictDiff'
+import { FIELDS, diffFields, fieldLines, filledFields, isEmptyField, lookAlikeFields } from '../conflictDiff'
 import { useDesktop } from '../media'
 import type { RecipeForm } from '../validate'
 
@@ -12,6 +12,14 @@ const emit = defineEmits<{ (e: 'save-mine'): void; (e: 'use-theirs'): void }>()
 
 const desktop = useDesktop()
 const differing = computed(() => FIELDS.filter((f) => diffFields(props.mine, props.theirs).includes(f.key)))
+/** 見せる字が左右で同じなのに、値がちがう欄（一言出す） */
+const lookAlike = computed(() =>
+  lookAlikeFields(
+    props.mine,
+    props.theirs,
+    differing.value.map((f) => f.key),
+  ),
+)
 /** 先に保存された内容の全体（折りたたみ）。開いているか */
 const showAll = ref(false)
 
@@ -40,9 +48,9 @@ function useTheirs() {
             <dt>{{ f.label }}</dt>
             <dd>
               <template v-if="f.key === 'ingredients' || f.key === 'steps'">
-                <ul class="conflict-lines"><li v-for="(l, i) in fieldLines(mine, f.key)" :key="i">{{ l }}</li></ul>
+                <ul class="conflict-lines" :role="f.key === 'steps' ? 'list' : undefined" :class="{ 'conflict-steps': f.key === 'steps', 'conflict-empty': isEmptyField(mine, f.key) }"><li v-for="(l, i) in fieldLines(mine, f.key)" :key="i">{{ l }}</li></ul>
               </template>
-              <template v-else>{{ f.label }}：{{ fieldLines(mine, f.key)[0] }}</template>
+              <span v-else :class="{ 'conflict-empty': isEmptyField(mine, f.key) }">{{ fieldLines(mine, f.key)[0] }}</span>
             </dd>
           </template>
         </dl>
@@ -54,9 +62,9 @@ function useTheirs() {
             <dt>{{ f.label }}</dt>
             <dd>
               <template v-if="f.key === 'ingredients' || f.key === 'steps'">
-                <ul class="conflict-lines"><li v-for="(l, i) in fieldLines(theirs, f.key)" :key="i">{{ l }}</li></ul>
+                <ul class="conflict-lines" :role="f.key === 'steps' ? 'list' : undefined" :class="{ 'conflict-steps': f.key === 'steps', 'conflict-empty': isEmptyField(theirs, f.key) }"><li v-for="(l, i) in fieldLines(theirs, f.key)" :key="i">{{ l }}</li></ul>
               </template>
-              <template v-else>{{ f.label }}：{{ fieldLines(theirs, f.key)[0] }}</template>
+              <span v-else :class="{ 'conflict-empty': isEmptyField(theirs, f.key) }">{{ fieldLines(theirs, f.key)[0] }}</span>
             </dd>
           </template>
         </dl>
@@ -70,29 +78,32 @@ function useTheirs() {
         <dd>
           <span class="conflict-who">自分：</span>
           <template v-if="f.key === 'ingredients' || f.key === 'steps'">
-            <ul class="conflict-lines"><li v-for="(l, i) in fieldLines(mine, f.key)" :key="i">{{ l }}</li></ul>
+            <ul class="conflict-lines" :role="f.key === 'steps' ? 'list' : undefined" :class="{ 'conflict-steps': f.key === 'steps', 'conflict-empty': isEmptyField(mine, f.key) }"><li v-for="(l, i) in fieldLines(mine, f.key)" :key="i">{{ l }}</li></ul>
           </template>
-          <template v-else>{{ fieldLines(mine, f.key)[0] }}</template>
+          <span v-else :class="{ 'conflict-empty': isEmptyField(mine, f.key) }">{{ fieldLines(mine, f.key)[0] }}</span>
         </dd>
         <dd>
           <span class="conflict-who">先に保存：</span>
           <template v-if="f.key === 'ingredients' || f.key === 'steps'">
-            <ul class="conflict-lines"><li v-for="(l, i) in fieldLines(theirs, f.key)" :key="i">{{ l }}</li></ul>
+            <ul class="conflict-lines" :role="f.key === 'steps' ? 'list' : undefined" :class="{ 'conflict-steps': f.key === 'steps', 'conflict-empty': isEmptyField(theirs, f.key) }"><li v-for="(l, i) in fieldLines(theirs, f.key)" :key="i">{{ l }}</li></ul>
           </template>
-          <template v-else>{{ fieldLines(theirs, f.key)[0] }}</template>
+          <span v-else :class="{ 'conflict-empty': isEmptyField(theirs, f.key) }">{{ fieldLines(theirs, f.key)[0] }}</span>
         </dd>
       </template>
     </dl>
+
+    <!-- 左右で見せる字が同じなのに値がちがう欄：何がちがうか分からないまま上書きしないように、一言出す -->
+    <p v-if="lookAlike.length" class="conflict-note">{{ lookAlike.map((k) => FIELDS.find((f) => f.key === k)?.label).join('・') }}は、見た目は同じですが、ちがいがあります。</p>
 
     <!-- 先に保存された内容の全体（食いちがわない欄も含む）。ふだんは折りたたむ -->
     <button type="button" class="btn-link" :aria-expanded="showAll ? 'true' : 'false'" @click="showAll = !showAll">
       {{ showAll ? '▼' : '▶' }} 先に保存された内容を全部見る
     </button>
     <dl v-if="showAll" class="conflict-all">
-      <template v-for="f in FIELDS" :key="f.key">
+      <template v-for="f in filledFields(theirs)" :key="f.key">
         <dt>{{ f.label }}</dt>
         <dd>
-          <ul class="conflict-lines"><li v-for="(l, i) in fieldLines(theirs, f.key)" :key="i">{{ l }}</li></ul>
+          <ul class="conflict-lines" :role="f.key === 'steps' ? 'list' : undefined" :class="{ 'conflict-steps': f.key === 'steps', 'conflict-empty': isEmptyField(theirs, f.key) }"><li v-for="(l, i) in fieldLines(theirs, f.key)" :key="i">{{ l }}</li></ul>
         </dd>
       </template>
     </dl>

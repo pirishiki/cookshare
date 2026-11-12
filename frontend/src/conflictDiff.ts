@@ -16,7 +16,10 @@ export const FIELDS: { key: FieldKey; label: string }[] = [
   { key: 'steps', label: '手順' },
 ]
 
-/** 欄の見せる字（行ごと）。空なら「なし」の 1 行 */
+/** 空の欄の見せる字。画面では薄い字（class conflict-empty）で出す。相手が「なし」と書いた内容と、見た目が同じにならないように、ふつうの語にしない */
+export const EMPTY_LABEL = '（未入力）'
+
+/** 欄の見せる字（行ごと）。空なら「（未入力）」の 1 行（食いちがう欄で、空の側が空白に見えて、何が空か分からなくならないように） */
 export function fieldLines(f: RecipeForm, key: FieldKey): string[] {
   let lines: string[]
   switch (key) {
@@ -47,7 +50,28 @@ export function fieldLines(f: RecipeForm, key: FieldKey): string[] {
       lines = f.steps.filter((s) => !isBlankStep(s)).map((s, i) => `${i + 1}. ${cleanText(s)}`)
       break
   }
-  return lines.length ? lines : ['なし']
+  // 空の見せ方：材料・手順は行がないとき、説明・調理時間・人数分は 1 行の空の字になる。どちらも「（未入力）」にそろえる
+  const shown = lines.filter((l) => l !== '')
+  return shown.length ? shown : [EMPTY_LABEL]
+}
+
+/**
+ * 見せる字が左右で同じなのに、値がちがう欄（食いちがう欄のうち）。
+ * 例：自分は説明が空・相手は説明に「（未入力）」と書いた。見た目が同じだと、何がちがうか分からないまま上書きしてしまうので、画面で一言出す
+ */
+export function lookAlikeFields(mine: RecipeForm, theirs: RecipeForm, keys: FieldKey[]): FieldKey[] {
+  return keys.filter((k) => fieldLines(mine, k).join('\n') === fieldLines(theirs, k).join('\n'))
+}
+
+/** 欄が空か（入力されていないか）。「自分の入力を見る」「全部見る」の一覧で、空の欄を出さないために使う */
+export function isEmptyField(f: RecipeForm, key: FieldKey): boolean {
+  const v = fieldValue(f, key)
+  return v === '' || v === '[]'
+}
+
+/** 一覧に出す欄（空でない欄だけ）。先に保存された内容（サーバーの内容）はタイトルが必須なので空にならないが、自分の入力は、409 の画面で全部消されていることがある（0 件になりうる。呼ぶ側で「入力はありませんでした」を出す） */
+export function filledFields(f: RecipeForm): { key: FieldKey; label: string }[] {
+  return FIELDS.filter((x) => !isEmptyField(f, x.key))
 }
 
 /**

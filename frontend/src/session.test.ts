@@ -227,7 +227,7 @@ describe('F11: 取り直しもだめ（7 日たった・ログアウト済み）
     expect(puts[0].body.version).toBe(1) // 読み直した version（2）ではなく、預かった version
     expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
     expect(ctx.has('保存する前に、別の場所で変更')).toBe(true) // 409 の画面
-    expect(ctx.has('調理時間：35')).toBe(true)
+    expect(ctx.has('調理時間 35 分')).toBe(true)
     expect(api.recipes[0].title).toBe('肉じゃが') // サーバーの内容は上書きされていない
   })
 

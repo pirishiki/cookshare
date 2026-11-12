@@ -241,6 +241,7 @@ function onDragEnd() {
           :ref="setInput('ingredient', row.key)"
           v-model="row.name"
           class="ing-name"
+          name="ingredientName"
           type="text"
           placeholder="名前"
           autocomplete="off"
@@ -250,6 +251,7 @@ function onDragEnd() {
         <input
           v-model="row.amount"
           class="ing-amount"
+          name="ingredientAmount"
           type="text"
           placeholder="量"
           autocomplete="off"
@@ -299,6 +301,7 @@ function onDragEnd() {
           :ref="setInput('step', row.key)"
           v-model="row.text"
           class="step-text"
+          name="step"
           rows="2"
           :aria-label="`手順 ${i + 1}`"
           :aria-invalid="errors.stepRows[i] || over(row.text, L.step) ? 'true' : undefined"
