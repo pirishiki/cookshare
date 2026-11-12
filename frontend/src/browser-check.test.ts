@@ -155,7 +155,7 @@ describe('⑤ 「自分の入力を見る」「先に保存された内容を全
 // ---------------------------------------------------------------- ⑥
 const POST_UNSURE = '通信が途中で切れました。この画面のまま、もう一度「投稿する」を押してください（重複はしません）'
 const EDIT_UNSURE = '通信が途中で切れました。この画面のまま、もう一度「保存する」を押してください'
-const REGISTER_UNSURE = '通信が途中で切れました。ログインを試してください'
+const REGISTER_NOT_DONE = '登録できていませんでした。もう一度「登録する」を押してください'
 
 describe('⑥ 通信切れ・時間切れの文言（サーバーが保存を済ませたあとのことがあるので、届かなかったと言い切らない）', () => {
   it('投稿：通信が途中で切れたら、確かめられないことと、もう一度押してよいことを伝える', async () => {
@@ -167,7 +167,7 @@ describe('⑥ 通信切れ・時間切れの文言（サーバーが保存を済
     await ctx.press('投稿する')
     gate.fail()
     await settle(6)
-    expect(ctx.has('保存できませんでした。入力は残してあります。')).toBe(true) // 1 行目はそのまま
+    expect(ctx.has('保存できたか分かりません。入力は残してあります。')).toBe(true) // 1 行目（2.2 節・2026-11-13 に変更）
     expect(ctx.has(POST_UNSURE)).toBe(true)
     expect(ctx.has('サーバーに届きませんでした')).toBe(false)
   })
@@ -186,7 +186,9 @@ describe('⑥ 通信切れ・時間切れの文言（サーバーが保存を済
     expect(ctx.has('サーバーに届きませんでした')).toBe(false)
   })
 
-  it('登録：通信が途中で切れたら、ログインを試すよう伝える', async () => {
+  // 2026-11-13（U5〜U7）：登録の通信が切れたら、画面が同じ値で 1 回ログインを試す。ここでは登録は届いていないので、
+  // 試しのログインが 401 になり「登録できていませんでした…」になる（「ログインを試してください」はログインも切れたときの文言）
+  it('登録：通信が途中で切れたら、同じ値でログインを試し、登録できていなかったと伝える', async () => {
     const ctx = await mountAt('/register')
     setValue(ctx.field('メールアドレス'), 'taro@example.com')
     setValue(ctx.field('ユーザー名'), 'taro_1')
@@ -197,7 +199,7 @@ describe('⑥ 通信切れ・時間切れの文言（サーバーが保存を済
     await ctx.press('登録する')
     gate.fail()
     await settle(6)
-    expect(ctx.has(REGISTER_UNSURE)).toBe(true)
+    expect(ctx.has(REGISTER_NOT_DONE)).toBe(true)
     expect(ctx.has('サーバーに届きませんでした')).toBe(false)
   })
 

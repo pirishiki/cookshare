@@ -733,7 +733,8 @@ describe('⑥-4 時間切れ（30 秒）のときは、サーバーがまだ処�
 describe('⑥-5 4xx でも、本物のサーバーの形（JSON で code あり）でない返事は、サーバーが断ったとは言わない', () => {
   // 途中の機械（プロキシの 403・404、ログイン画面の 404 など）が返した HTML。サーバーには届いていない
   const html = (status: number) => () => new Response('<html>Not Found</html>', { status, headers: { 'Content-Type': 'text/html' } })
-  const FAIL = '保存できませんでした。入力は残してあります。'
+  // 結果が分からない失敗の帯の 1 行目（画面設計書 2.2 節・2026-11-13 に変更）
+  const FAIL = '保存できたか分かりません。入力は残してあります。'
 
   it('削除：HTML の 404 は「すでに削除されています」にせず、詳細に残して赤の帯。押し直せば消せる', async () => {
     const api = createFakeApi()
@@ -746,7 +747,7 @@ describe('⑥-5 4xx でも、本物のサーバーの形（JSON で code あり�
     await settle(6)
     expect(ctx.has('すでに削除されています')).toBe(false)
     expect(ctx.pathname()).toBe(`/recipes/${r.id}`)
-    expect(ctx.has('削除できませんでした。もう一度お試しください')).toBe(true)
+    expect(ctx.has('通信が途中で切れました。削除できたか分かりません。もう一度「削除する」を押してください')).toBe(true) // 4 節の表（2026-11-13）
     expect(api.recipes).toHaveLength(1)
     await ctx.press('削除する')
     await settle(6)

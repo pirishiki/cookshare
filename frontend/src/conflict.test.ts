@@ -267,7 +267,7 @@ describe('F27: 409 のあと「自分の入力で保存する」を 2 回押す'
     await ctx.press(SAVE_MINE)
     gate.fail()
     await settle(4)
-    expect(ctx.has('保存できませんでした')).toBe(true)
+    expect(ctx.has('保存できたか分かりません')).toBe(true) // 結果が分からない失敗の 1 行目（2.2 節・2026-11-13）
     expect(isDisabled(saveButtons(ctx)[0])).toBe(false)
     expect(stillOwnInput(ctx)).toBe(true)
   })
@@ -408,9 +408,9 @@ describe('F39: 保存の返事が消えて、送り直した', () => {
     return { api, ctx, r }
   }
 
-  it('F39: 1 回目は「保存できませんでした」で入力が残る。2 回目は 409 になるが、中身が同じなので成功して詳細へ移る（version は進めすぎない）', async () => {
+  it('F39: 1 回目は「保存できたか分かりません」で入力が残る。2 回目は 409 になるが、中身が同じなので成功して詳細へ移る（version は進めすぎない）', async () => {
     const { api, ctx, r } = await lostThenRetry()
-    expect(ctx.has('保存できませんでした')).toBe(true)
+    expect(ctx.has('保存できたか分かりません')).toBe(true) // 結果が分からない失敗の 1 行目（2.2 節・2026-11-13）
     expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
     expect(api.recipes[0].version).toBe(2) // 返事は消えたが、保存は済んでいる
     await ctx.press('保存する')

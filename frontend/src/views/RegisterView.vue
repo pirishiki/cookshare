@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { onBeforeUnmount, reactive, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useCookShare } from '../context'
-import { ApiError, NetworkError } from '../session'
+import { ApiError } from '../session'
+import { isUncertain } from '../saveError'
 import { checkRegister } from '../validate'
-import { finishLogin } from '../afterLogin'
+import { finishLogin, settleDraftsAfterLogin } from '../afterLogin'
 import TextField from '../components/TextField.vue'
 import PasswordField from '../components/PasswordField.vue'
 
@@ -19,6 +20,19 @@ const errors = reactive<Partial<Record<Key, string>>>({})
 const banner = ref('')
 // メールが重なったとき、理由の下に「ログインはこちら」を出す
 const emailTaken = ref(false)
+
+/** 登録の結果が分からず、自動のログインも 401 だった（画面設計書 6 節・U6） */
+const REGISTER_NOT_DONE = '登録できていませんでした。もう一度「登録する」を押してください'
+/** 登録の結果が分からず、自動のログインも通信切れ・429 などだった（U7） */
+const REGISTER_UNSURE = '通信が途中で切れました。ログインを試してください'
+/** 登録はできたが、自動ではログインしなかった（できなかった）とき */
+const REGISTERED_LOGIN = '登録できました。ログインしてください'
+
+// 送っている間に別の画面へ移ったか（移っていたら、帯ではなく、いまの画面の上の知らせで結果を伝える）
+let alive = true
+onBeforeUnmount(() => {
+  alive = false
+})
 
 const redirectQuery = () => (typeof route.query.redirect === 'string' ? { redirect: route.query.redirect } : {})
 const loginTo = () => (typeof route.query.redirect === 'string' ? { path: '/login', query: redirectQuery() } : '/login')
@@ -43,23 +57,105 @@ async function submit() {
   try {
     await cs.session.register(checked.value)
   } catch (e) {
-    // 登録に失敗：続くログインは呼ばない。パスワード以外の入力は残す
+    if (isUncertain(e)) {
+      // 結果が分からない失敗（通信切れ・30 秒の時間切れ・5xx・読めない返事。U5〜U7）：サーバーで登録が済んでいることがある。
+      // ただし、送っている間に画面を離れた・だれかがログインしている：自動のログインはしない
+      // （離れた先の画面を勝手に移さない・ログイン中の別の人を切りかえない・その画面の知らせを消さない）。ログインを試してもらう
+      if (!canAutoLogin()) {
+        if (alive) banner.value = REGISTER_UNSURE
+        else cs.flash.show(REGISTER_UNSURE, 'error')
+        sending.value = false
+        return
+      }
+      await tryLoginOnce(checked.value.email, checked.value.password)
+      return
+    }
+    // サーバーが断ったと確かな失敗（400・409 など）：続くログインは呼ばない。パスワード以外の入力は残す
     form.password = ''
-    showError(e)
+    if (alive) showError(e)
+    else cs.flash.show('登録できませんでした。もう一度お試しください', 'error') // 送っている間に離れた：黙って終わらせない
     sending.value = false
     return
   }
-  // 登録はできた。続けてログインする。ここからの失敗では「登録」を二度と送らない
+  // 登録はできた。続けてログインする。ここからの失敗では「登録」を二度と送らない。
+  // 送っている間に画面を離れた・だれかがログインしている：自動のログインはせず（上と同じ理由）、登録できたことだけ伝える
+  if (!canAutoLogin()) {
+    cs.prefill.email = checked.value.email
+    const current = cs.session.state.user
+    if (alive && current) {
+      // ログイン中の人が、この画面（ログイン中でも開ける）から別のアカウントを登録した：切りかえない。
+      // 「ログインしてください」だけだと、いまの人のままなのか分かりにくいので、だれでログイン中かと、切りかえ方を伝える。
+      // もう一度「登録する」を押しても、メールが使われている（409）の理由が出るだけで、2 件にはならない
+      cs.flash.show(`登録できました。いまは「${current.displayName}」でログイン中です。新しいアカウントで使うには、ログアウトしてからログインしてください`, 'notice')
+    } else {
+      cs.flash.show(REGISTERED_LOGIN, 'notice')
+    }
+    sending.value = false
+    return
+  }
   try {
-    const user = await cs.session.login(checked.value.email, checked.value.password)
-    await finishLogin(cs, user.id)
+    const user = await cs.session.loginIfNone(checked.value.email, checked.value.password)
+    await afterAutoLogin(user)
   } catch {
     cs.prefill.email = checked.value.email
-    cs.flash.show('登録できました。ログインしてください', 'notice', { navigating: true })
-    await cs.router.replace({ path: '/login', query: redirectQuery() })
+    if (alive) {
+      cs.flash.show('登録できました。ログインしてください', 'notice', { navigating: true })
+      await cs.router.replace({ path: '/login', query: redirectQuery() })
+    } else {
+      // ログインを待っている間に離れた：離れた先の画面を移さず、知らせだけ出す
+      cs.flash.show('登録できました。ログインしてください', 'notice')
+    }
   } finally {
     sending.value = false
   }
+}
+
+/**
+ * 登録の結果が分からないとき：送ったときと同じメール・パスワードで、1 回だけ自動でログインを試す（画面設計書 6 節・U5〜U7）。
+ * パスワードは新しく持たない（引数は送ったときの値で、この関数が終われば捨てる。sessionStorage などにも書かない。
+ * 欄の値は画面の入力欄にあるだけ）。この試しは、ログインのロック（5 回）の回数に数えられるので、2 回目は自動ではしない。
+ * - 入れた → 登録できていた。ふつうのログインのあとと同じく、開こうとしていた画面（なければ一覧）へ
+ * - 401 → 登録できていなかった。入力はパスワード欄もふくめて残し、打ち直さずに「登録する」を押せるようにする
+ * - それ以外（通信切れ・429・5xx など）→ 登録の結果は分からないまま。登録画面に留まり、入力は残してログインを試してもらう
+ */
+async function tryLoginOnce(email: string, password: string) {
+  try {
+    const user = await cs.session.loginIfNone(email, password)
+    await afterAutoLogin(user)
+  } catch (e) {
+    // 本物のサーバーの 401 だけを「登録できていなかった」とする（code のない 4xx は session が NetworkError にしている）
+    const msg = e instanceof ApiError && e.status === 401 ? REGISTER_NOT_DONE : REGISTER_UNSURE
+    if (alive) banner.value = msg
+    else cs.flash.show(msg, 'error') // 送っている間に離れた：いまの画面の上に出す（何も出ずに終わらせない）
+  } finally {
+    sending.value = false
+  }
+}
+
+/** 自動でログインしてよいか：この画面にまだいて、だれもログインしていないときだけ */
+function canAutoLogin(): boolean {
+  return alive && !cs.session.state.user
+}
+
+/**
+ * 自動のログインが通ったあと。
+ * - user が null：返事を待っている間に別の人がログインしていた（loginIfNone がその人を切りかえず、札を捨てた）。
+ *   登録はできているので、そのことだけ伝える（何も出ずに終わらせない）
+ * - ログインを待っている間に画面を離れていた：離れた先の画面を移さず、預かりの片づけ（別の人の預かりを捨てる）だけして、
+ *   ログインしたことを伝える
+ */
+async function afterAutoLogin(user: { id: number } | null) {
+  if (!user) {
+    cs.prefill.email = form.email
+    cs.flash.show(REGISTERED_LOGIN, 'notice')
+    return
+  }
+  if (alive) {
+    await finishLogin(cs, user.id)
+    return
+  }
+  settleDraftsAfterLogin(cs, user.id)
+  cs.flash.show('登録できました。ログインしました', 'done')
 }
 
 function showError(e: unknown) {
@@ -71,11 +167,8 @@ function showError(e: unknown) {
     }
     emailTaken.value = e.status === 409 && !!e.fields.email
     banner.value = rest.length ? rest.join(' ') : Object.keys(e.fields).length ? '' : e.detail || '登録できませんでした'
-  } else if (e instanceof NetworkError) {
-    // 通信が途中で切れたとき（30 秒の時間切れも）、サーバーでは登録が済んでいることがある。「届かなかった」と言い切らず、
-    // ログインを試してもらう（済んでいれば入れる。済んでいなければ、ログインできない理由が出るので、もう一度登録できる）
-    banner.value = '通信が途中で切れました。ログインを試してください'
   } else {
+    // ここに来るのは確かな失敗だけ（結果が分からない失敗は tryLoginOnce へ回している）。念のため黙らずに出す
     banner.value = '登録できませんでした。もう一度お試しください'
   }
 }

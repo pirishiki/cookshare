@@ -24,6 +24,9 @@ type Recipe = {
   version: number
 }
 
+/** 削除の結果が分からない失敗の帯（画面設計書 4 節の表・2.2 節） */
+const DELETE_UNSURE = '通信が途中で切れました。削除できたか分かりません。もう一度「削除する」を押してください'
+
 const cs = useCookShare()
 const route = useRoute()
 const router = useRouter()
@@ -177,8 +180,14 @@ async function remove() {
     } else if (e instanceof ApiError && e.status === 403) {
       confirming.value = false
       banner.value = 'このレシピは削除できません'
+    } else if (isUncertain(e)) {
+      // 通信切れ・時間切れ・5xx・読めない返事（サーバーが断ったと確かでないもの全部。U11）：削除が済んでいて返事だけが消えたことがあるので、
+      // 「できませんでした」と言い切らない。レシピは詳細に残し、もう一度「削除する」を押せる（済んでいれば 404 で「すでに削除されています」）
+      banner.value = DELETE_UNSURE
+      // 済んでいたなら一覧から消えるよう、一覧にも読み直させる（時間切れなら少しあとにも）
+      cs.rereadListAfter(e)
     } else {
-      // 500・通信切れ：レシピは詳細に残し、もう一度「削除する」を押せる
+      // サーバーが断ったと確かな失敗（403 以外の 4xx）：レシピは詳細に残し、もう一度「削除する」を押せる
       banner.value = '削除できませんでした。もう一度お試しください'
     }
   } finally {

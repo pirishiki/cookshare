@@ -4,11 +4,21 @@
 import { ApiError, NetworkError, SessionExpiredError } from './session'
 import type { RecipeErrors } from './validate'
 
+/** サーバーが断ったと確かな失敗（400 など）の帯の 1 行目 */
 export const FAIL_BANNER = '保存できませんでした。入力は残してあります。'
+/** 結果が分からない失敗（isUncertain）の帯の 1 行目（画面設計書 2.2 節・U12）。「できませんでした」と言うと押し直しで 2 件になる */
+export const UNSURE_BANNER = '保存できたか分かりません。入力は残してあります。'
+/** 帯の 1 行目を、確かな失敗か結果が分からない失敗かで言い分ける（判定は isUncertain だけ） */
+const firstLine = (e: unknown) => (isUncertain(e) ? UNSURE_BANNER : FAIL_BANNER)
 /** 投稿の送り直し（同じ番号札）が 404：前の投稿が削除されていた（画面設計書 2.4 節） */
 export const DELETED_NOTICE = '前の投稿は削除されたので、新しい投稿として送ります。内容を確かめて、もう一度「投稿する」を押してください'
 /** 投稿の送り直しが 200 で、保存されていた中身が入力とちがう（画面設計書 2.4 節） */
 export const DIFFERENT_NOTICE = '前の送信がすでに保存されていました。内容がちがうので、編集して直してください'
+/** 送っている間に画面を離れ、返事で上の場面と分かったとき（いまの画面の上に出す。前に「「○○」は、」を付ける） */
+export const DIFFERENT_LEFT = '前の送信がすでに保存されていました。内容がちがうので、レシピを開いて編集して直してください'
+/** 上の場面で、そのレシピに前の編集の書きかけ（結果が分からなかった預かり）があり、入力を引き継げなかったとき */
+export const DIFFERENT_BLOCKED =
+  '前の送信がすでに保存されていましたが、そのレシピに編集の書きかけが預けてあるので、この入力を引き継げませんでした。この入力は預かってあります。先にそのレシピを開いて書きかけを保存してから、もう一度「投稿する」を押してください'
 /** 編集画面：作者でない・PUT が 403（画面設計書 1 節） */
 export const CANNOT_EDIT = 'このレシピは編集できません'
 /** 保存しようとしたら（または開いている間に）、レシピが削除されていた（画面設計書 5.1 節） */
@@ -88,13 +98,13 @@ export function describeFailure(e: unknown, kind: 'new' | 'edit'): { errors: Rec
     // 欄の理由がなく、帯に出す理由もないときは、サーバーの detail を出す（何も出ずに終わらせない）
     const lines = rest.length ? rest : Object.keys(e.fields ?? {}).length ? [] : [e.detail || `サーバーでエラーが起きました（${e.status}）`]
     // 5xx は、サーバーで保存が済んでいて返事だけがおかしいことがある（isUncertain）。押し直してよいことも伝える
-    return { errors, banner: { kind: 'error', lines: [FAIL_BANNER, ...lines, ...(isUncertain(e) ? [NETWORK_UNSURE[kind]] : [])] } }
+    return { errors, banner: { kind: 'error', lines: [firstLine(e), ...lines, ...(isUncertain(e) ? [NETWORK_UNSURE[kind]] : [])] } }
   }
   if (e instanceof NetworkError) {
     // 通信切れ・時間切れ（既定の理由）は、理由を言い換える。ほかの理由（2xx なのに返事が読めない、など）は、その理由を残して、押し直してよいことを足す
     const lines = e.message === 'サーバーに届きませんでした' ? [NETWORK_UNSURE[kind]] : [e.message, NETWORK_UNSURE[kind]]
-    return { errors: noErrors(), banner: { kind: 'error', lines: [FAIL_BANNER, ...lines] } }
+    return { errors: noErrors(), banner: { kind: 'error', lines: [firstLine(e), ...lines] } }
   }
   // 想定していない例外（たとえば 2xx の返事を読む途中の TypeError）。結果が分からない側なら、押し直してよいことを伝える
-  return { errors: noErrors(), banner: { kind: 'error', lines: [FAIL_BANNER, isUncertain(e) ? NETWORK_UNSURE[kind] : 'もう一度お試しください'] } }
+  return { errors: noErrors(), banner: { kind: 'error', lines: [firstLine(e), isUncertain(e) ? NETWORK_UNSURE[kind] : 'もう一度お試しください'] } }
 }

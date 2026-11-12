@@ -4,14 +4,20 @@ import type { InjectionKey } from 'vue'
 import type { Router } from 'vue-router'
 import type { createSession } from './session'
 import type { Flash } from './flash'
-import type { DraftStore } from './draft'
+import type { DraftStore, PendingEditStore, PendingPostStore } from './draft'
 
 export type CookShare = {
   session: ReturnType<typeof createSession>
   flash: Flash
   draft: DraftStore
+  /** 結果が分からない失敗のあとの投稿の預かり（番号札ごとの一覧。入力・番号札・savedAt。画面設計書 2.4 節・U14）。draft とは別の置き場 */
+  pendingPost: PendingPostStore
+  /** 結果が分からない失敗のあとの編集の預かり（レシピごとに 1 つ。入力・読んだ version・savedAt。U13）。draft とは別の置き場 */
+  pendingEdit: PendingEditStore
   router: Router
   randomId: () => string
+  /** いまの時刻（ミリ秒）。預かりの期限の判定に使う（Deps の now。省略時は Date.now） */
+  now: () => number
   /** 登録のあと続くログインに失敗したとき、ログイン画面のメール欄に入れておく値（URL に出さないため、ここに置く） */
   prefill: { email: string }
   /** 削除などで一覧の中身が古くなったとき、一覧を読み直させる合図（n が増える） */

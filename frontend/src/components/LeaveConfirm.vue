@@ -6,6 +6,8 @@ import { focusAfter, focusQuietly, takeFocusTicket } from '../focus'
 import type { FocusTicket } from '../focus'
 
 const emit = defineEmits<{ leave: []; stay: [] }>()
+// kept：いまの入力を預かってある（結果が分からない失敗のあと）。文言を「入力は預かってあります」にする（U15）
+defineProps<{ kept?: boolean }>()
 const box = ref<HTMLElement | null>(null)
 const stayBtn = ref<HTMLButtonElement | null>(null)
 // 枠を出す前に印があった場所（「やめる」「← 戻る」など）。「このまま書く」・Esc で閉じたら、そこへ印を戻す
@@ -30,7 +32,7 @@ onUnmounted(() => {
 
 <template>
   <div ref="box" class="leave-confirm" role="alertdialog" aria-labelledby="leave-confirm-text" @keydown.esc="stay">
-    <p id="leave-confirm-text"><strong>入力が消えます。移りますか？</strong></p>
+    <p id="leave-confirm-text"><strong>{{ kept ? '入力は預かってあります。移りますか？' : '入力が消えます。移りますか？' }}</strong></p>
     <button type="button" class="btn btn-danger btn-block" @click="emit('leave')">移る</button>
     <button ref="stayBtn" type="button" class="btn btn-block" @click="stay">このまま書く</button>
   </div>

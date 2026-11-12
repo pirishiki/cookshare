@@ -24,6 +24,8 @@ const isPut = (r: FakeRequest) => r.method === 'PUT' && /^\/api\/recipes\/\d+$/.
 const CONFIRM = '入力が消えます。移りますか？'
 const DELETED_NOTICE = '前の投稿は削除されたので、新しい投稿として送ります。内容を確かめて、もう一度「投稿する」を押してください'
 const FAIL_BANNER = '保存できませんでした。入力は残してあります。'
+// 結果が分からない失敗（通信切れ・5xx など）の帯の 1 行目（画面設計書 2.2 節・2026-11-13 に変更）
+const UNSURE_BANNER = '保存できたか分かりません。入力は残してあります。'
 const ZW = String.fromCodePoint(0x200b) // 幅のない空白（見えない字）
 const IDEOGRAPHIC_SPACE = String.fromCodePoint(0x3000)
 
@@ -195,7 +197,7 @@ describe('F30: 結果が分からないまま送り直す', () => {
     api.lostReply(isPost)
     await ctx.press('投稿する')
     await settle(4)
-    expect(ctx.has(FAIL_BANNER)).toBe(true)
+    expect(ctx.has(UNSURE_BANNER)).toBe(true)
     expect(api.recipes).toHaveLength(1) // サーバーには保存されている
     await ctx.press('投稿する')
     await settle(4)
@@ -218,8 +220,8 @@ describe('F30: 結果が分からないまま送り直す', () => {
     expect(api.recipes).toHaveLength(1)
     expect(ctx.pathname()).toBe(`/recipes/${saved.id}/edit`)
     expect(ctx.has('前の送信がすでに保存されていました。内容がちがうので、編集して直してください')).toBe(true)
-    // 編集画面には、保存されている内容が入っている（直した内容は、ここから直せる）
-    expect(ctx.field('タイトル').value).toBe('肉じゃが')
+    // 編集画面には、直した入力が引き継がれる（捨てない。保存されている内容は 409 と同じ 2 択で比べて見せる。U3・2026-11-13 に変更）
+    expect(ctx.field('タイトル').value).toBe('肉じゃが（直した版）')
   })
 
   // サーバーは前後の空白・見えない字を取り、空の行を取りのぞいて保存する。200 で返る内容はその整えた形。
@@ -328,7 +330,7 @@ describe('F7: 保存に失敗したとき、入力は消えない', () => {
   it.each([
     ['通信切れ', (api: FakeApi) => api.networkDown(isPost)],
     ['500（サーバーが止まっている）', (api: FakeApi) => api.replyError(isPost, 500, 'server_error', MSG.server)],
-  ])('F7: %s。赤の帯「保存できませんでした。入力は残してあります。」。入れたものは全部残り、また押せる', async (_n, fail) => {
+  ])('F7: %s。赤の帯「保存できたか分かりません。入力は残してあります。」。入れたものは全部残り、また押せる', async (_n, fail) => {
     const { api, ctx } = await openNew()
     await ctx.fill({
       ...BASIC,
@@ -338,7 +340,7 @@ describe('F7: 保存に失敗したとき、入力は消えない', () => {
     fail(api)
     await ctx.press('投稿する')
     await settle(4)
-    expect(ctx.has(FAIL_BANNER)).toBe(true)
+    expect(ctx.has(UNSURE_BANNER)).toBe(true)
     expect(ctx.pathname()).toBe('/recipes/new')
     const r = ctx.read()
     expect(r.title).toBe('肉じゃが')
@@ -1163,13 +1165,13 @@ describe('編集画面', () => {
 })
 
 describe('F7: 編集の保存の失敗でも入力は消えない', () => {
-  it('F7: 保存が通信切れで失敗。「保存できませんでした。入力は残してあります。」。入力は消えず、そのまま押し直せる（version は読んだまま）', async () => {
+  it('F7: 保存が通信切れで失敗。「保存できたか分かりません。入力は残してあります。」。入力は消えず、そのまま押し直せる（version は読んだまま）', async () => {
     const { api, ctx } = await openEdit()
     api.networkDown(isPut)
     await ctx.fill({ title: '直した', steps: ['一', '二', '三'] })
     await ctx.press('保存する')
     await settle(4)
-    expect(ctx.has(FAIL_BANNER)).toBe(true)
+    expect(ctx.has(UNSURE_BANNER)).toBe(true)
     expect(ctx.read().title).toBe('直した')
     expect(ctx.read().steps).toEqual([['一'], ['二'], ['三']])
     await ctx.press('保存する')

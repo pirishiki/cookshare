@@ -315,7 +315,7 @@ describe('F28: 先に削除されていた／サーバーの失敗', () => {
     await settle(4)
     expect(ctx.pathname()).toBe(`/recipes/${mine.id}`)
     expect(api.recipes).toHaveLength(1)
-    expect(ctx.has('削除できませんでした。もう一度お試しください')).toBe(true) // 赤の帯の文言（10 節）
+    expect(ctx.has('通信が途中で切れました。削除できたか分かりません。もう一度「削除する」を押してください')).toBe(true) // 赤の帯の文言（4 節の表・2026-11-13）
     expect(ctx.has('削除しています…')).toBe(false) // 送り終わって、押せる状態に戻った
     // 押せる状態に戻っている
     await confirmDelete(ctx)
