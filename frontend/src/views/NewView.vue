@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // 投稿（画面設計書 2.4 節・5 節）：番号札（Idempotency-Key）で 2 回押しを防ぎ、書きかけで離れるときは確認する
-import { onBeforeUnmount, reactive, ref } from 'vue'
+import { onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterLink, isNavigationFailure, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
-import { DRAFT_MISMATCH, DRAFT_UNREADABLE } from '../draft'
+import { DRAFT_MISMATCH, DRAFT_UNREADABLE, PENDING_EXPIRED, isPendingExpired } from '../draft'
 import { checkRecipe, formFingerprint, sameRecipe } from '../validate'
 import { emptyForm, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
@@ -29,9 +29,16 @@ const sending = ref(false)
 
 // 番号札：画面を開いたときに 1 つ作る（押すたびには作らない）。結果が分からない失敗のあとも、同じ札で送り直す
 let key = ''
+/**
+ * 結果が分からない失敗のあと、いまの番号札を預けている（cs.pendingPost）ときの「預けた時刻」。null なら預けていない。
+ * 同じ番号札で 2 回目・3 回目に失敗しても、最初に預けた時刻のまま保つ（サーバーの番号札の 7 日は、最初の保存から数えるので、
+ * 新しい時刻に書きかえると、6 日の期限が実際より遅れて、期限切れの札で 2 件になることがある）
+ */
+let heldSince: number | null = null
 
-// ログイン画面へ移る前に預けた入力を戻す（画面設計書 2.4 節）。
+// ① ログイン画面へ移る前に預けた入力を戻す（画面設計書 2.4 節）。
 // 預けた人とログイン中の人を、ここでも比べる（別のアカウントの入力を、別の人の画面に戻さない）
+let restored = false
 const d = cs.draft.peek()
 if (d && d.kind === 'new' && ownerId !== null) {
   const saved = readDraftForm(d.form)
@@ -39,6 +46,7 @@ if (d && d.kind === 'new' && ownerId !== null) {
     cs.flash.show(DRAFT_MISMATCH, 'notice')
   } else if (saved) {
     Object.assign(form, fromPlain(saved))
+    restored = true
     if (typeof d.idempotencyKey === 'string' && d.idempotencyKey !== '') key = d.idempotencyKey
   } else {
     // 同じ人の預かりなのに読めない（形がちがう）：黙って捨てず、戻せなかったと伝える
@@ -46,7 +54,66 @@ if (d && d.kind === 'new' && ownerId !== null) {
   }
   cs.draft.clear()
 }
+
+// ② 結果が分からない失敗のあとの投稿の預かり（U1〜U10）を戻す。再読み込み・開き直しのあとも、入力と同じ番号札で送れるように。
+// 起こりうる組み合わせ：
+// - ① で何も戻していない → 預かりの入力を戻す
+// - ① で同じ番号札の入力を戻した（預けたあと札が切れてログインし直した）→ 入力は ① のもの（新しいほう）で、札の期限だけ預かりで決める
+// - ① で別の入力（「新しいレシピとして投稿し直す」の引き継ぎ＝札なし など）を戻した → 預かりには触らない
+//   （いま開いた入力を優先する。預かりは消さずに残し、次に投稿画面を開いたときに戻る＝黙って消さない）
+const p = ownerId !== null ? cs.pendingPost.peek() : null
+let pendingNotice: FormBanner = null
+if (p && ownerId !== null && p.kind === 'new') {
+  const pKey = typeof p.idempotencyKey === 'string' && p.idempotencyKey !== '' ? p.idempotencyKey : null
+  if (p.userId !== ownerId) {
+    // 別の人の預かり：戻さずに捨てる（ログインしたときにも捨てているが、すり抜けた場合のため）
+    cs.pendingPost.clear()
+    cs.flash.show(DRAFT_MISMATCH, 'notice')
+  } else if (restored && key !== pKey) {
+    // ① で別の入力を戻した：預かりは残す（上のとおり）
+  } else {
+    const saved = restored ? plainForm(form) : readDraftForm(p.form)
+    if (!saved || pKey === null) {
+      cs.pendingPost.clear()
+      if (!restored) cs.flash.show(DRAFT_UNREADABLE, 'notice')
+    } else {
+      if (!restored) Object.assign(form, fromPlain(saved))
+      if (isPendingExpired(p.savedAt, cs.now())) {
+        // 6 日を過ぎた・時計が戻った：サーバーで番号札が切れているかもしれないので使わない（入力は戻したまま）。
+        // 番号札は新しく作り、前の投稿が保存されたかを一覧で確かめてもらう（古い札は置き場からも捨てる）
+        key = ''
+        cs.pendingPost.clear()
+        pendingNotice = { kind: 'notice', lines: [PENDING_EXPIRED] }
+      } else {
+        key = pKey
+        heldSince = p.savedAt as number
+      }
+    }
+  }
+}
 if (!key) key = cs.randomId()
+if (pendingNotice) banner.value = pendingNotice
+
+/** いまの入力と番号札を、投稿の預かりに書く（結果が分からない失敗の「その場」と、そのあと入力を直したとき） */
+function writePending(k: string) {
+  if (ownerId === null) return
+  if (heldSince === null) heldSince = cs.now()
+  cs.pendingPost.save({ userId: ownerId, kind: 'new', idempotencyKey: k, savedAt: heldSince, form: plainForm(form) })
+}
+/** 番号札を捨てるとき（成功・404）：その札の預かりも空にする。別の札の預かり（② で残したもの）は消さない */
+function dropPending(k: string) {
+  const cur = cs.pendingPost.peek()
+  if (cur && cur.idempotencyKey === k) cs.pendingPost.clear()
+  if (k === key) heldSince = null
+}
+// 預けているあいだに入力を直したら、預かりも直す（直したあとで再読み込みしても、直した入力が戻るように）
+watch(
+  form,
+  () => {
+    if (heldSince !== null && !sending.value) writePending(key)
+  },
+  { deep: true },
+)
 
 // 何も入れていない形と比べて「入力があるか」を決める（空の行を足しただけは数えない）
 const EMPTY = formFingerprint(plainForm(emptyForm()))
@@ -82,30 +149,53 @@ async function submit() {
     if (!saved || typeof saved.id !== 'number') throw new NetworkError('サーバーの返事を読めませんでした')
     cs.listVersion.n++ // 一覧が開いていても古くならないよう、読み直させる
     if (!alive) {
-      // 送っている間に別の画面へ移った：引き戻さず、いまの画面の上に知らせだけ出す
+      // 送っている間に別の画面へ移った：引き戻さず、いまの画面の上に知らせだけ出す。番号札は使い終えたので、預かりも空にする
+      dropPending(sentKey)
       cs.flash.show(`「${body.title}」を投稿しました`, 'done')
       return
     }
     leave.release()
     let nav
-    if (res.status === 200 && !sameRecipe(body, saved)) {
-      // 前の送信がすでに保存されていて、中身が入力とちがう：保存されたほうを編集して直してもらう（黙って捨てない）
+    const differs = res.status === 200 && !sameRecipe(body, saved)
+    if (differs) {
+      // 前の送信がすでに保存されていて、中身が入力とちがう（U3）：入力は捨てず、保存済みのレシピの編集画面に引き継ぐ。
+      // 編集画面は、入力欄を自分の入力にし、保存されていた内容を 409 と同じ 2 択で見せる
+      if (ownerId !== null) {
+        cs.draft.save({ userId: ownerId, kind: 'edit', recipeId: saved.id, version: saved.version, alreadySaved: true, form: plainForm(form) })
+      }
       cs.flash.show(DIFFERENT_NOTICE, 'notice', { navigating: true })
       nav = await router.replace(`/recipes/${saved.id}/edit`)
     } else {
       nav = await router.replace(`/recipes/${saved.id}`)
     }
-    // 移れなかった（別の移動が先に入った、など）：入力が残っているのに、確認なしで離れられる状態にしない
-    if (isNavigationFailure(nav) && alive) leave.hold()
+    if (isNavigationFailure(nav)) {
+      // 移れなかった（別の移動が先に入った、など）：入力はこの画面に残っているので、引き継ぎの預かりは捨てる。
+      // 番号札とその預かりは残す（もう一度押すと、同じ札で前の保存が返る。再読み込みしても札が戻る）
+      if (differs) cs.draft.clear()
+      // 入力が残っているのに、確認なしで離れられる状態にしない
+      if (alive) leave.hold()
+    } else {
+      // 移れた：番号札は使い終えたので、預かりも空にする（次に投稿画面を開いたとき、前の入力が戻らない）
+      dropPending(sentKey)
+    }
   } catch (e) {
     if (!alive) {
       // 送っている間に別の画面へ移った（「移る」を選んだ）。結果だけは黙らずに伝える。
       // 通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い、いまの一覧も読み直させる
       // （「一覧で確かめて」と言ったとき、開いている一覧が古いままにならないように）
-      if (isUncertain(e)) cs.rereadListAfter(e)
+      if (isUncertain(e)) {
+        cs.rereadListAfter(e)
+        // 入力と番号札も預ける（このあと投稿画面を開き直して書き直しても、同じ札で送れて 2 件にならない）
+        writePending(sentKey)
+      } else if (e instanceof ApiError && e.status === 404) {
+        dropPending(sentKey) // 番号札のレシピが削除されていた：この札はもう使わない
+      }
       cs.flash.show(leftSaveMessage(e, body.title, 'new'), 'error')
       return
     }
+    // 結果が分からない失敗：その場で、入力・番号札・預けた時刻を預ける（再読み込み・開き直しのあとも同じ札で送れる）。
+    // 400 などサーバーが断ったと確かな失敗では預けない（札は使い切られず、入力も画面に残っている）
+    if (isUncertain(e)) writePending(sentKey)
     if (e instanceof SessionExpiredError) {
       // 取り直しもだめ：入力と番号札を預けて、ログイン画面へ（この強制的な移動では確認を出さない）
       if (ownerId !== null) cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form) })
@@ -117,7 +207,8 @@ async function submit() {
         cs.draft.clear()
       }
     } else if (e instanceof ApiError && e.status === 404) {
-      // 同じ番号札のレシピが削除されていた：新しい番号札に変え、自動では送らない
+      // 同じ番号札のレシピが削除されていた：新しい番号札に変え、自動では送らない（古い札の預かりも捨てる）
+      dropPending(sentKey)
       key = cs.randomId()
       banner.value = { kind: 'notice', lines: [DELETED_NOTICE] }
     } else {

@@ -6,7 +6,7 @@ import type { Router, RouterHistory } from 'vue-router'
 import AppRoot from './App.vue'
 import { createSession } from './session'
 import { createFlash } from './flash'
-import { createDraftStore } from './draft'
+import { createDraftStore, PENDING_POST_KEY } from './draft'
 import { COOKSHARE } from './context'
 import type { CookShare } from './context'
 import ListView from './views/ListView.vue'
@@ -24,11 +24,15 @@ export type Deps = {
   sessionStorage: Storage // ログイン画面へ移るときの入力の預かり
   history: RouterHistory // テストでは createMemoryHistory()
   randomId: () => string // 投稿の Idempotency-Key を作る
+  now?: () => number // いまの時刻（ミリ秒）。預かりの期限（6 日）の判定用。省略すると Date.now。テストでは差しかえる
 }
 
 export function createCookShare(deps: Deps): { app: App; router: Router } {
   const session = createSession({ fetch: deps.fetch, localStorage: deps.localStorage })
   const draft = createDraftStore(deps.sessionStorage)
+  // 投稿の預かりは、ログイン画面へ移るときの預かりと別の置き場（片方が、もう片方を上書きして消さないように）
+  const pendingPost = createDraftStore(deps.sessionStorage, PENDING_POST_KEY)
+  const now = deps.now ?? (() => Date.now())
 
   const router = createRouter({
     history: deps.history,
@@ -80,8 +84,10 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     session,
     flash,
     draft,
+    pendingPost,
     router,
     randomId: deps.randomId,
+    now,
     prefill: { email: '' },
     listVersion,
     listCheck,

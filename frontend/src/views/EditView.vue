@@ -8,10 +8,10 @@ import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { DRAFT_MISMATCH, DRAFT_UNREADABLE } from '../draft'
 import { checkRecipe, formFingerprint, sameRecipe } from '../validate'
-import type { RecipeForm } from '../validate'
+import type { RecipeBody, RecipeForm } from '../validate'
 import { emptyForm, formFromRecipe, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
-import { CANNOT_EDIT, DELETED_WHILE_EDITING, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
+import { CANNOT_EDIT, DELETED_WHILE_EDITING, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
 import type { FormBanner } from '../saveError'
 import { parseRecipeId } from '../recipeId'
 import { useLeaveGuard } from '../leaveGuard'
@@ -47,6 +47,11 @@ const repostBtn = ref<HTMLElement | null>(null)
 const keptBtn = ref<HTMLElement | null>(null)
 /** 保存を送っている間に、削除の合図が来た（返事が別の失敗でも、送り終えたあとに「削除されました」にする） */
 let goneDuringSend = false
+/**
+ * 結果が分からない失敗になった保存で送った中身（直近のもの）。押し直したときの 409 の「先に保存された内容」がこれと同じなら、
+ * 別の場所の変更ではなく自分の前の送信が保存されていたので、「前の送信がすでに保存されていました…」の一言を出す（U3 の編集版）
+ */
+let unsureBody: RecipeBody | null = null
 
 // 読んだレシピの番号・version と、読んだ内容（「変えたか」を比べる元）
 let recipeId = 0
@@ -102,6 +107,7 @@ async function load() {
   showKept.value = false
   reposting.value = false
   goneDuringSend = false
+  unsureBody = null
   banner.value = null
   errors.value = noErrors()
   leave.hold()
@@ -136,6 +142,8 @@ async function load() {
     ownerId = me.id
     let values = formFromRecipe(r)
     baseline = formFingerprint(values)
+    // U3 の引き継ぎで、開いた時点から食いちがいの画面を出すときの「先に保存された内容」
+    let theirsOnOpen: RecipeDetail | null = null
     // ログイン画面へ移る前に預けた、このレシピの直しかけを戻す。預けた人とログイン中の人を、ここでも比べる
     const d = cs.draft.peek()
     if (d && d.kind === 'edit' && d.recipeId === r.id) {
@@ -144,8 +152,16 @@ async function load() {
         cs.flash.show(DRAFT_MISMATCH, 'notice')
       } else if (saved && typeof d.version === 'number') {
         values = saved
-        // 預けたときに読んでいた version で送る（ログイン画面にいる間に別の場所で直されていたら 409 になり、黙って上書きしない）
-        version = d.version
+        if (d.alreadySaved === true) {
+          // 投稿の送り直しで「前の送信がすでに保存されていて、中身がちがう」と分かって引き継いだ入力（U3）。
+          // 409 と同じ 2 択にする：入力欄は自分の入力、いま読んだ内容が「先に保存された内容」。
+          // 次に送る version は、比べて見せる内容（いま読んだもの）の version（「自分の入力で保存する」がそれを上書きする）。
+          // いま読んだ内容が自分の入力と同じなら、食いちがいはないので、ふつうの編集画面にする
+          if (formFingerprint(saved) !== baseline) theirsOnOpen = r
+        } else {
+          // 預けたときに読んでいた version で送る（ログイン画面にいる間に別の場所で直されていたら 409 になり、黙って上書きしない）
+          version = d.version
+        }
       } else {
         // 同じ人の預かりなのに読めない（形がちがう・version がない）：黙って捨てず、戻せなかったと伝える
         cs.flash.show(DRAFT_UNREADABLE, 'notice')
@@ -153,6 +169,7 @@ async function load() {
       cs.draft.clear()
     }
     Object.assign(form, fromPlain(values))
+    conflict.value = theirsOnOpen
     phase.value = 'ready'
   } catch (e) {
     if (!alive || my !== loadId) return
@@ -306,6 +323,9 @@ async function save(fromPanel = false) {
       if (theirs409 && theirs409.id === id && typeof theirs409.version === 'number') {
         version = theirs409.version
         conflict.value = theirs409
+        // 先に保存された内容が、結果が分からなかった前の送信と同じ：自分の前の送信が保存されていた。入力（直したもの）は残したまま一言出す
+        if (unsureBody && sameRecipe(unsureBody, theirs409)) banner.value = { kind: 'notice', lines: [DIFFERENT_NOTICE] }
+        unsureBody = null
         await nextTick()
         // 押したボタンが消えるので、印を食いちがいの画面へ移す
         focusAfter(ticket, conflictBox.value)
@@ -314,6 +334,8 @@ async function save(fromPanel = false) {
         banner.value = { kind: 'error', lines: [e.detail || 'ほかの画面で先に変更されました。開き直してください'] }
       }
     } else {
+      // 結果が分からない失敗：送った中身を覚えておく（押し直したときの 409 が、自分の前の送信のせいか分かるように）
+      if (isUncertain(e)) unsureBody = body
       const r = describeFailure(e, 'edit')
       errors.value = r.errors
       banner.value = r.banner

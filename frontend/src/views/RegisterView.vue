@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { onBeforeUnmount, reactive, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useCookShare } from '../context'
-import { ApiError, NetworkError } from '../session'
+import { ApiError } from '../session'
+import { isUncertain } from '../saveError'
 import { checkRegister } from '../validate'
 import { finishLogin } from '../afterLogin'
 import TextField from '../components/TextField.vue'
@@ -19,6 +20,17 @@ const errors = reactive<Partial<Record<Key, string>>>({})
 const banner = ref('')
 // メールが重なったとき、理由の下に「ログインはこちら」を出す
 const emailTaken = ref(false)
+
+/** 登録の結果が分からず、自動のログインも 401 だった（画面設計書 6 節・U6） */
+const REGISTER_NOT_DONE = '登録できていませんでした。もう一度「登録する」を押してください'
+/** 登録の結果が分からず、自動のログインも通信切れ・429 などだった（U7） */
+const REGISTER_UNSURE = '通信が途中で切れました。ログインを試してください'
+
+// 送っている間に別の画面へ移ったか（移っていたら、帯ではなく、いまの画面の上の知らせで結果を伝える）
+let alive = true
+onBeforeUnmount(() => {
+  alive = false
+})
 
 const redirectQuery = () => (typeof route.query.redirect === 'string' ? { redirect: route.query.redirect } : {})
 const loginTo = () => (typeof route.query.redirect === 'string' ? { path: '/login', query: redirectQuery() } : '/login')
@@ -43,9 +55,15 @@ async function submit() {
   try {
     await cs.session.register(checked.value)
   } catch (e) {
-    // 登録に失敗：続くログインは呼ばない。パスワード以外の入力は残す
+    if (isUncertain(e)) {
+      // 結果が分からない失敗（通信切れ・30 秒の時間切れ・5xx・読めない返事。U5〜U7）：サーバーで登録が済んでいることがある
+      await tryLoginOnce(checked.value.email, checked.value.password)
+      return
+    }
+    // サーバーが断ったと確かな失敗（400・409 など）：続くログインは呼ばない。パスワード以外の入力は残す
     form.password = ''
-    showError(e)
+    if (alive) showError(e)
+    else cs.flash.show('登録できませんでした。もう一度お試しください', 'error') // 送っている間に離れた：黙って終わらせない
     sending.value = false
     return
   }
@@ -62,6 +80,28 @@ async function submit() {
   }
 }
 
+/**
+ * 登録の結果が分からないとき：送ったときと同じメール・パスワードで、1 回だけ自動でログインを試す（画面設計書 6 節・U5〜U7）。
+ * パスワードは新しく持たない（引数は送ったときの値で、この関数が終われば捨てる。sessionStorage などにも書かない。
+ * 欄の値は画面の入力欄にあるだけ）。この試しは、ログインのロック（5 回）の回数に数えられるので、2 回目は自動ではしない。
+ * - 入れた → 登録できていた。ふつうのログインのあとと同じく、開こうとしていた画面（なければ一覧）へ
+ * - 401 → 登録できていなかった。入力はパスワード欄もふくめて残し、打ち直さずに「登録する」を押せるようにする
+ * - それ以外（通信切れ・429・5xx など）→ 登録の結果は分からないまま。登録画面に留まり、入力は残してログインを試してもらう
+ */
+async function tryLoginOnce(email: string, password: string) {
+  try {
+    const user = await cs.session.login(email, password)
+    await finishLogin(cs, user.id)
+  } catch (e) {
+    // 本物のサーバーの 401 だけを「登録できていなかった」とする（code のない 4xx は session が NetworkError にしている）
+    const msg = e instanceof ApiError && e.status === 401 ? REGISTER_NOT_DONE : REGISTER_UNSURE
+    if (alive) banner.value = msg
+    else cs.flash.show(msg, 'error') // 送っている間に離れた：いまの画面の上に出す（何も出ずに終わらせない）
+  } finally {
+    sending.value = false
+  }
+}
+
 function showError(e: unknown) {
   if (e instanceof ApiError) {
     const rest: string[] = []
@@ -71,11 +111,8 @@ function showError(e: unknown) {
     }
     emailTaken.value = e.status === 409 && !!e.fields.email
     banner.value = rest.length ? rest.join(' ') : Object.keys(e.fields).length ? '' : e.detail || '登録できませんでした'
-  } else if (e instanceof NetworkError) {
-    // 通信が途中で切れたとき（30 秒の時間切れも）、サーバーでは登録が済んでいることがある。「届かなかった」と言い切らず、
-    // ログインを試してもらう（済んでいれば入れる。済んでいなければ、ログインできない理由が出るので、もう一度登録できる）
-    banner.value = '通信が途中で切れました。ログインを試してください'
   } else {
+    // ここに来るのは確かな失敗だけ（結果が分からない失敗は tryLoginOnce へ回している）。念のため黙らずに出す
     banner.value = '登録できませんでした。もう一度お試しください'
   }
 }

@@ -10,8 +10,12 @@ export type CookShare = {
   session: ReturnType<typeof createSession>
   flash: Flash
   draft: DraftStore
+  /** 結果が分からない失敗のあとの投稿の預かり（入力・番号札・savedAt。画面設計書 2.4 節）。draft とは別の置き場 */
+  pendingPost: DraftStore
   router: Router
   randomId: () => string
+  /** いまの時刻（ミリ秒）。預かりの期限の判定に使う（Deps の now。省略時は Date.now） */
+  now: () => number
   /** 登録のあと続くログインに失敗したとき、ログイン画面のメール欄に入れておく値（URL に出さないため、ここに置く） */
   prefill: { email: string }
   /** 削除などで一覧の中身が古くなったとき、一覧を読み直させる合図（n が増える） */

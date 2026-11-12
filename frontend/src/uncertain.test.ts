@@ -56,7 +56,7 @@ const unreadableOk = (api: FakeApi, match: (r: FakeRequest) => boolean) =>
   api.intercept(match, async (_r, next) => {
     await next()
     return new Response('<html>Wi-Fi にログインしてください</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
-  })
+  }, { times: 1 }) // 1 回だけ（2 回目の送り直しは、本物の返事に戻る）
 /** 4xx なのに code のない返事（プロキシの HTML）。サーバーが断ったとは言えない */
 const proxy403 = (api: FakeApi, match: (r: FakeRequest) => boolean) =>
   api.intercept(match, () => new Response('<html>blocked</html>', { status: 403, headers: { 'Content-Type': 'text/html' } }))
@@ -237,12 +237,13 @@ describe('U3: 通信が切れたあと誤字を直して押し直したら、1 �
     await ctx.press('投稿する')
     await settle(6)
     const saved = api.recipes[0]
+    const savedVersion = saved.version // PUT のあとで偽サーバー側の version が進むので、先に控える
     api.clearCalls()
     await ctx.press('自分の入力で保存する')
     await settle(6)
     const puts = api.calls.filter(isPut)
     expect(puts).toHaveLength(1)
-    expect(puts[0].body.version).toBe(saved.version)
+    expect(puts[0].body.version).toBe(savedVersion)
     expect(puts[0].body.title).toBe('肉じゃが（直した版）')
     expect(api.recipes).toHaveLength(1)
     expect(api.recipes[0].title).toBe('肉じゃが（直した版）')
