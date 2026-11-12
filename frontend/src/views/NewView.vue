@@ -121,7 +121,7 @@ async function submit() {
       key = cs.randomId()
       banner.value = { kind: 'notice', lines: [DELETED_NOTICE] }
     } else {
-      const r = describeFailure(e)
+      const r = describeFailure(e, 'new')
       errors.value = r.errors
       banner.value = r.banner
     }

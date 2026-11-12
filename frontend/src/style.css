@@ -589,6 +589,15 @@ fieldset.plain > .drag-hint + .rows {
   margin: 0;
   padding-left: 1.2em;
 }
+/* 入力されていない側の「（未入力）」。相手が書いた字（たとえば「なし」）と見た目で区別できるよう、薄い字にする */
+.conflict-empty {
+  color: var(--muted);
+}
+/* 手順は「1. …」と番号が字に入っているので、点は付けない（点と番号が両方出ない）。上の .conflict-lines より後ろに置く */
+.conflict-steps {
+  list-style: none;
+  padding-left: 0;
+}
 .conflict-all {
   margin: 8px 0;
 }

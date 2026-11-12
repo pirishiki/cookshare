@@ -70,17 +70,31 @@ export function splitFields(fields: Record<string, string>): { errors: RecipeErr
   return { errors, rest }
 }
 
-/** 保存の失敗（403・404・409・札切れ以外）を、欄の理由と赤の帯に分ける */
-export function describeFailure(e: unknown): { errors: RecipeErrors; banner: FormBanner } {
+/**
+ * 通信が途中で切れたとき（30 秒の時間切れも）の帯の 2 行目。サーバーでは保存が済んでいることがあるので、
+ * 「届かなかった」と言い切らず、もう一度押してよいことを伝える。
+ * 投稿は同じ番号札で送り直すので 2 件にならない。編集は version で送るので、済んでいれば 409 → 同じ内容なら成功になる
+ */
+export const NETWORK_UNSURE = {
+  // 「この画面のまま」：番号札は画面を開いたときに作るので、再読み込みや開き直しで打ち直すと別の札になり、1 回目が保存済みなら 2 件になる
+  new: '通信が途中で切れました。この画面のまま、もう一度「投稿する」を押してください（重複はしません）',
+  edit: '通信が途中で切れました。この画面のまま、もう一度「保存する」を押してください',
+} as const
+
+/** 保存の失敗（403・404・409・札切れ以外）を、欄の理由と赤の帯に分ける。kind は、投稿画面か編集画面か（押すボタンの名前がちがう） */
+export function describeFailure(e: unknown, kind: 'new' | 'edit'): { errors: RecipeErrors; banner: FormBanner } {
   if (e instanceof ApiError) {
     const { errors, rest } = splitFields(e.fields)
     // 欄の理由がなく、帯に出す理由もないときは、サーバーの detail を出す（何も出ずに終わらせない）
     const lines = rest.length ? rest : Object.keys(e.fields ?? {}).length ? [] : [e.detail || `サーバーでエラーが起きました（${e.status}）`]
-    return { errors, banner: { kind: 'error', lines: [FAIL_BANNER, ...lines] } }
+    // 5xx は、サーバーで保存が済んでいて返事だけがおかしいことがある（isUncertain）。押し直してよいことも伝える
+    return { errors, banner: { kind: 'error', lines: [FAIL_BANNER, ...lines, ...(isUncertain(e) ? [NETWORK_UNSURE[kind]] : [])] } }
   }
   if (e instanceof NetworkError) {
-    const why = e.message === 'サーバーに届きませんでした' ? 'サーバーに届きませんでした。通信を確かめて、もう一度お試しください' : e.message
-    return { errors: noErrors(), banner: { kind: 'error', lines: [FAIL_BANNER, why] } }
+    // 通信切れ・時間切れ（既定の理由）は、理由を言い換える。ほかの理由（2xx なのに返事が読めない、など）は、その理由を残して、押し直してよいことを足す
+    const lines = e.message === 'サーバーに届きませんでした' ? [NETWORK_UNSURE[kind]] : [e.message, NETWORK_UNSURE[kind]]
+    return { errors: noErrors(), banner: { kind: 'error', lines: [FAIL_BANNER, ...lines] } }
   }
-  return { errors: noErrors(), banner: { kind: 'error', lines: [FAIL_BANNER, 'もう一度お試しください'] } }
+  // 想定していない例外（たとえば 2xx の返事を読む途中の TypeError）。結果が分からない側なら、押し直してよいことを伝える
+  return { errors: noErrors(), banner: { kind: 'error', lines: [FAIL_BANNER, isUncertain(e) ? NETWORK_UNSURE[kind] : 'もう一度お試しください'] } }
 }

@@ -32,7 +32,7 @@ async function conflict(viewport: 'desktop' | 'mobile' = 'desktop') {
 const puts = (api: FakeApi) => api.calls.filter(isPut)
 const saveButtons = (ctx: Ctx) => ctx.buttons(new RegExp(`${SAVE_MINE}|送っています…`))
 /** 409 の画面のまま、自分の入力（調理時間 40）が見えていて、入力欄にも入っている */
-const stillOwnInput = (ctx: Ctx) => ctx.has('調理時間：40') && ctx.field('調理時間').value === '40'
+const stillOwnInput = (ctx: Ctx) => ctx.has('調理時間 40 分') && ctx.field('調理時間').value === '40'
 
 describe('F18: 保存で 409', () => {
   it('F18: パソコン。入力は消えず、自分の入力と先に保存された内容を左右に出し、食いちがう欄が見える。選べるボタンと、それぞれの説明がある', async () => {
@@ -44,8 +44,8 @@ describe('F18: 保存で 409', () => {
     // 左右の見出し（ボタンの字「自分の入力で保存する」「先に保存された内容を使う」とは別の、ちょうどその字の要素）
     expect(ctx.exact('自分の入力').length).toBeGreaterThan(0)
     expect(ctx.exact('先に保存された内容').length).toBeGreaterThan(0)
-    expect(ctx.has('調理時間：40')).toBe(true)
-    expect(ctx.has('調理時間：35')).toBe(true)
+    expect(ctx.has('調理時間 40 分')).toBe(true)
+    expect(ctx.has('調理時間 35 分')).toBe(true)
     expect(ctx.has('肉じゃが（改）')).toBe(true) // 自分の入力（タイトル）も消えていない
     expect(ctx.find(SAVE_MINE)).not.toBeNull()
     expect(ctx.find(USE_THEIRS)).not.toBeNull()
@@ -134,8 +134,8 @@ describe('F18: 保存で 409', () => {
     expect(puts(api)).toHaveLength(2)
     expect(puts(api)[1].body.version).toBe(2)
     expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
-    expect(ctx.has('調理時間：36')).toBe(true)
-    expect(ctx.has('調理時間：40')).toBe(true)
+    expect(ctx.has('調理時間 36 分')).toBe(true)
+    expect(ctx.has('調理時間 40 分')).toBe(true)
     await ctx.press(SAVE_MINE)
     await settle(4)
     expect(puts(api)).toHaveLength(3)
@@ -430,7 +430,7 @@ describe('F39: 保存の返事が消えて、送り直した', () => {
     await settle(4)
     expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
     expect(ctx.has('保存する前に、別の場所で変更')).toBe(true)
-    expect(ctx.has('調理時間：35')).toBe(true)
+    expect(ctx.has('調理時間 35 分')).toBe(true)
     expect(api.recipes[0].cookingMinutes).toBe(35) // サーバーの内容は上書きされていない
   })
 })

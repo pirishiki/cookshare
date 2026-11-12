@@ -72,7 +72,9 @@ function showError(e: unknown) {
     emailTaken.value = e.status === 409 && !!e.fields.email
     banner.value = rest.length ? rest.join(' ') : Object.keys(e.fields).length ? '' : e.detail || '登録できませんでした'
   } else if (e instanceof NetworkError) {
-    banner.value = 'サーバーに届きませんでした。通信を確かめて、もう一度お試しください'
+    // 通信が途中で切れたとき（30 秒の時間切れも）、サーバーでは登録が済んでいることがある。「届かなかった」と言い切らず、
+    // ログインを試してもらう（済んでいれば入れる。済んでいなければ、ログインできない理由が出るので、もう一度登録できる）
+    banner.value = '通信が途中で切れました。ログインを試してください'
   } else {
     banner.value = '登録できませんでした。もう一度お試しください'
   }
@@ -89,7 +91,7 @@ function showError(e: unknown) {
       </template>
     </TextField>
     <TextField id="reg-username" v-model="form.username" label="ユーザー名（半角英数字と _）" :error="errors.username" autocomplete="username" />
-    <TextField id="reg-display" v-model="form.displayName" label="表示名" :error="errors.displayName" autocomplete="nickname" />
+    <TextField id="reg-display" v-model="form.displayName" label="表示名" :error="errors.displayName" autocomplete="off" />
     <PasswordField id="reg-password" v-model="form.password" v-model:shown="shown" label="パスワード" :error="errors.password" autocomplete="new-password" />
     <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは submit() の sending で止める -->
     <button type="submit" class="btn btn-primary btn-block" :aria-disabled="sending ? 'true' : undefined">{{ sending ? '送っています…' : '登録する' }}</button>

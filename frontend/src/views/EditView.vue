@@ -18,7 +18,7 @@ import { useLeaveGuard } from '../leaveGuard'
 import RecipeFields from '../components/RecipeFields.vue'
 import LeaveConfirm from '../components/LeaveConfirm.vue'
 import ConflictPanel from '../components/ConflictPanel.vue'
-import { FIELDS, fieldLines } from '../conflictDiff'
+import { fieldLines, filledFields } from '../conflictDiff'
 
 const cs = useCookShare()
 const route = useRoute()
@@ -314,7 +314,7 @@ async function save(fromPanel = false) {
         banner.value = { kind: 'error', lines: [e.detail || 'ほかの画面で先に変更されました。開き直してください'] }
       }
     } else {
-      const r = describeFailure(e)
+      const r = describeFailure(e, 'edit')
       errors.value = r.errors
       banner.value = r.banner
     }
@@ -410,11 +410,13 @@ function cancel() {
     <!-- 「先に保存された内容を使う」のあとも、自分の入力を見られる -->
     <div v-if="kept" class="kept">
       <button ref="keptBtn" type="button" class="btn-link" :aria-expanded="showKept ? 'true' : 'false'" @click="showKept = !showKept">自分の入力を見る</button>
+      <!-- 全部の欄が空のとき（409 の画面で入力を消してから「先に保存された内容を使う」を押した場合）。押しても何も出ないように見えないように -->
+      <p v-if="showKept && !filledFields(kept).length" class="conflict-note">入力はありませんでした</p>
       <dl v-if="showKept" class="conflict-all">
-        <template v-for="f in FIELDS" :key="f.key">
+        <template v-for="f in filledFields(kept)" :key="f.key">
           <dt>{{ f.label }}</dt>
           <dd>
-            <ul class="conflict-lines"><li v-for="(l, i) in fieldLines(kept, f.key)" :key="i">{{ l }}</li></ul>
+            <ul class="conflict-lines" :role="f.key === 'steps' ? 'list' : undefined" :class="{ 'conflict-steps': f.key === 'steps' }"><li v-for="(l, i) in fieldLines(kept, f.key)" :key="i">{{ l }}</li></ul>
           </dd>
         </template>
       </dl>
