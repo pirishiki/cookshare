@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -234,6 +235,21 @@ func referencesTable(ctx context.Context, conn *sql.Conn, table, parent string) 
 
 // DB は、テストが中身を確かめるための入口
 func (s *Store) DB() *sql.DB { return s.db }
+
+// CheckReadable は、生きているかの確認（/api/healthz）のために、アプリの表（users）を 1 件だけ読む。
+// SELECT 1 では DB のファイルや表が壊れていても通ってしまうので、本物の表を読む（docs/scenarios-web.md の A8）。
+// 書き込まない・トランザクションを開かない。ただし接続は 1 本（SetMaxOpenConns(1)）なので、
+// 本物の要求が接続を使っているあいだは待つ。呼ぶ側の待ちの上限（healthzTimeout＝8 秒）は busy_timeout（5 秒）より長いので、
+// 本物の要求が通せるあいだは healthz も成功する。
+// 行が 0 件（まだだれも登録していない）は、読めたので成功
+func (s *Store) CheckReadable(ctx context.Context) error {
+	var id int64
+	err := s.db.QueryRowContext(ctx, "SELECT id FROM users LIMIT 1").Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}
 
 // Close はデータベースを閉じる
 func (s *Store) Close() error {

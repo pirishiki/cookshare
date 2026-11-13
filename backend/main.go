@@ -24,6 +24,9 @@ func fileDSN(path string) string {
 // shutdownGrace は、止める合図のあと、送っている途中の返事を待つ最長の時間
 const shutdownGrace = 10 * time.Second
 
+// envDevNoWebName は、画面のファイルなしで起動してよい印の環境変数（開発のときだけ "1" にする。本番は付けない）
+const envDevNoWebName = "COOKSHARE_DEV_NO_WEB"
+
 func main() {
 	// os.Exit は defer を飛ばすので、本体は別の関数に分けて、終了コードだけここで返す
 	os.Exit(realMain())
@@ -39,6 +42,20 @@ func realMain() int {
 		// 鍵の値は出さない（短くても本物の鍵の一部かもしれないため）
 		slog.Error("環境変数 JWT_SECRET（32 文字以上）を設定してください")
 		return 1
+	}
+	// 画面のファイル（index.html）が入っているか。DB を開く前に確かめる（断るときに DB のファイルを作らない）。
+	// 入っていなければ、既定では起動を断る（docs/scenarios-web.md の B2・C2）。
+	// 本番で画面を入れ忘れたまま「healthz は 200 なのに画面が出ない」状態で動き続けないよう、安全な側に倒す。
+	// 開発（画面は Vite の別サーバー）のときだけ、COOKSHARE_DEV_NO_WEB が文字どおり "1" なら API だけで動く
+	// （" 1"・"01"・"true" などは無効。A9）
+	web := webFiles
+	if !hasWebIndex(web) {
+		if os.Getenv(envDevNoWebName) != "1" {
+			slog.Error("画面のファイル（index.html）が実行ファイルに入っていません。scripts/build-linux.sh でビルドしてください（開発で API だけ動かすときは COOKSHARE_DEV_NO_WEB=1）")
+			return 1
+		}
+		slog.Warn("画面のファイルがありません（API だけで動きます）", "env", envDevNoWebName)
+		web = nil
 	}
 	// データベースのファイル。環境変数で変えられる
 	dbPath := os.Getenv("COOKSHARE_DB")
@@ -65,7 +82,7 @@ func realMain() int {
 	}
 
 	clock := realClock{}
-	srv := newServer(NewHandler(store, clock, secret))
+	srv := newServer(NewHandlerWithWeb(store, clock, secret, web))
 
 	// Ctrl+C や終了の合図を受けたら、送っている途中の返事を待ってから、DB を閉じて終わる
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

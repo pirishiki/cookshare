@@ -127,7 +127,7 @@
 | 写真（レシピ・作った一皿） | EC2 で SQLite を確かめたあと（第 3 段階 3-5。recipe-design.md D4）。投稿画面に写真の欄は作らない |
 | リフレッシュトークンを HttpOnly の Cookie に置く | 今は localStorage（画面設計書 2.4 節）。XSS で盗まれにくくなるが、API の変更（本文→Cookie）と CSRF 対策が要る。公開前の見直しで考える |
 | net/http が handler の前に返す要求（形のおかしい要求・ヘッダー過大・ヘッダー読みの時間切れ）のログ | アプリのアクセスログには残らない（scenarios-logging.md 2.7 節。2026-11-13 に例外と決定）。**決定（2026-11-13）**：CloudFront のアクセスログを S3 に取る（14 日で自動削除）。くわしくは [infrastructure.md](infrastructure.md) D7 |
-| 本番のビルドは `go build -trimpath` | panic の記録に、ソースの絶対パス（`C:/Users/…`）が入らないようにする。**決定（2026-11-13）**：デプロイの手順と CI に入れる（infrastructure.md 3.2 節。実装は 1-5 の前。README にも書いた） |
+| 本番のビルドは `go build -trimpath` | panic の記録に、ソースの絶対パス（`C:/Users/…`）が入らないようにする。**決定（2026-11-13）**：デプロイの手順と CI に入れる（infrastructure.md 3.2 節。実装は 1-5 の前。README にも書いた）。**実装済み・CI で確かめる（PR⑧）**：`scripts/build-linux.sh` で作り、**そのスクリプトの最後で**（手元でも CI の `linux-build` でも同じ手順で）実行ファイルにビルドした場所のパスが入っていないことと、画面の JS が入っていることを `grep -a -c -F` で確かめる（`strings` は使わない） |
 | ログの中の相手の IP | 書き出しの失敗の行（`write tcp 自分->相手の IP:ポート: broken pipe`）に相手の IP が入りうる（前の `log.Printf` でも同じ）。**決定（2026-11-13）**：CloudFront を前に置くと、Go に届く接続の相手は CloudFront の通路になるので、アプリのログに利用者の IP は出ない。利用者の IP は CloudFront のログだけに残り、14 日で消す（infrastructure.md D8） |
 | ログの CloudWatch Logs への送信・保存期間 | ログは標準出力に JSON 1 行で出る形まで 1-3.5 で済ませた。**決定（2026-11-13）**：CloudWatch エージェントで `/cookshare/app`（ap-southeast-2）へ、保存 30 日（infrastructure.md D6） |
 | 失敗理由の統計 | データが貯まってから |

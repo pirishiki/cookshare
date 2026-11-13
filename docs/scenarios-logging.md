@@ -8,7 +8,7 @@
 - 既存の `log.Printf`（handler.go・main.go・cleanup.go の 11 か所）を**すべて** slog に置きかえる。`log.Printf` はコードに残さない。
 - 1 回の**（handler まで届いた）**リクエストにつき、終わったときに**アクセスログを必ず 1 行**出す（例外は 2.7 節）。フィールド：
   `time`・`level`・`msg`（`"request"`）・`request_id`・`method`・`path`・`route`・`status`・`duration_ms`・`user_id`（ログイン済みのときだけ）。
-- `route` は集計しやすいように番号を型にした形（`/api/recipes/{id}`）。道に当てはまらないときは `"unmatched"`。
+- `route` は集計しやすいように番号を型にした形（`/api/recipes/{id}`）。道に当てはまらないときは `"unmatched"`。`/api/healthz` は `"healthz"`（画面の有無によらない）。**画面ありのとき**（`NewHandlerWithWeb`。本番の形）は、`/api` ちょうど・`/api/` で始まる道は今までどおりで、それ以外は `/assets` の下が `"assets"`、ほかは全部 `"web"`（200・404・405 のどれでも。[scenarios-web.md](scenarios-web.md) の W15・A2）。画面なし（`NewHandler`・開発の `COOKSHARE_DEV_NO_WEB=1`）では、`/api` 以外の道も `"unmatched"` のまま。
 - `user_id` は数字の利用者番号。札の確認が成功した場所（`requireUser`）で、リクエストごとのログの入れ物に書きこむ（ログの層で札を読み直さない）。メールアドレスは出さない。
 - `path` は `r.URL.Path` だけ（`?` 以降は出さない）。**200 文字で切る**。レシピの番号はそのまま出す。存在しない道もそのまま出す（200 文字で切る）。
 - 重さ：2xx・3xx・4xx は INFO、5xx と panic は ERROR。
@@ -57,7 +57,7 @@
 | 番号 | 場面 | 期待 |
 | --- | --- | --- |
 | P1 | `/api/recipes/12` | `path` は `/api/recipes/12`、`route` は `/api/recipes/{id}` |
-| P2 | 存在しない道 `/wp-login.php` | 404、`path` はそのまま、`route` は `"unmatched"` |
+| P2 | 存在しない道 `/wp-login.php` | 404、`path` はそのまま、`route` は `"unmatched"`（画面なしのとき。画面ありでは画面の道なので `"web"`。`/api/xxx` なら画面ありでも `"unmatched"`） |
 | P3 | 1000 文字の道 | `path` は 200 文字まで。1 行の JSON のまま |
 | P4 | 改行・引用符・制御文字・壊れた UTF-8 をふくむ道（`%0A` など） | ログが 1 行のまま。JSON として読める（偽の行を作れない） |
 
@@ -111,7 +111,7 @@
 - 起動の行は `runServer` が出す（待ち受けの場所は `ln.Addr()` から）。`realMain` では出さない。
 - 掃除の失敗・書き出しの失敗は WARN か ERROR。待ちきれない停止・DB を閉じられないは ERROR（X7）。**失敗で終わるときは「止まりました」の INFO を出さない**（正しく止まったと読みちがえないため）。
 - `newServer(handler http.Handler) *http.Server`：`realMain` が使う `http.Server` の作り（タイムアウトと `ErrorLog` を含む）。`ErrorLog` は slog の WARN に向く（`srv.ErrorLog.Print("x")` で WARN の JSON 1 行が出る）。
-- `withAccessLog(logger *slog.Logger, next http.HandlerFunc) http.Handler`：アクセスログの包み。`next` が値を `panic` したとき、書き出し前なら行を出して 500 の JSON、書き出し後なら行を出して `http.ErrAbortHandler` を投げ直す。`next` 自身が `http.ErrAbortHandler` を投げたとき（X10）は、書き出し前でも 500 を書かず、WARN・`aborted: true` で記録して切る。500 を書く途中でさらに panic したときも、`http.ErrAbortHandler` で切る。X7 の「止まりました」は、失敗のとき `msg` が「止まりました」の行が 0 行であることで確かめる（INFO の行数の差だけで比べない）。`ErrAbortHandler` 以外の値は、net/http の `panic serving` の行（値と相手の IP つき）に出ない。
+- `withAccessLog(logger *slog.Logger, next http.HandlerFunc) http.Handler`：アクセスログの包み（画面ありのときは、`route` の決め方だけを差しかえた `withAccessLogRoute` を使う。中身は同じ）。`next` が値を `panic` したとき、書き出し前なら行を出して 500 の JSON、書き出し後なら行を出して `http.ErrAbortHandler` を投げ直す。`next` 自身が `http.ErrAbortHandler` を投げたとき（X10）は、書き出し前でも 500 を書かず、WARN・`aborted: true` で記録して切る。500 を書く途中でさらに panic したときも、`http.ErrAbortHandler` で切る。X7 の「止まりました」は、失敗のとき `msg` が「止まりました」の行が 0 行であることで確かめる（INFO の行数の差だけで比べない）。`ErrAbortHandler` 以外の値は、net/http の `panic serving` の行（値と相手の IP つき）に出ない。
 - `Store.closeHook func() error`：テスト用の足場（本番では nil）。本物の `db.Close()` が失敗したら、hook は呼んでも結果を上書きしない（失敗を消さない）。
 - 番号として読めないレシピの道（`/api/recipes/abc`）の `route` も `"unmatched"`。
 - `path` の 200 文字は**文字数**（文字の途中で切らない）。
