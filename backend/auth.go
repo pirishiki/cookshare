@@ -253,9 +253,16 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	// 成功時の「失敗の回数を消す」までを守る（別のログインがかけたロックを、消してしまわないため）
 	slot := a.loginSlot(key)
 	select {
-	case slot <- struct{}{}: // 鍵を取れた
-	case <-r.Context().Done():
-		return // 待っている間に相手が切断した。照合（遅い処理）をせずにやめる
+	case slot <- struct{}{}: // すぐ鍵を取れた
+	default:
+		if a.loginWaitHook != nil {
+			a.loginWaitHook() // 鍵がふさがっていて、待ちに入る（テスト用の合図）
+		}
+		select {
+		case slot <- struct{}{}: // 待って鍵を取れた
+		case <-r.Context().Done():
+			return // 待っている間に相手が切断した。照合（遅い処理）をせずにやめる
+		}
 	}
 	unlock := sync.OnceFunc(func() { <-slot }) // 途中で抜けても、必ず 1 回だけ開ける
 	defer unlock()

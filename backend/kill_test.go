@@ -38,25 +38,72 @@ func freeAddr(t *testing.T) string {
 	return fmt.Sprintf(":%d", l.Addr().(*net.TCPAddr).Port)
 }
 
-// startServer は、このテスト自身をサーバーとして別プロセスで起動し、答えるまで待つ
-func startServer(t *testing.T, dbPath, addr string) *exec.Cmd {
-	t.Helper()
+// tryStartServer は、このテスト自身をサーバーとして別プロセスで起動し、答えるまで待つ。
+// 起動に失敗したら（その番号をほかの通信が先に使っていた、など）、プロセスを止めて err を返す。
+// 「答えた相手が、自分が起動した子ではなく、同じ番号を使っていた別のもの」を見逃さないよう、
+// 答えが返ったあとも少し待って、子がまだ生きていることを確かめる
+func tryStartServer(dbPath, addr string) (*exec.Cmd, error) {
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(),
 		"COOKSHARE_TEST_SERVER=1", "COOKSHARE_DB="+dbPath, "COOKSHARE_ADDR="+addr, "JWT_SECRET="+testJWTSecret)
 	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
 	url := "http://127.0.0.1" + addr + "/api/recipes"
 	for i := 0; i < 100; i++ {
+		select {
+		case <-exited:
+			return nil, fmt.Errorf("サーバーが起動の途中で終わりました（%s）", addr)
+		default:
+		}
 		if resp, err := http.Get(url); err == nil {
 			resp.Body.Close()
-			return cmd
+			select {
+			case <-exited:
+				return nil, fmt.Errorf("答えたのは別のものでした（%s）", addr)
+			case <-time.After(300 * time.Millisecond):
+				return cmd, nil
+			}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	_ = cmd.Process.Kill()
-	t.Fatal("サーバーが起動しませんでした")
+	<-exited
+	return nil, fmt.Errorf("サーバーが起動しませんでした（%s）", addr)
+}
+
+// startServerFresh は、空いている番号を探して起動する。番号を探してから使うまでのすき間に
+// ほかの通信が取ってしまうことがあるので、失敗したら別の番号で最大 5 回やり直す
+func startServerFresh(t *testing.T, dbPath string) (*exec.Cmd, string) {
+	t.Helper()
+	var last error
+	for i := 0; i < 5; i++ {
+		addr := freeAddr(t)
+		cmd, err := tryStartServer(dbPath, addr)
+		if err == nil {
+			return cmd, addr
+		}
+		last = err
+	}
+	t.Fatalf("サーバーを起動できませんでした: %v", last)
+	return nil, ""
+}
+
+// startServer は、前に使った番号で起動し直す。番号は変えられないので、同じ番号で最大 5 回やり直す
+func startServer(t *testing.T, dbPath, addr string) *exec.Cmd {
+	t.Helper()
+	var last error
+	for i := 0; i < 5; i++ {
+		cmd, err := tryStartServer(dbPath, addr)
+		if err == nil {
+			return cmd
+		}
+		last = err
+		time.Sleep(300 * time.Millisecond)
+	}
+	t.Fatalf("サーバーを起動し直せませんでした: %v", last)
 	return nil
 }
 
@@ -88,10 +135,9 @@ func postJSON(t *testing.T, url, token string, body any) (int, map[string]any) {
 // 登録・投稿のあとにサーバーを強制終了して起動し直しても、データが残っていること
 func TestDataSurvivesServerKill(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "kill.db")
-	addr := freeAddr(t)
+	srv, addr := startServerFresh(t, dbPath)
 	base := "http://127.0.0.1" + addr
 
-	srv := startServer(t, dbPath, addr)
 	reg := map[string]any{"email": "kill@example.com", "password": "password1", "username": "kill_user", "displayName": "強制終了"}
 	if code, m := postJSON(t, base+"/api/auth/register", "", reg); code != http.StatusCreated {
 		_ = srv.Process.Kill()
