@@ -38,19 +38,34 @@ func freeAddr(t *testing.T) string {
 	return fmt.Sprintf(":%d", l.Addr().(*net.TCPAddr).Port)
 }
 
+// testServer は、別プロセスで動かしているサーバー。
+// Wait は、見張りの goroutine が終わりを見つけるのを待つだけ（Cmd.Wait を 2 回呼ばないため）
+type testServer struct {
+	*exec.Cmd
+	exited chan struct{}
+}
+
+func (s *testServer) Wait() error {
+	<-s.exited
+	return nil
+}
+
 // tryStartServer は、このテスト自身をサーバーとして別プロセスで起動し、答えるまで待つ。
 // 起動に失敗したら（その番号をほかの通信が先に使っていた、など）、プロセスを止めて err を返す。
 // 「答えた相手が、自分が起動した子ではなく、同じ番号を使っていた別のもの」を見逃さないよう、
 // 答えが返ったあとも少し待って、子がまだ生きていることを確かめる
-func tryStartServer(dbPath, addr string) (*exec.Cmd, error) {
+func tryStartServer(dbPath, addr string) (*testServer, error) {
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(),
 		"COOKSHARE_TEST_SERVER=1", "COOKSHARE_DB="+dbPath, "COOKSHARE_ADDR="+addr, "JWT_SECRET="+testJWTSecret)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	// cmd.Wait を呼ぶのはここの 1 か所だけ（2 か所から呼ぶとデータ競合になる）。
+	// 呼び出し側の Wait は、ここの終わりを待つだけにする
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
+	srv := &testServer{Cmd: cmd, exited: exited}
 	url := "http://127.0.0.1" + addr + "/api/recipes"
 	for i := 0; i < 100; i++ {
 		select {
@@ -64,7 +79,7 @@ func tryStartServer(dbPath, addr string) (*exec.Cmd, error) {
 			case <-exited:
 				return nil, fmt.Errorf("答えたのは別のものでした（%s）", addr)
 			case <-time.After(300 * time.Millisecond):
-				return cmd, nil
+				return srv, nil
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -76,7 +91,7 @@ func tryStartServer(dbPath, addr string) (*exec.Cmd, error) {
 
 // startServerFresh は、空いている番号を探して起動する。番号を探してから使うまでのすき間に
 // ほかの通信が取ってしまうことがあるので、失敗したら別の番号で最大 5 回やり直す
-func startServerFresh(t *testing.T, dbPath string) (*exec.Cmd, string) {
+func startServerFresh(t *testing.T, dbPath string) (*testServer, string) {
 	t.Helper()
 	var last error
 	for i := 0; i < 5; i++ {
@@ -92,7 +107,7 @@ func startServerFresh(t *testing.T, dbPath string) (*exec.Cmd, string) {
 }
 
 // startServer は、前に使った番号で起動し直す。番号は変えられないので、同じ番号で最大 5 回やり直す
-func startServer(t *testing.T, dbPath, addr string) *exec.Cmd {
+func startServer(t *testing.T, dbPath, addr string) *testServer {
 	t.Helper()
 	var last error
 	for i := 0; i < 5; i++ {
