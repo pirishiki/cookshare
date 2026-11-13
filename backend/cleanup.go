@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 )
 
@@ -46,7 +46,8 @@ func (s *Store) Cleanup(now time.Time) error {
 func cleanupLoop(ctx context.Context, store *Store, clock Clock, interval time.Duration) {
 	run := func() {
 		if err := store.Cleanup(clock.Now()); err != nil {
-			log.Printf("古い行の掃除に失敗: %v", err)
+			// 次の回にまたやるので、止めずに WARN で知らせる
+			slog.Warn("古い行の掃除に失敗", "err", err)
 		}
 	}
 	run()

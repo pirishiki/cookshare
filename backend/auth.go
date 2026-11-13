@@ -552,6 +552,8 @@ func (a *App) requireUser(w http.ResponseWriter, r *http.Request) (userJSON, boo
 	if !found {
 		return unauthorized()
 	}
+	// 札の確認が通ったここでだけ、アクセスログの user_id を書く（ログの層で札を読み直さない。メールは書かない）
+	setLogUser(r, user.ID)
 	return user, true
 }
 
