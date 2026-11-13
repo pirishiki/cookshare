@@ -4,7 +4,7 @@
 
 ## 1. 範囲と決まり
 
-- Go 標準の `log/slog` で、**標準出力に JSON 1 行 = 1 件**で出す。アプリ自身はファイルに保存しない（EC2 では systemd → journald。CloudWatch Logs に送る仕組みは 1-4 で決める）。
+- Go 標準の `log/slog` で、**標準出力に JSON 1 行 = 1 件**で出す。アプリ自身はファイルに保存しない（EC2 では systemd が標準出力を `/var/log/cookshare/app.log` に追記し、CloudWatch エージェントがそのファイルを読んで CloudWatch Logs に送る。2026-11-13 に決定。[infrastructure.md](infrastructure.md) D6）。
 - 既存の `log.Printf`（handler.go・main.go・cleanup.go の 11 か所）を**すべて** slog に置きかえる。`log.Printf` はコードに残さない。
 - 1 回の**（handler まで届いた）**リクエストにつき、終わったときに**アクセスログを必ず 1 行**出す（例外は 2.7 節）。フィールド：
   `time`・`level`・`msg`（`"request"`）・`request_id`・`method`・`path`・`route`・`status`・`duration_ms`・`user_id`（ログイン済みのときだけ）。
@@ -95,7 +95,7 @@
 
 ### 2.7 net/http が handler の前に返すもの（例外）
 
-形のおかしい要求（400）・ヘッダーが大きすぎる（431）・`ReadHeaderTimeout` の時間切れなどは、net/http が handler に渡す前に返すので、**アクセスログも `X-Request-Id` も付かない**。1 節の「必ず 1 行」は、handler まで届いたリクエストの話。このとりこぼしの扱いは 1-4 で決める。
+形のおかしい要求（400）・ヘッダーが大きすぎる（431）・`ReadHeaderTimeout` の時間切れなどは、net/http が handler に渡す前に返すので、**アクセスログも `X-Request-Id` も付かない**。1 節の「必ず 1 行」は、handler まで届いたリクエストの話。このとりこぼしの扱いは 1-4 で決めた（2026-11-13）：CloudFront のアクセスログを S3 に 14 日取る（[infrastructure.md](infrastructure.md) D7）。
 
 ## 2.8 テストから見える形（契約）
 
@@ -125,5 +125,5 @@
 
 ## 4. 作らないもの
 
-- CloudWatch Logs に送る仕組み・ログの保存期間：1-4 AWS 設計で決める。
+- CloudWatch Logs に送る仕組み・ログの保存期間：1-4 で決めた（2026-11-13）。CloudWatch エージェントで送り、保存 30 日（[infrastructure.md](infrastructure.md) D6）。
 - リクエストの本文・返事の本文のログ：個人の情報が入るので作らない。
