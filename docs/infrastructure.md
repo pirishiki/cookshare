@@ -50,8 +50,8 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 | VPC | 公開サブネット 1 つ（ap-southeast-2a）。インターネットゲートウェイあり（VPC オリジンに必要）。**NAT ゲートウェイなし** |
 | セキュリティグループ | 入る：CloudFront の VPC オリジン専用の門番（`CloudFront-VPCOrigins-Service-SG`）から TCP 8080 だけ。出る：HTTPS（443）だけ（VPC の DNS・時刻の通信はこの門番の外で通る）。SSH（22）は開けない。**作る順番**：VPC オリジンを先に作る → その門番の ID を引く → EC2 側の「入る」のルールを足す（Terraform は 2 段階の `apply` か `depends_on`）。**片づける順番**：EC2 側のルールを先に消さないと、VPC・サブネットが消せないことがある（1-5 で確かめる） |
 | EC2 | t4g.micro（Arm）。AMI は ID で固定し（`ignore_changes = [ami, user_data]`）、新しい AMI が出たときに勝手に作り直さない。ルートディスク gp3 8GB・暗号化。**IMDSv2 必須**（`http_tokens = required`）。キーペアなし。**CPU クレジットは `standard`**（t4g の既定は `unlimited` で、負荷が続くと追加料金がかかる）。メモリ使用量を 1-5 で見る（nano にする前に、SSM・CloudWatch の 2 つのエージェントと一緒に動かして確かめる） |
-| 起動のしくみ | `user_data` は秘密を出力しない（`set -x` を使わない）。順番は、① `sqlite3`・CloudWatch エージェントを入れる ② **CloudWatch エージェントを先に動かす**（戻しの失敗の理由をログに残すため。戻しのログは `/var/log/cookshare/restore.log`）③ プログラムを S3 から取る（取り消せない「戻し」より前に、置き忘れで止まるのを防ぐ）④ JWT_SECRET を用意（D5）⑤ unit を有効にする：`cookshare-restore`（**起動のたびに動く oneshot**。`user_data` は最初の 1 回しか動かないので、戻しは unit が受け持つ。4.2）／`cookshare`（戻しが終わり「印」ができてからだけ起動。`Requires`・`After`・`ConditionPathExists`）／バックアップの timer（同じ印が条件）。サーバーは専用の一般ユーザーで動かす。環境変数は `AWS_DEFAULT_REGION=ap-southeast-2`（`aws` コマンドが場所を迷わないように）、`COOKSHARE_DB=/var/lib/cookshare/cookshare.db`、`COOKSHARE_ADDR=:8080`。`JWT_SECRET` は unit ファイルに書かず、起動の直前に root が SSM から取って `/run/cookshare.env`（権限 0600、root 所有）に書き、`EnvironmentFile` で渡す。`Restart=on-failure` を付ける。**`COOKSHARE_DEV_NO_WEB` は付けない**（開発用の印。本番で付けないので、画面のファイルが入っていない実行ファイルを置きまちがえたときは、起動を断る（終了コード 1）。画面が出ないまま「healthz は 200」で動き続けない。scenarios-web.md の B2） |
-| IAM ロール（EC2 用） | **`AmazonSSMManagedInstanceCore` は使わず**、自作の最小の権限にする（管理ポリシーには SSM の全パラメータの読み取りが入っているため）：SSM エージェントに要る最小（`ssm:UpdateInstanceInformation`・`ssmmessages:*`・`ec2messages:*`）／S3：`programs/*` の読み（`GetObject`）、`backups/*` の読み書き（`GetObject`・`PutObject`）、**`s3:ListBucket` と `s3:ListBucketVersions`（バケットの ARN に対して、`s3:prefix` の `StringLike` で `backups/*` と `programs/*` に絞る）**。**古い版を読む権限（`GetObjectVersion`）は付けない**（最新が壊れたときの戻しはユーザーの手作業。4.4）／SSM：`/cookshare/jwt-secret` の `GetParameter`・`PutParameter`（`DeleteParameter` は付けない。4.2 は上書きで作り直す）。SecureString は AWS 管理のキー（aws/ssm）で暗号化するので KMS の権限は足さない（自分のキーを使うなら `kms:Decrypt`・`Encrypt` が要る）／CloudWatch Logs：`log-group:/cookshare/app:*` への `logs:CreateLogStream`・`PutLogEvents`・`DescribeLogStreams`。`*` と FullAccess は使わない。**SSM の Run Command（5.2）で足りない権限が出ることがある（`ssm:GetDocument` など。未確認）ので、1-5 で「Session Manager で入れる・Run Command が通る・管理対象に出る」を確かめ、足りないものだけを足す** |
+| 起動のしくみ | `user_data` は秘密を出力しない（`set -x` を使わない）。順番は、① `sqlite3`・CloudWatch エージェントを入れる ② **CloudWatch エージェントを先に動かす**（戻しの失敗の理由をログに残すため。戻しのログは `/var/log/cookshare/restore.log`）③ プログラムを S3 から取る（取り消せない「戻し」より前に、置き忘れで止まるのを防ぐ）④ JWT_SECRET を用意（D5）⑤ unit を有効にする：`cookshare-restore`（**起動のたびに動く oneshot**。`user_data` は最初の 1 回しか動かないので、戻しは unit が受け持つ。4.2）／`cookshare`（戻しが終わり「印」ができてからだけ起動。`Requires`・`After`・`ConditionPathExists`）／バックアップの timer（同じ印が条件）。サーバーは専用の一般ユーザーで動かす。環境変数は `AWS_DEFAULT_REGION=ap-southeast-2`（`aws` コマンドが場所を迷わないように）、`COOKSHARE_DB=/var/lib/cookshare/cookshare.db`、`COOKSHARE_ADDR=:8080`。`JWT_SECRET` は unit ファイルに書かず、起動の直前に root が SSM から取って `/run/cookshare.env`（権限 0600、root 所有）に書き、`EnvironmentFile` で渡す。`Restart=on-failure` を付ける。**【PR⑨ のレビューで追加】**`cookshare.service` は、印**と DB のファイル**の両方があるときだけ起動する（`ConditionPathExists` を 2 つ。DB が消えても、サーバーが空の DB を作らない。empty start では restore が 0 バイトの DB を置く）。`/run/cookshare.env`（新しい JWT_SECRET）は、`cookshare.service` の **`ExecStartPre`**（`After=cookshare-restore`）で書く（restore より前に書かれて古い鍵のまま起動すると、戻す前のアクセストークンが使えたままになる）。`cookshare-restore`・`cookshare-backup` の出力は journal へ（script が自分でログのファイルに書くので、同じファイルに append すると各行が 2 回出る）。`TimeoutStartSec` を付ける（**restore 15 分・backup 20 分**。「ロックを待つ上限（既定 300 秒）＋ `aws` 1 回ごとの上限の合計 ＋ 余裕」より長くする。短いと、待ちの途中で systemd に殺され、失敗の行が出ないまま止まる。aws が詰まって止まり続けないようにもなる）。**`COOKSHARE_DEV_NO_WEB` は付けない**（開発用の印。本番で付けないので、画面のファイルが入っていない実行ファイルを置きまちがえたときは、起動を断る（終了コード 1）。画面が出ないまま「healthz は 200」で動き続けない。scenarios-web.md の B2） |
+| IAM ロール（EC2 用） | **`AmazonSSMManagedInstanceCore` は使わず**、自作の最小の権限にする（管理ポリシーには SSM の全パラメータの読み取りが入っているため）：SSM エージェントに要る最小（`ssm:UpdateInstanceInformation`・`ssmmessages:*`・`ec2messages:*`）／S3：`programs/*` の読み（`GetObject`）、`backups/*` の読み書き（`GetObject`・`PutObject`）、**`s3:ListBucket` と `s3:ListBucketVersions`（バケットの ARN に対して、`s3:prefix` の `StringLike` で `backups/*` と `programs/*` に絞る）**、**`s3:GetBucketVersioning`（バックアップ用バケットだけ。空の DB で始める前に、バージョン管理が有効かを確かめるため）**。`head-object` は、存在しないキーを 404 で返してもらうために `s3:ListBucket` が要る（足りないと 403 になり、最初のバックアップが `backup failed` で止まる。prefix 条件が `head-object` にも効くかは未確認＝1-5 で確かめる）。**古い版を読む権限（`GetObjectVersion`）は付けない**（最新が壊れたときの戻しはユーザーの手作業。4.4）／SSM：`/cookshare/jwt-secret` の `GetParameter`・`PutParameter`（`DeleteParameter` は付けない。4.2 は上書きで作り直す）。SecureString は AWS 管理のキー（aws/ssm）で暗号化するので KMS の権限は足さない（自分のキーを使うなら `kms:Decrypt`・`Encrypt` が要る）／CloudWatch Logs：`log-group:/cookshare/app:*` への `logs:CreateLogStream`・`PutLogEvents`・`DescribeLogStreams`。`*` と FullAccess は使わない。**SSM の Run Command（5.2）で足りない権限が出ることがある（`ssm:GetDocument` など。未確認）ので、1-5 で「Session Manager で入れる・Run Command が通る・管理対象に出る」を確かめ、足りないものだけを足す** |
 | S3（バックアップ用・別の Terraform） | 公開しない・暗号化・**バージョン管理あり**。キーは `backups/cookshare.db` の 1 つ。**古い版だけを 14 日で消す**（`noncurrent_version_expiration`。今の版は消えない）。`prevent_destroy`。`aws:SecureTransport = false` を断るバケットポリシー |
 | S3（プログラム用） | 公開しない・暗号化。`programs/`。アプリ側の Terraform で作る（片づけで消える）。SecureTransport を断るポリシー |
 | S3（CloudFront ログ用） | 公開しない・暗号化。CloudFront の旧式の標準ログは ACL で書き込むので、Object Ownership は `BucketOwnerPreferred`（ACL を有効）。14 日で自動削除。`force_destroy = true`。新しい形式（v2）の S3 宛ては ACL が要らないが、設定の API を us-east-1 で呼ぶ必要があるかもしれない（未確認）ので、リージョンの決まりを守れる旧式にする |
@@ -80,6 +80,7 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 | バックアップが毎時間取れて、S3 の版が増える／失敗したらアラームが鳴る | S3・アラーム。わざと失敗させる |
 | **EC2 を作り直したとき、バックアップから DB が戻り、全員がログアウトされる**（4 節） | 作り直す前後で同じレシピが読める |
 | **バックアップが読めない・壊れているとき、サーバーが空の DB で起動せず止まる**（4 節）／「ない」と「読めない」が区別できる（オブジェクトがないとき・権限を外したとき・バケット名を間違えたときの 3 通り）／戻しの途中で EC2 を止めても、次の起動で続きからやり直せて、サーバーが空の DB を作らない／止まったとき `restore failed` のアラームが鳴る | 権限を外す・ファイルを壊す・戻しの途中で止めて試す |
+| **戻す前に取ったアクセストークンが、戻した後に 401 になる**（鍵の作り直しがサーバーに届く）／止めてから取る手順で、`snapshot-at` が止めた時刻より新しい（timer のバックアップが走っている最中に試す）／印があるのに DB を消したとき、サーバーが起動しない（空の DB を作らない）／4.4 の手順どおりに（timer を止める→DB を退避→印を消す→restore）別の版へ戻せる | 実際に試す |
 | `ListBucket` の条件（`s3:prefix`）が `list-object-versions` で効く／`PutParameter` だけで上書きできる／SSM エージェントの最小権限で Run Command が通る／ロググループの ARN の書き方で書き込める | 実際に動かして、`AccessDenied` が出ないこと |
 | 作り直したあとの VPC オリジンと門番の付けかえ／片づけの順番で消せる | `terraform destroy` が通る |
 | メモリ使用量／追加の費用（VPC オリジンの料金は、公式の料金表で 0 を確かめる）／CloudFront の無料枠が有料プランでも使えるか | Billing の画面 |
@@ -93,16 +94,16 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 | **実装済み（PR⑧）**：`/api/healthz`（DB のアプリの表を 1 件読んで 200、読めなければ 503）を足す | 手元・CloudFront から生きているか確かめるため。`/api/*` はキャッシュされない |
 | ログをファイルに書く設定は systemd 側（`StandardOutput=append:`）で行うので、アプリは今の標準出力のまま | アプリの変更は不要。scenarios-logging.md の「journald」の記述を直す |
 | **実装済み（PR⑧）**：`go build -trimpath` をデプロイの手順と CI に入れる（`scripts/build-linux.sh`。スクリプトの最後で、ビルドした場所のパスが入っていないことと画面が入っていることを `grep -a -c -F` で確かめ、CI の `linux-build` も同じスクリプトを動かす） | panic の記録にソースの絶対パスが入らないように（要件定義書 6 節） |
-| CI に `infra` の必須チェックを足す／`infra-check` のスキルに cookshare を足す | Terraform を足したあと、PR のたびに fmt・validate・TFLint・Trivy・ShellCheck を動かす。いまのスキルは taskmanagement と SNS だけが対象 |
-| 戻したあと「全員をログアウトさせる」処理（リフレッシュトークンを全部無効にする。SQL は実装のとき、テーブルを読んで決める）と、戻しの script（4.2）・バックアップの script（4.1）のテスト（偽の S3 で：ない／読めない／壊れている／途中で止まる／2 回動く） | 4 節の理由。シェルの script は ShellCheck をかける |
+| **実装済み（PR⑨）**：CI に `infra` の job を足す／`infra-check` のスキルに cookshare を足す | PR のたびに ShellCheck（`git ls-files '*.sh'` 全部）を動かす。`infra/` ができたら、同じ job で fmt・validate（`infra/persist`・`infra/app` それぞれ）・TFLint・Trivy も動く（`infra/` はあるのに 2 つの置き場所がないときは失敗にして、検査が黙って消えないようにしてある。**Terraform の部分は、`infra/` を作るまで動かしていない**）。**必須のチェック（ブランチ保護）にするのは、ユーザーが GitHub の設定で行う**（`infra` を必須に足す）。スキルは cookshare の場所・`scripts/*.sh` に読みかえる注意を足した |
+| **実装済み（PR⑨）**：戻したあと「全員をログアウトさせる」処理と、戻しの script（4.2。`scripts/restore.sh`）・バックアップの script（4.1。`scripts/backup.sh`）、そのテスト（偽の S3 で：ない／読めない／壊れている／途中で止まる／2 回動く ほか。`scripts/test/`、場面は [scenarios-restore.md](scenarios-restore.md)）。全員ログアウトは、一時ファイルの中で `UPDATE refresh_tokens SET revoked = 1` ＋ JWT_SECRET の作り直し（Go は変えない）。unit・timer・IAM は Terraform で作る | 4 節の理由。シェルの script は ShellCheck をかける（CI の `infra`）。本物の S3・EC2 での確かめは 1-5 |
 
 ## 4. バックアップと戻し方（データが黙って消えないために）
 
 ### 4.1 取る（1 時間ごとの timer）
 
 1. 専用のディスク上の場所（`/var/lib/cookshare/backup-tmp/`。`/tmp` は使わない）に、毎回ちがう名前のファイルを作る。成功しても失敗しても最後に消す。
-2. `sqlite3` で `.timeout 5000` のあと `VACUUM INTO` する（WAL 方式でも、動いているサーバーと同時に取れる）。サーバーと同じユーザーで動かす。script の先頭で `flock` を取り、2 つ同時に動かない（timer と手動が重なっても、古い取り込みが後から上がって新しい版を上書きしない）。**戻し完了の印がなければ、何も上げずに終わる**（4.2）。
-3. `PRAGMA integrity_check` が `ok` で、**アプリの表がそろっている**ときだけ、S3 の `backups/cookshare.db` に上げる（ほかなら、アップロードせず失敗として終わる）。
+2. `sqlite3` で `.timeout 5000` のあと `VACUUM INTO` する（WAL 方式でも、動いているサーバーと同時に取れる）。サーバーと同じユーザーで動かす。本物の DB は **`-readonly` で開く**（DB が消えたとき、空のファイルを作らない）。写す前に、ディスクの空きが DB の大きさ×1.2 以上あるか確かめる（足りないと、写しでサーバーの書き込みが失敗するため。足りなければ失敗）。script の先頭で **`flock` を待って取り**（2 つ同時に動かない。timer と手動が重なったら、後のは前が終わるのを待ってから、**自分の写しを新しく作って**上げる。待たずに諦めると、「止めてから 1 回取る」（5.1・5.2）が、走っている timer のバックアップに合流しただけで終わり、止める前の写しが残る）。**ロックを取ったあとで**、戻し完了の印がなければ何も上げずに終わる（4.2。待っている間に印が消えることがある）。
+3. `PRAGMA integrity_check` が `ok` で、**アプリの表がそろっている**ときだけ、S3 の `backups/cookshare.db` に上げる（ほかなら、アップロードせず失敗として終わる）。**上げる前に、前の版のメタデータ（`head-object`）の利用者の数（`users`）と比べ、今の写しのほうが少なければ上げない**（印があるのに DB が消えて、サーバーが空の DB を作ったとき、それが今の版になって良い版を押し流さないため。アプリには利用者を消す機能がない）。上げるとき、`--metadata snapshot-at=<写した時刻（UTC）>,users=<利用者の数>` を付ける（5.1・5.2 の確認に使う）。
 4. 上げられたら `backup ok` の行をログに書く（3 節の「失敗の知らせ」がこの行を数える）。
 
 ### 4.2 戻す（`cookshare-restore.service`。起動のたびに動く oneshot。サーバーより前に動き、サーバーは「戻し完了の印」がないと起動しない）
@@ -114,15 +115,16 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 | 場合 | 動き |
 | --- | --- |
 | 印がある | 何もしない（再起動のたびに上書きしない） |
-| 印がなく、DB のファイルがある | 戻しの途中で止まった跡。下の 4〜5（JWT_SECRET の作り直しとトークンの無効化。何度やっても害がない）をやり直して、印を作る |
+| 印がなく、DB のファイルがあり、**`.restore-pending` がある** | 戻しの途中で止まった跡（pending は、自分が DB を置く前に作り、印のあとに消す合図）。DB を確かめて、壊れて（空・途中）いたら、ダウンロードからやり直す。よければ、下の 4・6（トークンの無効化と JWT_SECRET の作り直し。何度やっても害がない）をやり直して、印を作る |
+| 印がなく、DB のファイルがあり、**pending がない** | **止まる**。自分が置いたものではない（4.4 の手作業の途中・手で置いた DB）。「戻した」と黙って言わないため。DB（と `-wal`・`-shm`）を退避してから、もう一度動かす（4.4） |
 | 印も DB もない | 下の 1〜 に進む |
 
 1. **S3 を調べる**：`aws s3api list-object-versions --prefix backups/cookshare.db`（`aws s3 ls` や `head-object` ではなく、一覧で調べる。権限の条件が一覧にだけ付くため）。
    - 調べるのに失敗した（権限・通信・`NoSuchBucket`＝バケット名の間違い）→ **止まる**。「ない」と「読めない」を混ぜない。
-   - 版も削除マーカーも **1 つもない** → 最初のデプロイとして、空の DB で始めてよい（サーバーが自分で作る）。**印を作って終わる。** 変数で許すのではなく、バケットの中身から自動で決める（変数を true のまま残して、あとで空の DB が良い版を押し流す経路をなくすため）。
+   - 版も削除マーカーも **1 つもない** → 最初のデプロイとして、空の DB で始めてよい。**ただし、バケットのバージョン管理が `Enabled` のときだけ**（`get-bucket-versioning`。無効・停止だと、削除しても削除マーカーが残らず、データが消えた状態が「最初」に見えるため。ほかなら止まる）。**JWT_SECRET を作り直し**（下の 6 と同じ。前の環境の鍵が SSM に残っていても、前のアクセストークンが使えないように。印より前に 1 回）、**0 バイトの DB を置き**（サーバーの unit は DB があるときだけ起動する。サーバーが表を作る）、**印を作って終わる。** 変数で許すのではなく、バケットの中身から自動で決める（変数を true のまま残して、あとで空の DB が良い版を押し流す経路をなくすため）。
    - 版や削除マーカーはあるのに、今の版がない（消された）→ **止まる**（ユーザーが 4.4 の手順で決める）。
 2. **一時ファイルに取る**：`/var/lib/cookshare/restore-tmp/` にダウンロードする（本物の DB と同じディスクに置く。名前の付けかえ `rename` が一瞬で終わり、途中の姿が残らないため）。
-3. **一時ファイルを確かめる**：`PRAGMA integrity_check` が `ok`／アプリの表がそろっている／`user_version` が期待どおり。落ちたら **止まる**（前の版へ戻すのは 4.4 の手作業）。
+3. **一時ファイルを確かめる**：`PRAGMA integrity_check` が `ok`／アプリの表（8 つ。`backend/store.go` の `schema` と同じ）がそろっている。落ちたら **止まる**（前の版へ戻すのは 4.4 の手作業）。
 4. **一時ファイルの中で、全員をログアウトさせる**：リフレッシュトークンを全部無効にする（SQL は実装のとき、表を読んで決める）。理由：バックアップから戻すと、最大 1 時間ぶんの登録・削除・ログアウトが巻き戻る。最後の 1 時間に登録した人 X の番号が空き、次に登録した人 Y が**同じ番号**になると、X の（まだ有効な）札で Y として操作できてしまう。無効にしたはずのトークンの復活も防ぐ。
 5. **名前を付けかえて置く**（これが戻しの本体）：古い `-wal`・`-shm` を消してから `rename`。持ち主をサーバーのユーザーに、権限を 0600 にする（サーバーが書けないと、起動を繰り返して失敗する）。
 6. **JWT_SECRET を作り直す**：乱数を作り、`put-parameter --overwrite` で上書き（消さない。消してから作る間の空白がなく、`ssm:DeleteParameter` の権限も要らない）。
@@ -140,16 +142,22 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 
 ### 4.4 最新の版が壊れているとき・消されたとき（ユーザーの手作業。自分のサインインで）
 
-1. `aws s3api list-object-versions --bucket <バックアップ用> --prefix backups/cookshare.db` で版を並べる。
-2. 戻したい版を選び、`aws s3api copy-object` で最新の版にする（`--copy-source` に `versionId` を付ける）。
-3. EC2 で `systemctl restart cookshare-restore`（印を消してから）。または EC2 を作り直す（5.3）。
+**順番が大事**（レビューの再指摘。版を選ぶ前に timer を止めないと、その間に走った backup が、手元の「直したい悪い DB」を最新の版として上げ、選んだ版を押し流す）。
+
+1. **EC2 で、先に** `systemctl stop cookshare cookshare-backup.timer`。動いている backup があれば、`cookshare-backup` が inactive になるのを待つ。
+2. `aws s3api list-object-versions --bucket <バックアップ用> --prefix backups/cookshare.db` で版を並べる。
+3. 戻したい版を選び、`aws s3api copy-object` で最新の版にする（`--copy-source` に `versionId` を付ける。メタデータも一緒にコピーされる）。
+4. **今の DB と `-wal`・`-shm` を別の場所に退避する**（印と pending がないのに DB があると、restore は「自分が置いたものではない」として止まる。退避しないで印だけ消して動かすと、選んだ版は戻らない）。**`.restore-pending` が残っていれば、それも消す**（残ったまま印だけ消すと、元の DB が「途中の跡」と見なされ、選んだ版が戻らない）。
+5. 印（`.restore-done`）を消す → `systemctl restart cookshare-restore` → 成功したら `systemctl start cookshare-backup.timer`。
+
+または EC2 を作り直す（5.3）。
 
 ## 5. 手順
 
 ### 5.1 片づけ（destroy）
 
-1. **サーバーを止める**（`systemctl stop cookshare`）→ バックアップを **unit 経由で** 1 回取る（`systemctl start cookshare-backup`。script を直接動かさない。timer の途中なら、終わるのを待つ）。
-2. S3 の `backups/cookshare.db` の最新の版の日時が、サーバーを止めた時刻より**新しい**こと、大きさ、`integrity_check` が `ok` なのを確かめる。
+1. **サーバーを止める**（`systemctl stop cookshare`。止めた時刻を控える）→ **`cookshare-backup` が動いていれば、inactive になるのを待つ**（動いている unit に `start` を重ねても、新しくは走らず合流するだけ。止める前の写しが残る）→ バックアップを **unit 経由で** 1 回取る（`systemctl start cookshare-backup`。script を直接動かさない）。
+2. S3 の `backups/cookshare.db` の最新の版の**メタデータ `snapshot-at`（写した時刻）が、サーバーを止めた時刻より新しい**こと（版の日時ではなく、写した時刻で見る）、大きさ、`users`（利用者の数）が妥当なこと、`integrity_check` が `ok` なのを確かめる。
 3. 残したいデータがあれば、手元に落とす。手元の PC のバックアップは、不要になったらユーザーが消す（メールアドレスとパスワードのハッシュが入っている）。
 4. **`infra/app/` だけを** `terraform destroy`（`infra/persist/` の S3 は消さない。バックアップを残すため）。
 5. **手で消す**：SSM のパラメータ `/cookshare/jwt-secret`（Terraform の外で作ったので `destroy` では消えない。消す権限はユーザー自身のサインインにある）。
@@ -159,7 +167,7 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 ### 5.2 新しい版を出す（アプリ側。EC2 は作り直さない）
 
 1. 手元で、Git Bash で `bash scripts/build-linux.sh`（PowerShell の `bash` は WSL の入口になるので使わない）（画面のビルド → `backend/web/` にコピー → `GOOS=linux GOARCH=arm64 go build -trimpath`。画面が入っていない実行ファイルは本番で起動しない）→ できた `backend/bin/cookshare-linux-arm64` を `aws s3 cp` で `programs/` へ。
-2. SSM の Run Command（または Session Manager）で、EC2 の上で：`systemctl stop cookshare` → `systemctl start cookshare-backup`（**unit 経由**。バックアップの script には `flock` を入れ、2 つ同時に動かない）→ S3 の版が新しいことを確かめる → 新しいプログラムを取る → `systemctl start cookshare` → `/api/healthz` を確かめる。
+2. SSM の Run Command（または Session Manager）で、EC2 の上で：`systemctl stop cookshare`（時刻を控える）→ `cookshare-backup` が動いていれば inactive になるのを待つ → `systemctl start cookshare-backup`（**unit 経由**。バックアップの script は `flock` を待って取り、2 つ同時に動かない）→ S3 の最新の版の `snapshot-at` が、止めた時刻より新しいことを確かめる（5.1 の 2 と同じ）→ 新しいプログラムを取る → `systemctl start cookshare` → `/api/healthz` を確かめる。
 3. 画面だけの変更も、画面を実行ファイルに埋め込むので、同じ手順で出す。
 
 ### 5.3 EC2 を作り直す（AMI の更新・壊れたとき）

@@ -130,6 +130,8 @@
 | 本番のビルドは `go build -trimpath` | panic の記録に、ソースの絶対パス（`C:/Users/…`）が入らないようにする。**決定（2026-11-13）**：デプロイの手順と CI に入れる（infrastructure.md 3.2 節。実装は 1-5 の前。README にも書いた）。**実装済み・CI で確かめる（PR⑧）**：`scripts/build-linux.sh` で作り、**そのスクリプトの最後で**（手元でも CI の `linux-build` でも同じ手順で）実行ファイルにビルドした場所のパスが入っていないことと、画面の JS が入っていることを `grep -a -c -F` で確かめる（`strings` は使わない） |
 | ログの中の相手の IP | 書き出しの失敗の行（`write tcp 自分->相手の IP:ポート: broken pipe`）に相手の IP が入りうる（前の `log.Printf` でも同じ）。**決定（2026-11-13）**：CloudFront を前に置くと、Go に届く接続の相手は CloudFront の通路になるので、アプリのログに利用者の IP は出ない。利用者の IP は CloudFront のログだけに残り、14 日で消す（infrastructure.md D8） |
 | ログの CloudWatch Logs への送信・保存期間 | ログは標準出力に JSON 1 行で出る形まで 1-3.5 で済ませた。**決定（2026-11-13）**：CloudWatch エージェントで `/cookshare/app`（ap-southeast-2）へ、保存 30 日（infrastructure.md D6） |
+| SQLite のバックアップ・戻しの script | **決定（2026-11-13）**：1 時間ごとに S3 へ取る `scripts/backup.sh`、起動のたびに戻す `scripts/restore.sh`（印・「ない」と「読めない」を混ぜない・途中で止まっても空の DB で始めない・戻したあと全員ログアウト）。**実装済み（PR⑨）**：場面の一覧は [scenarios-restore.md](scenarios-restore.md)、偽の `aws` を使うテストを `scripts/test/` に置き、CI の `scripts-test` で動かす。本物の S3・EC2 での確かめと、unit・timer（systemd）は Terraform と 1-5 で作る（infrastructure.md 3.1・4） |
+| CI の `infra`（ShellCheck・Terraform・TFLint・Trivy） | **実装済み（PR⑨）**：ShellCheck は動いている。Terraform・TFLint・Trivy は `infra/` ができたら自動で動く形（まだ動かしていない）。「必須のチェック」にするのは GitHub の設定（ユーザー） |
 | 失敗理由の統計 | データが貯まってから |
 | 家系図の見た目の作り込み | 最初は一覧形式の木。アニメーションなどは後 |
 

@@ -87,3 +87,80 @@ jobs:
       #  どれかが失敗したら止まる）
       - name: build-linux.sh
         run: bash scripts/build-linux.sh
+
+  # AWS の設計図（infra/）とシェルの台本（*.sh）の品質チェック（docs/infrastructure.md の 3.2 節）。AWS には何もしない（ファイルを読むだけ）
+  # 手元でも同じものを動かせる（~/.claude/skills/infra-check）。道具は、版を固定した公式の Docker イメージで動かす
+  # （taskmanagement の infra ジョブと同じ版。勝手にルールが変わらないように）。
+  # infra/ はまだない（Terraform は別の PR）。ある間は ShellCheck だけが動き、infra/ ができたら Terraform の検査も自動で動く。
+  infra:
+    name: infra（ShellCheck・Terraform・TFLint・Trivy）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false  # push しないので、認証情報を残さない
+      # 手順の台本の校正係。Git が知っている .sh を全部（scripts/・scripts/test/・あとで足すもの）かける。
+      # 1 つも見つからなければ、検査していないのに通ってしまうので失敗にする
+      - name: ShellCheck
+        run: |
+          if [ -z "$(git ls-files '*.sh')" ]; then echo "::error::.sh が 1 つも見つからない（検査するものがない）"; exit 1; fi
+          # -z／-0 は、ファイル名の区切りを改行ではなく「空の文字」にする指定（名前に空白があっても 1 つとして渡せる）
+          # -x は、source で読み込んだファイルも調べる指定（scripts/test/run.sh が lib.sh などを読むため）
+          git ls-files -z '*.sh' | xargs -0 shellcheck -x
+      # infra/ があるかを決める。ない間は Terraform の検査を飛ばす（飛ばしたことをログに出す）。
+      # infra/ はあるのに infra/persist・infra/app がない（置き場所を変えた・消した）ときは、検査が黙って消えないよう失敗にする
+      - name: infra/ があるか調べる
+        id: has_infra
+        run: |
+          if [ ! -d infra ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "infra/ がまだない：Terraform の検査は飛ばした（ShellCheck だけ動かした）"
+          else
+            for d in infra/persist infra/app; do
+              if [ ! -d "$d" ]; then echo "::error::infra/ はあるのに $d がない。置き場所を変えたなら、この job も直す"; exit 1; fi
+            done
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      # 書き方の形（fmt）と文法（validate）。validate のために通訳さん（provider）を取ってくる。台帳（state）は使わない
+      - name: terraform fmt / validate
+        if: steps.has_infra.outputs.present == 'true'
+        run: |
+          tf() { docker run --rm -v "$PWD/infra:/w" -w "/w/$1" hashicorp/terraform:1.17.0 "${@:2}"; }
+          tf . fmt -check -recursive
+          for d in persist app; do
+            tf "$d" init -backend=false -input=false
+            tf "$d" validate
+          done
+      # 設計図の校正係（infra/.tflint.hcl のルール）。AWS のルールを取ってくるのに GitHub の通行証を使う（回数制限を避ける）
+      - name: TFLint
+        if: steps.has_infra.outputs.present == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tflint() { docker run --rm -v "$PWD/infra:/data" -w /data -e GITHUB_TOKEN -e TFLINT_PLUGIN_DIR=/data/.tflint.d ghcr.io/terraform-linters/tflint:v0.64.0 "$@"; }
+          tflint --init --config=/data/.tflint.hcl
+          for d in persist app; do
+            tflint --chdir="/data/$d" --config=/data/.tflint.hcl --format=compact
+          done
+      # 設計図の防犯診断。指摘が 1 つでもあれば失敗。わざとのものは、設計図の部品の上に #trivy:ignore と「わざと」の理由を書く
+      - name: Trivy
+        if: steps.has_infra.outputs.present == 'true'
+        run: docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:0.76.1 config --quiet --exit-code 1 infra
+
+  # 戻し・バックアップの script（scripts/restore.sh・backup.sh）のテスト（docs/scenarios-restore.md）。
+  # 偽の aws コマンドを使うので、AWS には何もしない。終了コードは 0＝全部 PASS／1＝FAIL／2＝道具がなくて飛ばした
+  # （2 も失敗として扱う。黙って通さない）。sqlite3・flock が要る
+  scripts-test:
+    name: scripts-test（戻し・バックアップ script のテスト）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false  # push しないので、認証情報を残さない
+      # sqlite3（コマンド）は ubuntu のイメージに入っているが、入っていなくても動くよう、なければ入れる
+      - name: sqlite3 を用意する
+        run: command -v sqlite3 >/dev/null || (sudo apt-get update && sudo apt-get install -y sqlite3)
+      - name: bash scripts/test/run.sh
+        run: bash scripts/test/run.sh
