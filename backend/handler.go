@@ -6,7 +6,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"io"
-	"log"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -54,6 +54,9 @@ type App struct {
 	// テスト用の合図：ログインの鍵がふさがっていて、待ちに入るときに呼ばれる（本番では nil）。
 	// 「待ちに入った」を、時間の長さ（sleep）で当てずに、合図で知るために使う
 	loginWaitHook func()
+
+	// ログの出力先。NewHandler（newApp）が呼ばれた時点の slog.Default()
+	log *slog.Logger
 }
 
 const (
@@ -95,12 +98,14 @@ func (a *App) acquireSlot(r *http.Request, slot chan struct{}) bool {
 
 // NewHandler は、アプリ全体（全部の道）を返す
 func NewHandler(store *Store, clock Clock, jwtSecret string) http.Handler {
-	return http.HandlerFunc(newApp(store, clock, jwtSecret).serve)
+	a := newApp(store, clock, jwtSecret)
+	// serve をアクセスログのミドルウェアで包む（request_id を作り、終わったときに必ず 1 行出す）
+	return withAccessLog(a.log, a.serve)
 }
 
 // newApp は、App を作って、ログインの鍵を用意する（テストが鍵を直接触れるように分けてある）
 func newApp(store *Store, clock Clock, jwtSecret string) *App {
-	a := &App{store: store, clock: clock, secret: []byte(jwtSecret)}
+	a := &App{store: store, clock: clock, secret: []byte(jwtSecret), log: slog.Default()}
 	for i := range a.loginMu {
 		a.loginMu[i] = make(chan struct{}, 1)
 	}
@@ -113,10 +118,17 @@ func newApp(store *Store, clock Clock, jwtSecret string) *App {
 // serve は、道（URL）とメソッドを見て、担当の関数に振り分ける。
 // 標準の振り分け表（ServeMux）は 404・405 を英語の文で返すので、返事の形をそろえるため自分で振り分ける
 func (a *App) serve(w http.ResponseWriter, r *http.Request) {
-	// 想定外の失敗（panic）が起きても、プロセスを止めず、決まった形の 500 を返す
+	// 想定外の失敗（panic）が起きても、プロセスを止めず、決まった形の 500 を返す。
+	// アクセスログのミドルウェア（withAccessLog）を通っているときは、ここでは受け止めない
+	// （recover を呼ばずに戻るので、panic はそのまま withAccessLog へ上がる）。
+	// エラーの行・500 の JSON・書き出し後の接続の切断は、withAccessLog が 1 か所でまとめて行う（エラーの行を二重にしない）。
+	// テストが a.serve を直接呼んだとき（ミドルウェアなし）だけ、ここでエラーの行を出して 500 の JSON を返す
 	defer func() {
+		if _, viaAccessLog := w.(*logWriter); viaAccessLog {
+			return
+		}
 		if rec := recover(); rec != nil {
-			log.Printf("想定外の失敗: %v", rec)
+			logPanic(reqLogger(w), rec)
 			writeError(w, http.StatusInternalServerError, "server_error", textServer, nil)
 		}
 	}()
@@ -193,14 +205,15 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	// 書き出しに失敗する（相手が先に切断した等）ことがあるので、ログに残す
 	if err := json.NewEncoder(w).Encode(v); err != nil {
-		log.Printf("返事の書き出しに失敗: %v", err)
+		reqLogger(w).Warn("返事の書き出しに失敗", "status", status, "err", err)
 	}
 }
 
 // serverError は、想定外の失敗（DB の不調など）を記録して 500 を返す。
-// 札を確かめている途中の失敗も 500 にする（401 にすると、画面が札を捨ててしまうため）
+// 札を確かめている途中の失敗も 500 にする（401 にすると、画面が札を捨ててしまうため）。
+// err には送られた値は入らない（DB には値を「?」の引数で渡しているので、DB のエラー文に値は載らない）
 func serverError(w http.ResponseWriter, what string, err error) {
-	log.Printf("%s: %v", what, err)
+	reqLogger(w).Error(what, "err", err) // JSON の handler は error を Error() の文字で出す（nil でも落ちない）
 	writeError(w, http.StatusInternalServerError, "server_error", textServer, nil)
 }
 
@@ -228,7 +241,9 @@ func readBodyPending(w http.ResponseWriter, r *http.Request) ([]byte, *pendingEr
 	if err != nil || mt != "application/json" {
 		return nil, &pendingError{http.StatusUnsupportedMediaType, "unsupported_media_type", textUnsupported}
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	// 包む前の（net/http の本物の）ResponseWriter を渡す。上限を超えたとき、net/http が
+	// 返事に Connection: close を付けて、残りの本文を読まずに接続を閉じるようにするため（unwrapWriter を参照）
+	r.Body = http.MaxBytesReader(unwrapWriter(w), r.Body, maxBodyBytes)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		return nil, &pendingError{http.StatusBadRequest, "invalid", textReadFail}

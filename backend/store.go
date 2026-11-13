@@ -13,6 +13,11 @@ import (
 // Store はデータベースの入れ物。SQL は、このファイルと auth.go・recipes.go にまとめる
 type Store struct {
 	db *sql.DB
+
+	// テスト用の足場：本番では nil。nil でなければ、本物の DB を閉じるのに成功したときだけ呼び、その戻り値を Close の結果にする。
+	// 本物の Close が失敗したら hook は呼ばない（失敗を hook の nil で上書きして消さないため）。
+	// sql.DB の Close を確実に失敗させる方法がないので、「DB を閉じられない」ときのログをテストするために使う
+	closeHook func() error
 }
 
 // 表の作り方。IF NOT EXISTS なので、起動のたびに動かしても、すでにある表を壊さない
@@ -231,7 +236,14 @@ func referencesTable(ctx context.Context, conn *sql.Conn, table, parent string) 
 func (s *Store) DB() *sql.DB { return s.db }
 
 // Close はデータベースを閉じる
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	err := s.db.Close()
+	// 本物の失敗を消さない：hook は、本物の Close が成功したときだけ呼ぶ
+	if err == nil && s.closeHook != nil {
+		err = s.closeHook()
+	}
+	return err
+}
 
 // isUniqueViolation は、ユニーク制約に断られたエラーで、列の名前が column をふくむか調べる
 func isUniqueViolation(err error, column string) bool {

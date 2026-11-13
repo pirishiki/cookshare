@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -30,10 +30,14 @@ func main() {
 }
 
 func realMain() int {
+	// 最初にログの形を決める（ここより前に出す行があると、JSON にならない）
+	setupLogging(logOutput)
+
 	// 札の署名の鍵。既定値は置かない（ないと起動しない）。32 文字以上にする
 	secret := os.Getenv("JWT_SECRET")
 	if len(secret) < 32 {
-		log.Print("環境変数 JWT_SECRET（32 文字以上）を設定してください")
+		// 鍵の値は出さない（短くても本物の鍵の一部かもしれないため）
+		slog.Error("環境変数 JWT_SECRET（32 文字以上）を設定してください")
 		return 1
 	}
 	// データベースのファイル。環境変数で変えられる
@@ -48,23 +52,20 @@ func realMain() int {
 
 	store, err := OpenStore(fileDSN(dbPath))
 	if err != nil {
-		log.Print(err)
+		slog.Error("データベースを用意できません", "err", err)
 		return 1
 	}
+	// どのファイルに保存しているかを出す（COOKSHARE_DB を設定し忘れたとき、作業フォルダの cookshare.db に保存されていると気づけるように）
+	slog.Info("データベースを開きました", "db", dbPath)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil { // ポートが使われている、など。DB を閉じてから、失敗として終わる
-		log.Printf("待ち受けを始められません: %v", err)
+		slog.Error("待ち受けを始められません", "addr", addr, "err", err)
 		_ = store.Close()
 		return 1
 	}
 
 	clock := realClock{}
-	srv := &http.Server{
-		Handler:           NewHandler(store, clock, secret),
-		ReadHeaderTimeout: 5 * time.Second, // 遅い送り方でつなぎっぱなしにされるのを防ぐ
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-	}
+	srv := newServer(NewHandler(store, clock, secret))
 
 	// Ctrl+C や終了の合図を受けたら、送っている途中の返事を待ってから、DB を閉じて終わる
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -76,19 +77,75 @@ func realMain() int {
 		stop()
 	}()
 
-	log.Printf("起動します: http://localhost%s（DB: %s）", addr, dbPath)
+	// 起動の行は runServer が出す（待ち受けの場所を ln.Addr() から取るため）。
+	// 失敗の行も runServer が出来事ごとに 1 行ずつ出しているので、ここでは出さない（同じ失敗を 2 行にしない）
 	if err := runServer(ctx, srv, ln, store, clock, shutdownGrace); err != nil {
-		log.Printf("サーバーが異常終了しました: %v", err)
 		return 1
 	}
 	return 0
 }
 
+// newServer は、realMain が使う http.Server を作る（タイムアウトと ErrorLog を含む）
+func newServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second, // 遅い送り方でつなぎっぱなしにされるのを防ぐ
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		// net/http 自身が出す行（接続の失敗など）も、同じ JSON のログに WARN で出す（標準エラーに出さない）
+		ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
+	}
+}
+
+// activeConns は、net/http の Shutdown が待っている「要求の処理中の接続と、つながったばかりで要求がまだ来ていない新しい接続」を数える（強制停止の行の in_flight）。
+// Shutdown は、handler が戻ったかではなく、接続の状態が Active でなくなる（返事を書き終えて Idle になる・閉じる）のを待つ。
+// handler が戻っても、返事を遅い相手へ書き出している最中の接続は Active のままなので、handler の数ではなく接続の状態で数える。
+// ConnState は接続ごとに何度も呼ばれる（Active→Idle→Active…）ので、数を足し引きせず、接続をキーにした map で持つ
+// （同じ接続を 2 回数えない・Idle のあとに Closed が来ても 2 回引かない）
+type activeConns struct {
+	mu    sync.Mutex
+	conns map[net.Conn]struct{}
+}
+
+func (a *activeConns) track(c net.Conn, st http.ConnState) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch st {
+	case http.StateNew, http.StateActive:
+		// 要求の処理中の接続と、つながったばかりで要求がまだ来ていない新しい接続。
+		// 新しい接続も Shutdown は待つ（Idle になるまで閉じない）ので、数えないと in_flight が少なくなる
+		a.conns[c] = struct{}{}
+	case http.StateIdle, http.StateClosed, http.StateHijacked:
+		// Hijacked は net/http の手を離れる（Shutdown は待たない）ので外す
+		delete(a.conns, c)
+	}
+}
+
+func (a *activeConns) count() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.conns)
+}
+
 // runServer は、ln でサーバーを動かし、古い行の掃除も裏で動かす。
-// ctx が終わったら、送っている途中の返事を最長 grace だけ待ち、掃除を止め、そのあとで DB を閉じる。
+// ctx が終わったとき、または待ち受けのほうが先に止まったとき（Accept の失敗など）は、
+// どちらも、送っている途中の返事を最長 grace だけ待ち（待ちきれなければ強制的に切り）、掃除を止め、そのあとで DB を閉じる。
 // （DB を閉じるのは必ず最後。途中の返事が DB を使えなくなるのを防ぐ）
-// 起動の失敗や、返事を待ちきれなかったときは、エラーを返す（呼び出し側は終了コード 1 にする）
+// 起動の失敗・待ち受けの失敗・返事を待ちきれなかった・DB を閉じられなかったときは、エラーを返す（呼び出し側は終了コード 1 にする）。
+// 失敗はここで 1 つの出来事につき 1 行（ERROR）出すので、呼び出し側は同じ失敗の行を出さない。
+// 正しく止まったときだけ、最後に INFO「止まりました」を出す
 func runServer(ctx context.Context, srv *http.Server, ln net.Listener, store *Store, clock Clock, grace time.Duration) error {
+	// 処理中の接続を数える（強制停止の行に in_flight として出す）。
+	// 呼び出し側がすでに ConnState を設定していたら、それも続けて呼ぶ（上書きして消さない）
+	active := &activeConns{conns: map[net.Conn]struct{}{}}
+	prevConnState := srv.ConnState
+	srv.ConnState = func(c net.Conn, st http.ConnState) {
+		active.track(c, st)
+		if prevConnState != nil {
+			prevConnState(c, st)
+		}
+	}
+
 	bgCtx, stopBackground := context.WithCancel(context.Background())
 	var bg sync.WaitGroup
 	bg.Add(1)
@@ -98,33 +155,61 @@ func runServer(ctx context.Context, srv *http.Server, ln net.Listener, store *St
 	}()
 
 	serveErr := make(chan error, 1)
+	slog.Info("起動します", "addr", ln.Addr().String())
 	go func() { serveErr <- srv.Serve(ln) }()
 
 	var result error
 	select {
-	case err := <-serveErr: // 合図の前に、サーバーのほうが止まった
+	case err := <-serveErr: // 合図の前に、サーバーのほうが止まった（Accept の失敗など）
 		if !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("待ち受けが止まりました", "err", err)
+			result = err
+		}
+		// 待ち受けが止まっても、受け付け済みの接続の handler はまだ動いていて、DB を使っているかもしれない。
+		// すぐ DB を閉じると、その途中の処理が DB を使えなくなるので、合図のときと同じく grace だけ待つ
+		if err := shutdownWithin(srv, active, grace); err != nil && result == nil {
 			result = err
 		}
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), grace)
-		// Shutdown は、途中の返事が終わるまで戻ってこない
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			log.Printf("返事を待ちきれず、強制的に止めます: %v", err)
-			_ = srv.Close()
-			result = err
-		}
-		cancel()
+		slog.Info("止める合図を受けました。途中の返事を待ってから止めます", "grace_ms", grace.Milliseconds())
+		result = shutdownWithin(srv, active, grace)
 		<-serveErr // Serve も終わったことを確かめる
 	}
 
 	stopBackground()
 	bg.Wait()
 	if err := store.Close(); err != nil {
-		log.Printf("DB を閉じられません: %v", err)
+		slog.Error("DB を閉じられません", "err", err)
 		if result == nil {
 			result = err
 		}
 	}
+	if result == nil {
+		slog.Info("止まりました")
+	}
 	return result
+}
+
+// shutdownWithin は、途中の返事が終わるのを最長 grace だけ待つ（srv.Shutdown）。
+// 待ちきれなければ、強制停止の行（ERROR・in_flight）を出してから srv.Close で接続を切り、エラーを返す。
+// in_flight は、Close で切る前に数える（Close のあとは接続が閉じられて数が減っていく）
+func shutdownWithin(srv *http.Server, active *activeConns, grace time.Duration) error {
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	// Shutdown は、途中の返事が終わるまで（または grace が過ぎるまで）戻ってこない
+	err := srv.Shutdown(shutdownCtx)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.DeadlineExceeded):
+		// 途中の返事を切り捨てるので ERROR。何本切ったかを、強制的に切る前に数えて出す
+		slog.Error("返事を待ちきれず、強制的に止めます", "err", err, "in_flight", active.count())
+		_ = srv.Close()
+		return err
+	default:
+		// 接続は全部終わったが、待ち受けを閉じるのに失敗した（Shutdown は、そのエラーを最後に返す）。
+		// 途中の返事は切っていないので、強制停止の行（in_flight）にはしない
+		slog.Error("待ち受けを閉じられません", "err", err)
+		return err
+	}
 }
