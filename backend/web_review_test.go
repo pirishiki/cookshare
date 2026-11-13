@@ -12,7 +12,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -51,71 +50,45 @@ func rPlainFS() fstest.MapFS {
 
 func TestWebR1_HealthzWaitsWhileAppRequestIsWaiting(t *testing.T) {
 	buf := lgCapture(t) // ハンドラーを作る前に差しかえる
-	e, path := newWebEnv(t, webTestFS())
+	e, _ := newWebEnv(t, webTestFS())
 
-	// 外の接続（同じ DB ファイル）が BEGIN IMMEDIATE を持つ（H4 と同じ書き方）
-	other, err := sql.Open("sqlite", fileDSN(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	other.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = other.Close() })
+	// アプリの DB の接続は 1 本（SetMaxOpenConns(1)）。その 1 本をテストが直接つかんで 4 秒間離さず、
+	// 「本物の要求が接続を持ったまま待っている」状態を、割り込みの余地なく作る。
+	// （前の作りは、登録の要求が接続を取った（InUse > 0）ことを「ロックで待っている」と見なしていた。
+	//  しかし登録は最初の読み取りのあと接続をいったん手放すので、その合間に healthz が割り込み、
+	//  待たないまま 200 になることがあった。CI で偽の失敗になった。接続を直接つかめば、この合間がない）
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	conn, err := other.Conn(ctx)
+	appConn, err := e.store.DB().Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		t.Fatalf("書き込みの予約を取れない: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
-		_ = conn.Close()
-	})
+	t.Cleanup(func() { _ = appConn.Close() }) // 2 回目の Close は何もしない（ErrConnDone を捨てる）
 
-	// 4.0 秒後に予約を手放す合図（タイマーの発火）。busy_timeout（5 秒）より前なので、登録は待てば通る
+	// 4.0 秒後に接続を手放す。healthz の上限（8 秒）より前なので、待てば通る。
+	// 合図（released）は、手放す「前」に閉じる（healthz が先に返ったかを、合図の有無で確かめるため）
 	released := make(chan struct{})
-	// 4.0 秒（busy_timeout の 5 秒との差を 1 秒にして、遅い CI で登録の処理が遅れても「ロックが先に空いた」で落ちにくくする）
 	timer := time.AfterFunc(4000*time.Millisecond, func() {
-		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		close(released)
+		_ = appConn.Close()
 	})
 	defer timer.Stop()
-
-	// 登録を別の goroutine で送る（ロックが空くまで DB の中で待つ）
-	regDone := make(chan *httptest.ResponseRecorder, 1)
-	go func() { regDone <- e.register(defaultReg(1)) }()
-
-	// 登録が DB の接続を取った（待ち始めた）ことを確かめてから healthz を呼ぶ
-	deadline := time.Now().Add(3 * time.Second)
-	for e.store.DB().Stats().InUse == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("登録が DB の接続を取らない（テストの前提が作れない）")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	select {
-	case <-released:
-		t.Fatal("healthz を呼ぶ前にロックが空いてしまった（テストの前提が作れない）")
-	default:
-	}
 
 	hzDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() { hzDone <- webGet(e, "GET", "/api/healthz") }()
 	select {
 	case rec := <-hzDone:
+		// 接続が空く前に返っていたら、待っていない（偽の合格）
+		select {
+		case <-released:
+		default:
+			t.Fatal("healthz が、接続が空く前に返った（待っていない）")
+		}
 		// 3 秒を超える待ちでも、8 秒までは待つので 200（偽の 503 を出さない）
 		assertStatus(t, rec, 200)
 		assertCacheControl(t, rec, "no-store")
 	case <-time.After(15 * time.Second):
 		t.Fatal("healthz が 15 秒たっても返らない")
-	}
-	select {
-	case rec := <-regDone:
-		assertStatus(t, rec, 201)
-	case <-time.After(15 * time.Second):
-		t.Fatal("登録が 15 秒たっても返らない")
 	}
 	rNoErrorLogs(t, buf)
 }
@@ -532,50 +505,24 @@ func TestWebR12_Method405Route(t *testing.T) {
 
 func TestWebR1_HealthzTimeoutIs503AfterWait(t *testing.T) {
 	buf := lgCapture(t)
-	e, path := newWebEnv(t, webTestFS())
+	e, _ := newWebEnv(t, webTestFS())
 
 	// 上限を短くする（ハンドラーを呼ぶ goroutine を作る前に書きかえ、テストの最後に戻す）
 	old := healthzTimeout
 	healthzTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { healthzTimeout = old })
 
-	// 外の接続が BEGIN IMMEDIATE を持つ（R1 と同じ書き方）。healthz が待たされる間、手放さない
-	other, err := sql.Open("sqlite", fileDSN(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	other.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = other.Close() })
+	// アプリの DB の接続（1 本）をテストが直接つかんで離さない。healthz は接続を取れず、上限まで待つ。
+	// （前の作りは、登録の要求が接続を取った（InUse > 0）ことを「ロックで待っている」と見なしていたが、
+	//  登録は最初の読み取りのあと接続を手放すので、その合間に healthz が割り込んで 200 になり、
+	//  CI で偽の失敗になった）
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	conn, err := other.Conn(ctx)
+	appConn, err := e.store.DB().Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		t.Fatalf("書き込みの予約を取れない: %v", err)
-	}
-	released := false
-	release := func() {
-		if released {
-			return
-		}
-		released = true
-		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
-		_ = conn.Close()
-	}
-	t.Cleanup(release)
-
-	// 登録が DB の接続（1 本）を取って、ロックの空きを待つ。そのあいだ healthz は接続を取れない
-	regDone := make(chan *httptest.ResponseRecorder, 1)
-	go func() { regDone <- e.register(defaultReg(1)) }()
-	deadline := time.Now().Add(3 * time.Second)
-	for e.store.DB().Stats().InUse == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("登録が DB の接続を取らない（テストの前提が作れない）")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	t.Cleanup(func() { _ = appConn.Close() })
 
 	for _, m := range []string{"GET", "HEAD"} {
 		hzDone := make(chan *httptest.ResponseRecorder, 1)
@@ -593,13 +540,8 @@ func TestWebR1_HealthzTimeoutIs503AfterWait(t *testing.T) {
 		}
 	}
 
-	// 予約を手放せば、待っていた登録は通る（偽の失敗を残さない）
-	release()
-	select {
-	case rec := <-regDone:
-		assertStatus(t, rec, 201)
-	case <-time.After(15 * time.Second):
-		t.Fatal("登録が 15 秒たっても返らない")
-	}
+	// 接続を手放せば、healthz はまた通る（偽の失敗を残さない）
+	_ = appConn.Close()
+	assertStatus(t, webGet(e, "GET", "/api/healthz"), 200)
 	_ = buf
 }
