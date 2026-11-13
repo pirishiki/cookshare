@@ -30,10 +30,16 @@ func TestReReview_LoginWaitStopsWhenClientDisconnects(t *testing.T) {
 		strings.NewReader(`{"email":"`+s.email+`","password":"wrong-password1"}`)).WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
+	waiting := make(chan struct{})
+	a.loginWaitHook = func() { close(waiting) } // 鍵の待ちに入った合図（時間の長さで当てない）
 	done := make(chan struct{})
 	go func() { a.serve(rec, req); close(done) }()
 
-	time.Sleep(50 * time.Millisecond) // 待ちに入るのを待つ
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ログインが鍵の待ちに入らなかった")
+	}
 	cancel()
 	select {
 	case <-done:

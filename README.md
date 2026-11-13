@@ -48,6 +48,7 @@
 | --- | --- | --- |
 | バージョン管理 | Git・GitHub（今は private。提出前に public にする） | Git 2.56.0 |
 | コンテナー | Docker（PostgreSQL に切りかえる場合などに使う） | 29.9.2 |
+| 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。PR のたび・main に入るたびに、サーバーの `go test` と `go test -race`、画面の `npm ci`・ビルド・`npm test` を動かす | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
 
 ## インフラ構成（予定。まだ作っていない）
 
@@ -88,7 +89,7 @@ AWS には、まだ何も作っていない。最初に「動く最小の形」�
    ```
    `go run` は、止めるときに子のプロセスが残ることがあるので、いったん exe にして動かす。
 2. **画面**（`frontend/`）：`npm install` のあと `npm run dev`。<http://localhost:5180> を開く（`/api` は 8080 番のサーバーに転送される）。いまの画面は、登録・ログイン・一覧・詳細・削除・投稿・編集・409 の画面まで。画面のテストは `npm test`（全部通る）。
-3. **テスト**：`cd backend` して `go test ./...`。終わりに出る `unlinkat` の失敗（exit 1）は、ウイルス対策ソフトとの競合で、テストの失敗ではない。
+3. **テスト**：`cd backend` して `go test ./...`。終わりに出る `unlinkat` の失敗（exit 1）は、ウイルス対策ソフトとの競合で、テストの失敗ではない。`go test -race`（データ競合の検査）は gcc が要るので、手元の PC では動かさず、GitHub Actions（Linux）で動かす。
 
 ## 文書の一覧
 
