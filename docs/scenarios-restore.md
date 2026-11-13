@@ -171,7 +171,7 @@ JSON は、`sqlite3` の JSON 関数（`json_each` など）で読む（`jq` や
 
 ### 6.3 unit・Terraform の側で決めること（このリポジトリの script では直せない。infrastructure.md に書いた）
 
-- `cookshare.service` は、印**と DB のファイル**があるときだけ起動する（`ConditionPathExists` を 2 つ）。empty start では restore が 0 バイトの DB を置く（R2）。
+- `cookshare.service` は、印**と DB のファイル**があるときだけ起動する。empty start では restore が 0 バイトの DB を置く（R2）。**【PR⑩ のレビューで変更】**印は `ConditionPathExists`、DB は起動の前の確かめ（`ExecStartPre`）で失敗にして `OnFailure` で `server failed` を知らせる（黙って起動しない形をやめた。[scenarios-terraform.md](scenarios-terraform.md) の U11）。
 - `/run/cookshare.env`（新しい JWT_SECRET）は、`cookshare.service` の `ExecStartPre`（`After=cookshare-restore`）で書く。1-5 で「戻す前に取ったアクセストークンが 401 になる」を確かめる。
 - `cookshare-restore`・`cookshare-backup` の `StandardOutput`／`StandardError` は journal にする（同じログのファイルに append しない。script が自分で書くので、二重に出る）。`TimeoutStartSec` を付ける（restore 15 分・backup 20 分。ロックを待つ上限（既定 300 秒）＋ `aws` の上限の合計 ＋ 余裕より長く）。
 - IAM に `s3:GetBucketVersioning`（バックアップ用バケット）を足す。`head-object` は、存在しないキーを 404 にするために `s3:ListBucket` も要る（1-5 で確かめる）。

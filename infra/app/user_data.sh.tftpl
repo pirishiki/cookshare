@@ -1,0 +1,349 @@
+#!/bin/bash
+# CookShare の EC2 を最初の起動で整える（root で 1 回だけ動く）。決まりは docs/infrastructure.md の 3 節「起動のしくみ」。
+# 順番：① sqlite3・CloudWatch エージェントを入れる ② エージェントを先に動かす ③ プログラムを S3 から取る
+#       ④ JWT_SECRET を用意する ⑤ unit を有効にする。戻しは毎回の起動で cookshare-restore が受け持つ（4.2）。
+# 秘密の値は出力に出さない（実行の行を表示する設定は使わない）。止まるときは restore failed の行を setup.log に書く（アラームが数える）
+set -euo pipefail
+set -E
+umask 022
+# aws コマンドが場所を迷わないように、最初の aws より前に決める
+export AWS_DEFAULT_REGION=ap-southeast-2
+
+SETUP_LOG=/var/log/cookshare/setup.log
+SECRET_TMP=""
+
+log() {
+  printf '%s setup: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "$SETUP_LOG" || true
+}
+fail() {
+  printf '%s restore failed: setup: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "$SETUP_LOG" >&2 || true
+  exit 1
+}
+trap 'fail "user_data の $LINENO 行目で止まりました: $BASH_COMMAND"' ERR
+trap 'rm -f -- "$SECRET_TMP"' EXIT
+
+# サーバーの専用ユーザーと、DB・ログの場所（root で作ったまま放置しない）
+id -u cookshare >/dev/null 2>&1 || useradd --system --home-dir /var/lib/cookshare --no-create-home --shell /sbin/nologin cookshare
+install -d -o cookshare -g cookshare -m 0755 /var/lib/cookshare /var/log/cookshare
+log "start"
+
+# ① sqlite3・CloudWatch エージェント・logrotate を入れる（詰まっても 15 分で止める）
+timeout -k 30 900 dnf install -y sqlite amazon-cloudwatch-agent logrotate
+command -v sqlite3 >/dev/null || fail "sqlite3 のコマンドがありません"
+
+# ② CloudWatch エージェントを先に動かす（このあとの失敗の行も CloudWatch に届くように）。ログだけを送り、メトリクスは集めない（D6）。
+#    backup.log は「backup ok」の行（アラームが数える）が出るので一緒に送る
+CW_CONFIG=/opt/aws/amazon-cloudwatch-agent/etc/cookshare.json
+cat > "$CW_CONFIG" <<'JSON'
+{
+  "agent": { "run_as_user": "root" },
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          { "file_path": "/var/log/cookshare/app.log", "log_group_name": "/cookshare/app", "log_stream_name": "{instance_id}/app", "timezone": "UTC" },
+          { "file_path": "/var/log/cookshare/restore.log", "log_group_name": "/cookshare/app", "log_stream_name": "{instance_id}/restore", "timezone": "UTC" },
+          { "file_path": "/var/log/cookshare/backup.log", "log_group_name": "/cookshare/app", "log_stream_name": "{instance_id}/backup", "timezone": "UTC" },
+          { "file_path": "/var/log/cookshare/setup.log", "log_group_name": "/cookshare/app", "log_stream_name": "{instance_id}/setup", "timezone": "UTC" }
+        ]
+      }
+    }
+  }
+}
+JSON
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c "file:$CW_CONFIG"
+
+# ③ プログラムを S3 の programs/ から取る（取り消せない戻しより前に、置き忘れで止まる）。
+#    apply の途中でユーザーが置くこともあるので、置かれるまで最大 40 分待つ。1 回の取得は 5 分で打ち切る
+DEADLINE=$(( $(date +%s) + 2400 ))
+get_program() { # S3 のキー 置き先 権限
+  local key=$1 dest=$2 mode=$3 err=""
+  while ! err=$(timeout -k 10 300 aws s3 cp --only-show-errors "s3://${programs_bucket}/programs/$key" "$dest.part" </dev/null 2>&1); do
+    if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+      fail "programs/$key を 40 分待っても取れませんでした（置き忘れ・権限）: $(printf '%s' "$err" | head -n 1 | cut -c 1-300)"
+    fi
+    sleep 30
+  done
+  install -o root -g root -m "$mode" "$dest.part" "$dest"
+  rm -f -- "$dest.part"
+}
+log "programs/ から取ります（置かれていなければ最大 40 分待ちます）"
+get_program cookshare-linux-arm64 /usr/local/bin/cookshare 0755
+get_program restore.sh /usr/local/sbin/cookshare-restore 0700
+get_program backup.sh /usr/local/bin/cookshare-backup 0755
+
+# ④ JWT_SECRET を用意する（D5）。あればそのまま使う。なければ作る（上書きしない）。
+#    同時に作られて ParameterAlreadyExists になったときだけ成功扱い。ほかのエラーは止まる。値は引数・出力に出さない
+out=""
+if out=$(timeout -k 10 60 aws ssm get-parameter --name ${secret_param} --query Parameter.Name --output text </dev/null 2>&1); then
+  log "JWT_SECRET は SSM にあります"
+elif [[ $out == *ParameterNotFound* ]]; then
+  SECRET_TMP=$(mktemp /root/jwt-secret.XXXXXX)
+  od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > "$SECRET_TMP"
+  if out=$(timeout -k 10 60 aws ssm put-parameter --name ${secret_param} --type SecureString --value "file://$SECRET_TMP" </dev/null 2>&1); then
+    log "JWT_SECRET を SSM に作りました"
+  elif [[ $out == *ParameterAlreadyExists* ]]; then
+    log "JWT_SECRET は同時に作られていました（ParameterAlreadyExists）"
+  else
+    fail "JWT_SECRET を作れませんでした: $(printf '%s' "$out" | head -n 1 | cut -c 1-300)"
+  fi
+  rm -f -- "$SECRET_TMP"
+  SECRET_TMP=""
+else
+  fail "JWT_SECRET を調べられませんでした: $(printf '%s' "$out" | head -n 1 | cut -c 1-300)"
+fi
+
+# ⑤ unit を書いて有効にする
+# サーバーの起動の直前に root が SSM から JWT_SECRET を取り、/run/cookshare.env（root・0600）に書く（unit には書かない）
+cat > /usr/local/sbin/cookshare-write-env <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+umask 077
+# 印があるのに DB がないのは異常（戻しが置いたはずの DB が消えた）。空の DB を作らせず、失敗にして知らせる（OnFailure）
+if [ ! -f /var/lib/cookshare/cookshare.db ]; then
+  echo "cookshare-write-env: 印があるのに /var/lib/cookshare/cookshare.db がありません（サーバーは空の DB を作りません。docs/infrastructure.md の 4.4）" >&2
+  exit 1
+fi
+tmp=$(mktemp /run/cookshare.env.XXXXXX)
+trap 'rm -f -- "$tmp"' EXIT
+# 20 秒で打ち切る（落ち続けたとき、1 周期を 120 秒未満にして StartLimitBurst=5 で必ず諦めるため。3.3）
+v=$(timeout -k 5 20 aws ssm get-parameter --name ${secret_param} --with-decryption --query Parameter.Value --output text </dev/null)
+if [ -z "$v" ] || [ "$v" = None ]; then
+  echo "cookshare-write-env: JWT_SECRET が空です" >&2
+  exit 1
+fi
+printf 'JWT_SECRET=%s\n' "$v" > "$tmp"
+chmod 0600 "$tmp"
+mv -f -- "$tmp" /run/cookshare.env
+SCRIPT
+chmod 0700 /usr/local/sbin/cookshare-write-env
+
+# 知らせ：unit が起動を諦めて failed になったとき（OnFailure）、日時で始まる「server failed」の行を restore.log に書く（アラームが数える）。
+# 書けないとき（ディスク満杯など）は journal にも出す
+cat > /usr/local/sbin/cookshare-alert <<'SCRIPT'
+#!/bin/bash
+unit=$1
+result=$(systemctl show -p Result --value "$unit" 2>/dev/null)
+# 戻しのふつうの失敗（restore.sh が restore failed を書いて終了コード 1 で止まった＝Result が exit-code）は書かない（1 出来事で 2 通にしない）。
+# timeout・signal・core-dump などは、script が行を書けなかったかもしれないので書く
+if [ "$unit" = cookshare-restore.service ] && [ "$result" = exit-code ]; then
+  echo "cookshare-alert: $unit は restore failed をもう書いています（Result=exit-code）。知らせは書きません"
+  exit 0
+fi
+line="$(date -u +%Y-%m-%dT%H:%M:%SZ) server failed: $unit が起動を諦めました（Result=$result。サーバーは動いていません。docs/infrastructure.md の 5.4）"
+printf '%s\n' "$line"
+if ! { printf '%s\n' "$line" >> /var/log/cookshare/restore.log; } 2>/dev/null; then
+  logger -t cookshare-alert -- "$line" || true
+fi
+# サーバーの止まりを知らせたら、見張り（cookshare-health）が同じ止まりで 2 通目を書かないよう印を置く（healthz が返ったら見張りが消す）
+if [ "$unit" = cookshare.service ]; then
+  mkdir -p /run/cookshare-health && : > /run/cookshare-health/notified
+fi
+SCRIPT
+chmod 0700 /usr/local/sbin/cookshare-alert
+
+cat > /etc/systemd/system/cookshare-alert@.service <<'UNIT'
+[Unit]
+Description=CookShare failure notice for %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cookshare-alert %i
+UNIT
+
+# 死活の見張り：1 分ごとに /api/healthz を見る。3 回続けて返らなければ server failed: health check を書く（root。restore.log に書くため）。
+# 人が止めた（inactive・deactivating。5.1・5.2・4.4 の手順は systemctl stop で止める）ときは見ない。
+# active で返らない・activating（再起動待ち・起動の前の確かめ）・failed は数える。知らせたら（notified）、返るまで 2 回目を書かない
+cat > /usr/local/sbin/cookshare-health <<'SCRIPT'
+#!/bin/bash
+set -uo pipefail
+dir=/run/cookshare-health
+fails=$dir/fails
+notified=$dir/notified
+mkdir -p "$dir"
+state=$(systemctl is-active cookshare.service 2>/dev/null)
+case $state in
+  inactive|deactivating)
+    # 人が止めた・起動の順番待ち（戻しの途中）：見ない。数えた回数は 0 に戻す（動かし直したあと、最初から数える）
+    rm -f -- "$fails"
+    exit 0
+    ;;
+esac
+# curl の打ち切りは 10 秒（healthz は混んでいると最長 8 秒待つ。backend/web.go の healthzTimeout）
+if [ "$state" = active ] && curl -fsS --max-time 10 -o /dev/null http://127.0.0.1:8080/api/healthz; then
+  rm -f -- "$fails" "$notified"
+  exit 0
+fi
+n=$(cat "$fails" 2>/dev/null)
+case $n in
+  '' | *[!0-9]*) n=0 ;;
+esac
+# 長く止まり続けても数があふれないよう、上限で止める
+if [ "$n" -lt 1000 ]; then
+  n=$((n + 1))
+fi
+printf '%s\n' "$n" > "$fails"
+if [ "$n" -ge 3 ] && [ ! -e "$notified" ]; then
+  line="$(date -u +%Y-%m-%dT%H:%M:%SZ) server failed: health check（cookshare.service は $state。/api/healthz が $n 回続けて返りません。docs/infrastructure.md の 5.4）"
+  printf '%s\n' "$line"
+  if ! { printf '%s\n' "$line" >> /var/log/cookshare/restore.log; } 2>/dev/null; then
+    logger -t cookshare-health -- "$line" || true
+  fi
+  : > "$notified"
+fi
+exit 0
+SCRIPT
+chmod 0700 /usr/local/sbin/cookshare-health
+
+# 印がない間（戻しの途中・4.4 の作業中）は見ない（条件は service に付ける。timer に付けると、起動の時点で印がないとき、その起動の間ずっと動かない）
+cat > /etc/systemd/system/cookshare-health.service <<'UNIT'
+[Unit]
+Description=CookShare health watch
+ConditionPathExists=/var/lib/cookshare/.restore-done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cookshare-health
+TimeoutStartSec=45s
+UNIT
+
+cat > /etc/systemd/system/cookshare-health.timer <<'UNIT'
+[Unit]
+Description=CookShare health watch every minute
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+# 戻し：起動のたびに動く oneshot（4.2）。root で動く（DB の持ち主を直すため）。出力は journal（script が restore.log に書く）
+cat > /etc/systemd/system/cookshare-restore.service <<'UNIT'
+[Unit]
+Description=CookShare restore from the S3 backup (every boot)
+Wants=network-online.target
+After=network-online.target
+OnFailure=cookshare-alert@%n.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=AWS_DEFAULT_REGION=ap-southeast-2
+Environment=COOKSHARE_BACKUP_BUCKET=${backup_bucket}
+Environment=COOKSHARE_SECRET_PARAM=${secret_param}
+ExecStart=/usr/local/sbin/cookshare-restore
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+# サーバー：戻しが終わって印があるときだけ起動する（印がない＝戻しが止まった・4.4 の手作業の途中。戻しの失敗はもう知らせてある）。
+# 印があるのに DB がないときは、起動の前の確かめ（cookshare-write-env）が失敗にする（空の DB を作らず、OnFailure で知らせる）
+cat > /etc/systemd/system/cookshare.service <<'UNIT'
+[Unit]
+Description=CookShare server
+Requires=cookshare-restore.service
+After=cookshare-restore.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/cookshare/.restore-done
+OnFailure=cookshare-alert@%n.service
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=cookshare
+Group=cookshare
+Environment=AWS_DEFAULT_REGION=ap-southeast-2
+Environment=COOKSHARE_DB=/var/lib/cookshare/cookshare.db
+Environment=COOKSHARE_ADDR=:8080
+EnvironmentFile=-/run/cookshare.env
+ExecStartPre=+/usr/local/sbin/cookshare-write-env
+ExecStart=/usr/local/bin/cookshare
+Restart=on-failure
+RestartSec=5s
+StandardOutput=append:/var/log/cookshare/app.log
+StandardError=append:/var/log/cookshare/app.log
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+# バックアップ：1 時間ごと。サーバーと同じユーザー。戻し完了の印がないときは動かない（4.1）。
+# 印の条件は service に付ける（timer に付けると、起動の時点で印がまだないとき、その起動の間ずっと timer が動かない）
+cat > /etc/systemd/system/cookshare-backup.service <<'UNIT'
+[Unit]
+Description=CookShare backup to S3
+After=cookshare-restore.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/cookshare/.restore-done
+
+[Service]
+Type=oneshot
+User=cookshare
+Group=cookshare
+Environment=AWS_DEFAULT_REGION=ap-southeast-2
+Environment=COOKSHARE_BACKUP_BUCKET=${backup_bucket}
+ExecStart=/usr/local/bin/cookshare-backup
+TimeoutStartSec=20min
+UNIT
+
+cat > /etc/systemd/system/cookshare-backup.timer <<'UNIT'
+[Unit]
+Description=CookShare hourly backup
+
+[Timer]
+OnCalendar=hourly
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+# ログを回す。app.log は systemd が追記で開いたままなので、copytruncate（写してから中身を空にする）にする
+# （ないと、回したあとの行が古いファイルに書かれ続け、CloudWatch にも届かない）。
+# ほかの 3 つは script が 1 行ごとに開き直すので、名前を変えて作り直す（create。写して空にする間に書いた行が消えない）。
+# 作り直すときの持ち主は書く人に合わせる（restore・setup・知らせは root、backup はサーバーのユーザー）
+cat > /etc/logrotate.d/cookshare <<'CONF'
+/var/log/cookshare/app.log {
+    daily
+    maxsize 50M
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+}
+/var/log/cookshare/restore.log /var/log/cookshare/setup.log {
+    daily
+    maxsize 50M
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0644 root root
+}
+/var/log/cookshare/backup.log {
+    daily
+    maxsize 50M
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0644 cookshare cookshare
+}
+CONF
+
+systemctl daemon-reload
+systemctl enable logrotate.timer
+systemctl enable cookshare-restore.service cookshare.service cookshare-backup.timer cookshare-health.timer
+# この起動では、ここで動かす（次の起動からは有効にした unit が自分で動く）。戻しは数分かかるので待たない
+systemctl start --no-block logrotate.timer cookshare.service cookshare-backup.timer cookshare-health.timer
+log "ok"

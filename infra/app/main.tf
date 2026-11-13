@@ -1,0 +1,32 @@
+# CookShare のアプリ側（docs/infrastructure.md の 1・3・5.4 節）。部品はファイルを分けて書いた：
+#   network.tf（VPC・門番）／storage.tf（プログラム用・ログ用 S3）／iam.tf／compute.tf（EC2・起動のしくみ）／
+#   edge.tf（VPC オリジン・CloudFront）／monitor.tf（ロググループ・アラーム・SNS）
+# バックアップ用 S3 は infra/persist が作る。ここでは名前で探すだけ（作らない・消さない）。
+
+data "aws_caller_identity" "current" {}
+
+# バックアップ用 S3 を名前で探す。名前をまちがえると plan の時点で止まる
+# （まちがった名前の空のバケットを新しく作って、戻しが「最初のデプロイ」と取り違える経路をなくす。5.4）
+data "aws_s3_bucket" "backup" {
+  bucket = var.persist_bucket_name
+}
+
+locals {
+  region     = "ap-southeast-2"
+  account_id = data.aws_caller_identity.current.account_id
+
+  # S3 の名前は世界で 1 つなので、アカウント番号を付ける（番号は Git に書かず、ここで引く）
+  programs_bucket_name = "cookshare-programs-${local.account_id}"
+  cf_logs_bucket_name  = "cookshare-cflogs-${local.account_id}"
+
+  # JWT_SECRET の置き場所（SSM Parameter Store）。Terraform は入れ物を作らない（D5。値が tfstate に入るため）
+  secret_param_name = "/cookshare/jwt-secret"
+
+  # CloudFront の管理されたポリシー（AWS が用意したもの）。ID を直接書く
+  cf_policy = {
+    caching_disabled          = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # CachingDisabled
+    caching_optimized         = "658327ea-f89d-4fab-a63d-7e88639e58f6" # CachingOptimized
+    all_viewer_except_host    = "b689b0a8-53d0-40ab-baf2-68738e2966ac" # AllViewerExceptHostHeader
+    security_headers_response = "67f7725c-6f97-4210-82d7-5512b698a03c" # Managed-SecurityHeadersPolicy
+  }
+}

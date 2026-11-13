@@ -1,0 +1,119 @@
+# 見守り：ロググループ・失敗の知らせ（docs/infrastructure.md の 3 節「CloudWatch Logs」「失敗の知らせ」、D6）
+
+# Trivy の指摘のうち「わざと」のもの（理由）
+#   AVD-AWS-0017（自分の KMS キーで暗号化しない）：CloudWatch Logs は標準で暗号化されている。
+#     自分のキーは月 1 USD と、キーのポリシーに CloudWatch Logs を足す手間がかかる
+#trivy:ignore:AVD-AWS-0017
+resource "aws_cloudwatch_log_group" "app" {
+  name              = "/cookshare/app"
+  retention_in_days = 30
+}
+
+# 数える行は「script が書いた行」だけにする：行の頭が日時（2026-11-14T...）で始まり、決まった言葉を含む行。
+# アプリのログは JSON（行の頭が「{」）なので数えない。利用者が URL に「backup ok」と書いて送っても
+# （アクセスログの path に入る）、バックアップの知らせが黙らないように
+locals {
+  script_line_regex = "%^[0-9]{4}-[0-9]{2}-[0-9]{2}T%"
+  metric_namespace  = "CookShare"
+}
+
+# backup.sh が S3 に上げられたときに書く「backup ok」の行を数える
+resource "aws_cloudwatch_log_metric_filter" "backup_ok" {
+  name           = "cookshare-backup-ok"
+  log_group_name = aws_cloudwatch_log_group.app.name
+  pattern        = "\"backup ok\" ${local.script_line_regex}"
+
+  metric_transformation {
+    name      = "BackupOk"
+    namespace = local.metric_namespace
+    value     = "1"
+  }
+}
+
+# restore.sh（と user_data の止まり）が書く「restore failed」の行を数える
+resource "aws_cloudwatch_log_metric_filter" "restore_failed" {
+  name           = "cookshare-restore-failed"
+  log_group_name = aws_cloudwatch_log_group.app.name
+  pattern        = "\"restore failed\" ${local.script_line_regex}"
+
+  metric_transformation {
+    name      = "RestoreFailed"
+    namespace = local.metric_namespace
+    value     = "1"
+  }
+}
+
+# サーバー（と戻し）の unit が起動を諦めて failed になったとき、OnFailure の知らせの unit が書く「server failed」の行を数える
+# （PR⑩ レビュー #1。それまでは、サーバーが落ち続けて止まっても誰にも知らせが届かなかった）
+resource "aws_cloudwatch_log_metric_filter" "server_failed" {
+  name           = "cookshare-server-failed"
+  log_group_name = aws_cloudwatch_log_group.app.name
+  pattern        = "\"server failed\" ${local.script_line_regex}"
+
+  metric_transformation {
+    name      = "ServerFailed"
+    namespace = local.metric_namespace
+    value     = "1"
+  }
+}
+
+# 知らせの先。メールアドレスは変数（Git に入れない）。購読の確認メールはユーザーが承認する
+# Trivy の指摘のうち「わざと」のもの（理由）
+#   AVD-AWS-0095（SNS の暗号化なし）：AWS 管理のキー（aws/sns）で暗号化すると、そのキーのポリシーが
+#     CloudWatch のアラームに使わせないため、アラームの知らせが黙って届かなくなる。
+#     自分のキーは月 1 USD とキーのポリシーの手間がかかる。中身は失敗の知らせだけで、秘密は入らない
+#trivy:ignore:AVD-AWS-0095
+resource "aws_sns_topic" "alerts" {
+  name = "cookshare-alerts"
+}
+
+resource "aws_sns_topic_subscription" "email" {
+  topic_arn = aws_sns_topic.alerts.arn
+  protocol  = "email"
+  endpoint  = var.alert_email
+}
+
+# バックアップが 3 時間 1 件も成功しなかったら鳴る。データなし（script が動かない・ログが届かない）も「ない」と扱う
+resource "aws_cloudwatch_metric_alarm" "backup_missing" {
+  alarm_name          = "cookshare-backup-missing"
+  alarm_description   = "CookShare: backup ok が 3 時間 1 件もない（バックアップが止まっている）"
+  namespace           = local.metric_namespace
+  metric_name         = "BackupOk"
+  statistic           = "Sum"
+  period              = 10800
+  evaluation_periods  = 1
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  treat_missing_data  = "breaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+# 戻し（と最初の起動の準備）の失敗は、1 件でもすぐ鳴る。データなし＝失敗なし
+resource "aws_cloudwatch_metric_alarm" "restore_failed" {
+  alarm_name          = "cookshare-restore-failed"
+  alarm_description   = "CookShare: restore failed の行が出た（サーバーは起動していない。Session Manager で restore.log・setup.log を見る。回復の手順は docs/infrastructure.md の 5.4・4.4）"
+  namespace           = local.metric_namespace
+  metric_name         = "RestoreFailed"
+  statistic           = "Sum"
+  period              = 60
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+# サーバー（と戻し）の unit が起動を諦めたら、1 件でもすぐ鳴る。データなし＝失敗なし
+resource "aws_cloudwatch_metric_alarm" "server_failed" {
+  alarm_name          = "cookshare-server-failed"
+  alarm_description   = "CookShare: server failed の行が出た（サーバーか戻しの unit が起動を諦めた。Session Manager で journalctl -u cookshare と app.log・restore.log を見る。回復の手順は docs/infrastructure.md の 5.4）"
+  namespace           = local.metric_namespace
+  metric_name         = "ServerFailed"
+  statistic           = "Sum"
+  period              = 60
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
