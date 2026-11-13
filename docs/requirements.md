@@ -131,7 +131,11 @@
 | ログの中の相手の IP | 書き出しの失敗の行（`write tcp 自分->相手の IP:ポート: broken pipe`）に相手の IP が入りうる（前の `log.Printf` でも同じ）。**決定（2026-11-13）**：CloudFront を前に置くと、Go に届く接続の相手は CloudFront の通路になるので、アプリのログに利用者の IP は出ない。利用者の IP は CloudFront のログだけに残り、14 日で消す（infrastructure.md D8） |
 | ログの CloudWatch Logs への送信・保存期間 | ログは標準出力に JSON 1 行で出る形まで 1-3.5 で済ませた。**決定（2026-11-13）**：CloudWatch エージェントで `/cookshare/app`（ap-southeast-2）へ、保存 30 日（infrastructure.md D6） |
 | SQLite のバックアップ・戻しの script | **決定（2026-11-13）**：1 時間ごとに S3 へ取る `scripts/backup.sh`、起動のたびに戻す `scripts/restore.sh`（印・「ない」と「読めない」を混ぜない・途中で止まっても空の DB で始めない・戻したあと全員ログアウト）。**実装済み（PR⑨）**：場面の一覧は [scenarios-restore.md](scenarios-restore.md)、偽の `aws` を使うテストを `scripts/test/` に置き、CI の `scripts-test` で動かす。本物の S3・EC2 での確かめと、unit・timer（systemd）は Terraform と 1-5 で作る（infrastructure.md 3.1・4） |
-| CI の `infra`（ShellCheck・Terraform・TFLint・Trivy） | **実装済み（PR⑨）**：ShellCheck は動いている。Terraform・TFLint・Trivy は `infra/` ができたら自動で動く形（まだ動かしていない）。「必須のチェック」にするのは GitHub の設定（ユーザー） |
+| CI の `infra`（ShellCheck・Terraform・TFLint・Trivy） | **実装済み（PR⑨）**：ShellCheck は動いている。Terraform・TFLint・Trivy は `infra/` ができたら自動で動く形。**PR⑩ で `infra/` を作り、Terraform・TFLint・Trivy も動き出した**（`terraform test` と `scripts/test/infra-static.sh` も足した。場面は [scenarios-terraform.md](scenarios-terraform.md)）。「必須のチェック」にするのは GitHub の設定（ユーザー） |
+| Terraform の設計図（`infra/persist/`・`infra/app/`） | **実装済み（PR⑩）**：偽の provider のテスト（`terraform test`）と、読んで確かめる検査（`scripts/test/infra-static.sh`）まで。AWS には何も作っていない。`apply`・本物での確かめは 1-5（[infrastructure.md](infrastructure.md) の 3.1・3.3 節） |
+| us-east-1 の資源（WAF・CloudFront の新しい形式のログ v2 の設定など） | このプロジェクトのリージョンは ap-southeast-2 だけ。使うことになったら、決まりを見直してから（infrastructure.md の冒頭・D7） |
+| GitHub Actions から AWS を動かすロール（OIDC） | CI から `apply`・プログラムを置く権限は作らない（infrastructure.md D3・7 節）。権限を足す価値が出たら考える |
+| Terraform の台帳（tfstate）を S3 に置く | いまは手元に置いて Git に入れない（SNS と同じ）。作業する人が 1 人のうちはこのまま。複数の人・CI から動かすときに考える |
 | 失敗理由の統計 | データが貯まってから |
 | 家系図の見た目の作り込み | 最初は一覧形式の木。アニメーションなどは後 |
 

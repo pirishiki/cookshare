@@ -1,0 +1,12 @@
+# これを terraform.tfvars に写して、本物の値を書く（terraform.tfvars は Git に入らない）。
+
+# infra/persist の output bucket_name と同じ名前
+persist_bucket_name = "cookshare-backup-CHANGE-ME"
+
+# 失敗の知らせの送り先（本物のアドレスは Git に書かない）
+alert_email = "you@example.com"
+
+# Amazon Linux 2023・arm64 の AMI の ID。最新の ID は、ユーザー自身のサインインで次のように調べて、ここに書く
+#   aws ssm get-parameter --region ap-southeast-2 --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64 --query Parameter.Value --output text
+# 一度決めたら変えない（変えても EC2 は作り直さない。作り直すのは docs/infrastructure.md の 5.3 の手順のときだけ）
+ami_id = "ami-0123456789abcdef0"

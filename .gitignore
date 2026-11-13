@@ -11,6 +11,21 @@ backend/web/*
 # ビルドした実行ファイル（linux 向け）
 backend/bin/
 
+# Terraform（infra/）。台帳（tfstate）には本物の ID・名前が入るので Git に入れない（手元に置く）。
+# 取ってきた通訳さん（.terraform/）も入れない。版を固定する .terraform.lock.hcl は Git に入れる
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfplan
+crash.log
+crash.*.log
+# 本物の値（メールアドレス・バケット名）を書く場所。例（*.tfvars.example）だけ Git に入れる
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+# TFLint が取ってくる AWS のルール（tflint --init）
+infra/.tflint.d/
+
 # 秘密（公開してはいけないもの）
 .env
 .env.*

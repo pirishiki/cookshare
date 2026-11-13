@@ -91,7 +91,7 @@ jobs:
   # AWS の設計図（infra/）とシェルの台本（*.sh）の品質チェック（docs/infrastructure.md の 3.2 節）。AWS には何もしない（ファイルを読むだけ）
   # 手元でも同じものを動かせる（~/.claude/skills/infra-check）。道具は、版を固定した公式の Docker イメージで動かす
   # （taskmanagement の infra ジョブと同じ版。勝手にルールが変わらないように）。
-  # infra/ はまだない（Terraform は別の PR）。ある間は ShellCheck だけが動き、infra/ ができたら Terraform の検査も自動で動く。
+  # infra/（persist・app）は PR⑩ で作った。infra/ がない状態に戻ると ShellCheck だけが動く（飛ばしたことはログに出る）。
   infra:
     name: infra（ShellCheck・Terraform・TFLint・Trivy）
     runs-on: ubuntu-latest
@@ -122,16 +122,30 @@ jobs:
             done
             echo "present=true" >> "$GITHUB_OUTPUT"
           fi
-      # 書き方の形（fmt）と文法（validate）。validate のために通訳さん（provider）を取ってくる。台帳（state）は使わない
-      - name: terraform fmt / validate
+      # 書き方の形（fmt）と文法（validate）と、落ちるテスト（terraform test。docs/scenarios-terraform.md）。
+      # validate・test のために通訳さん（provider）を取ってくる（版は .terraform.lock.hcl のとおり）。台帳（state）は使わない。
+      # test は偽の provider（mock_provider）で動くので、AWS には何もしない。どれかが失敗したら止まる
+      - name: terraform fmt / validate / test
         if: steps.has_infra.outputs.present == 'true'
         run: |
+          set -euo pipefail
           tf() { docker run --rm -v "$PWD/infra:/w" -w "/w/$1" hashicorp/terraform:1.17.0 "${@:2}"; }
           tf . fmt -check -recursive
           for d in persist app; do
             tf "$d" init -backend=false -input=false
             tf "$d" validate
+            tf "$d" test
           done
+      # user_data の型紙（infra/**/*.tftpl）を ShellCheck にかける。Terraform の ${名前} を仮の値にして展開し、
+      # 型紙全体と、中の heredoc（<<'SCRIPT'）で書き出す script を 1 つずつ検査する（*.tftpl は上の ShellCheck の対象にならないため）
+      - name: tftpl の ShellCheck
+        if: steps.has_infra.outputs.present == 'true'
+        run: bash scripts/test/tftpl-shellcheck.sh
+      # 設計図を読んで確かめる検査（.gitignore・lifecycle・depends_on・禁止の部品・user_data の順番。terraform test で見られないもの）。
+      # FAIL が 1 つでもあれば終了コード 1 で、この job が失敗する
+      - name: infra-static.sh
+        if: steps.has_infra.outputs.present == 'true'
+        run: bash scripts/test/infra-static.sh
       # 設計図の校正係（infra/.tflint.hcl のルール）。AWS のルールを取ってくるのに GitHub の通行証を使う（回数制限を避ける）
       - name: TFLint
         if: steps.has_infra.outputs.present == 'true'
