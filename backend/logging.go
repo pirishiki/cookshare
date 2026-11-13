@@ -33,6 +33,9 @@ func setupLogging(w io.Writer) {
 const (
 	accessLogMsg  = "request"   // アクセスログの msg（ほかの行には使わない）
 	routeUnmatch  = "unmatched" // どの道にも当てはまらないときの route
+	routeHealthz  = "healthz"   // /api/healthz の route
+	routeWeb      = "web"       // 画面の道（/・画面の URL・/favicon.ico など。画面ありのときだけ）
+	routeAssets   = "assets"    // /assets の下（画面ありのときだけ）
 	maxLogPathLen = 200         // path は 200 文字（rune の数）まで
 )
 
@@ -92,6 +95,11 @@ func tryWriteServerError(lw *logWriter) (ok bool) {
 			ok = false
 		}
 	}()
+	// /assets/ の成功のために付けた長いキャッシュ（1 年・immutable）が残ったまま 500 を返すと、
+	// CloudFront やブラウザがエラーの返事を 1 年持ち続けることがある。画面の返事と同じ no-cache に戻す
+	if lw.Header().Get("Cache-Control") == cacheImmortal {
+		lw.Header().Set("Cache-Control", cacheNoCache)
+	}
 	writeError(lw, http.StatusInternalServerError, "server_error", textServer, nil)
 	return true
 }
@@ -175,6 +183,12 @@ func (lw *logWriter) Unwrap() http.ResponseWriter { return lw.ResponseWriter }
 //
 // ErrAbortHandler 以外の panic では、アクセスログは ERROR・panic:true
 func withAccessLog(logger *slog.Logger, next http.HandlerFunc) http.Handler {
+	return withAccessLogRoute(logger, next, routeOf)
+}
+
+// withAccessLogRoute は、withAccessLog の中身。route の決め方（route）だけを差しかえられる
+// （画面ありのときは webRouteOf。画面なしのときは routeOf で、今までどおり）
+func withAccessLogRoute(logger *slog.Logger, next http.HandlerFunc, route func(string) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 時間は本物の時計で測る（アプリの Clock はテストで差しかえられ、止まっていたり panic したりする）
 		// duration_ms は、この handler が呼ばれてから終わるまで。
@@ -230,7 +244,7 @@ func withAccessLog(logger *slog.Logger, next http.HandlerFunc) http.Handler {
 			attrs := []slog.Attr{
 				slog.String("method", logMethod(r.Method)),
 				slog.String("path", cutRunes(r.URL.Path, maxLogPathLen)),
-				slog.String("route", routeOf(r.URL.Path)),
+				slog.String("route", route(r.URL.Path)),
 				slog.Int("status", status),
 				slog.Int64("duration_ms", time.Since(start).Milliseconds()),
 			}
@@ -266,8 +280,24 @@ func routeOf(path string) string {
 			return "/api/recipes/{id}"
 		}
 	}
+	if path == "/api/healthz" {
+		return routeHealthz // 画面の有無によらず出る道（A1）
+	}
 	// 番号として読めないレシピの道（/api/recipes/abc）も、存在しない道も、ここ
 	return routeUnmatch
+}
+
+// webRouteOf は、画面ありのときの route。API の道（/api ちょうど・/api/ で始まる）は routeOf と同じ。
+// それ以外は、/assets の下なら assets、ほかは全部 web（200・404・405 のどれでも。docs/scenarios-web.md の A2）。
+// 画面の道は数が限られない（でたらめな道も来る）ので、道ごとの値にせず、この 2 つにまとめる
+func webRouteOf(path string) string {
+	if isAPIPath(path) {
+		return routeOf(path)
+	}
+	if isAssetsPath(path) {
+		return routeAssets
+	}
+	return routeWeb
 }
 
 // cutRunes は、s を先頭から max 文字（rune の数）までにする。文字の途中では切らない。

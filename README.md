@@ -8,7 +8,7 @@
 - 親と子の**材料の差分**を色で見分けられる
 - 失敗も、ワンタップで記録できる。元の投稿者へのヒントになる
 
-状態: Go ＋ Vue ＋ SQLite で進めている。**「動く最小の形」のバックエンド（`backend/`）ができた**（ユーザー登録・ログイン・ログアウト、レシピの投稿・一覧・詳細・編集・削除、一覧の並びかえ）。構造化ログ（`log/slog`、JSON 1 行。リクエストごとの id つき）も入れた。テスト 1041 件（サブテスト込み）がすべて通る。`frontend/`（Vue）は、登録・ログイン・ヘッダー・一覧・詳細・削除・投稿・編集までできた（同時編集（409）の画面・先に削除されていたときの「新しいレシピとして投稿し直す」・PWA の manifest とアイコンも入れた）。
+状態: Go ＋ Vue ＋ SQLite で進めている。**「動く最小の形」のバックエンド（`backend/`）ができた**（ユーザー登録・ログイン・ログアウト、レシピの投稿・一覧・詳細・編集・削除、一覧の並びかえ）。構造化ログ（`log/slog`、JSON 1 行。リクエストごとの id つき）も入れた。画面（Vue のビルド結果）を実行ファイルに埋め込んでサーバーが配る形と、生きているかの確認 `/api/healthz` も入れた。テスト 1321 件（サブテスト込み）がすべて通る。`frontend/`（Vue）は、登録・ログイン・ヘッダー・一覧・詳細・削除・投稿・編集までできた（同時編集（409）の画面・先に削除されていたときの「新しいレシピとして投稿し直す」・PWA の manifest とアイコンも入れた）。
 
 ## 技術スタック
 
@@ -48,7 +48,7 @@
 | --- | --- | --- |
 | バージョン管理 | Git・GitHub（今は private。提出前に public にする） | Git 2.56.0 |
 | コンテナー | Docker（PostgreSQL に切りかえる場合などに使う） | 29.9.2 |
-| 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。PR のたび・main に入るたびに、サーバーの `go test` と `go test -race`、画面の `npm ci`・ビルド・`npm test` を動かす | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
+| 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。PR のたび・main に入るたびに、サーバーの `go test` と `go test -race`、画面の `npm ci`・ビルド・`npm test`、`scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている）を動かす | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
 
 ## インフラ構成（設計は決定。まだ作っていない）
 
@@ -71,7 +71,7 @@ AWS には、まだ何も作っていない。最初に「動く最小の形」�
 ```
 
 - HTTPS は、CloudFront の既定のアドレス（`https://〇〇.cloudfront.net`）を使う。ドメインは買わない（家計簿アプリと同じ。証明書の取得・更新がいらず、費用もほぼかからない）。
-- 画面（Vue のビルド結果）は、Go のサーバーが `/api` と一緒に配る（プロセス 1 つ。nginx は置かない）。**この配る部分はまだ実装がない**（1-5 の前に足す。infrastructure.md 3.2 節）。S3 に置いて CloudFront で配る案（SNS と同じ）は、画像を入れるときに考え直す。
+- 画面（Vue のビルド結果）は、Go のサーバーが `/api` と一緒に配る（プロセス 1 つ。nginx は置かない）。ビルドのとき `go:embed` で実行ファイルに埋め込む（実装済み。決まりは [docs/scenarios-web.md](docs/scenarios-web.md)）。S3 に置いて CloudFront で配る案（SNS と同じ）は、画像を入れるときに考え直す。
 - EC2 は 1 台。外から直接入れない形にして、CloudFront の VPC オリジン（AWS の中の専用の通路）からだけ届くようにする。NAT ゲートウェイは置かない。入るときは Session Manager（SSH は使わない）。
 - SQLite のバックアップは 1 時間ごとに S3 へ（アプリを destroy しても残る別の S3）。サーバーを作り直したときは最新のバックアップから戻すが、**最大 1 時間ぶんの登録・投稿は戻らず、戻した直後は全員がログインし直す**。バックアップが読めない・壊れているときは、空の DB で始めず止まる（バケットに版が 1 つもない最初のデプロイのときだけ、空の DB で始める）。最新の版が壊れていたら、前の版へ戻すのは手作業（14 日より前は戻せない）。
 - ログは CloudWatch Logs に 30 日。CloudFront のログ（利用者の IP・クエリ文字列・User-Agent が入る）は S3 に 14 日だけ置く。
@@ -85,13 +85,16 @@ AWS には、まだ何も作っていない。最初に「動く最小の形」�
 手元で動かす（Windows）。
 
 1. **サーバー**（`backend/`）：環境変数 `JWT_SECRET`（札の署名の鍵。**32 文字以上**。ないと起動しない）を設定して動かす。`COOKSHARE_DB`（DB のファイル。既定は `cookshare.db`）と `COOKSHARE_ADDR`（既定は `:8080`）で変えられる。
+   開発では画面を Vite の別サーバー（下の 2.）で動かすので、実行ファイルに画面のファイルが入っていない。**画面のファイルが入っていないと、サーバーは既定で起動を断る**（本番で入れ忘れたまま動かないように）。開発のときは `$env:COOKSHARE_DEV_NO_WEB = "1"` を付けて、API だけで動かす（文字どおり `1` のときだけ効く。本番では付けない）。
    ```
    cd backend
    go build -o cookshare.exe .
    $env:JWT_SECRET = "32文字以上の長いでたらめな文字を入れる........"
+   $env:COOKSHARE_DEV_NO_WEB = "1"
    ./cookshare.exe
    ```
    `go run` は、止めるときに子のプロセスが残ることがあるので、いったん exe にして動かす。
+   画面つきで動かす（EC2 に置くものと同じ形）ときは、Git Bash で `bash scripts/build-linux.sh`（PowerShell の `bash` は WSL の入口になるので使わない）（画面のビルド → `backend/web/` にコピー → linux/arm64 の `go build -trimpath`。できるのは `backend/bin/cookshare-linux-arm64`）。手元の Windows で画面つきの exe を作るときは、手で `frontend` で `npm run build` → `frontend/dist` の中身を `backend/web/` にコピー → `go build` する（`backend/web/` の中身は Git に入れない）。生きているかは `/api/healthz`（DB を 1 件読めれば `{"status":"ok"}`）で確かめる。
    ログは**標準出力に JSON 1 行 = 1 件**で出る（起動・停止の行と、リクエストごとのアクセスログ。パスワード・札・メール・`?` 以降は出さない）。EC2 に置くときのビルドは、ソースの絶対パスがエラーの記録に入らないよう `go build -trimpath` にする。panic の記録（stack）には、引数の長さ（文字列の文字数など）が数字で出る。詳しくは [docs/scenarios-logging.md](docs/scenarios-logging.md)。
 2. **画面**（`frontend/`）：`npm install` のあと `npm run dev`。<http://localhost:5180> を開く（`/api` は 8080 番のサーバーに転送される）。いまの画面は、登録・ログイン・一覧・詳細・削除・投稿・編集・409 の画面まで。画面のテストは `npm test`（全部通る）。
 3. **テスト**：`cd backend` して `go test ./...`。終わりに出る `unlinkat` の失敗（exit 1）は、ウイルス対策ソフトとの競合で、テストの失敗ではない。`go test -race`（データ競合の検査）は gcc が要るので、手元の PC では動かさず、GitHub Actions（Linux）で動かす。
@@ -105,6 +108,7 @@ AWS には、まだ何も作っていない。最初に「動く最小の形」�
 | [docs/scenarios-logging.md](docs/scenarios-logging.md) | 場面の一覧：構造化ログ（1-3.5）。リクエストごとのアクセスログ・request_id・出してはいけないもの・既存ログの置きかえ（L・R・S・P・M）、レビューで足した場面（X。書き出し後の panic・強制停止・待ち受けが先に止まるとき）、handler の前に net/http が返すものは記録されない例外（2.7 節） |
 | [docs/scenarios-uncertain-failure.md](docs/scenarios-uncertain-failure.md) | 場面の一覧：結果が分からない失敗（通信切れ・時間切れ・5xx）のあとの扱い。入力と番号札の預かり・登録のあとの自動ログイン・帯の文言（U1〜U12）、編集の預かり・預かりの一覧・離れる確認（U13〜U16） |
 | [docs/scenarios-edit-delete.md](docs/scenarios-edit-delete.md) | 場面の一覧：レシピの編集・削除・並びかえ（1-1）。同時編集（409）・削除済み・2 回押しなど。画面で確かめることも書く（1-2 で確かめる） |
+| [docs/scenarios-web.md](docs/scenarios-web.md) | 場面の一覧：Go のサーバーが画面のファイルを配る（`go:embed`。キャッシュの決まり・道のすり抜け・履歴モード）、`/api/healthz`、ビルドと起動（画面がなければ起動を断る・`COOKSHARE_DEV_NO_WEB`・`-trimpath`）（W・H・B）。決めること C1〜C4・あいまいな点 A1〜A9・最初のレビューで足した場面 R1〜R12 とビルドの確かめ（5.1 節）つき |
 | [docs/api-design-minimum.md](docs/api-design-minimum.md) | API・データ設計：動く最小の形（道・送るもの返すもの・札の決まり・表の名前・テストの入口）。編集・削除・並びかえの約束（3.1 節）も含む |
 | [docs/checklist-before-writing.md](docs/checklist-before-writing.md) | 書く前のチェックリスト：過去の 4 アプリのレビュー指摘から、CookShare に当てはまる種類を選んだもの。レビューの観点にも使う |
 | [docs/frontend-test-contract.md](docs/frontend-test-contract.md) | 画面のテストの約束：実装の入口（createCookShare）・偽のサーバーと道具の置き方・jsdom で確かめられないこと |

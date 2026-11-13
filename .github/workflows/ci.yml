@@ -62,3 +62,28 @@ jobs:
       # 型の検査（vue-tsc）と本番用のビルド
       - run: npm run build
       - run: npm test
+
+  # EC2 に置くのと同じ作り方（scripts/build-linux.sh）で linux/arm64 の実行ファイルを作り、中身を確かめる
+  # （docs/scenarios-web.md の B5）。できたファイルはどこにも置かない（置くのはユーザー自身のサインインで手元から）
+  linux-build:
+    name: linux-build（画面の埋め込み・-trimpath の確認）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false  # push しないので、認証情報を残さない
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # 画面のビルド → backend/web/ へコピー → go build -trimpath → 実行ファイルの中身の確かめ
+      # （絶対パスが入っていない・画面が入っている。確かめはスクリプトの最後にあり、手元の本番用ビルドでも同じものが動く。
+      #  どれかが失敗したら止まる）
+      - name: build-linux.sh
+        run: bash scripts/build-linux.sh

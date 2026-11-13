@@ -1,0 +1,3 @@
+# シェルの台本は、Windows で取り出しても改行を LF のままにする
+# （CRLF になると bash が「\r」を命令の一部として読み、set -euo pipefail などが壊れる）
+*.sh text eol=lf

@@ -8,11 +8,12 @@
 - 日時は UTC の文字（`2026-11-06T06:07:31Z`）。
 - 札は `Authorization: Bearer <アクセストークン>` で送る。
 - handler まで届いた返事には、成功・失敗を問わず、ヘッダー `X-Request-Id`（サーバーが作る 16 進 16 文字）が付く。画面で困ったとき、この id を伝えてもらえば、サーバーのログ（[scenarios-logging.md](scenarios-logging.md)）から探せる。クライアントが送ってきた `X-Request-Id` は使わない。
+- `/api` の返事には、成功・失敗を問わず `Cache-Control: no-store` が付く（札や個人の中身を、ブラウザにも CloudFront にも残させない。[scenarios-web.md](scenarios-web.md) の W16）。
 - **エラーの返事の形**：`{"code": "...", "detail": "人が読む日本語の文", "fields": {"欄の名前": "理由"}}`。`fields` は、欄ごとの理由があるときだけ入れる（なければ入れない）。
-  - `code`：`invalid`（400）・`conflict`（409）・`bad_credentials`（401）・`too_many`（429）・`unauthorized`（401）・`forbidden`（403）・`not_found`（404）・`method_not_allowed`（405）・`unsupported_media_type`（415）・`server_error`（500）
+  - `code`：`invalid`（400）・`conflict`（409）・`bad_credentials`（401）・`too_many`（429）・`unauthorized`（401）・`forbidden`（403）・`not_found`（404）・`method_not_allowed`（405）・`unsupported_media_type`（415）・`server_error`（500）・`unavailable`（503。`/api/healthz` で DB を読めないときだけ）
   - `detail` は、日本語の決まった文にする。英語の内部の文や、相手が送った値をそのまま返さない。
 - 欄ごとの文言（`fields` の値）は、SNS の機能定義書 4 節（`SNSliketwitter/docs/features/authentication.md`）と同じ。パスワードの確認用の欄はなく、「パスワードが一致しません」は使わない。
-- 状態番号：入力のまちがい 400、札がだめ 401、重なり 409、ない 404、方法がちがう 405、JSON でない形 415、試しすぎ 429、想定外 500。**返事を書き出し始めたあとの想定外**は、500 の JSON を足さず、接続ごと切る（相手には通信の失敗として届く。200 の本文にエラーの JSON が続いて、成功と取りちがえないため）。
+- 状態番号：入力のまちがい 400、札がだめ 401、重なり 409、ない 404、方法がちがう 405、JSON でない形 415、試しすぎ 429、想定外 500、healthz で DB を読めない 503。**返事を書き出し始めたあとの想定外**は、500 の JSON を足さず、接続ごと切る（相手には通信の失敗として届く。200 の本文にエラーの JSON が続いて、成功と取りちがえないため）。
 
 ## 2. 道（エンドポイント）
 
@@ -28,6 +29,7 @@
 | GET | `/api/recipes/{id}` | 不要 | 詳細。200 `{"recipe": 詳細}`。ない・数字でない・桁あふれの id は 404（`not_found`） |
 | PUT | `/api/recipes/{id}` | 必要 | 編集（全項目を置きかえる）。本人だけ（他人は 403）。200 `{"recipe": 詳細}`。読んだ `version` が古ければ 409（下の「編集と削除」） |
 | DELETE | `/api/recipes/{id}` | 必要 | 削除。本人だけ（他人は 403）。204。すでにない・消えている id は 404 |
+| GET・HEAD | `/api/healthz` | 不要 | 生きているかの確認。DB のアプリの表を 1 件読むだけ（書き込まない）。読めれば 200 `{"status":"ok"}`、読めなければ 503（`unavailable`）。ほかのメソッドは 405（`Allow: GET, HEAD`）。[scenarios-web.md](scenarios-web.md) の H1〜H4 |
 
 - 道にないメソッド（例：`GET /api/auth/login`）は 405、ない道は 404。`/api/recipes/` のあとが**番号として読めない**もの（`abc`・空・`-1`・`+5`・`0`・`5/extra`・桁あふれ）は、**メソッドによらず 404**。番号として読めるもの（あってもなくても）に GET・PUT・DELETE 以外を送ると 405（`Allow: GET, PUT, DELETE`）。
 - 本文が JSON でない形（`Content-Type` が `application/json` でない）は 415。壊れた JSON・64KB を超える本文は 400（`detail`＝「送られてきた内容を読み取れませんでした」）。
@@ -141,6 +143,10 @@ type Clock interface{ Now() time.Time }
 
 // アプリ全体（全部の道）を返す。札の署名の鍵（jwtSecret）を渡す
 func NewHandler(store *Store, clock Clock, jwtSecret string) http.Handler
+
+// 画面のファイル（web。index.html・assets/ を直下に持つ）も配るアプリ全体。nil・index.html なしは NewHandler と同じ。
+// realMain は、パッケージの変数 webFiles fs.FS（本番は埋め込み）を渡す（scenarios-web.md）
+func NewHandlerWithWeb(store *Store, clock Clock, jwtSecret string, web fs.FS) http.Handler
 
 // DB を開く（すでにある。表がなければ作る）
 func OpenStore(dsn string) (*Store, error)

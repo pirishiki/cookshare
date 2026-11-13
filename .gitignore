@@ -5,6 +5,11 @@ dist/
 *.db
 *.db-wal
 *.db-shm
+# 画面のビルド結果を埋め込むためのコピー先（scripts/build-linux.sh が作る）。置き場所の印の .gitkeep だけ入れる
+backend/web/*
+!backend/web/.gitkeep
+# ビルドした実行ファイル（linux 向け）
+backend/bin/
 
 # 秘密（公開してはいけないもの）
 .env

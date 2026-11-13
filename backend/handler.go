@@ -6,6 +6,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"io"
+	"io/fs"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -57,6 +58,10 @@ type App struct {
 
 	// ログの出力先。NewHandler（newApp）が呼ばれた時点の slog.Default()
 	log *slog.Logger
+
+	// 画面のファイルの入れ物（index.html・assets/ を直下に持つ）。nil は画面なし（NewHandler）。
+	// NewHandlerWithWeb が、index.html があるときだけ入れる
+	web fs.FS
 }
 
 const (
@@ -134,7 +139,24 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	path := r.URL.Path
+	// キャッシュの決まり（docs/scenarios-web.md の W16）。状態番号を書き出す前に、道で先に決めておく
+	// （成功・エラー・panic の 500 のどれでも同じ値が付くように）：
+	//   - API の道は no-store（札・個人の中身を、ブラウザにも CloudFront にも残させない）
+	//   - それ以外（画面・画面側の 404・405）は no-cache。/assets/ の成功だけ、serveWeb が長いキャッシュに上書きする
+	if isAPIPath(path) {
+		w.Header().Set("Cache-Control", cacheNoStore)
+	} else {
+		w.Header().Set("Cache-Control", cacheNoCache)
+	}
 	switch {
+	case path == "/api/healthz":
+		// 生きているかの確認。画面の有無によらず出る（A1）。札は要らない
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
+			return
+		}
+		a.healthz(w, r)
 	case path == "/api/auth/register":
 		a.only(w, r, http.MethodPost, a.register)
 	case path == "/api/auth/login":
@@ -173,6 +195,9 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Allow", "GET, PUT, DELETE")
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
 		}
+	case a.web != nil && !isAPIPath(path):
+		// 画面の道。/api ちょうど・/api/ で始まる道は、ここに来ない（API の 404 を横取りしない。A5・A6）
+		a.serveWeb(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
 	}

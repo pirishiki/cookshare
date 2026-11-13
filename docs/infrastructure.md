@@ -36,7 +36,7 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 | --- | --- | --- | --- |
 | D1 | CloudFront から EC2 への通路 | **VPC オリジン**。EC2 は公開サブネットに置くが、門番は CloudFront 専用の門番からだけ通す | **A** 門番で CloudFront の IP 一覧（マネージドプレフィックスリスト）だけ通す：設定は簡単だが、CloudFront から EC2 までの区間が**インターネットを通る HTTP**になる（パスワードや札が平文で流れる）。**B** EC2 を私的なサブネットに置く：SSM・CloudWatch の出口に VPC エンドポイント（有料のものが 3〜4 本。1 本 1 日約 0.24 USD で、合わせて 1 日約 0.7〜1.0 USD）が要る。NAT（1 日約 1.4 USD）よりは安いが、公開アドレス（1 日 0.12 USD）の 6〜8 倍。**D1 は 1-5 の最初に、小さく作って確かめる**（3.1 節） |
 | D2 | 画面を配る場所 | **Go のサーバーに同梱**（`go:embed` で画面のビルド結果を実行ファイルに埋め込む） | S3＋CloudFront で配る（SNS と同じ）：キャッシュは強いが部品が増える。写真を入れるとき（3-5）に考え直す |
-| D3 | サーバーの入れ方 | 手元の PC で `GOOS=linux GOARCH=arm64 go build -trimpath` → `aws s3 cp` で `programs/` に置く（**ユーザー自身のサインインで置く。CI から置く権限は作らない**）→ EC2 が起動時に取って systemd で動かす。新しい版の出し方は 5.2 節 | EC2 の上でビルド：Go のツールを入れる手間。コンテナ：SQLite と相性が悪い（8.0 節の理由）。CI から自動で置く（GitHub OIDC のロール）：`programs/` に書ける人は EC2 の上で好きなプログラムを動かせるので、権限を足す価値が出るまで作らない |
+| D3 | サーバーの入れ方 | 手元の PC で `GOOS=linux GOARCH=arm64 go build -trimpath`（`scripts/build-linux.sh`。画面の埋め込みもする）→ `aws s3 cp` で `programs/` に置く（**ユーザー自身のサインインで置く。CI から置く権限は作らない**）→ EC2 が起動時に取って systemd で動かす。新しい版の出し方は 5.2 節 | EC2 の上でビルド：Go のツールを入れる手間。コンテナ：SQLite と相性が悪い（8.0 節の理由）。CI から自動で置く（GitHub OIDC のロール）：`programs/` に書ける人は EC2 の上で好きなプログラムを動かせるので、権限を足す価値が出るまで作らない |
 | D4 | SQLite のバックアップ | **1 時間ごと**に取って S3 へ。**バックアップ用の S3 は別の Terraform で作り、アプリを destroy しても残す**。戻し方・確かめ方は 4 節 | 1 日 1 回：サーバーが壊れたとき最大 1 日ぶん消える。EBS スナップショット：WAL の途中を取るおそれ。**`.db` ファイルだけのコピーはしない** |
 | D5 | JWT_SECRET | **Terraform は入れ物を作らない。** EC2 が起動のとき、まず `get-parameter` で調べ、なければ乱数から作って `put-parameter`（`--overwrite` なし）で書く。同時に作られて `ParameterAlreadyExists` になったときだけ成功扱いにして `get` し直す（ほかのエラーは止まる。EC2 を作り直したときは SSM に残っているので、そのまま使う）。バックアップから戻したときだけ、4.2 の 6 で `--overwrite` で作り直す（消さない）。destroy では手で消す（5.1 節） | Terraform で入れ物を作る：値が tfstate（手元の平文のファイル）に書かれる可能性が高い（`ignore_changes` は差分を無視するだけで、読み取りは止めない）。仮の値が Git に載る |
 | D6 | アプリのログ | アプリの標準出力 → systemd が `/var/log/cookshare/app.log` に追記 → logrotate → **CloudWatch エージェント（ファイルを読む）**で `/cookshare/app`（ap-southeast-2）へ。**保存 30 日**。アクセスログに相手の IP は**もともと出ない**。**メトリクスは集めない**（ログだけ。集めるとカスタムメトリクスの料金がかかる） | journald から直接：CloudWatch エージェントが journald を直接読めるか確かめられなかった（対応していない可能性が高い）ので使わない。14 日：費用はほぼ同じで、不具合の調べに足りないことがある |
@@ -50,12 +50,12 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 | VPC | 公開サブネット 1 つ（ap-southeast-2a）。インターネットゲートウェイあり（VPC オリジンに必要）。**NAT ゲートウェイなし** |
 | セキュリティグループ | 入る：CloudFront の VPC オリジン専用の門番（`CloudFront-VPCOrigins-Service-SG`）から TCP 8080 だけ。出る：HTTPS（443）だけ（VPC の DNS・時刻の通信はこの門番の外で通る）。SSH（22）は開けない。**作る順番**：VPC オリジンを先に作る → その門番の ID を引く → EC2 側の「入る」のルールを足す（Terraform は 2 段階の `apply` か `depends_on`）。**片づける順番**：EC2 側のルールを先に消さないと、VPC・サブネットが消せないことがある（1-5 で確かめる） |
 | EC2 | t4g.micro（Arm）。AMI は ID で固定し（`ignore_changes = [ami, user_data]`）、新しい AMI が出たときに勝手に作り直さない。ルートディスク gp3 8GB・暗号化。**IMDSv2 必須**（`http_tokens = required`）。キーペアなし。**CPU クレジットは `standard`**（t4g の既定は `unlimited` で、負荷が続くと追加料金がかかる）。メモリ使用量を 1-5 で見る（nano にする前に、SSM・CloudWatch の 2 つのエージェントと一緒に動かして確かめる） |
-| 起動のしくみ | `user_data` は秘密を出力しない（`set -x` を使わない）。順番は、① `sqlite3`・CloudWatch エージェントを入れる ② **CloudWatch エージェントを先に動かす**（戻しの失敗の理由をログに残すため。戻しのログは `/var/log/cookshare/restore.log`）③ プログラムを S3 から取る（取り消せない「戻し」より前に、置き忘れで止まるのを防ぐ）④ JWT_SECRET を用意（D5）⑤ unit を有効にする：`cookshare-restore`（**起動のたびに動く oneshot**。`user_data` は最初の 1 回しか動かないので、戻しは unit が受け持つ。4.2）／`cookshare`（戻しが終わり「印」ができてからだけ起動。`Requires`・`After`・`ConditionPathExists`）／バックアップの timer（同じ印が条件）。サーバーは専用の一般ユーザーで動かす。環境変数は `AWS_DEFAULT_REGION=ap-southeast-2`（`aws` コマンドが場所を迷わないように）、`COOKSHARE_DB=/var/lib/cookshare/cookshare.db`、`COOKSHARE_ADDR=:8080`。`JWT_SECRET` は unit ファイルに書かず、起動の直前に root が SSM から取って `/run/cookshare.env`（権限 0600、root 所有）に書き、`EnvironmentFile` で渡す。`Restart=on-failure` を付ける |
+| 起動のしくみ | `user_data` は秘密を出力しない（`set -x` を使わない）。順番は、① `sqlite3`・CloudWatch エージェントを入れる ② **CloudWatch エージェントを先に動かす**（戻しの失敗の理由をログに残すため。戻しのログは `/var/log/cookshare/restore.log`）③ プログラムを S3 から取る（取り消せない「戻し」より前に、置き忘れで止まるのを防ぐ）④ JWT_SECRET を用意（D5）⑤ unit を有効にする：`cookshare-restore`（**起動のたびに動く oneshot**。`user_data` は最初の 1 回しか動かないので、戻しは unit が受け持つ。4.2）／`cookshare`（戻しが終わり「印」ができてからだけ起動。`Requires`・`After`・`ConditionPathExists`）／バックアップの timer（同じ印が条件）。サーバーは専用の一般ユーザーで動かす。環境変数は `AWS_DEFAULT_REGION=ap-southeast-2`（`aws` コマンドが場所を迷わないように）、`COOKSHARE_DB=/var/lib/cookshare/cookshare.db`、`COOKSHARE_ADDR=:8080`。`JWT_SECRET` は unit ファイルに書かず、起動の直前に root が SSM から取って `/run/cookshare.env`（権限 0600、root 所有）に書き、`EnvironmentFile` で渡す。`Restart=on-failure` を付ける。**`COOKSHARE_DEV_NO_WEB` は付けない**（開発用の印。本番で付けないので、画面のファイルが入っていない実行ファイルを置きまちがえたときは、起動を断る（終了コード 1）。画面が出ないまま「healthz は 200」で動き続けない。scenarios-web.md の B2） |
 | IAM ロール（EC2 用） | **`AmazonSSMManagedInstanceCore` は使わず**、自作の最小の権限にする（管理ポリシーには SSM の全パラメータの読み取りが入っているため）：SSM エージェントに要る最小（`ssm:UpdateInstanceInformation`・`ssmmessages:*`・`ec2messages:*`）／S3：`programs/*` の読み（`GetObject`）、`backups/*` の読み書き（`GetObject`・`PutObject`）、**`s3:ListBucket` と `s3:ListBucketVersions`（バケットの ARN に対して、`s3:prefix` の `StringLike` で `backups/*` と `programs/*` に絞る）**。**古い版を読む権限（`GetObjectVersion`）は付けない**（最新が壊れたときの戻しはユーザーの手作業。4.4）／SSM：`/cookshare/jwt-secret` の `GetParameter`・`PutParameter`（`DeleteParameter` は付けない。4.2 は上書きで作り直す）。SecureString は AWS 管理のキー（aws/ssm）で暗号化するので KMS の権限は足さない（自分のキーを使うなら `kms:Decrypt`・`Encrypt` が要る）／CloudWatch Logs：`log-group:/cookshare/app:*` への `logs:CreateLogStream`・`PutLogEvents`・`DescribeLogStreams`。`*` と FullAccess は使わない。**SSM の Run Command（5.2）で足りない権限が出ることがある（`ssm:GetDocument` など。未確認）ので、1-5 で「Session Manager で入れる・Run Command が通る・管理対象に出る」を確かめ、足りないものだけを足す** |
 | S3（バックアップ用・別の Terraform） | 公開しない・暗号化・**バージョン管理あり**。キーは `backups/cookshare.db` の 1 つ。**古い版だけを 14 日で消す**（`noncurrent_version_expiration`。今の版は消えない）。`prevent_destroy`。`aws:SecureTransport = false` を断るバケットポリシー |
 | S3（プログラム用） | 公開しない・暗号化。`programs/`。アプリ側の Terraform で作る（片づけで消える）。SecureTransport を断るポリシー |
 | S3（CloudFront ログ用） | 公開しない・暗号化。CloudFront の旧式の標準ログは ACL で書き込むので、Object Ownership は `BucketOwnerPreferred`（ACL を有効）。14 日で自動削除。`force_destroy = true`。新しい形式（v2）の S3 宛ては ACL が要らないが、設定の API を us-east-1 で呼ぶ必要があるかもしれない（未確認）ので、リージョンの決まりを守れる旧式にする |
-| CloudFront | 入口。HTTPS のみ（HTTP は HTTPS に移す）。**`/api/*`：`allowed_methods` は 7 つ全部**（GET・HEAD・OPTIONS・PUT・POST・PATCH・DELETE。既定の GET・HEAD だけだと、登録・ログイン・投稿・編集・削除が全部断られる）。キャッシュしない・`Authorization` を EC2 に渡す（`CachingDisabled`＋`AllViewerExceptHostHeader`）。**`/assets/*`**（ファイル名に印がつく）：長くキャッシュ。**既定の振る舞い**（`index.html`・`manifest.json` ほか）：`CachingDisabled`（最小 TTL 0）。Go のサーバーは `/assets/*` 以外のすべての返事に `Cache-Control: no-cache` を付ける。AWS が用意した安全のヘッダー（`Managed-SecurityHeadersPolicy`）を付ける。**生きているかの確認は `/api/healthz`**（`/api/*` にあるのでキャッシュされない） |
+| CloudFront | 入口。HTTPS のみ（HTTP は HTTPS に移す）。**`/api/*`：`allowed_methods` は 7 つ全部**（GET・HEAD・OPTIONS・PUT・POST・PATCH・DELETE。既定の GET・HEAD だけだと、登録・ログイン・投稿・編集・削除が全部断られる）。キャッシュしない・`Authorization` を EC2 に渡す（`CachingDisabled`＋`AllViewerExceptHostHeader`）。**`/assets/*`**（ファイル名に印がつく）：長くキャッシュ。**既定の振る舞い**（`index.html`・`manifest.json` ほか）：`CachingDisabled`（最小 TTL 0）。Go のサーバーは、`/api` の返事（成功もエラーも）に `Cache-Control: no-store`、`/assets/*` の成功に `public, max-age=31536000, immutable`、それ以外（画面・画面側の 404・405）に `no-cache` を付ける（scenarios-web.md の W16）。AWS が用意した安全のヘッダー（`Managed-SecurityHeadersPolicy`）を付ける。**生きているかの確認は `/api/healthz`**（`/api/*` にあるのでキャッシュされない） |
 | CloudWatch Logs | `/cookshare/app`、30 日（D6）。ap-southeast-2。EC2 より**先に**作る |
 | 失敗の知らせ | バックアップが成功したら、アプリの外のスクリプトが `backup ok` の行をログに書く。その行の数を数えるメトリクスフィルターと、**3 時間 1 件もなかったら鳴るアラーム**（データなしも「ない」と扱う）→ SNS → ユーザーのメール（購読の確認メールを承認する）。**戻しの失敗は別に、すぐ鳴らす**：戻しの script は、止まるとき `restore failed` の行を書く（`restore.log`）。その行が 1 件でもあれば鳴るアラーム（同じ SNS へ）。アラームは 1-5 で鳴らして確かめる |
 | Terraform | `cookshare/infra/app/`（アプリ）と `cookshare/infra/persist/`（バックアップ用の S3）の 2 つに分ける。状態（tfstate）は手元に置いて Git に入れない（SNS と同じ）。`infra-check` の道具（fmt・validate・TFLint・Trivy・ShellCheck）は、cookshare にも足す（3.2 節）。Trivy が出す指摘（ログ用 S3 の KMS なし・バージョン管理なし など）は、「わざと」とする理由を書いて止める |
@@ -89,10 +89,10 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 
 | 内容 | 理由 |
 | --- | --- |
-| Go のサーバーが画面のファイルを配る（`go:embed`。`/api` と `/assets` 以外は `index.html` に戻す。`/assets/*` に長いキャッシュ、それ以外の返事に `Cache-Control: no-cache`） | 今の Go のサーバーは `/api` だけ。README の「画面もサーバーが配る」はまだ実装がない（D2） |
-| `/api/healthz`（DB に 1 件読み込んで 200 を返す）を足す | 手元・CloudFront から生きているか確かめるため。`/api/*` はキャッシュされない |
+| **実装済み（PR⑧）**：Go のサーバーが画面のファイルを配る（`go:embed`。`/api` と `/assets` 以外で拡張子のない道は `index.html` に戻す。拡張子つきで入れ物にないもの（`/favicon.ico` など）と、`/assets` の下で入れ物にないものは 404。`.` で始まる名前の要素を含む道も 404。`/assets/*` の成功に長いキャッシュ、画面の返事に `Cache-Control: no-cache`、API に `no-store`。決まりは [scenarios-web.md](scenarios-web.md)） | それまでの Go のサーバーは `/api` だけだった（D2） |
+| **実装済み（PR⑧）**：`/api/healthz`（DB のアプリの表を 1 件読んで 200、読めなければ 503）を足す | 手元・CloudFront から生きているか確かめるため。`/api/*` はキャッシュされない |
 | ログをファイルに書く設定は systemd 側（`StandardOutput=append:`）で行うので、アプリは今の標準出力のまま | アプリの変更は不要。scenarios-logging.md の「journald」の記述を直す |
-| `go build -trimpath` をデプロイの手順と CI に入れる | panic の記録にソースの絶対パスが入らないように（要件定義書 6 節） |
+| **実装済み（PR⑧）**：`go build -trimpath` をデプロイの手順と CI に入れる（`scripts/build-linux.sh`。スクリプトの最後で、ビルドした場所のパスが入っていないことと画面が入っていることを `grep -a -c -F` で確かめ、CI の `linux-build` も同じスクリプトを動かす） | panic の記録にソースの絶対パスが入らないように（要件定義書 6 節） |
 | CI に `infra` の必須チェックを足す／`infra-check` のスキルに cookshare を足す | Terraform を足したあと、PR のたびに fmt・validate・TFLint・Trivy・ShellCheck を動かす。いまのスキルは taskmanagement と SNS だけが対象 |
 | 戻したあと「全員をログアウトさせる」処理（リフレッシュトークンを全部無効にする。SQL は実装のとき、テーブルを読んで決める）と、戻しの script（4.2）・バックアップの script（4.1）のテスト（偽の S3 で：ない／読めない／壊れている／途中で止まる／2 回動く） | 4 節の理由。シェルの script は ShellCheck をかける |
 
@@ -158,7 +158,7 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 
 ### 5.2 新しい版を出す（アプリ側。EC2 は作り直さない）
 
-1. 手元で `go build -trimpath`（`GOOS=linux GOARCH=arm64`）→ `aws s3 cp` で `programs/` へ。
+1. 手元で、Git Bash で `bash scripts/build-linux.sh`（PowerShell の `bash` は WSL の入口になるので使わない）（画面のビルド → `backend/web/` にコピー → `GOOS=linux GOARCH=arm64 go build -trimpath`。画面が入っていない実行ファイルは本番で起動しない）→ できた `backend/bin/cookshare-linux-arm64` を `aws s3 cp` で `programs/` へ。
 2. SSM の Run Command（または Session Manager）で、EC2 の上で：`systemctl stop cookshare` → `systemctl start cookshare-backup`（**unit 経由**。バックアップの script には `flock` を入れ、2 つ同時に動かない）→ S3 の版が新しいことを確かめる → 新しいプログラムを取る → `systemctl start cookshare` → `/api/healthz` を確かめる。
 3. 画面だけの変更も、画面を実行ファイルに埋め込むので、同じ手順で出す。
 
@@ -204,6 +204,6 @@ CloudFront（月 1 TB・1,000 万リクエストまで無料枠。新しい AWS 
 1. （済）D1〜D8 を決める → 要件定義書 6・8 節・README・場面の一覧を直す。
 2. （済）Opus のレビュー → この文書を直す。
 3. PR（設計書だけ）を出す。
-4. 3.2 節のコードを、落ちるテストを先に作ってから足す（別の PR）。
+4. 3.2 節のコードを、落ちるテストを先に作ってから足す（別の PR）。（PR⑧で済）
 5. Terraform（`infra/persist/`・`infra/app/`）を書き、`infra-check` の道具をかける（別の PR）。
 6. 1-5：3.1 節の確認 → デプロイ → 手で通して確かめる → 費用を記録 → destroy（5.1 節）。
