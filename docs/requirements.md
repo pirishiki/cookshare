@@ -143,7 +143,7 @@
 | サーバーの置き場 | EC2（2026-11-08 に決定） | SQLite はディスクのファイルに書くので、ディスクが残る EC2 が合う。Fargate はコンテナが入れかわるとディスクが消え、共有ディスク（EFS）の上では SQLite のロックが不安定。Lambda・App Runner は永続するディスクがない。費用も約 5 分の 1（8.0）。EC2 で SQLite が消えないか・費用を確かめて、合わなければ PostgreSQL（RDS）＋ Fargate を考える |
 | 認証 | JWT | |
 | 画像 | S3（想定） | 費用を避けるため、デプロイ後は片づける前提 |
-| 自動チェック（CI） | GitHub Actions（第 1 段階の 1-3 で作る） | PR のたびに `go test`・画面のビルドを動かす。**`go test -race`（データ競合の検査）も 1-3 で一緒に入れる（2026-11-09 に決定）**。理由：Windows の `-race` には gcc（cgo）が要るが、この PC では Avast が Go のテストを邪魔している（`go test` 末尾の unlinkat の失敗）ため、gcc は入れない。Linux の GitHub Actions なら gcc が最初から入っていて、PC の環境も変わらない。それまで（1-3 より前）の PR では未実施と PR に書く |
+| 自動チェック（CI） | GitHub Actions（第 1 段階の 1-3 で作った。`.github/workflows/ci.yml`。2026-11-13） | PR のたび・main に入るたびに `go test`・画面の `npm ci`・ビルド・`npm test` を動かす（Go は `go.mod` の版、Node は 26）。**`go test -race`（データ競合の検査）も 1-3 で一緒に入れる（2026-11-09 に決定）**。理由：Windows の `-race` には gcc（cgo）が要るが、この PC では Avast が Go のテストを邪魔している（`go test` 末尾の unlinkat の失敗）ため、gcc は入れない。Linux の GitHub Actions なら gcc が最初から入っていて、PC の環境も変わらない。それまで（1-3 より前）の PR では未実施と PR に書く |
 
 ### 8.0 費用の比べ（2026-11-08・サーバーの置き場）
 

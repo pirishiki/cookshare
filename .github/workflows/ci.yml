@@ -1,0 +1,59 @@
+# 自動チェック（CI）：PR を出すたび・main に入るたびに、テストと画面のビルドを動かす
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# 同じブランチで続けて push したら、古い実行は止める（結果が古い実行で上書きされないように）
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# 読むだけで足りるので、書き込みの権限は付けない（最小の権限）
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: backend（go test・go test -race）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          # go.mod の「go 1.27.4」と同じ版を使う（版が二重に書かれて食いちがわないように）
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      # 普通のテスト。-count=1 は前回の結果の使い回し（キャッシュ）をさせない指定
+      - name: go test
+        run: go test -count=1 ./...
+      # データ競合（2 つの処理が同時に同じものを書き換える問題）の検査。
+      # gcc が要るので手元の PC では動かせない。Linux の CI では最初から入っている
+      - name: go test -race
+        run: go test -race -count=1 ./...
+
+  frontend:
+    name: frontend（ビルド・npm test）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # npm ci は package-lock.json の版どおりに入れる（lock とずれていたら失敗する）
+      - run: npm ci
+      # 型の検査（vue-tsc）と本番用のビルド
+      - run: npm run build
+      - run: npm test
