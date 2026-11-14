@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
 # （CTX は lib.sh の fail が読む。ここから見ると「使われていない」ように見えるだけ）
-# backup.sh（SQLite を S3 へ取る）のテスト。場面は docs/scenarios-restore.md の B1〜B19（B10〜B17 は 6 節、B18・B19 は 7 節で追加）。
+# backup.sh（SQLite を S3 へ取る）のテスト。場面は docs/scenarios-restore.md の B1〜B24（B10〜B17 は 6 節、B18・B19 は 7 節、B20〜B24 は 8 節で追加）。
 # 1 つの場面＝1 つの関数 test_B<番号>_...。run.sh から source される（lib.sh が先に読まれている）。
 
 # 印をつけて、本物の DB（レシピ入り）を置く
@@ -144,12 +144,15 @@ test_B3_live_db_corrupt() {
 }
 
 test_B4_tables_missing() {
-  describe "B4: アプリの表が欠けている(空の SQLite・表が 1 つ足りない)なら上げない(良い版を空の DB で押し流さない)"
+  describe "B4: 必須の表（script の REQUIRED_TABLES）が欠けている(空の SQLite・1 つ足りない)なら上げない(良い版を空の DB で押し流さない)。理由に足りない表の名前が出る（8 節の C-2）"
   new_ws
   need_script backup || return 0
   : > "$FAKE_STATE_DIR/.restore-done"
-  local variant t
-  for variant in empty_sqlite "${APP_TABLES[@]}"; do
+  local variant t required
+  required="$(script_table_list "$BACKUP_SH" REQUIRED_TABLES)"
+  if [ -z "$required" ]; then fail "backup.sh に REQUIRED_TABLES=(...) の一覧がない（8 節の C-2）"; return 0; fi
+  # shellcheck disable=SC2086  # 空白で区切った一覧を、1 つずつに分けたい
+  for variant in empty_sqlite $required; do
     CTX="$variant"
     rm -f -- "$FAKE_DB"
     if [ "$variant" = empty_sqlite ]; then
@@ -161,6 +164,9 @@ test_B4_tables_missing() {
     if [ "$t" != "ok" ]; then fail "（テストの準備の失敗）integrity_check が ok でない: $t"; fi
     run_script backup
     assert_backup_refused
+    if [ "$variant" != empty_sqlite ]; then
+      assert_file_has "$RUN_LOG" "$variant" "backup failed の理由に、足りない表の名前がない"
+    fi
   done
 }
 
@@ -570,4 +576,158 @@ test_B17_upload_reason_in_failed_line() {
     *) fail "backup failed の行に、aws の失敗の理由（標準エラーの先頭 1 行）が入っていない: [$line]" ;;
   esac
   assert_dir_empty_or_absent "$FAKE_STATE_DIR/backup-tmp" "backup-tmp/ に一時ファイルが残っている"
+}
+
+# ---------------------------------------------------------------------------
+# 8 節（Sonnet の再々確認 2026-11-14 の積み残し・N-2）で足した場面：B20〜B24
+# ---------------------------------------------------------------------------
+
+test_B20_snapshot_at_before_vacuum() {
+  describe "B20（8 節の N-2・T1）: メタデータ snapshot-at は VACUUM INTO を始める前の時刻（写したあとの時刻にすると、5.1・5.2 の「止めた時刻より新しい」が、止める前の写しでも通ってしまう）"
+  new_ws
+  need_script backup || return 0
+  prep_backup
+  install_fake_sqlite3
+  export FAKE_SQLITE_MODE=vacuum_block
+  run_script_bg backup b20
+  local pid=$BG_PID start snap snap_s
+  if ! wait_for_file "$FAKE_DIR/vacuum-started"; then
+    fail "（準備）VACUUM INTO まで進まない"
+    : > "$FAKE_DIR/vacuum-release"
+    wait "$pid" 2>/dev/null || true
+    return 0
+  fi
+  start="$(cat "$FAKE_DIR/vacuum-started")"
+  # VACUUM を始めた秒が過ぎてから進める（写したあとに時刻を取る作りなら、snapshot-at が次の秒以降になる）
+  local i=0
+  while [ "$(date -u +%s)" -le "$start" ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.05; done
+  : > "$FAKE_DIR/vacuum-release"
+  finish_bg "$pid"
+  RUN_OUT="$BG_OUT"
+  RUN_ERR="$BG_ERR"
+  assert_rc 0
+  assert_eq "$(count_uploads)" "1" "S3 に上がったファイルの数"
+  snap="$(last_upload_meta_value snapshot-at)"
+  snap_s="$(iso_to_epoch "$snap")"
+  if [ -z "$snap_s" ]; then
+    fail "snapshot-at を読めない: [$snap]"
+  elif [ "$snap_s" -gt "$start" ]; then
+    fail "snapshot-at（$snap＝$snap_s 秒）が、VACUUM INTO を始めた時刻（$start 秒）より後（写したあとの時刻になっている）"
+  fi
+}
+
+test_B21_live_db_opened_readonly() {
+  describe "B21（8 節の N-2・T2）: 本物の DB を開く sqlite3 の呼び出しは、すべて -readonly（偽の sqlite3 が、-readonly なしで本物の DB を開いたら落とす）"
+  new_ws
+  need_script backup || return 0
+  prep_backup
+  install_fake_sqlite3
+  export FAKE_SQLITE_MODE=require_readonly_db
+  run_script backup
+  assert_rc 0
+  assert_eq "$(count_uploads)" "1" "S3 に上がったファイルの数"
+  # 「ない」の対：本物の DB を開く呼び出しが実際にあり（確かめと VACUUM INTO の 2 回以上）、すべて -readonly
+  local n
+  n="$(grep -c -F 'db-call' "$FAKE_DIR/sqlite3-db.log" || true)"
+  if [ "${n:-0}" -lt 2 ]; then fail "（準備）本物の DB を開く呼び出しが ${n:-0} 回しか記録されていない"; fi
+  assert_file_lacks "$FAKE_DIR/sqlite3-db.log" "readonly=0" "本物の DB を -readonly なしで開いた"
+}
+
+# 開いたままの接続があるまま、大きめの書き込みを WAL にだけ入れる（-wal が本体より大きくなる）
+_write_wal_filler() { # DB
+  sqlite3 -batch "$1" "PRAGMA wal_autocheckpoint=0; CREATE TABLE wal_filler(id INTEGER PRIMARY KEY, v TEXT); WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<3000) INSERT INTO wal_filler(v) SELECT hex(randomblob(40)) || x FROM c;" > /dev/null
+}
+
+test_B22_disk_space_counts_wal() {
+  describe "B22（8 節の N-2・T3）: 空きの確かめは、DB 本体に -wal の大きさを足した量で見る（本体だけなら足りるが、-wal を足すと足りない空きでは止まる）。足りれば上がる"
+  new_ws
+  need_script backup || return 0
+  prep_backup
+  start_holder "$FAKE_DB"
+  _write_wal_filler "$FAKE_DB"
+  local db_size wal_size avail variant
+  db_size="$(stat -c %s "$FAKE_DB")"
+  wal_size="$(stat -c %s "$FAKE_DB-wal" 2>/dev/null || echo 0)"
+  if [ "$wal_size" -le $((db_size * 2)) ]; then
+    fail "（テストの準備の失敗）-wal（$wal_size バイト）が本体（$db_size バイト）より十分に大きくない"
+    stop_holder
+    return 0
+  fi
+  for variant in db_only_enough with_wal_enough; do
+    CTX="$variant（本体 $db_size・-wal $wal_size バイト）"
+    reset_uploads
+    reset_fake_logs
+    case "$variant" in
+      # 本体×1.3 ぶんだけ空いている：本体だけ見る作りなら通ってしまう
+      db_only_enough) avail=$((db_size * 13 / 10 / 1024 + 1)) ;;
+      with_wal_enough) avail=$(((db_size + wal_size) * 13 / 10 / 1024 + 1)) ;;
+    esac
+    export FAKE_DF_MODE=avail FAKE_DF_AVAIL_KB=$avail
+    if [ "$variant" = db_only_enough ] && [ $((avail * 1024 * 10)) -ge $(((db_size + wal_size) * 12)) ]; then
+      fail "（テストの準備の失敗）空き ${avail} KB が、-wal を足した量の 1.2 倍以上ある"
+    fi
+    run_script backup
+    if [ "$variant" = db_only_enough ]; then
+      assert_backup_refused
+      assert_backup_failed_line
+      assert_events UPLOAD 0
+    else
+      assert_rc 0
+      assert_eq "$(count_uploads)" "1" "S3 に上がったファイルの数（-wal を足しても空きが足りる）"
+    fi
+  done
+  stop_holder
+}
+
+test_B23_prev_users_leading_zero_decimal() {
+  describe "B23（8 節の N-2・T4）: 前回の users に先頭の 0 がある（010・008）とき、8 進数ではなく 10 進数として比べる（010 を 8 と読むと、9 件で通ってしまう）"
+  new_ws
+  need_script backup || return 0
+  : > "$FAKE_STATE_DIR/.restore-done"
+  local c prev now expect
+  # 「前回 今 期待」の組
+  for c in "010 9 refuse" "010 10 upload" "008 7 refuse" "008 8 upload"; do
+    read -r prev now expect <<< "$c"
+    CTX="前回 users=$prev・今 $now 件"
+    reset_uploads
+    reset_fake_logs
+    make_db "$FAKE_DB" "手元版"
+    set_user_count "$FAKE_DB" "$now"
+    export FAKE_HEAD_MODE=prev FAKE_PREV_USERS=$prev
+    run_script backup
+    if [ "$expect" = refuse ]; then
+      assert_backup_refused
+      assert_backup_failed_line
+    else
+      assert_rc 0
+      assert_eq "$(count_uploads)" "1" "S3 に上がったファイルの数"
+    fi
+  done
+}
+
+test_B24_stale_temp_files_removed() {
+  describe "B24（8 節の N-2・T8）: 前回の強制終了で残った今回と同じ形の一時ファイル（backup.XXXXXX・その -journal・aws-stderr.<pid>）は、鍵を取ったあとに消える（成功しても、あとで失敗しても）。形のちがうファイルは消さない"
+  new_ws
+  need_script backup || return 0
+  local variant f
+  for variant in success upload_fails; do
+    CTX="$variant"
+    reset_uploads
+    reset_fake_logs
+    rm -rf -- "$FAKE_STATE_DIR/backup-tmp"
+    prep_backup
+    mkdir -p "$FAKE_STATE_DIR/backup-tmp"
+    for f in backup.Ab12Cd backup.Zz99Yy-journal aws-stderr.4242 keep.me backup.db; do
+      printf '古い残り物\n' > "$FAKE_STATE_DIR/backup-tmp/$f"
+    done
+    if [ "$variant" = upload_fails ]; then export FAKE_UL_MODE=fail; else export FAKE_UL_MODE=ok; fi
+    run_script backup
+    if [ "$variant" = success ]; then assert_rc 0; else assert_rc_nonzero; fi
+    for f in backup.Ab12Cd backup.Zz99Yy-journal aws-stderr.4242; do
+      assert_absent "$FAKE_STATE_DIR/backup-tmp/$f" "前回の残りの一時ファイルが消えていない"
+    done
+    for f in keep.me backup.db; do
+      assert_exists "$FAKE_STATE_DIR/backup-tmp/$f" "形のちがうファイルまで消した"
+    done
+  done
 }

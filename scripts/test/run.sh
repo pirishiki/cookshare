@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# restore.sh・backup.sh のテストを全部動かす入口（docs/scenarios-restore.md の場面 R1〜R34・B1〜B19・S1〜S3。枠組みの自己テストは T0）。
+# restore.sh・backup.sh のテストを全部動かす入口（docs/scenarios-restore.md の場面 R1〜R42・B1〜B24・S1〜S3。枠組みの自己テストは T0）。
 # 場面の一覧は、関数名の前置き（test_T0・test_R・test_B・test_S）で自動で拾う。新しい場面は test_*.sh に test_R… / test_B… の関数を足すだけでよい。
 #   Linux（CI の ubuntu・Docker の amazonlinux）で動かす：bash scripts/test/run.sh
 #   手元の Windows では Git Bash から：bash scripts/test/docker-run.sh（Docker の中でこの run.sh を動かす）
-# 終了コード：0＝全部 PASS／1＝FAIL がある／2＝必要な道具がなくてテストを飛ばした（黙って通さない）
+# 終了コード：0＝全部 PASS／1＝FAIL がある（COOKSHARE_TEST_REQUIRE_NO_SKIP=1 のときは SKIP があっても 1）／
+#             2＝必要な道具がなくてテストを飛ばした（黙って通さない）
 # 本物の AWS にはつながない（テストは偽の aws を PATH の先頭に置く）。
 # ShellCheck に「source で読むファイルは、この script と同じフォルダにある」と教える
 # （どのフォルダから ShellCheck を動かしても、読み込んだ先まで調べられるように）
@@ -11,6 +12,8 @@
 set -u
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 「SKIP があれば失敗」の指定は、最初に読んでおく（テストごとの reset_env が COOKSHARE_* を全部消すため）
+REQUIRE_NO_SKIP="${COOKSHARE_TEST_REQUIRE_NO_SKIP:-0}"
 
 # --- 必要な道具の確認。足りなければ「飛ばした」と大きく出して終了コード 2 ---
 missing=()
@@ -74,11 +77,19 @@ if [ "$FAIL_N" -gt 0 ]; then
   printf '  %s\n' "${FAILED_NAMES[@]}"
 fi
 if [ "$SKIP_N" -gt 0 ]; then
-  echo "（SKIP は確かめていません。ShellCheck などの道具を入れて動かし直してください）"
+  echo "SKIP したテスト:"
+  printf '  %s\n' "${SKIPPED_NAMES[@]}"
+  echo "（SKIP は確かめていません。ShellCheck などの道具を入れる・root で動かすなどして、動かし直してください）"
 fi
 echo "================================================================"
 
 if [ "$FAIL_N" -gt 0 ]; then
+  exit 1
+fi
+# CI（root で動かす）では、SKIP が 1 つでもあれば失敗にする（root が要るテストが SKIP のまま緑にならないように）。
+# 手元の Docker では S1（ShellCheck が画像にない）が SKIP になるので、この指定はしない
+if [ "$REQUIRE_NO_SKIP" = 1 ] && [ "$SKIP_N" -gt 0 ]; then
+  echo "::error::SKIP が ${SKIP_N} 件あります（COOKSHARE_TEST_REQUIRE_NO_SKIP=1 では、全部動かす決まり）: ${SKIPPED_NAMES[*]}"
   exit 1
 fi
 exit 0

@@ -50,7 +50,7 @@ test_S2_strict_mode() {
 }
 
 test_S3_table_list() {
-  describe "S3: アプリの表 8 つの一覧が、backend/store.go の CREATE TABLE・テストの DB・2 つの script で食いちがわない"
+  describe "S3: アプリの表の一覧が、backend/store.go の CREATE TABLE・テストの DB・2 つの script（REQUIRED_TABLES＋ADDED_LATER_TABLES）で食いちがわない"
   local from_go from_lib t f
   # 表の名前は store.go の「CREATE TABLE IF NOT EXISTS <名前>」から取る（移行用の一時の表 idempotency_keys_new は IF NOT EXISTS ではないので入らない）
   from_go="$(grep -o -E 'CREATE TABLE IF NOT EXISTS [a-z_]+' "$STORE_GO" | awk '{print $NF}' | sort | tr '\n' ' ')"
@@ -60,17 +60,32 @@ test_S3_table_list() {
   new_ws
   make_db "$T/schema-check.db"
   assert_has_all_tables "$T/schema-check.db" "テストの DB"
-  # 2 つの script の中に、store.go の表がすべて書かれている（足し忘れの検知）
+  # 2 つの script の表の分け方（8 節の C-2）：store.go の表は、必須（REQUIRED_TABLES）か、あとから足した表
+  # （ADDED_LATER_TABLES。古いバックアップには無いので必須にしない。サーバーが起動のときに作る）の、ちょうどどちらか 1 つ
+  local req later both req_first=""
   for f in "$RESTORE_SH" "$BACKUP_SH"; do
     CTX="$(basename "$f")"
     if [ ! -f "$f" ]; then
       fail "script がない（まだ実装されていない）"
       continue
     fi
-    for t in $from_go; do
-      if ! grep -q -w -- "$t" "$f"; then
-        fail "script の表の一覧に store.go の表「$t」がない"
-      fi
-    done
+    if ! grep -q -E '^REQUIRED_TABLES=\(' "$f" || ! grep -q -E '^ADDED_LATER_TABLES=\(' "$f"; then
+      fail "REQUIRED_TABLES=(...) と ADDED_LATER_TABLES=(...) の 2 つの一覧がない"
+      continue
+    fi
+    req="$(script_table_list "$f" REQUIRED_TABLES)"
+    later="$(script_table_list "$f" ADDED_LATER_TABLES)"
+    # shellcheck disable=SC2086  # 空白で区切った一覧を、1 行ずつに分けたい
+    both="$(printf '%s\n' $req $later | sed '/^$/d' | sort | tr '\n' ' ')"
+    assert_eq "$both" "$from_go" "必須＋あとから足した表が、store.go の CREATE TABLE と一致しない（表を足したら、ADDED_LATER_TABLES に足す。infrastructure.md 4.5）"
+    # shellcheck disable=SC2086
+    if [ -n "$(printf '%s\n' $req $later | sed '/^$/d' | sort | uniq -d)" ]; then
+      fail "同じ表が、必須とあとから足した表の両方にある"
+    fi
+    if [ -z "$req_first" ]; then
+      req_first="$req|$later"
+    else
+      assert_eq "$req|$later" "$req_first" "restore.sh と backup.sh で、表の一覧がちがう"
+    fi
   done
 }

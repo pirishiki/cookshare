@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
 # （CTX は lib.sh の fail が読む。ここから見ると「使われていない」ように見えるだけ）
-# restore.sh（バックアップを S3 から戻す）のテスト。場面は docs/scenarios-restore.md の R1〜R34（R9c・R9d・R20〜R28 は 6 節、R2 の変更・R29〜R34 は 7 節で追加）。
+# restore.sh（バックアップを S3 から戻す）のテスト。場面は docs/scenarios-restore.md の R1〜R42（R9c・R9d・R20〜R28 は 6 節、R2 の変更・R29〜R34 は 7 節、R8b・R31c・R35・R37〜R42 は 8 節で追加）。
 # 1 つの場面＝1 つの関数 test_R<番号>_...。run.sh から source される（lib.sh が先に読まれている）。
 # script 本体がまだなければ、どのテストも need_script で「script がない」として FAIL になる。
 
@@ -305,11 +305,14 @@ test_R7b_integrity_not_ok() {
 }
 
 test_R8_tables_missing() {
-  describe "R8: integrity_check は ok でも、アプリの表が欠けている（空の SQLite・表が 1 つ足りない）なら止まる"
+  describe "R8: integrity_check は ok でも、必須の表（script の REQUIRED_TABLES）が欠けている（空の SQLite・1 つ足りない）なら止まる。理由に足りない表の名前が出る（8 節の C-2）"
   new_ws
   need_script restore || return 0
-  local variant t
-  for variant in empty_sqlite "${APP_TABLES[@]}"; do
+  local variant t required
+  required="$(script_table_list "$RESTORE_SH" REQUIRED_TABLES)"
+  if [ -z "$required" ]; then fail "restore.sh に REQUIRED_TABLES=(...) の一覧がない（8 節の C-2）"; return 0; fi
+  # shellcheck disable=SC2086  # 空白で区切った一覧を、1 つずつに分けたい
+  for variant in empty_sqlite $required; do
     CTX="$variant"
     rm -f -- "$FAKE_OBJECT"
     if [ "$variant" = empty_sqlite ]; then
@@ -323,7 +326,20 @@ test_R8_tables_missing() {
     : > "$FAKE_DIR/events.log"
     run_script restore
     assert_restore_stopped
+    if [ "$variant" != empty_sqlite ]; then
+      assert_file_has "$RUN_LOG" "$variant" "restore failed の理由に、足りない表の名前がない"
+    fi
   done
+}
+
+test_R8b_extra_tables_allowed() {
+  describe "R8b（8 節の C-2）: 必須の表がそろっていれば、知らない表が増えていても戻せる（表の数の「ちょうど」で比べない）"
+  new_ws
+  need_script restore || return 0
+  prep_object
+  db_sql "$FAKE_OBJECT" "CREATE TABLE future_table(x INTEGER); CREATE TABLE another_future(y TEXT);"
+  run_script restore
+  assert_restore_success "$FAKE_DB"
 }
 
 # ---------------------------------------------------------------------------
@@ -331,11 +347,13 @@ test_R8_tables_missing() {
 # ---------------------------------------------------------------------------
 
 # 「DB はあるが印がない」状態を作る（名前の付けかえのあと、印の前に止まった跡）。ここのレシピは「手元版」
-# 6 節：restore は DB を置く前に .restore-pending を作る。それが残っている＝「自分が置いた途中のもの」の目印
+# 6 節：restore は DB を置く前に .restore-pending を作る。それが残っている＝「自分が置いた途中のもの」の目印。
+# 8 節（C-1）：restore が置く DB は、置く前に全員ログアウト済みで、pending にはその DB の中身の指紋（sha256）が入る
 _prep_half_done() {
   prep_object
   make_db "$FAKE_DB" "手元版"
-  : > "$FAKE_STATE_DIR/.restore-pending"
+  db_sql "$FAKE_DB" "UPDATE refresh_tokens SET revoked = 1;"
+  write_pending_for "$FAKE_DB"
 }
 
 test_R9_marker_missing_db_exists() {
@@ -356,6 +374,10 @@ test_R9_marker_missing_db_exists() {
   assert_integrity_ok "$FAKE_DB" "DB"
   assert_eq "$(count_in_file 'restore ok' "$RUN_LOG")" "1" "restore.log の「restore ok」の行数"
   assert_file_lacks "$RUN_LOG" "restore failed" "restore failed が書かれている"
+  # 8 節（C-1）：再開したときは、4.4 の手作業のあとなら DB を退避したかを確かめるよう、警告の行を 1 行出す
+  assert_file_has "$RUN_LOG" "restore ok (resumed after interruption)" "再開の成功の行"
+  assert_eq "$(count_in_file 'restore warning' "$RUN_LOG")" "1" "再開の警告の行（restore warning）の数"
+  assert_file_has "$RUN_LOG" "4.4" "再開の警告に「4.4」の手作業の確かめが出ていない"
 }
 
 test_R9b_killed_at_put_then_rerun() {
@@ -689,7 +711,8 @@ test_R9d_pending_with_broken_db() {
       corrupt) make_corrupt_db "$FAKE_DB" ;;
       truncated) make_truncated_db "$FAKE_DB" ;;
     esac
-    : > "$FAKE_STATE_DIR/.restore-pending"
+    # 自分が置いた途中のもの＝pending の指紋が、いまの（壊れた）DB と一致する（8 節。一致しなければ R35 で止まる）
+    write_pending_for "$FAKE_DB"
     run_script restore
     assert_restore_success "$FAKE_DB"
     assert_events DOWNLOAD 1
@@ -804,11 +827,13 @@ test_R23_wal_shm_owner_on_resume() {
   need_script restore || return 0
   prep_object
   make_db "$FAKE_DB" "手元版"
+  db_sql "$FAKE_DB" "UPDATE refresh_tokens SET revoked = 1;"
   # サーバーが開いている WAL の DB：-wal・-shm ができ、root（このテスト）の持ち主・0644 のまま残る
   start_holder "$FAKE_DB"
   write_wal_only_row "$FAKE_DB" "WAL-ONLY-RECIPE"
   chmod 644 "$FAKE_DB-wal" "$FAKE_DB-shm"
-  : > "$FAKE_STATE_DIR/.restore-pending"
+  # pending の指紋は、本体（-wal を除く）のいまの中身（8 節）
+  write_pending_for "$FAKE_DB"
   if [ "$(stat -c %U "$FAKE_DB-wal")" = "$COOKSHARE_SERVICE_USER" ]; then
     fail "（テストの準備の失敗）-wal の持ち主がもう $COOKSHARE_SERVICE_USER になっている"
   fi
@@ -991,6 +1016,9 @@ test_R29_journal_mode_not_applied() {
       assert_restore_stopped
       assert_events PUT 0
       assert_dir_empty_or_absent "$FAKE_STATE_DIR/restore-tmp" "restore-tmp/ に一時ファイルが残っている"
+      # 8 節（N-2）：切りかえが効かないと分かった時点で止まり、全員ログアウトの UPDATE まで進まない
+      # （更新が -wal の中だけに残る形を、そもそも作らない。更新のあとの -wal の確かめ（R42）とは別の守り）
+      assert_file_lacks "$FAKE_DIR/sqlite3.log" "UPDATE refresh_tokens" "journal_mode が効かないのに UPDATE まで進んだ"
     fi
   done
 }
@@ -1080,6 +1108,60 @@ test_R31b_env_defaults_match_docs() {
   # shellcheck disable=SC2016  # 同上
   assert_file_has "$doc" 'COOKSHARE_AWS_COPY_TIMEOUT`（`aws s3 cp` の上限。既定 300 秒' "6.5 の AWS_COPY_TIMEOUT の既定"
   assert_file_has "$doc" '**300 秒**（600 から短くした）' "7.1 の LOCK_WAIT の既定"
+  # 8 節（N-1）：既定値で動かしたときの最長の時間が、unit の TimeoutStartSec より短い
+  _check_timeout_budget "$RESTORE_SH" cookshare-restore.service
+  _check_timeout_budget "$BACKUP_SH" cookshare-backup.service
+}
+
+# 時間の長さを秒にする（systemd の 15min・90s・90 の形だけ）
+_unit_seconds() {
+  case "$1" in
+    *min) echo $(( ${1%min} * 60 )) ;;
+    *s) echo "${1%s}" ;;
+    *[!0-9]*|"") echo "" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+# 「ロックを待つ上限（2 つのロックで合わせて）＋ aws 1 回ごとの上限（timeout の -k の猶予つき）の合計＋余裕 60 秒」が、
+# infra/app/user_data.sh.tftpl の unit の TimeoutStartSec より短いか（8 節の N-1。待ちの途中で systemd に殺されると、失敗の行が出ない）。
+# aws の呼び出しは、script の中の run_aws の行を全部足す（どの経路でも通るのは一部なので、上から押さえた値。ループの中では呼ばない）。
+# 待ちを 1 回ぶんだけ数えてよいのは、restore の 2 つのロックが締切を分け合うから（R31c で動きを確かめる）
+_check_timeout_budget() { # script unit の名前
+  local f=$1 unit=$2 tftpl="$REPO_ROOT/infra/app/user_data.sh.tftpl" block lock t c k n_t n_c total limit raw
+  CTX="$(basename "$f") と $unit"
+  if [ ! -f "$tftpl" ]; then fail "$tftpl がない"; return 0; fi
+  block="$(awk -v u="$unit" '$0 ~ "cat > /etc/systemd/system/" u " " {on=1; next} on && /^UNIT$/ {on=0} on' "$tftpl")"
+  if [ -z "$block" ]; then fail "tftpl に $unit の unit が見つからない"; return 0; fi
+  # unit が既定値を上書きしていない（上書きするなら、この計算もその値で行う）
+  if printf '%s\n' "$block" | grep -q -E 'COOKSHARE_(LOCK_WAIT|AWS_TIMEOUT|AWS_COPY_TIMEOUT)'; then
+    fail "unit が COOKSHARE_LOCK_WAIT・AWS_TIMEOUT を上書きしている（この確かめを、その値で計算するように直す）"
+    return 0
+  fi
+  raw="$(printf '%s\n' "$block" | sed -n -E 's/^TimeoutStartSec=([0-9a-z]+)$/\1/p' | head -n 1)"
+  limit="$(_unit_seconds "$raw")"
+  lock="$(grep -o -E 'COOKSHARE_LOCK_WAIT:-[0-9]+' "$f" | head -n 1 | cut -d- -f2)"
+  t="$(grep -o -E 'COOKSHARE_AWS_TIMEOUT:-[0-9]+' "$f" | head -n 1 | cut -d- -f2)"
+  c="$(grep -o -E 'COOKSHARE_AWS_COPY_TIMEOUT:-[0-9]+' "$f" | head -n 1 | cut -d- -f2)"
+  k="$(grep -o -E 'timeout -k [0-9]+' "$f" | head -n 1 | awk '{print $3}')"
+  # shellcheck disable=SC2016  # script に書かれている文字そのものを数える
+  n_t="$(grep -c -F 'run_aws "$AWS_TIMEOUT"' "$f" || true)"
+  # shellcheck disable=SC2016
+  n_c="$(grep -c -F 'run_aws "$AWS_COPY_TIMEOUT"' "$f" || true)"
+  if [ -z "$limit" ] || [ -z "$lock" ] || [ -z "$t" ] || [ -z "$c" ] || [ -z "$k" ]; then
+    fail "値を読み取れない（TimeoutStartSec=[$raw] LOCK_WAIT=[$lock] AWS_TIMEOUT=[$t] AWS_COPY_TIMEOUT=[$c] -k=[$k]）"
+    return 0
+  fi
+  if [ "${n_t:-0}" -lt 1 ] || [ "${n_c:-0}" -lt 1 ]; then
+    fail "run_aws の呼び出しを数えられない（AWS_TIMEOUT ${n_t:-0} 回・AWS_COPY_TIMEOUT ${n_c:-0} 回）"
+    return 0
+  fi
+  total=$((lock + n_t * (t + k) + n_c * (c + k)))
+  printf '    （計算）%s: 待ち %s ＋ aws %s 回×(%s＋%s) ＋ %s 回×(%s＋%s) ＝ %s 秒 ＋ 余裕 60 秒 ≦ TimeoutStartSec %s 秒\n' \
+    "$(basename "$f")" "$lock" "$n_t" "$t" "$k" "$n_c" "$c" "$k" "$total" "$limit"
+  if [ $((total + 60)) -gt "$limit" ]; then
+    fail "既定値での最長 ${total} 秒＋余裕 60 秒が、$unit の TimeoutStartSec（${limit} 秒）を超える"
+  fi
 }
 
 test_R32_aws_timeout() {
@@ -1164,4 +1246,282 @@ test_R34_not_revoked_after_place() {
     assert_restore_failed
     assert_file_lacks "$RUN_LOG" "restore ok" "全員ログアウトを確かめられないのに restore ok が書かれている"
   done
+}
+
+# ---------------------------------------------------------------------------
+# 8 節（Sonnet の再々確認 2026-11-14 の積み残し）で足した場面：R31c・R35・R37〜R42
+# ---------------------------------------------------------------------------
+
+# 鍵ファイルの flock を裏のプロセスで持つ（start_lock_holder とは別にもう 1 本持つため）。
+# 持てたら返る。離すには、渡した release のファイルを作る。pid は HOLD2_PID に入る
+_hold_lock2() { # 鍵ファイル release のファイル
+  local lock=$1 release=$2 ready="$T/hold2.ready"
+  rm -f -- "$ready" "$release"
+  (
+    exec 9> "$lock"
+    flock 9 || exit 1
+    : > "$ready"
+    i=0
+    while [ ! -e "$release" ] && [ "$i" -lt 1200 ]; do
+      i=$((i + 1))
+      sleep 0.05 9>&-
+    done
+  ) &
+  HOLD2_PID=$!
+  if ! wait_for_file "$ready"; then
+    fail "（テストの準備の失敗）鍵 $(basename "$lock") を持てなかった（2 本目）"
+  fi
+}
+
+# いまの時刻（ミリ秒）
+_now_ms() {
+  date +%s%3N
+}
+
+# ある時刻（ミリ秒）になるまで待つ（上限つき）
+_wait_until_ms() { # ミリ秒
+  local i=0
+  while [ "$(_now_ms)" -lt "$1" ] && [ "$i" -lt 600 ]; do
+    i=$((i + 1))
+    sleep 0.05
+  done
+}
+
+test_R31c_lock_wait_is_shared_deadline() {
+  describe "R31c（8 節の N-1）: 2 つの鍵（.restore.lock → .backup.lock）を待つ時間は、合わせて COOKSHARE_LOCK_WAIT まで（1 つ目で使った時間を引いた残りで 2 つ目を待つ）。残りの中で 2 つ目が離れれば進む"
+  new_ws
+  need_script restore || return 0
+  local t0 t1 pid elapsed
+  # (1) 1 つ目を 4 秒持たれ、2 つ目は持たれたまま：合わせて 6 秒で止まる（別々に 6 秒ずつ待つと 10 秒）
+  CTX="2 つ目で締切が切れる"
+  reset_restore_state
+  reset_fake_logs
+  export COOKSHARE_LOCK_WAIT=6
+  prep_object
+  start_lock_holder "$FAKE_STATE_DIR/.backup.lock"
+  _hold_lock2 "$FAKE_STATE_DIR/.restore.lock" "$T/hold2.release"
+  t0="$(_now_ms)"
+  run_script_bg restore shared1
+  pid=$BG_PID
+  if ! wait_for_lock_waiter "$FAKE_STATE_DIR/.restore.lock" "$pid"; then
+    fail "（準備）restore が 1 つ目の鍵（.restore.lock）を待っている合図がない"
+  fi
+  _wait_until_ms $((t0 + 4000))
+  : > "$T/hold2.release"
+  wait "$HOLD2_PID" 2>/dev/null || true
+  finish_bg "$pid"
+  t1="$(_now_ms)"
+  stop_lock_holder
+  elapsed=$((t1 - t0))
+  RUN_OUT="$BG_OUT" RUN_ERR="$BG_ERR" assert_restore_stopped
+  assert_rc 1
+  assert_eq "$(total_aws_calls)" "0" "鍵を取れなかったのに aws が呼ばれた"
+  assert_file_has "$RUN_LOG" ".backup.lock" "止まった理由が 2 つ目の鍵（.backup.lock）でない"
+  if [ "$elapsed" -ge 8500 ]; then
+    fail "鍵を待った時間が合わせて ${elapsed} ミリ秒（COOKSHARE_LOCK_WAIT=6 秒の締切を超えて、2 つ目でも 6 秒待っている）"
+  fi
+  if [ "$elapsed" -lt 5000 ]; then
+    fail "鍵を待った時間が ${elapsed} ミリ秒で短すぎる（締切の 6 秒まで待っていない）"
+  fi
+  # (2) 1 つ目を 2 秒、2 つ目を 4 秒で離す：合わせて 6 秒の締切の中なので、進んで R3 と同じ結果
+  CTX="締切の中で 2 つとも取れる"
+  reset_restore_state
+  reset_fake_logs
+  export COOKSHARE_LOCK_WAIT=6
+  prep_object
+  start_lock_holder "$FAKE_STATE_DIR/.backup.lock"
+  _hold_lock2 "$FAKE_STATE_DIR/.restore.lock" "$T/hold2.release"
+  t0="$(_now_ms)"
+  run_script_bg restore shared2
+  pid=$BG_PID
+  _wait_until_ms $((t0 + 2000))
+  : > "$T/hold2.release"
+  wait "$HOLD2_PID" 2>/dev/null || true
+  _wait_until_ms $((t0 + 4000))
+  stop_lock_holder
+  finish_bg "$pid"
+  RUN_OUT="$BG_OUT" RUN_ERR="$BG_ERR" assert_restore_success "$FAKE_DB"
+}
+
+test_R35_pending_does_not_match_db() {
+  describe "R35（8 節の C-1）: 印なし・DB あり・pending ありでも、pending の指紋（置いた DB の sha256）と今の DB が一致しなければ、止まる（再開しない・aws を呼ばない・DB も pending も変えない）。理由に退避と pending の消し方が出る"
+  new_ws
+  need_script restore || return 0
+  local variant sha_db sha_p
+  # changed＝置いたあとにサーバーが書いた（4.4 で退避を忘れ、pending も残っていた）／empty＝指紋のない pending／
+  # broken＝DB が壊れている（自分が置いたものではないので、捨ててダウンロードし直すこともしない）
+  for variant in changed empty broken; do
+    CTX="$variant"
+    reset_restore_state
+    reset_fake_logs
+    prep_object
+    make_db "$FAKE_DB" "手元版"
+    db_sql "$FAKE_DB" "UPDATE refresh_tokens SET revoked = 1;"
+    case "$variant" in
+      changed)
+        write_pending_for "$FAKE_DB"
+        # 置いたあとにサーバーが動いて書いた（中身が変わった）
+        db_sql "$FAKE_DB" "INSERT INTO recipes(user_id,title,description,created_at,updated_at,version) VALUES (1,'R35-SERVER-WROTE','','2026-11-14T00:00:00Z','2026-11-14T00:00:00Z',1);" ;;
+      empty)
+        : > "$FAKE_STATE_DIR/.restore-pending" ;;
+      broken)
+        write_pending_for "$FAKE_OBJECT"
+        make_corrupt_db "$FAKE_DB" ;;
+    esac
+    sha_db="$(sha_of "$FAKE_DB")"
+    sha_p="$(sha_of "$FAKE_STATE_DIR/.restore-pending")"
+    run_script restore
+    assert_restore_failed
+    assert_eq "$(total_aws_calls)" "0" "aws を呼んだ回数（止まるときは S3 にも SSM にも触らない）"
+    assert_eq "$(sha_of "$FAKE_DB")" "$sha_db" "DB が変わった"
+    assert_exists "$FAKE_STATE_DIR/.restore-pending" "pending が消された（人が状態を見られなくなる）"
+    if [ -e "$FAKE_STATE_DIR/.restore-pending" ]; then
+      assert_eq "$(sha_of "$FAKE_STATE_DIR/.restore-pending")" "$sha_p" "pending の中身が変わった"
+    fi
+    assert_file_has "$RUN_LOG" "退避" "理由に「退避」（4.4 の手順）が出ていない"
+    assert_file_has "$RUN_LOG" ".restore-pending" "理由に .restore-pending の消し方が出ていない"
+  done
+}
+
+test_R37_marker_first_check_needs_nothing() {
+  describe "R37（8 節の N-2・T5）: 印があれば、鍵を待たず・設定も見ずに、すぐ終了コード 0（1 回目の印の確かめ）。別のプロセスが .backup.lock を持っていても、バケット名が空でも"
+  new_ws
+  need_script restore || return 0
+  local variant t0 t1
+  for variant in lock_held no_bucket; do
+    CTX="$variant"
+    reset_restore_state
+    reset_fake_logs
+    rm -f -- "$FAKE_STATE_DIR/.restore.lock" "$FAKE_STATE_DIR/.backup.lock"
+    : > "$FAKE_STATE_DIR/.restore-done"
+    export COOKSHARE_LOCK_WAIT=3 COOKSHARE_BACKUP_BUCKET="test-backup-bucket"
+    if [ "$variant" = lock_held ]; then
+      start_lock_holder "$FAKE_STATE_DIR/.backup.lock"
+    else
+      export COOKSHARE_BACKUP_BUCKET=""
+    fi
+    t0="$(_now_ms)"
+    run_script restore
+    t1="$(_now_ms)"
+    stop_lock_holder
+    assert_rc 0
+    assert_eq "$(total_aws_calls)" "0" "aws を呼んだ回数"
+    assert_eq "$(count_in_file 'restore failed' "$RUN_LOG")" "0" "印があるのに restore failed が書かれている"
+    # 鍵の前で終わる（.restore.lock を作りもしない）
+    assert_absent "$FAKE_STATE_DIR/.restore.lock" "印があるのに鍵のファイルを開いた（鍵の前で終わっていない）"
+    if [ $((t1 - t0)) -ge 2500 ]; then fail "印があるのに $((t1 - t0)) ミリ秒かかった（鍵を待っている）"; fi
+  done
+}
+
+test_R38_marker_appears_while_waiting() {
+  describe "R38（8 節の N-2・T6）: 鍵を待っている間に先の restore が戻し終えた（印ができた）なら、鍵を取ったあとの 2 回目の確かめで何もせず終了コード 0（aws を呼ばない・DB を変えない・pending は消す。消せなくても警告だけ）"
+  new_ws
+  need_script restore || return 0
+  local variant pid rc sha_before
+  for variant in marker_db marker_only marker_pending_rmfail; do
+    CTX="$variant"
+    reset_restore_state
+    reset_fake_logs
+    rm -f -- "$FAKE_DIR/rm-failed.log"
+    unset FAKE_RM_FAIL_PENDING
+    prep_object
+    if [ "$variant" = marker_pending_rmfail ]; then
+      install_fake_rm
+      export FAKE_RM_FAIL_PENDING=1
+    fi
+    start_lock_holder "$FAKE_STATE_DIR/.restore.lock"
+    run_script_bg restore waiting
+    pid=$BG_PID
+    rc=0
+    wait_for_lock_waiter "$FAKE_STATE_DIR/.restore.lock" "$pid" || rc=$?
+    if [ "$rc" -ne 0 ]; then fail "（準備）restore が鍵を待っている合図がない（$rc）"; fi
+    # 先の restore（鍵を持っている側）が戻し終えた跡を、手で作る
+    sha_before=""
+    case "$variant" in
+      marker_db)
+        make_db "$FAKE_DB" "先の戻し"
+        sha_before="$(sha_of "$FAKE_DB")" ;;
+      marker_pending_rmfail)
+        make_db "$FAKE_DB" "先の戻し"
+        sha_before="$(sha_of "$FAKE_DB")"
+        : > "$FAKE_STATE_DIR/.restore-pending" ;;
+    esac
+    : > "$FAKE_STATE_DIR/.restore-done"
+    stop_lock_holder
+    finish_bg "$pid"
+    RUN_OUT="$BG_OUT"
+    RUN_ERR="$BG_ERR"
+    assert_rc 0
+    assert_eq "$(total_aws_calls)" "0" "印ができたあとなのに aws を呼んだ"
+    assert_eq "$(count_in_file 'restore failed' "$RUN_LOG")" "0" "restore failed が書かれている"
+    if [ -n "$sha_before" ]; then assert_eq "$(sha_of "$FAKE_DB")" "$sha_before" "先の restore が置いた DB が変わった"; fi
+    if [ "$variant" = marker_only ]; then assert_absent "$FAKE_DB" "DB が作られた"; fi
+    if [ "$variant" = marker_pending_rmfail ]; then
+      assert_exists "$FAKE_DIR/rm-failed.log" "（準備）偽の rm が pending の削除を失敗させていない"
+      assert_file_has "$RUN_LOG" "restore warning" "pending を消せなかった警告の行がない"
+    else
+      assert_absent "$FAKE_STATE_DIR/.restore-pending" "pending が残っている"
+    fi
+    rm -f -- "$T/bin/rm"
+  done
+}
+
+test_R39_marker_pending_rm_fails() {
+  describe "R39（8 節の N-2・T7。7.4「R27 の経路も警告だけ」）: 印あり・pending ありで、pending の削除が失敗しても、警告の行だけで終了コード 0（restore failed を出さない・aws を呼ばない）"
+  new_ws
+  need_script restore || return 0
+  install_fake_rm
+  export FAKE_RM_FAIL_PENDING=1
+  : > "$FAKE_STATE_DIR/.restore-done"
+  : > "$FAKE_STATE_DIR/.restore-pending"
+  run_script restore
+  assert_rc 0
+  assert_exists "$FAKE_DIR/rm-failed.log" "（準備）偽の rm が pending の削除を失敗させていない"
+  assert_eq "$(total_aws_calls)" "0" "aws を呼んだ回数"
+  assert_eq "$(count_in_file 'restore failed' "$RUN_LOG")" "0" "pending を消せないだけで restore failed が書かれた"
+  assert_file_lacks "$RUN_ERR" "restore failed" "標準エラーに restore failed が出ている"
+  assert_file_has "$RUN_LOG" "restore warning" "pending を消せなかった警告の行がない"
+  assert_exists "$FAKE_STATE_DIR/.restore-done" "印が消えた"
+}
+
+test_R40_number_digits_limit() {
+  describe "R40（8 節の N-2。7.1 の 15 桁）: 数で受け取る設定（COOKSHARE_LOCK_WAIT・AWS_TIMEOUT・AWS_COPY_TIMEOUT）が 16 桁以上なら、数字として扱わず止まる（aws を呼ばない）。15 桁までの先頭 0 は 10 進数"
+  new_ws
+  need_script restore || return 0
+  local name
+  for name in COOKSHARE_LOCK_WAIT COOKSHARE_AWS_TIMEOUT COOKSHARE_AWS_COPY_TIMEOUT; do
+    CTX="$name=16 桁"
+    reset_restore_state
+    reset_fake_logs
+    unset COOKSHARE_LOCK_WAIT COOKSHARE_AWS_TIMEOUT COOKSHARE_AWS_COPY_TIMEOUT
+    export "$name=0000000000000060"
+    prep_object
+    run_script restore
+    assert_restore_stopped
+    assert_eq "$(total_aws_calls)" "0" "aws を呼んだ回数"
+    assert_file_has "$RUN_LOG" "$name" "理由に設定の名前が出ていない"
+  done
+  # 対：15 桁で先頭が 0（8 進数と読むと 08・09 は数でない）は 10 進数として使える
+  CTX="COOKSHARE_LOCK_WAIT=000000000000009（15 桁）"
+  reset_restore_state
+  reset_fake_logs
+  unset COOKSHARE_AWS_TIMEOUT COOKSHARE_AWS_COPY_TIMEOUT
+  export COOKSHARE_LOCK_WAIT=000000000000009
+  prep_object
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+}
+
+test_R42_wal_left_after_update() {
+  describe "R42（8 節の N-2）: journal_mode の切りかえは効いたが、全員ログアウトの UPDATE のあとに -wal が残る（偽の sqlite3）なら止まる。印も DB も作らない（更新が本体に入っていないおそれ）"
+  new_ws
+  need_script restore || return 0
+  install_fake_sqlite3
+  export FAKE_SQLITE_MODE=update_leave_wal
+  prep_object
+  run_script restore
+  assert_file_has "$FAKE_DIR/sqlite3.log" "UPDATE refresh_tokens" "（準備）script が UPDATE を呼んでいない"
+  assert_restore_stopped
+  assert_events PUT 0
+  assert_dir_empty_or_absent "$FAKE_STATE_DIR/restore-tmp" "restore-tmp/ に一時ファイルが残っている"
 }

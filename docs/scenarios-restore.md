@@ -14,7 +14,7 @@
 | # | 決めること | 決定（おすすめ） | 理由 |
 | --- | --- | --- | --- |
 | C1 | 戻したあとの「全員ログアウト」の SQL | **script の中で、一時ファイルに対して `UPDATE refresh_tokens SET revoked = 1`**。Go の側は変えない。**JWT_SECRET の作り直し（4.2 の 6）が、手元に残っているアクセストークンを全部使えなくする**ので、2 つで全員がログアウトされる | `refresh_tokens` は `token_hash`・`revoked` の列を持つ表（`backend/store.go`）。アクセストークンは署名だけで確かめるので、鍵を変えるのが確実 |
-| C2 | 「アプリの表がそろっている」の中身 | 表 **8 つ**（`users`・`refresh_tokens`・`revoked_tokens`・`login_attempts`・`recipes`・`recipe_ingredients`・`recipe_steps`・`idempotency_keys`）が全部ある | `backend/store.go` の `schema` と同じ。増えたら script とテストも直す（テストで `store.go` の表の一覧と照らして、足し忘れを検知する） |
+| C2 | 「アプリの表がそろっている」の中身 | 表 **8 つ**（`users`・`refresh_tokens`・`revoked_tokens`・`login_attempts`・`recipes`・`recipe_ingredients`・`recipe_steps`・`idempotency_keys`）が全部ある。**【8 節で変更】**script の「必須の表」（`REQUIRED_TABLES`）の名前が全部あるか、で見る（数の「ちょうど」では比べない）。あとから足す表は `ADDED_LATER_TABLES` に入れ、必須にしない | `backend/store.go` の `schema` と同じ。増えたら script とテストも直す（テストで `store.go` の表の一覧と照らして、足し忘れを検知する。8.1 の C-2） |
 | C3 | 設計書 4.2 の 3 にある「`user_version` が期待どおり」 | **確かめない（設計書から外す）** | アプリは `PRAGMA user_version` を使っておらず、いつも 0 で、確かめても何も守れない |
 | C4 | テストの動かし方 | **偽の `aws` コマンド（PATH の先頭に置く）＋本物の `sqlite3`・`flock`** を、Linux（Docker か CI）で動かす。この PC には `sqlite3`・`flock` がないので、手元では Docker で動かす。見つからなければテストは「飛ばした」と出す（黙って通さない） | AWS には何も作らずに確かめられる。CI（ubuntu）でも同じものが動く |
 | C5 | 秘密の扱い | JWT_SECRET の値は、ログ・標準出力・`aws` コマンドの引数に出さない（`file://` で渡す）。偽の `aws` は引数と標準入力を記録するので、テストで「出ていない」を確かめられる | ログは CloudWatch に送られる。引数は `ps` で見える |
@@ -37,7 +37,7 @@
 | R7a | 取ってきたファイルが SQLite ではない（途中で切れている・文字化け） | 止まる。本物の DB の場所に置かない。印なし |
 | R7b | `integrity_check` が `ok` でない | 止まる。同上 |
 | R8 | `integrity_check` は `ok` だが、アプリの表が欠けている（空の SQLite など） | 止まる。同上（空の DB を本物にしない） |
-| R9 | 印なし・DB あり・**`.restore-pending` あり**（名前の付けかえのあと、印の前に止まった跡。**【6 節で変更】pending がないときは R9c**） | ダウンロードしない。`refresh_tokens` の無効化と JWT_SECRET の作り直しをやり直し、印を作る。DB の中身（レシピ）は変わらない |
+| R9 | 印なし・DB あり・**`.restore-pending` あり**（名前の付けかえのあと、印の前に止まった跡。**【6 節で変更】pending がないときは R9c**） | ダウンロードしない。`refresh_tokens` の無効化と JWT_SECRET の作り直しをやり直し、印を作る。DB の中身（レシピ）は変わらない。**【8 節で変更】**pending の指紋が今の DB と同じときだけ。無効化は「書きかえず、全員ログアウト済みを確かめる」に変えた。`restore warning` の行を 1 行出す |
 | R10 | R9 を 2 回続けて動かす | 2 回目も同じ結果（害がない）。2 回目は印があるので R1 になる |
 | R11 | JWT_SECRET の作り直し（`put-parameter`）が失敗する | 止まる。**印を作らない**（サーバーが古い鍵のまま起動しないように）。`restore failed` |
 | R12 | 名前を付けかえる直前に止められた（途中で強制終了） | 本物の DB の場所に何もない。印なし。次の起動で最初からやり直せて R3 と同じ結果になる |
@@ -67,7 +67,7 @@
 | --- | --- | --- |
 | S1 | ShellCheck | 2 つの script とも、指摘なしで通る（CI の必須チェックにも入れる） |
 | S2 | script の途中のエラー | `set -euo pipefail` で、黙って先へ進まない |
-| S3 | 表の一覧の食いちがい | script の「表 8 つ」が `backend/store.go` の `CREATE TABLE` の一覧と一致する（テストで照らす） |
+| S3 | 表の一覧の食いちがい | script の「表 8 つ」が `backend/store.go` の `CREATE TABLE` の一覧と一致する（テストで照らす）。**【8 節で変更】**store.go の表が、script の `REQUIRED_TABLES` と `ADDED_LATER_TABLES` の、ちょうどどちらか 1 つに入っている（2 つの script で同じ）。Go の `TestScriptTableListsMatchStore` も、サーバーが実際に作る表と照らす |
 
 ## 4. 1-5（本物の EC2）で確かめること
 
@@ -141,7 +141,7 @@ JSON は、`sqlite3` の JSON 関数（`json_each` など）で読む（`jq` や
 | 空きの確かめ（B14） | 写す前に `df -Pk "$STATE_DIR"` の空きが、本物の DB の大きさ×1.2 以上なければ `backup failed`（写さない・上げない）。テストは偽の `df` を PATH の先頭に置く |
 | sqlite3 の呼び出し | すべて `-init /dev/null` を付ける（`~/.sqliterc` で出力が変わらないように）。backup は本物の DB を `-readonly` で開く |
 | ログ | ファイルに書けないとき（権限・ディスク満杯）も、`restore failed`／`backup failed` は標準エラーに出し、`logger -t cookshare-restore`（backup は `cookshare-backup`）にも出す（`logger` があるとき）。aws が失敗した理由は、標準エラーの**先頭 1 行**を `restore failed: …` に足す |
-| STATE_DIR | なければ restore が作り、持ち主を `$COOKSHARE_SERVICE_USER` にする（0755）。DB と一緒に `-wal`・`-shm` があれば、それにも持ち主・権限（0600）をかける |
+| STATE_DIR | なければ restore が作る。持ち主 `$COOKSHARE_SERVICE_USER`・0755 は、**すでにあるときも**かける（7.1 の R30。root で作られたまま残っていると、サーバーや backup が書けない）。DB と一緒に `-wal`・`-shm` があれば、それにも持ち主・権限（0600）をかける |
 
 ### 6.2 追加・変更する場面
 
@@ -173,7 +173,7 @@ JSON は、`sqlite3` の JSON 関数（`json_each` など）で読む（`jq` や
 
 - `cookshare.service` は、印**と DB のファイル**があるときだけ起動する。empty start では restore が 0 バイトの DB を置く（R2）。**【PR⑩ のレビューで変更】**印は `ConditionPathExists`、DB は起動の前の確かめ（`ExecStartPre`）で失敗にして `OnFailure` で `server failed` を知らせる（黙って起動しない形をやめた。[scenarios-terraform.md](scenarios-terraform.md) の U11）。
 - `/run/cookshare.env`（新しい JWT_SECRET）は、`cookshare.service` の `ExecStartPre`（`After=cookshare-restore`）で書く。1-5 で「戻す前に取ったアクセストークンが 401 になる」を確かめる。
-- `cookshare-restore`・`cookshare-backup` の `StandardOutput`／`StandardError` は journal にする（同じログのファイルに append しない。script が自分で書くので、二重に出る）。`TimeoutStartSec` を付ける（restore 15 分・backup 20 分。ロックを待つ上限（既定 300 秒）＋ `aws` の上限の合計 ＋ 余裕より長く）。
+- `cookshare-restore`・`cookshare-backup` の `StandardOutput`／`StandardError` は journal にする（同じログのファイルに append しない。script が自分で書くので、二重に出る）。`TimeoutStartSec` を付ける（restore 15 分・backup 20 分。ロックを待つ上限（既定 300 秒。restore は 2 つのロックで**合わせて** 300 秒＝8.1）＋ `aws` 1 回ごとの上限（`timeout -k` の 10 秒つき）の合計 ＋ 余裕 60 秒より長く。式は 8.1）。
 - IAM に `s3:GetBucketVersioning`（バックアップ用バケット）を足す。`head-object` は、存在しないキーを 404 にするために `s3:ListBucket` も要る（1-5 で確かめる）。
 
 ### 6.4 状態の組み合わせ表（restore。印 M・DB D・pending P）
@@ -186,8 +186,9 @@ JSON は、`sqlite3` の JSON 関数（`json_each` など）で読む（`jq` や
 | あり | どちらでも | **あり**（印のあと・消す前に止まった跡） | **P だけを消して**、何もしない（残すと、4.4 で印だけを消したときに「途中の跡」と誤認する） | **R27** |
 | なし | なし（`-wal`・`-shm` だけある場合も） | なし | 通常の戻し（S3 を調べる）。古い `-wal`・`-shm` は消す | R2・R3・R14 |
 | なし | なし | あり（P を作ったあと・置く前に止まった跡） | 通常の戻し（P はもう一度作る） | **R28** |
-| なし | あり（確かめて OK） | あり | 全員ログアウトと鍵の作り直しをやり直して、印を作る。ダウンロードしない | R9・R10 |
-| なし | あり（空・壊れ・途中） | あり | ダウンロードからやり直す（自分が置いたものなので捨てる） | R9d |
+| なし | あり（確かめて OK） | あり | 全員ログアウトと鍵の作り直しをやり直して、印を作る。ダウンロードしない。**【8 節で変更】**pending の指紋（sha256）が今の DB と同じときだけ。DB は書きかえず確かめるだけ・警告の行を 1 行 | R9・R10 |
+| なし | あり（空・壊れ・途中） | あり | ダウンロードからやり直す（自分が置いたものなので捨てる）。**【8 節で変更】**指紋が同じときだけ | R9d |
+| なし | あり | あり・**指紋がちがう**（8 節で追加） | **止まる**（置いたあとにサーバーが書いた・手で置いた DB。DB も pending も変えない） | **R35** |
 | なし | あり | **なし** | **止まる**（自分が置いたものではない。DB は変えない） | R9c |
 
 backup は、M なし → 何も上げない（B1）。M あり・D なし → 失敗（B6。空のファイルも作らない）。M あり・D 空 → 前回との件数で止まる（B12・B13）。**ロック**：restore は両方、backup は自分のロックを待って取り、取ったあとで M を見直す（B15）。
@@ -205,7 +206,7 @@ backup は、M なし → 何も上げない（B1）。M あり・D なし → �
 | --- | --- |
 | 環境変数の追加（5 節の表の続き） | `COOKSHARE_LOCK_WAIT`（ロックを待つ上限。既定 300 秒。レビューで 600 から短くした）、`COOKSHARE_AWS_TIMEOUT`（`aws` 1 回の上限。既定 60 秒）、`COOKSHARE_AWS_COPY_TIMEOUT`（`aws s3 cp` の上限。既定 300 秒） |
 | logger | ログのファイルに書けなかったときの失敗の行だけ出す（書けるときに出すと、journal と二重になるため） |
-| 空きの確かめ | 「DB の大きさ」は、DB 本体に `-wal` の大きさを足したもの（WAL の中の行も写しに入るので、安全側）。空き×10 ≧ 大きさ×12 の整数計算 |
+| 空きの確かめ | 「DB の大きさ」は、DB 本体に `-wal` の大きさを足したもの（WAL の中の行も写しに入るので、安全側。B22）。**【8 節で変更】**空き（KB）≧ 大きさ×12÷10240 の切り上げ、の整数計算（空き×10240 の形は、15 桁の空きで 64 ビットからあふれるため） |
 | 前回の `users` が数字でない | 比べずに通さず、backup を止める（安全の確認が黙って外れないように） |
 | head-object の 404 判定 | 終了コード 254 かつ標準エラーに `404` と `Not Found` の両方 |
 | ロックの持ち主 | restore は `.backup.lock`・`.restore.lock` の持ち主をサーバーのユーザーにし、0600 にする（root のままだと、サーバーのユーザーで動く backup が開けない） |
@@ -220,7 +221,7 @@ backup は、M なし → 何も上げない（B1）。M あり・D なし → �
 
 | 内容 | 決め |
 | --- | --- |
-| ロックを待つ上限の既定 | **300 秒**（600 から短くした）。restore は 300＋一覧 60＋ダウンロード 300＋鍵 60、backup は 300＋head 60＋cp 300＋写し。unit の `TimeoutStartSec`（restore 15 分・backup 20 分）より**短く**する（待ちの途中で systemd に殺されると、失敗の行が出ない） |
+| ロックを待つ上限の既定 | **300 秒**（600 から短くした）。unit の `TimeoutStartSec`（restore 15 分・backup 20 分）より**短く**する（待ちの途中で systemd に殺されると、失敗の行が出ない）。**【8 節で変更】**restore は 2 つのロックで 300 秒を**分け合う**（前は別々に 300 秒ずつ待ち、最長が約 1020 秒で 15 分を超ええた）。見積もりの式は 8.1 |
 | 取ってきた DB の journal_mode | `PRAGMA journal_mode = DELETE` の結果が `delete` でなければ止まる。`restore-tmp` に `-wal` が残っていたら止まる（全員ログアウトの更新が `-wal` の中だけに残り、置いた DB に入らないのを防ぐ） |
 | 置いたあとの確かめ | 名前を付けかえたあと、**本物の場所の DB** に「全員ログアウト済み」の確かめ（`revoked` が 1 でない行が 0 件）をもう一度かける。再開（R9）の経路も同じ。empty start（0 バイト）は対象外 |
 | STATE_DIR がすでにある | 持ち主・権限（`$COOKSHARE_SERVICE_USER`・0755）を、**あるときも**かける |
@@ -256,7 +257,7 @@ backup は、M なし → 何も上げない（B1）。M あり・D なし → �
 | 内容 | 決め |
 | --- | --- |
 | journal_mode と全員ログアウトの順 | 取ってきた DB は、先に `PRAGMA journal_mode = DELETE`（結果が `delete`・`-wal` なしを確かめる）→ そのあとで `UPDATE refresh_tokens`（更新のあとも `-wal` なしを確かめる）の順。WAL のまま更新すると、更新が `-wal` の中だけに残る |
-| 置いたあとの確かめ | 読むだけの `SELECT count(*) … WHERE revoked <> 1` を、本物の場所の DB に別の接続でかける。再開（R9）の経路は、本物の場所の DB に更新をかけた直後に、もう一度別の接続でかける |
+| 置いたあとの確かめ | 読むだけの `SELECT count(*) … WHERE revoked <> 1` を、本物の場所の DB に別の接続でかける。**【8 節で変更】**再開（R9）の経路は、本物の場所の DB を**書きかえず**（書くと pending の指紋とずれる）、読むだけの確かめを 1 回かける（置く前に全員ログアウト済みを確かめた DB なので、更新は要らない） |
 | 印のあとの pending の削除失敗 | 通常の戻し（`make_marker`）だけでなく、印がある起動（R27 の経路）で pending を消せないときも、警告の行（`restore warning:`）だけで終了コード 0。失敗にすると oneshot が失敗し、`cookshare.service` も起動しなくなるため（同じ形） |
 | empty start の順 | `rotate_secret`（put-parameter）→ 0 バイトの DB を置く → 印。鍵の作り直しが失敗したら、DB も印も置かずに止まる |
 | 15 桁の数字 | `^[0-9]{1,15}$`。先頭が 0 の数字（`08` など）は 10 進数で比べる（`10#`）。前回の `users` が 16 桁以上なら `backup failed` |
@@ -273,3 +274,59 @@ backup は、M なし → 何も上げない（B1）。M あり・D なし → �
 | `backup ok` | 上げられた | 3 時間 1 件もなければ鳴るアラーム |
 | `backup skipped` | 印がない・（ロックを待っている間に）印が消えた。上げていない | 数えない（`backup ok` が出ないので、続けばアラーム） |
 | `backup failed: <理由>` | 上げずに失敗した | 数えない（`backup ok` が出ないので、アラーム） |
+| `restore warning: …` | 印のあとの pending を消せなかった（R33・R39）／**【8 節】**途中の戻しを再開した（4.4 の手作業のあとなら退避したか確かめる） | 数えない（人が見る） |
+
+## 8. Sonnet の再々確認（2026-11-14）の積み残しの直し
+
+指摘は review-findings/cookshare.md の PR⑨ の節（回 12）。**この節が正（上の表の【8 節で変更】を上書きする）。**
+
+### 8.1 決めたこと
+
+| # | 内容 | 決め |
+| --- | --- | --- |
+| N-1 | restore のロック待ちの合計 | 2 つのロック（`.restore.lock` → `.backup.lock`）で、**締切を共有する**（始める前に「今＋`COOKSHARE_LOCK_WAIT`」をミリ秒で決め、1 つ目で使った時間を引いた残りで 2 つ目を待つ。残りが 0 なら待たずに 1 回だけ試す）。見積もりの式：**ロック待ちの合計（300）＋ Σ（aws 1 回ごとの上限＋`timeout -k` の 10 秒）＋ 余裕 60 秒 ≦ `TimeoutStartSec`**。aws の回数は script の中の `run_aws` の行を全部数える（どの経路も一部しか通らないので、上から押さえた値）。restore は 300＋3×(60＋10)＋1×(300＋10)＝820 秒（＋60 ≦ 900）、backup は 300＋1×(60＋10)＋1×(300＋10)＝680 秒（＋60 ≦ 1200。backup のロックは 1 つ）。R31b が script と `infra/app/user_data.sh.tftpl` の値から計算して確かめる（unit が `COOKSHARE_LOCK_WAIT`・`AWS_*` を上書きしたら、R31b が落ちて計算の直しを求める） |
+| N-2 | 守られていなかった所 | 下の 8.3 のテストを足し、1 か所ずつ壊して落ちることを確かめた |
+| N-3 | CI で root が要るテストが SKIP | CI の `scripts-test` を **root で動かす**（`sudo env COOKSHARE_TEST_REQUIRE_NO_SKIP=1 GITHUB_ACTIONS=true bash scripts/test/run.sh`）。`COOKSHARE_TEST_REQUIRE_NO_SKIP=1` のときは SKIP が 1 つでもあれば終了コード 1（SKIP したテストの名前はログに出る）。R26・B16 の `~/.sqliterc` は、Docker の中か GitHub Actions（使い捨ての作業機）でだけ置く。手元の Docker は S1（ShellCheck が画像にない）が SKIP なので、この指定はしない |
+| C-1 | 4.4 で pending を消し忘れたまま DB を退避しないと、「再開」に落ちて `restore ok (resumed …)` になる | pending の中身を「`sha256=<置く DB の sha256>`」の 1 行にする（一時ファイルに書いて rename。置く前に前の DB を消してから書く）。**再開は、今の DB の指紋が pending と同じときだけ**。ちがえば止まる（R35。DB も pending も変えない）。再開の経路は DB を書きかえない（読むだけの確かめ）。再開したときは `restore warning` の行を 1 行出す。指紋は中身で決める（rename・別のディスクへの移動・chown で変わらない）。sha256sum がなければ止まる |
+| C-2 | 表が増えたとき、古いバックアップを戻せなくなる | script の表は `REQUIRED_TABLES`（必須。名前が全部あるかを見る。数の「ちょうど」では比べない）と `ADDED_LATER_TABLES`（あとから足した表。必須にしない）の 2 つ。足りないときの理由に表の名前を出す。手順は infrastructure.md の 4.5 |
+
+### 8.2 状態の組み合わせ表（印 M × DB D × pending P × 4.4 のどの手順まで進んだか）
+
+4.4 の手順（infrastructure.md）：1 止める → 2・3 版を選んで copy-object → 4 DB・`-wal`・`-shm` を退避し pending を消し、`ls` で 3 つとも無いことを確かめる → 5 印を消して restore。
+
+| 4.4 の進み | M | D | P | restore の動き | 場面 |
+| --- | --- | --- | --- | --- | --- |
+| 1〜3 のあと（印を消す前に restore） | あり | あり | なし | 何もしない（選んだ版は戻らないが、何も変えない。4.4 の 5 で印を消す） | R1 |
+| 同上（前の起動で pending を消せなかった） | あり | あり | あり | pending だけを消す | R27・R39 |
+| 4 を正しく終えた | なし | なし | なし | 通常の戻し（選んだ版を取る） | R3 |
+| 4 で pending だけ消し忘れた（DB は退避した） | なし | なし | あり | 通常の戻し（選んだ版を取る） | R28 |
+| 4 で退避を忘れ、pending もない | なし | あり | なし | 止まる（退避を求める） | R9c |
+| 4 で退避を忘れ、pending が残っていた（サーバーが書いたあと） | なし | あり（置いたあと中身が変わった） | あり（指紋がちがう） | **止まる**（8 節で直した。前は「再開」で `restore ok`） | R35 |
+| 4 で退避を忘れ、pending が残っていた（置いたあと一度もサーバーが書いていない） | なし | あり（置いたときのまま） | あり（指紋が同じ） | 「再開」になり、選んだ版は戻らない（**防げない残り**。`restore warning` の行と、4.4 の 4 の `ls` の確かめで補う） | R9（警告） |
+| 戻しの途中で止まった（手作業なし） | なし | あり（置いたときのまま） | あり（指紋が同じ） | 再開（鍵の作り直し → 印） | R9・R9b |
+
+**防げない残り**：最後の行の 1 つ上。pending が残るのは、前の戻しが印のあとに pending を消せなかった（R33）か、戻しの途中で止まった跡のときだけで、どちらもサーバーが一度も DB を書いていない（サーバーは起動のとき DB を WAL に切りかえるので、起動すれば中身が変わる）。このときの DB は「前に S3 から戻した、確かめ済みの版」で、壊れた DB が通るわけではないが、選んだ版にはならない。要件定義書 6 節にも書いた。
+
+### 8.3 足した場面
+
+| # | 場面 | 期待 |
+| --- | --- | --- |
+| R31b の追加 | 既定値の見積もり（8.1 の式） | restore・backup とも、式の左辺 ≦ tftpl の `TimeoutStartSec` |
+| R31c | `COOKSHARE_LOCK_WAIT=6`。1 つ目を 4 秒持たれ、2 つ目は持たれたまま／1 つ目 2 秒・2 つ目 4 秒で離される | 合わせて約 6 秒で止まる（`.backup.lock` の理由・aws なし。別々に待つと約 10 秒）／締切の中なので R3 と同じ結果 |
+| R8 の追加・R8b | 必須の表が欠ける／知らない表が増えている | 理由に足りない表の名前が出る／戻せる |
+| R9 の追加 | 再開の成功 | `restore warning` の行が 1 行（4.4 の確かめ） |
+| R29 の追加 | journal_mode の切りかえが効かない | 全員ログアウトの UPDATE まで進まない（更新の前に止まる） |
+| R35 | 印なし・DB あり・pending あり・指紋がちがう（サーバーが書いた／指紋のない pending／DB が壊れている） | 止まる。aws なし・DB と pending は変わらない・理由に退避と pending |
+| R37 | 印あり・別のプロセスが `.backup.lock` を持っている／バケット名が空 | 鍵を待たず、すぐ終了コード 0（1 回目の印の確かめ） |
+| R38 | 鍵を待っている間に先の restore が印を作った（DB あり／なし／pending を消せない） | 鍵を取ったあとの 2 回目の確かめで終了コード 0。aws なし・DB は変わらない・pending は消す（消せなければ警告だけ） |
+| R39 | 印あり・pending あり・pending の削除が失敗（7.4「R27 の経路も警告だけ」） | 警告の行だけ・終了コード 0・`restore failed` なし |
+| R40 | `COOKSHARE_LOCK_WAIT`・`AWS_TIMEOUT`・`AWS_COPY_TIMEOUT` が 16 桁／15 桁で先頭 0 | 止まる（aws なし）／10 進数として使える |
+| R42 | journal_mode は効いたが、UPDATE のあとに `-wal` が残る | 止まる（印も DB もなし） |
+| B4 の追加 | 必須の表が欠ける | 理由に足りない表の名前が出る |
+| B20 | VACUUM INTO を始めた秒が過ぎてから写しを終える | `snapshot-at` が VACUUM を始めた時刻以前（写す前に時刻を取る） |
+| B21 | 本物の DB を開く sqlite3 の呼び出し | すべて `-readonly`（偽の sqlite3 が、なければ落とす） |
+| B22 | 本体×1.3 しか空きがないが、`-wal` を足すと足りない／足りる | 止まる／上がる |
+| B23 | 前回 `users` が `010`・`008`（今 9・10・7・8 件） | 10 進数で比べる（010 と 9 件・008 と 7 件は止まる） |
+| B24 | `backup-tmp/` に前回の `backup.XXXXXX`・その `-journal`・`aws-stderr.<pid>` と、形のちがうファイル | 成功でも失敗でも前の 3 つは消え、形のちがうファイルは残る |
+
+**できなかった守り**：再開の経路の「置いたあとの確かめをもう一度」（前の 345 行）は、再開の経路が DB を書かなくなったので 1 回にまとめた（R34 の再開の場合が守る）。`sync`・`timeout` の動きは今までどおり観察できない（1-5）。
