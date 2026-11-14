@@ -174,6 +174,11 @@ reset_env() {
   export FAKE_LIST_MODE=ok FAKE_DL_MODE=ok FAKE_UL_MODE=ok FAKE_PUT_MODE=ok
   # バケットのバージョン管理は有効（enabled）・前回のバックアップは「いままでの上げたもの」しだい（auto）・ディスクの空きは十分（ok）
   export FAKE_VERSIONING=enabled FAKE_HEAD_MODE=auto FAKE_DF_MODE=ok
+  # 9 節（動かす EC2 の札）：自分の EC2 の ID は決まった値（COOKSHARE_INSTANCE_ID）にして、偽の aws の札（ssm get-parameter）も
+  # 既定でその値を返す（＝既存の場面は、札が自分と同じで通る）。札を書く（put-parameter）も既定で成功。
+  # IMDS（偽の curl）は既定で失敗にする（COOKSHARE_INSTANCE_ID があるときは、IMDS を呼ばないはず）
+  export FAKE_SELF_ID="i-0abcdef0123456789"
+  export FAKE_ACTIVE_GET_MODE=ok FAKE_ACTIVE_PUT_MODE=ok FAKE_IMDS_MODE=fail
   # script を動かすときだけ差しかえる環境（TZ）。空なら今のまま
   unset RUN_TZ
 
@@ -181,6 +186,7 @@ reset_env() {
   export COOKSHARE_BACKUP_BUCKET="test-backup-bucket"
   export COOKSHARE_STATE_DIR="$T/state"
   export COOKSHARE_SERVICE_USER="$SVC_USER"
+  export COOKSHARE_INSTANCE_ID="$FAKE_SELF_ID"
 
   # 万一、偽でない aws が呼ばれても、本物の認証情報を使わないように、ダミーを入れる（PATH の先頭は必ず偽の aws）
   export AWS_ACCESS_KEY_ID="AKIAFAKEFAKEFAKEFAKE"
@@ -207,8 +213,12 @@ new_ws() {
   : > "$T/fake/secret-modes.log"
   : > "$T/fake/sqlite3.log"
   : > "$T/fake/sqlite3-db.log"
+  : > "$T/fake/active-put.log"
+  : > "$T/fake/active-put-state.log"
+  : > "$T/fake/curl.log"
   reset_env
   install_fake_aws
+  install_fake_curl
   install_fake_df
   install_fake_logger
   CTX=""
@@ -493,6 +503,60 @@ do_head() {
   esac
 }
 
+# 9 節の呼び方：aws ssm put-parameter --name "$P" --type String --overwrite --value "$ID"（札を書く）
+do_put_active() { # type overwrite value
+  local type=$1 overwrite=$2 value=$3
+  [ "$type" = "String" ] || unexpected "札の put: --type String でない: [$type]"
+  [ "$overwrite" = 1 ] || unexpected "札の put: --overwrite がない"
+  [ -n "$value" ] || unexpected "札の put: --value が空"
+  [[ "$value" != file://* ]] || unexpected "札の put: --value が file:// になっている（札は秘密ではなく、ID をそのまま渡す）"
+  event ACTIVE_PUT
+  printf '%s\n' "$value" >> "$FAKE_DIR/active-put.log"
+  # この時点で「印」「DB」があるか（札を書くのは、印を作るより前のはず）
+  local m=0 d=0
+  if [ -e "${FAKE_STATE_DIR:-/nonexistent}/.restore-done" ]; then m=1; fi
+  if [ -e "${FAKE_DB:-/nonexistent}" ]; then d=1; fi
+  printf 'marker=%s db=%s\n' "$m" "$d" >> "$FAKE_DIR/active-put-state.log"
+  if [ "${FAKE_ACTIVE_PUT_MODE:-ok}" = fail ]; then
+    errmsg "An error occurred (AccessDeniedException) when calling the PutParameter operation: not authorized to perform: ssm:PutParameter on active-instance"
+    exit 254
+  fi
+  echo '{"Version": 3, "Tier": "Standard"}'
+}
+
+# 9 節の呼び方：aws ssm get-parameter --name "$P" --output json（札を読む）
+#   FAKE_ACTIVE_GET_MODE: ok（既定。値は FAKE_ACTIVE_VALUE、なければ FAKE_SELF_ID）／notfound（終了コード 254・ParameterNotFound）／
+#                         fail_denied（254・権限）／fail_network（255・通信）
+do_get_param() {
+  local name="" output=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --name) [ $# -ge 2 ] || unexpected "get-parameter: --name の値がない"; name=$2; shift 2 ;;
+      --output) [ $# -ge 2 ] || unexpected "get-parameter: --output の値がない"; output=$2; shift 2 ;;
+      *) unexpected "get-parameter に約束外の引数: $1" ;;
+    esac
+  done
+  [ "$name" = "${COOKSHARE_ACTIVE_PARAM:-/cookshare/active-instance}" ] || unexpected "get-parameter: --name が違う: [$name]"
+  [ "$output" = "json" ] || unexpected "get-parameter: --output json がない: [$output]"
+  event ACTIVE_GET
+  case "${FAKE_ACTIVE_GET_MODE:-ok}" in
+    ok)
+      local v=${FAKE_ACTIVE_VALUE-$FAKE_SELF_ID}
+      # JSON の文字列にするため、改行・タブ・復帰だけ \n \t \r に直す（空白はそのまま）
+      v=${v//$'\n'/\\n}
+      v=${v//$'\t'/\\t}
+      v=${v//$'\r'/\\r}
+      printf '{"Parameter":{"Name":"%s","Type":"String","Value":"%s","Version":3,"LastModifiedDate":"2026-11-15T00:00:00.000000+00:00","ARN":"arn:aws:ssm:ap-southeast-2:123456789012:parameter%s","DataType":"text"}}\n' "$name" "$v" "$name" ;;
+    notfound)
+      errmsg "An error occurred (ParameterNotFound) when calling the GetParameter operation: "; exit 254 ;;
+    fail_denied)
+      errmsg "An error occurred (AccessDeniedException) when calling the GetParameter operation: User is not authorized to perform: ssm:GetParameter"; exit 254 ;;
+    fail_network)
+      errmsg "Could not connect to the endpoint URL: \"https://ssm.ap-southeast-2.amazonaws.com/\""; exit 255 ;;
+    *) unexpected "FAKE_ACTIVE_GET_MODE が知らない値: ${FAKE_ACTIVE_GET_MODE:-}" ;;
+  esac
+}
+
 do_put() {
   local name="" type="" overwrite=0 value=""
   while [ $# -gt 0 ]; do
@@ -504,6 +568,11 @@ do_put() {
       *) unexpected "put-parameter に約束外の引数: $1" ;;
     esac
   done
+  # 9 節：動かす EC2 の札を書く呼び方は、名前で見分ける（JWT_SECRET の作り直しとは別の出来事 ACTIVE_PUT）
+  if [ "$name" = "${COOKSHARE_ACTIVE_PARAM:-/cookshare/active-instance}" ]; then
+    do_put_active "$type" "$overwrite" "$value"
+    return
+  fi
   [ "$name" = "${COOKSHARE_SECRET_PARAM:-/cookshare/jwt-secret}" ] || unexpected "put: --name が違う: [$name]"
   [ "$type" = "SecureString" ] || unexpected "put: --type SecureString でない: [$type]"
   [ "$overwrite" = 1 ] || unexpected "put: --overwrite がない"
@@ -537,6 +606,7 @@ case "$1 $2" in
   "s3api head-object") do_head "${@:3}" ;;
   "s3 cp") do_cp "${@:3}" ;;
   "ssm put-parameter") do_put "${@:3}" ;;
+  "ssm get-parameter") do_get_param "${@:3}" ;;
   *) unexpected "$*" ;;
 esac
 FAKE_AWS_EOF
@@ -573,6 +643,80 @@ echo "Filesystem     1024-blocks      Used Available Capacity Mounted on"
 printf 'fakefs         1000000000 %s %s 1%% %s\n' "1000" "$avail" "$2"
 FAKE_DF_EOF
   chmod +x "$T/bin/df"
+}
+
+# ---------------------------------------------------------------------------
+# 偽の curl（PATH の先頭。9 節：自分の EC2 の ID を IMDSv2 で取る）。約束は次の 2 回だけ（順番どおり）：
+#   1) curl -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" --max-time 5 http://169.254.169.254/latest/api/token
+#   2) curl -H "X-aws-ec2-metadata-token: <1 の返事>" --max-time 5 http://169.254.169.254/latest/meta-data/instance-id
+#   （-s・-S・-f など、返事の形を変えないだけの旗は付いていてよい）
+#   FAKE_IMDS_MODE: fail（既定。1 が失敗＝終了コード 7）／ok（ID は FAKE_IMDS_ID、既定 i-0abc）／
+#                   empty_token（1 が成功だが空の返事）／fail_id（2 が失敗）／empty_id（2 が成功だが空の返事）
+#   呼ばれたことは events.log の IMDS_TOKEN・IMDS_ID と curl.log に残る
+# ---------------------------------------------------------------------------
+install_fake_curl() {
+  cat > "$T/bin/curl" <<'FAKE_CURL_EOF'
+#!/usr/bin/env bash
+# 偽の curl（テスト専用）。本物のネットワークにはつながない
+set -u
+: "${FAKE_DIR:?FAKE_DIR が未設定}"
+printf 'curl %s\n' "$*" >> "$FAKE_DIR/curl.log"
+bad() {
+  printf 'curl: 約束外の呼び方: %s\n' "$*" >> "$FAKE_DIR/unexpected.log"
+  echo "fake curl: 約束外の呼び方: $*" >&2
+  exit 99
+}
+event() { printf '%s\n' "$*" >> "$FAKE_DIR/events.log"; }
+norm() { local h=$1; h=${h//: /:}; printf '%s' "$h"; }
+method="" url="" maxtime=""
+headers=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X|--request) [ $# -ge 2 ] || bad "$@"; method=$2; shift 2 ;;
+    -H|--header) [ $# -ge 2 ] || bad "$@"; headers+=("$(norm "$2")"); shift 2 ;;
+    -m|--max-time) [ $# -ge 2 ] || bad "$@"; maxtime=$2; shift 2 ;;
+    -s|-S|-f|-sS|-Ss|-fs|-sf|-fsS|-fSs|-sSf|-sfS|-Sfs|-Ssf|--silent|--show-error|--fail) shift ;;
+    http://*) url=$1; shift ;;
+    *) bad "$1" ;;
+  esac
+done
+has_header() {
+  local h want
+  want="$(norm "$1")"
+  for h in ${headers[@]+"${headers[@]}"}; do
+    if [ "$h" = "$want" ]; then return 0; fi
+  done
+  return 1
+}
+token="AQAFAKEIMDSTOKEN0123456789abcdef=="
+mode="${FAKE_IMDS_MODE:-fail}"
+case "$url" in
+  http://169.254.169.254/latest/api/token)
+    event IMDS_TOKEN
+    [ "$method" = PUT ] || bad "トークンは -X PUT で取る: $method"
+    has_header "X-aws-ec2-metadata-token-ttl-seconds: 60" || bad "トークンに X-aws-ec2-metadata-token-ttl-seconds: 60 がない"
+    [ "$maxtime" = 5 ] || bad "トークンに --max-time 5 がない: [$maxtime]"
+    case "$mode" in
+      fail) echo "curl: (7) Failed to connect to 169.254.169.254 port 80 (fake)" >&2; exit 7 ;;
+      empty_token) exit 0 ;;
+      ok|fail_id|empty_id) printf '%s' "$token" ;;
+      *) bad "FAKE_IMDS_MODE が知らない値: $mode" ;;
+    esac ;;
+  http://169.254.169.254/latest/meta-data/instance-id)
+    event IMDS_ID
+    if [ -n "$method" ] && [ "$method" != GET ]; then bad "ID は GET で取る: $method"; fi
+    has_header "X-aws-ec2-metadata-token: $token" || bad "ID に X-aws-ec2-metadata-token（トークンを取ってから）がない"
+    [ "$maxtime" = 5 ] || bad "ID に --max-time 5 がない: [$maxtime]"
+    case "$mode" in
+      ok) printf '%s' "${FAKE_IMDS_ID-i-0abc}" ;;
+      fail_id) echo "curl: (22) The requested URL returned error: 401 (fake)" >&2; exit 22 ;;
+      empty_id) exit 0 ;;
+      *) bad "ID を取る呼び出しがこの FAKE_IMDS_MODE では起きないはず: $mode" ;;
+    esac ;;
+  *) bad "$url" ;;
+esac
+FAKE_CURL_EOF
+  chmod +x "$T/bin/curl"
 }
 
 # 偽の logger（PATH の先頭）。引数と標準入力を logger.log に 1 行ずつ記録するだけ
@@ -668,7 +812,7 @@ run_script_bg() {
 # 偽の aws が「約束外の呼び方」を見つけていたら FAIL にする
 check_unexpected() {
   if [ -s "$FAKE_DIR/unexpected.log" ]; then
-    fail "script が 5 節の約束にない aws・df の呼び方をした: $(tr '\n' ' ' < "$FAKE_DIR/unexpected.log")"
+    fail "script が 5 節・9 節の約束にない aws・df・curl の呼び方をした: $(tr '\n' ' ' < "$FAKE_DIR/unexpected.log")"
     : > "$FAKE_DIR/unexpected.log"
   fi
 }
@@ -736,6 +880,9 @@ reset_fake_logs() {
   : > "$FAKE_DIR/secret-modes.log"
   : > "$FAKE_DIR/logger.log"
   : > "$FAKE_DIR/df.log"
+  : > "$FAKE_DIR/active-put.log"
+  : > "$FAKE_DIR/active-put-state.log"
+  : > "$FAKE_DIR/curl.log"
 }
 
 # events.log の中で、ある出来事が最初に出た行番号（なければ 0）

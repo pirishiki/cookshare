@@ -54,7 +54,8 @@
 | E7 | 作る順番 | VPC オリジン → 門番の ID を引く → EC2 側のルール。`depends_on` が入っている | script |
 | E8 | IAM：SSM | `AmazonSSMManagedInstanceCore` を**使わない**。`ssm:UpdateInstanceInformation`・`ssmmessages:*`・`ec2messages:*` のみ | test |
 | E9 | IAM：S3 | `programs/*` は `GetObject` だけ。`backups/*` は `GetObject`・`PutObject`。`ListBucket`・`ListBucketVersions` は `s3:prefix` の条件で絞る（バケットごとに分ける：バックアップ用は **`StringLikeIfExists`** で `backups/*`（`head-object` は `s3:prefix` を送らないので、`StringLike` だと 403 になり最初のバックアップが止まる）、プログラム用は **`StringLike`** で `programs/*`。どの文にも `ListBucketVersions` と条件がある）。バックアップ用バケットだけ `GetBucketVersioning`。**`GetObjectVersion`・`DeleteObject*`・`s3:*` がない** | test |
-| E10 | IAM：SSM パラメータ | `/cookshare/jwt-secret` の `GetParameter`・`PutParameter` だけ。`DeleteParameter` なし。KMS の権限なし。リソースは 1 つの ARN | test |
+| E10 | IAM：SSM パラメータ | パラメータの権限は `/cookshare/jwt-secret` と、**PR⑪ で足した札 `/cookshare/active-instance`（E10b）**の `GetParameter`・`PutParameter` だけ。`DeleteParameter` なし。KMS の権限なし。リソースは名前までそのままの ARN（`*` なし）。jwt-secret の ARN が入っている（Statement は 1 つにまとめても分けてもよい。いまは jwt-secret と札で 2 つ） | test |
+| E10b | IAM：動かす EC2 の札（PR⑪・[scenarios-restore.md](scenarios-restore.md) の 9 節） | `arn:aws:ssm:<地域>:<アカウント>:parameter/cookshare/active-instance`（名前までそのまま・`*` なし）に `GetParameter`・`PutParameter` の 2 つだけ（restore が書き、backup が読む）。`DeleteParameter` なし（上書きで書く。片づけ（infrastructure.md の 5.1）で手で消す）。ARN は jwt-secret と同じ書き方（名前は `main.tf` の local `active_param_name`） | test＋script |
 | E11 | IAM：ログ | ロググループ `/cookshare/app` の ARN と、その `:*` つき（ログストリーム）の 2 つちょうどへの `CreateLogStream`・`PutLogEvents`・`DescribeLogStreams`（PR⑩ レビュー #14）。**`Resource: "*"`・FullAccess がない** | test |
 | E12 | S3（プログラム用） | 暗号化・公開しない・SecureTransport を断る。`force_destroy = true`（片づけで消える）。分割アップロードのかけらを 7 日で消す（ログ用も。`expiration` は書かない。PR⑩ レビュー #8） | test |
 | E13 | バックアップ用 S3 の探し方 | `data "aws_s3_bucket"` で名前を引く。**`resource "aws_s3_bucket"` が app にはバックアップ用として存在しない** | test＋script |
@@ -67,7 +68,7 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 | --- | --- | --- |
 | U1 | `set -x` を使わない（秘密が出る） | user_data に `set -x` がない。`JWT_SECRET` の値が user_data にない（`/run/cookshare.env` に root が書く） |
 | U2 | 順番 | ① sqlite3・CloudWatch エージェントを入れる ② エージェントを先に動かす ③ プログラムを S3 から取る ④ JWT_SECRET を用意 ⑤ unit を有効にする（行番号の順） |
-| U3 | `cookshare-restore` | oneshot・**起動のたびに動く**・`TimeoutStartSec=15min`・出力は journal（`StandardOutput` にファイルを使わない） |
+| U3 | `cookshare-restore` | oneshot・**起動のたびに動く**・`TimeoutStartSec=17min`（PR⑪ で札の `put-parameter` と IMDS の `curl` を足し、15min から延ばした。見積もりは [scenarios-restore.md](scenarios-restore.md) の 8.1）・出力は journal（`StandardOutput` にファイルを使わない） |
 | U4 | `cookshare` | `Requires`・`After=cookshare-restore`・**印の `ConditionPathExists`**・`ExecStartPre` で env を書く・`Restart=on-failure`・専用ユーザー・`StandardOutput=append:/var/log/cookshare/app.log`。**DB の `ConditionPathExists` は使わない**（DB がないと黙って起動しないので、U11 の確かめで失敗にして知らせる。PR⑩ レビュー #1 で変更） |
 | U5 | `cookshare` の環境変数 | `AWS_DEFAULT_REGION=ap-southeast-2`・`COOKSHARE_DB=/var/lib/cookshare/cookshare.db`・`COOKSHARE_ADDR=:8080`。**`COOKSHARE_DEV_NO_WEB` がない**。`JWT_SECRET` が unit にない |
 | U6 | バックアップの timer | 1 時間ごと・印が条件・`cookshare-backup` は `TimeoutStartSec=20min`・`Type=oneshot` |
@@ -124,12 +125,12 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 | 操作 | persist | app | バックアップ用 S3 | 期待 |
 | --- | --- | --- | --- | --- |
 | 1 回目の apply | 先に作る | あとから | 空（版なし） | persist → app の順。app は S3 の名前が違えば **plan で止まる** |
-| app だけ destroy | 残る | 消える | 残る（版も残る） | persist の台帳・S3 は変わらない。SSM の `/cookshare/jwt-secret` は**残る**（5.1 の 5 で手で消す） |
+| app だけ destroy | 残る | 消える | 残る（版も残る） | persist の台帳・S3 は変わらない。SSM の `/cookshare/jwt-secret` と札 `/cookshare/active-instance` は**残る**（5.1 の 5 で手で消す。札が残っていても、次の EC2 の restore が上書きするので害はない） |
 | persist を destroy | 消そうとする | あり／なし | あり | **`prevent_destroy` で止まる**（app が生きていても死んでいても） |
-| app を作り直し（EC2 だけ） | 変えない | EC2 を **先に消してから** 作る（`create_before_destroy` なし） | 残る | 古い EC2 の timer が新しい DB を古い DB で上書きしない |
+| app を作り直し（EC2 だけ） | 変えない | **新しい EC2 が先にでき、古い EC2 があとで消える**（VPC オリジンの `create_before_destroy` が広がる。1-5 で分かった） | 残る | 古い EC2 の backup は、「動かす EC2 の札」（scenarios-restore.md の 9 節）で上げられない（新しい EC2 の restore が札を書いたあと） |
 | AMI の ID を変数で変える | 変えない | **変数を変えても EC2 を作り直さない**（`ignore_changes`） | 残る | plan で変更 0 |
 | plan だけ（2 回続けて） | 変更 0 | 変更 0 | 変わらない | 設計図が毎回ちがう値を出さない。**偽の provider では確かめられないので、1-5 で `terraform plan` が No changes になることを確かめる**（infrastructure.md 3.1。PR⑩ レビュー #12） |
-| app の apply の途中で止まる | 変えない | 一部だけ作られた | 変わらない | 台帳に残るので、もう一度 apply できる（1-5 で確かめる） |
+| app の apply の途中で止まる | 変えない | 一部だけ作られた | 変わらない | 台帳に残るので、もう一度 apply できる（1-5 では、apply の途中で止まる場面は起きなかったので未確認。VPC オリジンの 409 のあと、もう一度 apply（`-replace`）で回復できたことは確認した） |
 | 別の変更の apply に、思わぬ EC2 の作り直しが混ざる（`aws_instance.app must be replaced`） | 変えない | EC2 が消えて作り直される | 残る | **apply の前に plan で確かめる**。あれば、先に 5.2 の 2（止める→unit で 1 回取る→`snapshot-at` を確かめる）をしてから apply（infrastructure.md 5.4。PR⑩ レビュー #6） |
 | 最初の起動の準備（user_data）が止まった | 変えない | EC2 はあるがサーバーなし | 変わらない | `restore failed: setup:` で知らせる。原因を直して（プログラムを置くなど）から `terraform apply -replace=aws_instance.app`（データはまだない。infrastructure.md 5.4。PR⑩ レビュー #2） |
 | `user_data.sh.tftpl`・`persist_bucket_name` を変える | 変えない | `ignore_changes` で EC2 は変わらない（unit は古いまま。IAM だけ変わる） | 残る | **5.3 で作り直す**（script だけなら 5.2 の 4。PR⑩ レビュー #7） |
@@ -139,18 +140,18 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 
 | 手順 | 重なる自動処理 | どうなるか（設計での答え） |
 | --- | --- | --- |
-| app の apply で EC2 を作り直す | 古い EC2 の backup timer | 古い EC2 を**先に**消す（`create_before_destroy` なし） |
+| app の apply で EC2 を作り直す | 古い EC2 の backup timer | 新しい EC2 が先にできる（`create_before_destroy` が VPC オリジン経由で広がる）。古い EC2 の backup は、札（scenarios-restore.md の 9 節）で上げない |
 | 5.1 の片づけ（`systemctl stop cookshare` → 1 回取る → destroy） | 見張りの timer（1 分ごと） | サーバーは `inactive` なので見張らない（鳴らない）。数えた回数は 0 に戻る |
 | 5.2 の新しい版（stop → 1 回取る → プログラムを取る → start） | 見張りの timer | 止めている間は `inactive` で見張らない。start のあと新しい版が落ち続けたら `activating` か `failed` になり、3 分で知らせる（または `OnFailure`）。`start` が「回数の上限」で断られたら `systemctl reset-failed cookshare` |
 | 4.4 の手作業（stop cookshare・timer → 退避 → 印を消す → restore） | 見張りの timer | 印を消した間は見張りの service が動かない（`ConditionPathExists`）。サーバーも `inactive`。restore の失敗は M2 |
 | 起動の直後（戻しの途中） | 見張りの timer | 印がない（最初の起動）か、サーバーが戻しの終わりを待って `inactive`。見張らない |
 | app の destroy（5.1） | backup timer | 止める→1 回取る→destroy の順は手作業。Terraform は timer を止めない（文書に書いてある） |
 | CloudFront を作る | VPC オリジンの門番の作成 | 門番の ID を引くのは VPC オリジンのあと（E7） |
-| app の destroy | VPC オリジンの門番の消去 | EC2 側のルールを先に消さないと VPC が消せないことがある（1-5 で確かめる。順番は `depends_on` で作る側から決まる） |
+| app の destroy | VPC オリジンの門番の消去 | EC2 側のルールを先に消さないと VPC が消せないことがある（1-5 で確かめた：`terraform destroy` 1 回で通った。順番は `depends_on` で作る側から決まる） |
 
 ## 9. 作らない・やらないこと（要件定義書の「後回し」にも書く）
 
-- 本物の AWS での確認（1-5）。`terraform apply` はこの PR ではやらない。
+- 本物の AWS での確認（1-5）は 2026-11-15 に済ませた（infrastructure.md の 3.1.1）。
 - Terraform の状態（tfstate）の置き場所を S3 にすること（手元のまま。SNS と同じ）。
 - GitHub OIDC のロール（CI から apply）。
 - us-east-1 の資源。

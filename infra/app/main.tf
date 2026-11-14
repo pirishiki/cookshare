@@ -22,6 +22,10 @@ locals {
   # JWT_SECRET の置き場所（SSM Parameter Store）。Terraform は入れ物を作らない（D5。値が tfstate に入るため）
   secret_param_name = "/cookshare/jwt-secret"
 
+  # 動かす EC2 の札（SSM Parameter Store。値は EC2 の ID。docs/scenarios-restore.md の 9 節）。restore.sh が書き、backup.sh が読む。
+  # Terraform は入れ物を作らない（restore が put-parameter --overwrite で作る）。名前は 2 つの script の既定値と同じ
+  active_param_name = "/cookshare/active-instance"
+
   # CloudFront の管理されたポリシー（AWS が用意したもの）。ID を直接書く。4 つとも 2026-11-15 に aws cloudfront get-…-policy で名前を確かめた（security_headers は最初の写しまちがいで apply が失敗した）
   cf_policy = {
     caching_disabled          = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # CachingDisabled

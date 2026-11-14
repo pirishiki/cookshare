@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
 # （CTX は lib.sh の fail が読む。ここから見ると「使われていない」ように見えるだけ）
-# restore.sh（バックアップを S3 から戻す）のテスト。場面は docs/scenarios-restore.md の R1〜R42（R9c・R9d・R20〜R28 は 6 節、R2 の変更・R29〜R34 は 7 節、R8b・R31c・R35・R37〜R42 は 8 節で追加）。
+# restore.sh（バックアップを S3 から戻す）のテスト。場面は docs/scenarios-restore.md の R1〜R56（R9c・R9d・R20〜R28 は 6 節、R2 の変更・R29〜R34 は 7 節、R8b・R31c・R35・R37〜R42 は 8 節で追加。
+# ここにあるのは R42 まで。9 節の「動かす EC2 の札」の R50〜R56 は test_active.sh）。
 # 1 つの場面＝1 つの関数 test_R<番号>_...。run.sh から source される（lib.sh が先に読まれている）。
 # script 本体がまだなければ、どのテストも need_script で「script がない」として FAIL になる。
 

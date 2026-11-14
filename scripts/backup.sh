@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
 # 1 時間ごとの「取る」（timer から呼ばれる。サーバーと同じユーザーで動かす）。
 # 決まりは docs/infrastructure.md の 4.1 と、docs/scenarios-restore.md（5・5.1 節、6 節、6 節を上書きする 7 節、
-# 7 節を上書きする 8 節）。
+# 7 節を上書きする 8 節、動かす EC2 の札の 9 節）。
 #
 # 流れ
-#   戻し完了の印がなければ、何も上げずに終わる（空の DB を上げて、良い版を押し流さないため）
+#   戻し完了の印がなければ、何も上げずに終わる（空の DB を上げて、良い版を押し流さないため。aws も curl も呼ばない＝B35）
 #   flock を「待って」取る（待たずに諦めると、止めてから 1 回取る手順が、走っている timer の分に合流しただけで終わる）
 #   ロックを取ったあとで、印を見直す（待っている間に印が消えることがある）
+#   自分の EC2 の ID を取る（COOKSHARE_INSTANCE_ID、空なら IMDSv2。分からなければ上げない）
 #   空きを確かめる → 本物の DB を -readonly で確かめる → VACUUM INTO で一時ファイルに写す → 写しを確かめる
-#   → 前回の版の利用者の数と比べる（減っていれば上げない）→ S3 に 1 回だけ上げる
+#   → 前回の版の利用者の数と比べる（減っていれば上げない）
+#   → 動かす EC2 の札（SSM の $ACTIVE_PARAM）を読み、自分の ID と同じときだけ（9 節）→ S3 に 1 回だけ上げる
 #   上がったら「backup ok」を 1 行書く。成功しても失敗しても一時ファイルは消す
+#
+# 札（9 節）の組み合わせ（印があり、ロックも取れたあと）
+#   自分の ID が分からない          … 上げない（backup failed）
+#   札が自分の ID と同じ            … 上げる（前後の空白・タブ・改行だけ取って比べる。大文字小文字は区別する）
+#   札が別の ID・空                 … 上げない（backup failed。古い EC2 が新しい EC2 のデータを上書きしないため）
+#   札がない（ParameterNotFound）   … 上げない（backup failed。理由は「札がない」）
+#   札を読めない（権限・通信・返事が読めない）… 上げない（backup failed。理由は「読めない」。「札がない」と混ぜない）
 # 失敗のときは「backup failed: <理由>」を出して終了コード 1。
 set -euo pipefail
 # 関数の中で失敗したときも ERR の trap が働くようにする（set -euo と同じ行に書くと S2 の検査が読めないので別の行）
@@ -23,13 +32,17 @@ KEY="${COOKSHARE_BACKUP_KEY:-backups/cookshare.db}"
 STATE_DIR="${COOKSHARE_STATE_DIR:-/var/lib/cookshare}"
 DB="${COOKSHARE_DB:-$STATE_DIR/cookshare.db}"
 LOG_FILE="${COOKSHARE_LOG:-/var/log/cookshare/backup.log}"
+# 動かす EC2 の札（9 節）。値は EC2 の ID。自分の ID は COOKSHARE_INSTANCE_ID、空なら IMDSv2 で取る
+ACTIVE_PARAM="${COOKSHARE_ACTIVE_PARAM:-/cookshare/active-instance}"
+SELF_ID="${COOKSHARE_INSTANCE_ID:-}"
 export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-ap-southeast-2}"
 # aws が詰まっても無期限に待たない（oneshot の unit が止まったままになる）。通常の API と、DB の転送で分ける（秒）
 AWS_TIMEOUT="${COOKSHARE_AWS_TIMEOUT:-60}"
 AWS_COPY_TIMEOUT="${COOKSHARE_AWS_COPY_TIMEOUT:-300}"
 # ロックを待つ上限（秒）。前の backup や restore が終わるまで待つが、永久には待たない（backup のロックは 1 つだけ）。
-# 既定値での最長は「待ち 300 ＋ aws 1 回ごとの上限（timeout の -k 10 秒つき）の合計：head-object 60＋10、
-# アップロード 300＋10 ＝ 680 秒」（ほかに写しの時間）で、unit の TimeoutStartSec（backup 20 分＝1200 秒）より十分短い
+# 既定値での最長は「待ち 300 ＋ aws 1 回ごとの上限（timeout の -k 10 秒つき）の合計：head-object・札の 2 回が 60＋10、
+# アップロード 300＋10 ＋ IMDS（curl --max-time 5 を 2 回）10 ＝ 760 秒」（ほかに写しの時間）で、
+# unit の TimeoutStartSec（backup 20 分＝1200 秒）より十分短い（札を足す前は 680 秒）
 # （待ちの途中で systemd に殺されると、trap が動かず失敗の行が出ない。docs/scenarios-restore.md の 7.1・8.1。
 # この不等式は scripts/test の R31b が、script と infra/app/user_data.sh.tftpl の値から計算して確かめる）
 LOCK_WAIT="${COOKSHARE_LOCK_WAIT:-300}"
@@ -154,6 +167,56 @@ aws_reason() {
   if [ -n "$AWS_ERR" ]; then printf ': %s' "$AWS_ERR"; fi
 }
 
+# 自分の EC2 の ID を SELF_ID に入れる（9 節。restore.sh と同じ決まり）。COOKSHARE_INSTANCE_ID があればそれ、なければ IMDSv2
+# （トークンを PUT で取ってから ID を GET。どちらも --max-time 5）。取れない・形がちがうときは上げずに止まる
+resolve_self_id() {
+  local tok rc=0
+  if [ -z "$SELF_ID" ]; then
+    command -v curl >/dev/null 2>&1 || die "この EC2 の ID が分かりません（COOKSHARE_INSTANCE_ID が空で、IMDS に聞く curl コマンドが見つかりません）。動かす EC2 の札と比べられないため上げません"
+    tok="$(curl -fsS -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" --max-time 5 \
+      http://169.254.169.254/latest/api/token 2>/dev/null)" || rc=$?
+    [ "$rc" -eq 0 ] || die "この EC2 の ID が分かりません（IMDS のトークンを取れませんでした。curl の終了コード $rc）。動かす EC2 の札と比べられないため上げません"
+    [ -n "$tok" ] || die "この EC2 の ID が分かりません（IMDS のトークンが空でした）。動かす EC2 の札と比べられないため上げません"
+    SELF_ID="$(curl -fsS -H "X-aws-ec2-metadata-token: $tok" --max-time 5 \
+      http://169.254.169.254/latest/meta-data/instance-id 2>/dev/null)" || rc=$?
+    tok=""
+    [ "$rc" -eq 0 ] || die "この EC2 の ID が分かりません（IMDS から instance-id を取れませんでした。curl の終了コード $rc）。動かす EC2 の札と比べられないため上げません"
+    [ -n "$SELF_ID" ] || die "この EC2 の ID が分かりません（IMDS の instance-id が空でした）。動かす EC2 の札と比べられないため上げません"
+  fi
+  [[ "$SELF_ID" =~ ^i-[0-9a-f]{1,32}$ ]] \
+    || die "この EC2 の ID の形がちがいます（i- と 16 進数のはず: $(printf '%s' "$SELF_ID" | head -n 1 | cut -c 1-50)）。動かす EC2 の札と比べられないため上げません"
+}
+
+# 動かす EC2 の札を読み、自分の ID と同じでなければ止まる（9 節）。S3 に上げる直前に 1 回だけ呼ぶ。
+# 「札がない」（終了コード 254 ＋ 標準エラーに ParameterNotFound）と「読めない」（それ以外の失敗・読めない返事）は、
+# 理由の文を分ける（head-object の「前回なし」と「取れない」と同じ区別）
+check_active() {
+  local rc=0 res v
+  run_aws "$AWS_TIMEOUT" ssm get-parameter --name "$ACTIVE_PARAM" --output json || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -eq 254 ] && [[ "$AWS_ERR_ALL" == *ParameterNotFound* ]]; then
+      die "動かす EC2 の札がないため上げません（$ACTIVE_PARAM。restore が札を書いていない・札が消されています。この EC2 は $SELF_ID）$(aws_reason)"
+    fi
+    die "動かす EC2 の札（$ACTIVE_PARAM）を読めないため上げません（権限・通信を確かめてください。「札なし」とは区別して止まります）$(aws_reason)"
+  fi
+  # 値が文字列のときだけ「v:」を前に付けて返させる（値がない・文字列でない・JSON でないを、空の値と混ぜない）
+  res="$(sq :memory: "WITH s(j) AS (SELECT '$(sql_quote "$AWS_OUT")') SELECT CASE WHEN NOT json_valid(j) THEN 'invalid' WHEN json_type(j, '\$.Parameter.Value') = 'text' THEN 'v:' || json_extract(j, '\$.Parameter.Value') ELSE 'novalue' END FROM s;")" \
+    || die "動かす EC2 の札（$ACTIVE_PARAM）の返事を読めないため上げません（sqlite3 の JSON 関数が失敗しました）"
+  case "$res" in
+    v:*) v="${res#v:}" ;;
+    *) die "動かす EC2 の札（$ACTIVE_PARAM）の返事を読めないため上げません（返事の形がちがいます: $(printf '%s' "$res" | head -n 1 | cut -c 1-20)）" ;;
+  esac
+  # 前後の空白・タブ・改行だけを取る（値の途中の空白は取らない。大文字小文字は区別する）
+  v="${v#"${v%%[![:space:]]*}"}"
+  v="${v%"${v##*[![:space:]]}"}"
+  if [ -z "$v" ]; then
+    die "動かす EC2 の札（$ACTIVE_PARAM）の値が空のため上げません。この EC2 は $SELF_ID です"
+  fi
+  if [ "$v" != "$SELF_ID" ]; then
+    die "動かす EC2 の札（$ACTIVE_PARAM）が別の EC2（$(printf '%s' "$v" | tr '\n' ' ' | cut -c 1-64)）を指しているため上げません。この EC2 は $SELF_ID です（作り直しで残った古い EC2 が、新しい EC2 のデータを古い DB で上書きしないため）"
+  fi
+}
+
 # integrity_check が ok か（ok でなければ止まる）。$1 のあとに sqlite3 のオプション（-readonly など）を渡せる
 check_integrity() { # ファイル 呼び名 [sqlite3 のオプション...]
   local f=$1 label=$2 res
@@ -189,6 +252,7 @@ check_tables() { # ファイル 呼び名
 is_number "$LOCK_WAIT" || die "COOKSHARE_LOCK_WAIT が数字ではありません"
 is_number "$AWS_TIMEOUT" || die "COOKSHARE_AWS_TIMEOUT が数字ではありません"
 is_number "$AWS_COPY_TIMEOUT" || die "COOKSHARE_AWS_COPY_TIMEOUT が数字ではありません"
+[ -n "$ACTIVE_PARAM" ] || die "COOKSHARE_ACTIVE_PARAM が空です"
 
 # 戻し完了の印がなければ、何も上げずに終わる（失敗ではない。backup ok も書かない）。
 # ロックを待つ前の早い見切り。ロックを取ったあとでもう一度見る
@@ -214,6 +278,9 @@ flock -w "$LOCK_WAIT" 9 || die "ロックを ${LOCK_WAIT} 秒待ちましたが�
 
 # 待っている間に、4.4 の手作業で印が消されたかもしれない（古い DB を上げて、選んだ版を押し流さないため）
 skip_without_marker
+
+# 自分の EC2 の ID（9 節）。写す前に取る（分からなければ、写しても上げられない）
+resolve_self_id
 
 # 本物の DB がなければ失敗（sqlite3 に開かせると空の DB を作ってしまうので、先に自分で見る。-readonly でも二重に守る）
 [ -f "$DB" ] || die "DB のファイルがありません"
@@ -302,7 +369,13 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 7. S3 に 1 回だけ上げる。上がったら backup ok
+# 7. 動かす EC2 の札を読み、自分の ID と同じときだけ上げる（9 節。上げる直前に 1 回。
+#    早く読むほど、新しい EC2 の restore が札を書いたあとに古い EC2 が上げる窓が広がる）
+# ---------------------------------------------------------------------------
+check_active
+
+# ---------------------------------------------------------------------------
+# 8. S3 に 1 回だけ上げる。上がったら backup ok
 #    メタデータ：snapshot-at（写した時刻）と users（次回の比べ用）
 # ---------------------------------------------------------------------------
 SIZE="$(stat -c %s "$SNAPSHOT")"

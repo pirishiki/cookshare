@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# restore.sh・backup.sh のテストを全部動かす入口（docs/scenarios-restore.md の場面 R1〜R42・B1〜B24・S1〜S3。枠組みの自己テストは T0）。
+# restore.sh・backup.sh のテストを全部動かす入口（docs/scenarios-restore.md の場面 R1〜R56・B1〜B37・S1〜S3。枠組みの自己テストは T0。9 節の札の場面 R50〜R56・B30〜B37 は test_active.sh）。
 # 場面の一覧は、関数名の前置き（test_T0・test_R・test_B・test_S）で自動で拾う。新しい場面は test_*.sh に test_R… / test_B… の関数を足すだけでよい。
 #   Linux（CI の ubuntu・Docker の amazonlinux）で動かす：bash scripts/test/run.sh
 #   手元の Windows では Git Bash から：bash scripts/test/docker-run.sh（Docker の中でこの run.sh を動かす）
@@ -41,6 +41,8 @@ fi
 . "$TEST_DIR/test_restore.sh"
 # shellcheck source=./test_backup.sh
 . "$TEST_DIR/test_backup.sh"
+# shellcheck source=./test_active.sh
+. "$TEST_DIR/test_active.sh"
 # shellcheck source=./test_common.sh
 . "$TEST_DIR/test_common.sh"
 

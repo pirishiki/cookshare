@@ -99,6 +99,14 @@ resource "aws_iam_role_policy" "app" {
         Action   = ["ssm:GetParameter", "ssm:PutParameter"]
         Resource = ["arn:aws:ssm:${local.region}:${local.account_id}:parameter${local.secret_param_name}"]
       },
+      # 動かす EC2 の札（9 節）：restore が自分の EC2 の ID を書き、backup が読んで自分の ID のときだけ上げる。
+      # 名前までそのままの ARN（* なし）。消す権限は付けない（上書きで書く。片づけ（5.1）でユーザーが手で消す）
+      {
+        Sid      = "ActiveInstanceParameter"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter", "ssm:PutParameter"]
+        Resource = ["arn:aws:ssm:${local.region}:${local.account_id}:parameter${local.active_param_name}"]
+      },
       # CloudWatch エージェント：/cookshare/app にログを送る（ロググループは Terraform が先に作る。作る権限は付けない）。
       # 対象はロググループそのもの（DescribeLogStreams はこちらで判定されることがある）と、その中のログストリーム（:*）の 2 つ
       {

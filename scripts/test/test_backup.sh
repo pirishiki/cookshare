@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
 # （CTX は lib.sh の fail が読む。ここから見ると「使われていない」ように見えるだけ）
-# backup.sh（SQLite を S3 へ取る）のテスト。場面は docs/scenarios-restore.md の B1〜B24（B10〜B17 は 6 節、B18・B19 は 7 節、B20〜B24 は 8 節で追加）。
+# backup.sh（SQLite を S3 へ取る）のテスト。場面は docs/scenarios-restore.md の B1〜B37（B10〜B17 は 6 節、B18・B19 は 7 節、B20〜B24 は 8 節で追加。
+# ここにあるのは B24 まで。9 節の「動かす EC2 の札」の B30〜B37 は test_active.sh）。
 # 1 つの場面＝1 つの関数 test_B<番号>_...。run.sh から source される（lib.sh が先に読まれている）。
 
 # 印をつけて、本物の DB（レシピ入り）を置く

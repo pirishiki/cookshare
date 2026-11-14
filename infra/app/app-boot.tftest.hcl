@@ -146,13 +146,14 @@ run "U2_steps_are_all_present" {
   }
 }
 
-# U3：cookshare-restore。oneshot・起動のたびに動く・TimeoutStartSec=15min・出力は journal（ファイルに書かない）
+# U3：cookshare-restore。oneshot・起動のたびに動く・TimeoutStartSec=17min（PR⑪ で札の put-parameter と IMDS を足して 15min から延ばした。
+# 見積もりは scenarios-restore.md の 8.1）・出力は journal（ファイルに書かない）
 run "U3_restore_unit" {
   command = apply
 
   assert {
-    condition     = alltrue([for p in ["(?m)^Type=oneshot$", "(?m)^TimeoutStartSec=15min$", "(?m)^WantedBy=multi-user[.]target$"] : can(regex(p, try(regex("(?s)/etc/systemd/system/cookshare-restore[.]service[^\n]*<<-?[ \t]*['\"]?[A-Z_]+['\"]?\n(.*?)\n[ \t]*[A-Z_]+\n", aws_instance.app.user_data)[0], "")))])
-    error_message = "cookshare-restore.service に、Type=oneshot・TimeoutStartSec=15min・WantedBy=multi-user.target のどれかがない（unit 自体がない場合も）"
+    condition     = alltrue([for p in ["(?m)^Type=oneshot$", "(?m)^TimeoutStartSec=17min$", "(?m)^WantedBy=multi-user[.]target$"] : can(regex(p, try(regex("(?s)/etc/systemd/system/cookshare-restore[.]service[^\n]*<<-?[ \t]*['\"]?[A-Z_]+['\"]?\n(.*?)\n[ \t]*[A-Z_]+\n", aws_instance.app.user_data)[0], "")))])
+    error_message = "cookshare-restore.service に、Type=oneshot・TimeoutStartSec=17min・WantedBy=multi-user.target のどれかがない（unit 自体がない場合も）"
   }
 
   assert {

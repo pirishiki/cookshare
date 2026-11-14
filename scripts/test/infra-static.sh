@@ -292,10 +292,10 @@ inst_block="$(block 'resource "aws_instance" "app" {' "${APP_TF[@]}")"
 absent "E4 「最新の AMI」を引く data（aws_ami・aws_ssm_parameter）がない" '^data[[:space:]]+"(aws_ami|aws_ami_ids|aws_ssm_parameter)"' "${APP_TF[@]}"
 text_has "E4 aws_instance.app の ignore_changes に ami が入っている" "$inst_block" 'ignore_changes[[:space:]]*=[[:space:]]*\[[^]]*\bami\b'
 text_has "E4 aws_instance.app の ignore_changes に user_data が入っている" "$inst_block" 'ignore_changes[[:space:]]*=[[:space:]]*\[[^]]*\buser_data\b'
-text_lacks "E4/状態表 aws_instance.app に create_before_destroy がない（古い EC2 を先に消す）" "$inst_block" 'create_before_destroy'
+text_lacks "E4/状態表 aws_instance.app に create_before_destroy を文字では書かない（VPC オリジンの create_before_destroy から実際には広がる。古い EC2 の上書きは「動かす EC2 の札」で守る。docs/infrastructure.md の 5.3 の 2）" "$inst_block" 'create_before_destroy'
 text_lacks "E2 aws_instance.app に key_name（キーペア）がない（SSH は使わない）" "$inst_block" '(^|[[:space:]])key_name[[:space:]]*='
 # 1-5（2026-11-15）で分かった：使われている VPC オリジンは更新できない。EC2 の作り直しで、新しい VPC オリジンを先に作る
-vpco_block="$(block 'resource "aws_cloudfront_vpc_origin" "app" {' "${APP_TF[@]}")"
+vpco_block="$(block 'resource "aws_cloudfront_vpc_origin" "app" {' "${APP_TF[@]}" | grep -v '^[[:space:]]*#')"  # コメント行は数えない（コメントに書いただけで通らないように）
 text_has "E4b VPC オリジンに create_before_destroy = true（新しいものを先に作り、CloudFront を付けかえてから古いものを消す）" "$vpco_block" 'create_before_destroy[[:space:]]*=[[:space:]]*true'
 text_has "E4b VPC オリジンが EC2 の作り直しで一緒に作り直される（replace_triggered_by に aws_instance.app）" "$vpco_block" 'replace_triggered_by[[:space:]]*=[[:space:]]*\[[^]]*aws_instance[.]app'
 absent "E2 aws_key_pair の資源がない" '^resource[[:space:]]+"aws_key_pair"' "${APP_TF[@]}"
@@ -331,6 +331,22 @@ absent "E8 AmazonSSMManagedInstanceCore を使わない（全パラメータの�
 absent "E11 FullAccess・AdministratorAccess・PowerUser を使わない" 'FullAccess|AdministratorAccess|PowerUserAccess' "${APP_SRC[@]}"
 absent "E8 管理ポリシーのつけかえ（aws_iam_role_policy_attachment・managed_policy_arns）を使わない（権限は自作の 1 つの inline policy）" '^resource[[:space:]]+"aws_iam_(role_policy_attachment|policy_attachment|role_policies_exclusive)"|managed_policy_arns' "${APP_TF[@]}"
 absent "E8-E11 IAM のポリシーに aws_iam_policy_document を使わない（jsonencode で書く。terraform test が中身を読めない）" '^data[[:space:]]+"aws_iam_policy_document"' "${APP_TF[@]}"
+
+# 「動かす EC2 の札」（PR⑪・scenarios-restore.md の 9 節）：iam.tf に札の ARN があり、SSM のステートメントが Resource = "*" でない
+iam_file="$INFRA/app/iam.tf"
+if [ ! -f "$iam_file" ]; then
+  fail "E10b iam.tf に札 /cookshare/active-instance の ARN がある（ファイルがない：検査する設計図がまだない）"
+  fail "E10b iam.tf の SSM のステートメントが Resource = \"*\" でなく、DeleteParameter もない（ファイルがない：検査する設計図がまだない）"
+else
+  # 札の名前は locals（main.tf）に置いても iam.tf に直接書いてもよい。ARN は名前までそのまま（* で省かない）
+  present "E10b iam.tf に札 /cookshare/active-instance の ARN（…:parameter/cookshare/active-instance、または名前の local を parameter の直後につないだもの）がある" 'parameter(/cookshare/active-instance|\$\{local\.[a-z_]*active[a-z_]*\})' "$iam_file"
+  absent "E10b iam.tf の ssm: を許す行（Action・Resource）に、Resource = \"*\" や parameter/* などの * がない" 'ssm:(Get|Put)Parameter[^#]*\*|parameter/[^"]*\*|parameter\*' "$iam_file"
+  # ssm:GetParameter・ssm:PutParameter を含むステートメント（{ ... } の中）が Resource = "*" でない
+  ssm_stmt="$(awk '/\{[[:space:]]*$/ { buf = ""; on = 1 } on { buf = buf $0 "\n" } /^[[:space:]]*\},?[[:space:]]*$/ { if (on && buf ~ /ssm:(Get|Put)Parameter/) printf "%s", buf; on = 0 }' "$iam_file")"
+  text_has "E10b iam.tf に ssm:GetParameter・PutParameter のステートメントがある（検査の対象が空振りしない）" "$ssm_stmt" 'ssm:GetParameter'
+  text_lacks "E10b iam.tf の ssm:GetParameter・PutParameter のステートメントに Resource = \"*\" がない" "$ssm_stmt" 'Resource[[:space:]]*=[[:space:]]*(\[[[:space:]]*)?"\*"'
+  absent "E10b iam.tf に ssm:DeleteParameter がない（札は上書きで作り直す）" 'ssm:DeleteParameter' "$iam_file"
+fi
 
 # ---------------------------------------------------------------- E13：バックアップ用 S3 は data で探す
 echo "== E13 バックアップ用 S3 =="
