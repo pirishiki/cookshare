@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # 起動のたびに動く「戻し」（cookshare-restore.service の oneshot から呼ばれる）。
-# 決まりは docs/infrastructure.md の 4.2 と、docs/scenarios-restore.md（5・5.1 節と、正になる 6 節）。
+# 決まりは docs/infrastructure.md の 4.2 と、docs/scenarios-restore.md（5・5.1 節、6 節、6 節を上書きする 7 節、
+# 7 節を上書きする 8 節）。
 #
 # 2 つの合図の意味（1 つに決めておく。意味が曖昧だと、手作業で同じ状態を作ったときに黙って別の動きをする）
 #   印（M）＝$STATE_DIR/.restore-done … この EC2 の DB は確かめ済みで、サーバーを動かしてよい。必ず最後に作る
-#   pending（P）＝$STATE_DIR/.restore-pending … いま restore が DB を置こうとしている（置く前に作り、印のあとに消す）
+#   pending（P）＝$STATE_DIR/.restore-pending … いま restore が DB を置こうとしている（置く前に作り、印のあとに消す）。
+#     中身は「sha256=<置く DB の sha256>」の 1 行（8 節）。いまの DB がこの指紋と同じときだけ「自分が置いたもの」とみなす
 #
-# 状態の組み合わせ表（docs/scenarios-restore.md 6.4）
+# 状態の組み合わせ表（docs/scenarios-restore.md 6.4 と 8.2）
 #   M あり・P なし                  … 何もしない（aws を呼ばない）
 #   M あり・P あり                  … P だけを消して終わる（残すと、4.4 で印だけ消したとき「途中の跡」と誤認する）
 #   M なし・D なし・P どちらでも    … 通常の戻し（S3 を調べる。古い -wal・-shm は消す）
-#   M なし・D あり・P あり          … DB が確かめて OK なら、ログアウトと鍵の作り直しだけやり直す。壊れていればダウンロードからやり直す
+#   M なし・D あり・P あり・指紋が同じ … DB が確かめて OK なら、鍵の作り直しだけやり直す。壊れていればダウンロードからやり直す
+#   M なし・D あり・P あり・指紋がちがう … 止まる（置いたあとにサーバーが書いた・手で置いた DB。4.4 で退避を忘れた）
 #   M なし・D あり・P なし          … 止まる（自分が置いた DB ではない。手作業の途中かもしれない）
 # 止まるときは「restore failed: <理由>」を 1 行出して終了コード 1。
 set -euo pipefail
@@ -31,16 +34,25 @@ export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-ap-southeast-2}"
 # aws が詰まっても無期限に待たない（oneshot の unit が止まったままになる）。通常の API と、DB の転送で分ける（秒）
 AWS_TIMEOUT="${COOKSHARE_AWS_TIMEOUT:-60}"
 AWS_COPY_TIMEOUT="${COOKSHARE_AWS_COPY_TIMEOUT:-300}"
-# ロックを待つ上限（秒）。backup が動いている間は待つが、永久には待たない。
-# 既定の 300 秒は、待ち 300＋一覧 60＋ダウンロード 300＋鍵 60 の合計が、unit の TimeoutStartSec（restore 15 分）より
-# 短くなる値（待ちの途中で systemd に殺されると、trap が動かず失敗の行が出ない。docs/scenarios-restore.md の 7.1）
+# ロックを待つ上限（秒）。2 つのロック（.restore.lock と .backup.lock）を**合わせて**この時間まで待つ（締切を共有する。
+# 1 つ目で使った時間を引いた残りで 2 つ目を待つ）。backup が動いている間は待つが、永久には待たない。
+# 既定値での最長は「待ち 300 ＋ aws 1 回ごとの上限（timeout の -k 10 秒つき）の合計：一覧・バージョン管理・鍵が 60＋10、
+# ダウンロードが 300＋10 ＝ 820 秒」で、unit の TimeoutStartSec（restore 15 分＝900 秒）より短い（余裕 60 秒以上）。
+# 待ちの途中で systemd に殺されると、trap が動かず失敗の行が出ないため（docs/scenarios-restore.md の 7.1・8.1。
+# この不等式は scripts/test の R31b が、script と infra/app/user_data.sh.tftpl の値から計算して確かめる）
 LOCK_WAIT="${COOKSHARE_LOCK_WAIT:-300}"
 
 MARKER="$STATE_DIR/.restore-done"
 PENDING="$STATE_DIR/.restore-pending"
 TMP_DIR="$STATE_DIR/restore-tmp"
-# アプリの表 8 つ（backend/store.go の schema と同じ。増えたらここと test/lib.sh を直す）
-APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
+# 戻す DB に必ずある表（8 節の C-2）。backend/store.go の schema の表は、ここか ADDED_LATER_TABLES の、ちょうどどちらか 1 つに書く。
+# 「必須の名前がすべてある」で確かめ、数の「ちょうど」では比べない（知らない表が増えていても戻せる）。
+# 表を足すときは、必須には足さず ADDED_LATER_TABLES に足す（足す前に取った古いバックアップには、その表がないため。
+# サーバーは起動のときに CREATE TABLE IF NOT EXISTS で作る）。手順は docs/infrastructure.md の 4.5。
+# 一致は scripts/test の S3 と backend の TestScriptTableListsMatchStore が確かめる（backup.sh も同じ一覧）
+REQUIRED_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
+# shellcheck disable=SC2034  # 確かめには使わない。表の分け方の一覧として、テストが読む
+ADDED_LATER_TABLES=()
 
 # ---------------------------------------------------------------------------
 # ログ
@@ -123,13 +135,30 @@ is_number() {
   [[ "${1:-}" =~ ^[0-9]{1,15}$ ]]
 }
 
-# 表の一覧を SQL の IN (...) の中身にする（'a','b',...）
-table_in_list() {
+# 必須の表の一覧を SQL の VALUES の中身にする（('a'),('b'),...）
+required_values() {
   local t out=""
-  for t in "${APP_TABLES[@]}"; do
-    out="${out}'${t}',"
+  for t in "${REQUIRED_TABLES[@]}"; do
+    out="${out}('${t}'),"
   done
   printf '%s' "${out%,}"
+}
+
+# DB の中身の指紋（sha256 の 16 進）。pending に書き、再開のときに今の DB と比べる（8 節の C-1）
+db_fingerprint() { # ファイル
+  local out
+  out="$(sha256sum -- "$1")" || return 1
+  out="${out%% *}"
+  [[ "$out" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s' "$out"
+}
+
+# いまの時刻（ミリ秒）。ロックの締切の計算に使う。読めなければ 1 を返す（$( ) の中で呼ぶので、die は呼ぶ側で）
+now_ms() {
+  local t
+  t="$(date +%s%3N)" || return 1
+  is_number "$t" || return 1
+  printf '%s' "$t"
 }
 
 # aws を呼ぶ（stdin は /dev/null・timeout つき）。標準出力は AWS_OUT、標準エラーの先頭 1 行は AWS_ERR に入れる。
@@ -165,18 +194,20 @@ db_problem() { # ファイル
     printf 'integrity_check が ok ではありません: %s' "$(printf '%s' "$res" | head -n 1 | cut -c 1-200)"
     return 1
   fi
-  if ! n="$(sq "$f" "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ($(table_in_list));" 2>&1)"; then
-    printf '表の一覧を読めませんでした: %s' "$(printf '%s' "$n" | head -n 1 | cut -c 1-200)"
+  # 足りない必須の表を「数|名前 名前…」の 1 行で返させる（全部あれば「0|」）。空の SQLite は integrity_check が ok になるので、
+  # 必須の表の名前で見分ける（空の DB を本物にしない。知らない表が増えていても、数の「ちょうど」では比べない。8 節の C-2）
+  if ! res="$(sq "$f" "WITH req(n) AS (VALUES $(required_values)) SELECT count(*) || '|' || coalesce(group_concat(n, ' '), '') FROM req WHERE n NOT IN (SELECT name FROM sqlite_master WHERE type = 'table');" 2>&1)"; then
+    printf '表の一覧を読めませんでした: %s' "$(printf '%s' "$res" | head -n 1 | cut -c 1-200)"
     return 1
   fi
-  # 数字でない出力を、そのまま数として比べない
-  if ! is_number "$n"; then
-    printf '表の数の出力が数字ではありません: %s' "$(printf '%s' "$n" | head -n 1 | cut -c 1-100)"
+  n="${res%%|*}"
+  # 数字でない出力を、そのまま数として比べない（「全部ある」を空の出力で決めない）
+  if [[ "$res" != *"|"* ]] || ! is_number "$n"; then
+    printf '表の確かめの出力の形がちがいます: %s' "$(printf '%s' "$res" | head -n 1 | cut -c 1-100)"
     return 1
   fi
-  if [ "$n" != "${#APP_TABLES[@]}" ]; then
-    # 空の SQLite は integrity_check が ok になる。表の数で見分ける（空の DB を本物にしない）
-    printf 'アプリの表が足りません（%s 個のうち %s 個）' "${#APP_TABLES[@]}" "$n"
+  if [ "$n" != 0 ]; then
+    printf 'アプリの必須の表が足りません（足りない表: %s）' "$(printf '%s' "${res#*|}" | cut -c 1-200)"
     return 1
   fi
   return 0
@@ -236,13 +267,21 @@ rotate_secret() {
 
 # DB を本物の場所に置く（5。これが戻しの本体）。pending は「置く前」に作る：
 # 置いたあとに止まっても、次の起動が「自分が置いた途中のもの」と分かるようにするため。
+# pending には置く DB の指紋（sha256）を書く（8 節の C-1）：置いたあとにサーバーが書いた DB や、手で置いた DB を、
+# pending が残っていても「自分が置いたもの」と取り違えないため。指紋は中身で決める（rename・別のディスクへの移動・
+# chown で変わらない）。pending は一時ファイルに書いてから rename で置く（途中で止まっても、中身が半端な pending を残さない）。
 # sync を rename の前後に入れる：電源断のあとで、「名前だけ新しくて中身がない」DB が残らないようにする
 place_db() { # 置くファイル
+  local fp
+  fp="$(db_fingerprint "$1")" || die "置く DB の指紋（sha256）を取れませんでした"
+  # 前の途中の DB（R9d：自分が置いた壊れたもの）と、古い -wal・-shm を先に消す（印がないので、DB を使っている者はいない）。
+  # pending を書きかえる前に消す：書きかえたあと・置く前に止まっても、「DB なし・pending あり」（R28）になるだけにするため
+  # （先に書きかえると、古い DB と新しい指紋が残り、次の起動が R35 で止まってしまう）
+  rm -f -- "$DB" "$DB-wal" "$DB-shm" "$DB-journal" || die "前の DB（と -wal・-shm）を消せませんでした"
+  printf 'sha256=%s\n' "$fp" > "$TMP_DIR/pending.new" || die "pending を作れませんでした"
   sync
-  : > "$PENDING" || die "pending を作れませんでした"
+  mv -f -- "$TMP_DIR/pending.new" "$PENDING" || die "pending を作れませんでした"
   sync
-  # 古い -wal・-shm が新しい DB に混ざらないように、先に消す（印がないので、DB を使っている者はいない）
-  rm -f -- "$DB-wal" "$DB-shm" "$DB-journal"
   mv -f -- "$1" "$DB" || die "DB の名前の付けかえに失敗しました"
   sync
 }
@@ -291,6 +330,7 @@ command -v sqlite3 >/dev/null 2>&1 || die "sqlite3 コマンドが見つかり�
 command -v flock >/dev/null 2>&1 || die "flock コマンドが見つかりません"
 command -v aws >/dev/null 2>&1 || die "aws コマンドが見つかりません"
 command -v timeout >/dev/null 2>&1 || die "timeout コマンドが見つかりません"
+command -v sha256sum >/dev/null 2>&1 || die "sha256sum コマンドが見つかりません"
 is_number "$LOCK_WAIT" || die "COOKSHARE_LOCK_WAIT が数字ではありません"
 is_number "$AWS_TIMEOUT" || die "COOKSHARE_AWS_TIMEOUT が数字ではありません"
 is_number "$AWS_COPY_TIMEOUT" || die "COOKSHARE_AWS_COPY_TIMEOUT が数字ではありません"
@@ -305,16 +345,25 @@ chmod 755 "$STATE_DIR" || die "$STATE_DIR の権限を 0755 にできません�
 
 # ロック 2 つ（A1・6.1）。restore 同士の二重実行と、動いている backup（古い DB を上げうる）の両方を防ぐ。
 # 取る順は restore → backup 固定（backup は自分の 1 つしか取らないので、行き違いの待ち合いは起きない）。
-# 鍵のファイルは root で作られうるが、backup（サーバーのユーザー）も同じ鍵を開くので、持ち主を合わせる
+# 鍵のファイルは root で作られうるが、backup（サーバーのユーザー）も同じ鍵を開くので、持ち主を合わせる。
+# 待つ時間は 2 つで「合わせて LOCK_WAIT 秒」（締切を共有する。8.1 の N-1）。別々に LOCK_WAIT ずつ待つと、
+# 最長が 2 倍になって unit の TimeoutStartSec を超えうる（待ちの途中で systemd に殺され、失敗の行が出ない）
+NOW_MS="$(now_ms)" || die "いまの時刻（ミリ秒）を読めませんでした（date +%s%3N）"
+LOCK_DEADLINE_MS=$(( NOW_MS + 10#$LOCK_WAIT * 1000 ))
 open_lock() { # fd 鍵ファイル
-  local fd=$1 lock=$2
+  local fd=$1 lock=$2 left now
   case "$fd" in
     9) { exec 9>> "$lock"; } 2>/dev/null || die "ロックのファイル $lock を開けませんでした" ;;
     8) { exec 8>> "$lock"; } 2>/dev/null || die "ロックのファイル $lock を開けませんでした" ;;
   esac
   chown "$SERVICE_USER" "$lock" || die "$lock の持ち主を $SERVICE_USER にできませんでした"
   chmod 600 "$lock" || die "$lock の権限を 0600 にできませんでした"
-  flock -w "$LOCK_WAIT" "$fd" || die "$lock のロックを ${LOCK_WAIT} 秒待ちましたが取れませんでした（ほかの restore か backup が動いています）"
+  # 締切までの残り（ミリ秒）。使い切っていれば 0（flock -w 0 は待たずに 1 回だけ試す）
+  now="$(now_ms)" || die "いまの時刻（ミリ秒）を読めませんでした（date +%s%3N）"
+  left=$(( LOCK_DEADLINE_MS - now ))
+  if [ "$left" -lt 0 ]; then left=0; fi
+  flock -w "$((left / 1000)).$(printf '%03d' $((left % 1000)))" "$fd" \
+    || die "$lock のロックを取れませんでした（2 つのロックを合わせて ${LOCK_WAIT} 秒待ちました。ほかの restore か backup が動いています）"
 }
 open_lock 9 "$STATE_DIR/.restore.lock"
 open_lock 8 "$STATE_DIR/.backup.lock"
@@ -337,16 +386,26 @@ if [ -e "$DB" ]; then
     # 「戻した」と黙って言わない。DB も aws も触らずに止まる
     die "印も .restore-pending もないのに DB（$DB）があります。この restore が置いた DB ではないため、何もせずに止まります。DB（と -wal・-shm）を別の場所に退避してから、もう一度動かしてください（docs/infrastructure.md の 4.4）"
   fi
-  # 印なし・DB あり・pending あり：自分が置こうとして止まった跡
+  # 印なし・DB あり・pending あり：pending の指紋が今の DB と同じときだけ、自分が置こうとして止まった跡（8 節の C-1）。
+  # ちがう＝置いたあとにサーバーが書いた・手で置いた DB（4.4 で退避を忘れ、消し損ねた pending が残っていた など）。
+  # 「途中の跡」と取り違えて、選んだ版を戻さないまま「戻した」と言わない。DB も pending も aws も触らずに止まる
+  PENDING_LINE="$(head -c 200 -- "$PENDING")" || die ".restore-pending を読めませんでした"
+  CUR_FP="$(db_fingerprint "$DB")" || die "DB（$DB）の指紋（sha256）を取れませんでした"
+  if [ "$PENDING_LINE" != "sha256=$CUR_FP" ]; then
+    die "印がなく .restore-pending はありますが、DB（$DB）は、この restore が置いたものと中身がちがいます（置いたあとにサーバーが書いた・手で置いた DB）。何もせずに止まります。4.4 の手作業の途中なら、DB と -wal・-shm を別の場所に退避し、.restore-pending を消してから、もう一度動かしてください（docs/infrastructure.md の 4.4）"
+  fi
   if DB_WHY="$(db_problem "$DB")"; then
-    # DB は確かめて OK。ダウンロードせず、全員ログアウトと鍵の作り直しだけやり直す（何度やっても害がない）
-    revoke_all_tokens "$DB" "本物の場所の DB"
-    # 再開の経路も、置いたあとの確かめを別の接続でもう一度かける（4 の最後の確かめと同じ決まり。7.1）
-    verify_all_revoked "$DB" "本物の場所の DB（再確認）"
+    # DB は確かめて OK。ダウンロードせず、鍵の作り直しだけやり直す（何度やっても害がない）。
+    # 置いた DB は、置く前に全員ログアウト済みを確かめたもの。ここでは書きかえず（書くと指紋が変わり、このあと止まったとき
+    # 次の起動が R35 で止まってしまう）、本物の場所の DB に、読むだけの確かめを別の接続でかける（7.1・8.1）
+    verify_all_revoked "$DB" "本物の場所の DB"
     # -wal・-shm が別の持ち主（root）で残っていると、サーバーが開けない。DB と一緒に直す。
     # sqlite3 を使い終わったあとにかける（使っている間に -wal が作り直されうるため）
     fix_owner_mode "$DB" "$DB-wal" "$DB-shm"
     rotate_secret
+    # 指紋が同じでも、「置いたあと何も書かれていない DB」を 4.4 で退避し忘れた場合とは区別できない（8.2 の残り）。
+    # 人が気づけるように、警告の行を 1 行残す（アラームは鳴らない）
+    log_line "restore warning: 途中で止まった戻しの続きをやり直しました（ダウンロードはしていません）。4.4 の手作業のあとなら、DB と -wal・-shm を退避し .restore-pending を消してから動かしたかを確かめてください（退避していなければ、選んだ版は戻っていません）"
     make_marker "restore ok (resumed after interruption)"
     exit 0
   fi

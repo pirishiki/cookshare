@@ -164,7 +164,7 @@ jobs:
 
   # 戻し・バックアップの script（scripts/restore.sh・backup.sh）のテスト（docs/scenarios-restore.md）。
   # 偽の aws コマンドを使うので、AWS には何もしない。終了コードは 0＝全部 PASS／1＝FAIL／2＝道具がなくて飛ばした
-  # （2 も失敗として扱う。黙って通さない）。sqlite3・flock が要る
+  # （2 も失敗として扱う。黙って通さない）。sqlite3・flock・shellcheck（S1。ubuntu の画像に入っている）が要る
   scripts-test:
     name: scripts-test（戻し・バックアップ script のテスト）
     runs-on: ubuntu-latest
@@ -174,7 +174,13 @@ jobs:
         with:
           persist-credentials: false  # push しないので、認証情報を残さない
       # sqlite3（コマンド）は ubuntu のイメージに入っているが、入っていなくても動くよう、なければ入れる
-      - name: sqlite3 を用意する
-        run: command -v sqlite3 >/dev/null || (sudo apt-get update && sudo apt-get install -y sqlite3)
-      - name: bash scripts/test/run.sh
-        run: bash scripts/test/run.sh
+      - name: sqlite3・shellcheck を用意する
+        run: |
+          command -v sqlite3 >/dev/null || (sudo apt-get update && sudo apt-get install -y sqlite3)
+          command -v shellcheck >/dev/null || (sudo apt-get update && sudo apt-get install -y shellcheck)
+      # root で動かす（R23・R30 は、持ち主が root のファイルを作るので root が要る。root でないと SKIP になり、
+      # 確かめていないのに緑になっていた）。COOKSHARE_TEST_REQUIRE_NO_SKIP=1 で、SKIP が 1 つでもあれば失敗にする
+      # （SKIP したテストの名前は job のログに出る）。GITHUB_ACTIONS=true は、使い捨ての作業機なので R26・B16 の
+      # ~/.sqliterc（root の home）を置いてよい、という印（docs/scenarios-restore.md の 8.1 の N-3）
+      - name: bash scripts/test/run.sh（root・SKIP なし）
+        run: sudo env COOKSHARE_TEST_REQUIRE_NO_SKIP=1 GITHUB_ACTIONS=true bash scripts/test/run.sh

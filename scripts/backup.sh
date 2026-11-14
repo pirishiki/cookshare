@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 1 時間ごとの「取る」（timer から呼ばれる。サーバーと同じユーザーで動かす）。
-# 決まりは docs/infrastructure.md の 4.1 と、docs/scenarios-restore.md（5・5.1 節と、正になる 6 節）。
+# 決まりは docs/infrastructure.md の 4.1 と、docs/scenarios-restore.md（5・5.1 節、6 節、6 節を上書きする 7 節、
+# 7 節を上書きする 8 節）。
 #
 # 流れ
 #   戻し完了の印がなければ、何も上げずに終わる（空の DB を上げて、良い版を押し流さないため）
@@ -26,15 +27,21 @@ export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-ap-southeast-2}"
 # aws が詰まっても無期限に待たない（oneshot の unit が止まったままになる）。通常の API と、DB の転送で分ける（秒）
 AWS_TIMEOUT="${COOKSHARE_AWS_TIMEOUT:-60}"
 AWS_COPY_TIMEOUT="${COOKSHARE_AWS_COPY_TIMEOUT:-300}"
-# ロックを待つ上限（秒）。前の backup や restore が終わるまで待つが、永久には待たない。
-# 既定の 300 秒は、unit の TimeoutStartSec（backup 20 分）より十分短くする
-# （待ちの途中で systemd に殺されると、trap が動かず失敗の行が出ない。docs/scenarios-restore.md の 7.1）
+# ロックを待つ上限（秒）。前の backup や restore が終わるまで待つが、永久には待たない（backup のロックは 1 つだけ）。
+# 既定値での最長は「待ち 300 ＋ aws 1 回ごとの上限（timeout の -k 10 秒つき）の合計：head-object 60＋10、
+# アップロード 300＋10 ＝ 680 秒」（ほかに写しの時間）で、unit の TimeoutStartSec（backup 20 分＝1200 秒）より十分短い
+# （待ちの途中で systemd に殺されると、trap が動かず失敗の行が出ない。docs/scenarios-restore.md の 7.1・8.1。
+# この不等式は scripts/test の R31b が、script と infra/app/user_data.sh.tftpl の値から計算して確かめる）
 LOCK_WAIT="${COOKSHARE_LOCK_WAIT:-300}"
 
 MARKER="$STATE_DIR/.restore-done"
 TMP_DIR="$STATE_DIR/backup-tmp"
-# アプリの表 8 つ（backend/store.go の schema と同じ。増えたらここと test/lib.sh を直す）
-APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
+# 上げる DB に必ずある表（restore.sh と同じ一覧。8 節の C-2）。backend/store.go の schema の表は、ここか ADDED_LATER_TABLES の、
+# ちょうどどちらか 1 つに書く。表を足すときは ADDED_LATER_TABLES に足す（手順は docs/infrastructure.md の 4.5）。
+# 「必須の名前がすべてある」で確かめ、数の「ちょうど」では比べない
+REQUIRED_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
+# shellcheck disable=SC2034  # 確かめには使わない。表の分け方の一覧として、テストが読む
+ADDED_LATER_TABLES=()
 
 # ---------------------------------------------------------------------------
 # ログ
@@ -116,11 +123,11 @@ is_number() {
   [[ "${1:-}" =~ ^[0-9]{1,15}$ ]]
 }
 
-# 表の一覧を SQL の IN (...) の中身にする（'a','b',...）
-table_in_list() {
+# 必須の表の一覧を SQL の VALUES の中身にする（('a'),('b'),...）
+required_values() {
   local t out=""
-  for t in "${APP_TABLES[@]}"; do
-    out="${out}'${t}',"
+  for t in "${REQUIRED_TABLES[@]}"; do
+    out="${out}('${t}'),"
   done
   printf '%s' "${out%,}"
 }
@@ -158,14 +165,19 @@ check_integrity() { # ファイル 呼び名 [sqlite3 のオプション...]
   fi
 }
 
-# アプリの表が全部あるか（なければ止まる）。空の SQLite は integrity_check が ok になるので、これで見分ける
+# 必須の表が全部あるか（なければ止まる）。空の SQLite は integrity_check が ok になるので、これで見分ける。
+# 足りない表を「数|名前 名前…」の 1 行で返させる（全部あれば「0|」）。数の「ちょうど」では比べない（8 節の C-2）
 check_tables() { # ファイル 呼び名
-  local n
-  n="$(sq "$1" ".timeout 5000" "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ($(table_in_list));")" \
+  local res n
+  res="$(sq "$1" ".timeout 5000" "WITH req(n) AS (VALUES $(required_values)) SELECT count(*) || '|' || coalesce(group_concat(n, ' '), '') FROM req WHERE n NOT IN (SELECT name FROM sqlite_master WHERE type = 'table');")" \
     || die "$2 の表の一覧を読めませんでした"
-  is_number "$n" || die "$2 の表の数の出力が数字ではありません"
-  if [ "$n" != "${#APP_TABLES[@]}" ]; then
-    die "$2 にアプリの表が足りません（${#APP_TABLES[@]} 個のうち $n 個）。良い版を押し流さないため上げません"
+  n="${res%%|*}"
+  # 「全部ある」を空の出力で決めない（数字と区切りの形を確かめる）
+  if [[ "$res" != *"|"* ]] || ! is_number "$n"; then
+    die "$2 の表の確かめの出力の形がちがいます"
+  fi
+  if [ "$n" != 0 ]; then
+    die "$2 にアプリの必須の表が足りません（足りない表: $(printf '%s' "${res#*|}" | cut -c 1-200)）。良い版を押し流さないため上げません"
   fi
 }
 
@@ -224,13 +236,14 @@ WAL_SIZE=0
 if [ -f "$DB-wal" ]; then WAL_SIZE="$(stat -c %s "$DB-wal")" || die "-wal の大きさを調べられませんでした"; fi
 is_number "$DB_SIZE" || die "DB の大きさの出力が数字ではありません"
 is_number "$WAL_SIZE" || die "-wal の大きさの出力が数字ではありません"
-NEED_BYTES=$((DB_SIZE + WAL_SIZE))
+NEED_BYTES=$((10#$DB_SIZE + 10#$WAL_SIZE))
 DF_OUT="$(df -Pk "$STATE_DIR")" || die "ディスクの空きを調べられませんでした（df -Pk $STATE_DIR）"
 # df -P の 2 行目の 4 つ目が空き（KB）
 AVAIL_KB="$(printf '%s\n' "$DF_OUT" | sed -n '2p' | tr -s ' ' | cut -d' ' -f4)"
 is_number "$AVAIL_KB" || die "ディスクの空きを数字として読めませんでした（df の出力: $(printf '%s' "$DF_OUT" | tail -n 1 | cut -c 1-100)）"
-# 空き（バイト）≧ 大きさ × 1.2 を、小数を使わず「空き × 10 ≧ 大きさ × 12」で比べる
-if [ $((AVAIL_KB * 1024 * 10)) -lt $((NEED_BYTES * 12)) ]; then
+# 空き（バイト）≧ 大きさ × 1.2 を、小数を使わず「空き（KB）≧ 大きさ × 12 ÷ 10240 の切り上げ」で比べる
+# （空き × 10240 の形にすると、15 桁の空きで 64 ビットからあふれる。10# は先頭 0 を 8 進数と読まないため）
+if [ "$((10#$AVAIL_KB))" -lt "$(( (NEED_BYTES * 12 + 10239) / 10240 ))" ]; then
   die "ディスクの空きが足りません（空き ${AVAIL_KB} KB。DB は ${NEED_BYTES} バイトで、写しに 1.2 倍の空きが要ります）。写さず・上げません"
 fi
 

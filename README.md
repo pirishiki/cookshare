@@ -48,7 +48,7 @@
 | --- | --- | --- |
 | バージョン管理 | Git・GitHub（今は private。提出前に public にする） | Git 2.56.0 |
 | コンテナー | Docker（PostgreSQL に切りかえる場合などに使う） | 29.9.2 |
-| 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。PR のたび・main に入るたびに、サーバーの `go test` と `go test -race`、画面の `npm ci`・ビルド・`npm test`、`scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている）を動かす。ほかに、`infra`（シェルの台本を ShellCheck で検査。Terraform の設計図 `infra/` に fmt・validate・`terraform test`（偽の provider）・`scripts/test/infra-static.sh`・TFLint・Trivy）と、`scripts-test`（バックアップを取る・戻す script のテスト。偽の `aws` を使い、AWS には何もしない） | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
+| 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。PR のたび・main に入るたびに、サーバーの `go test` と `go test -race`、画面の `npm ci`・ビルド・`npm test`、`scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている）を動かす。ほかに、`infra`（シェルの台本を ShellCheck で検査。Terraform の設計図 `infra/` に fmt・validate・`terraform test`（偽の provider）・`scripts/test/infra-static.sh`・TFLint・Trivy）と、`scripts-test`（バックアップを取る・戻す script のテスト。偽の `aws` を使い、AWS には何もしない。root で動かし、SKIP が 1 つでもあれば失敗） | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
 
 ## 起動方法
 
@@ -106,7 +106,7 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 | [docs/scenarios-uncertain-failure.md](docs/scenarios-uncertain-failure.md) | 場面の一覧：結果が分からない失敗（通信切れ・時間切れ・5xx）のあとの扱い。入力と番号札の預かり・登録のあとの自動ログイン・帯の文言（U1〜U12）、編集の預かり・預かりの一覧・離れる確認（U13〜U16） |
 | [docs/scenarios-edit-delete.md](docs/scenarios-edit-delete.md) | 場面の一覧：レシピの編集・削除・並びかえ（1-1）。同時編集（409）・削除済み・2 回押しなど。画面で確かめることも書く（1-2 で確かめる） |
 | [docs/scenarios-web.md](docs/scenarios-web.md) | 場面の一覧：Go のサーバーが画面のファイルを配る（`go:embed`。キャッシュの決まり・道のすり抜け・履歴モード）、`/api/healthz`、ビルドと起動（画面がなければ起動を断る・`COOKSHARE_DEV_NO_WEB`・`-trimpath`）（W・H・B）。決めること C1〜C4・あいまいな点 A1〜A9・最初のレビューで足した場面 R1〜R12 とビルドの確かめ（5.1 節）つき |
-| [docs/scenarios-restore.md](docs/scenarios-restore.md) | 場面の一覧：バックアップを取る・戻す script（PR⑨）。戻す（R1〜R34：印・最初のデプロイ・「ない」と「読めない」・壊れ・途中で止まる・2 回動く・秘密を出さない・ロック待ちと時間切れ・置いたあとの確かめ）、取る（B1〜B19：印がなければ上げない・壊れた DB を上げない・待って順番に動かす・前回より利用者が減っていたら上げない・ロック待ちの時間切れ）、共通（S1〜S3）、決めたこと C1〜C6、レビューで直したこと（6・7 節）|
+| [docs/scenarios-restore.md](docs/scenarios-restore.md) | 場面の一覧：バックアップを取る・戻す script（PR⑨）。戻す（R1〜R42：印・最初のデプロイ・「ない」と「読めない」・壊れ・途中で止まる・2 回動く・秘密を出さない・ロック待ちと時間切れ（2 つのロックで締切を共有）・置いたあとの確かめ・pending の指紋）、取る（B1〜B24：印がなければ上げない・壊れた DB を上げない・待って順番に動かす・前回より利用者が減っていたら上げない・ロック待ちの時間切れ・写した時刻・読むだけで開く・空きの確かめ）、共通（S1〜S3）、決めたこと C1〜C6、レビューで直したこと（6・7・8 節）|
 | [docs/scenarios-terraform.md](docs/scenarios-terraform.md) | 場面の一覧：Terraform（PR⑩）。台帳・秘密を Git に入れない（T1〜T4）・バックアップ用 S3（P1〜P7）・CloudFront と VPC オリジン（A1〜A9）・EC2 と門番と IAM（E1〜E13）・起動のしくみ（U1〜U14。サーバーが起動を諦めたときの知らせ・死活の見張りと、その組み合わせ表）・アラーム（M1〜M6）、apply・destroy・作り直しの状態の組み合わせ表。テストは `infra/*/*.tftest.hcl` と `scripts/test/infra-static.sh` |
 | [docs/api-design-minimum.md](docs/api-design-minimum.md) | API・データ設計：動く最小の形（道・送るもの返すもの・札の決まり・表の名前・テストの入口）。編集・削除・並びかえの約束（3.1 節）も含む |
 | [docs/checklist-before-writing.md](docs/checklist-before-writing.md) | 書く前のチェックリスト：過去の 4 アプリのレビュー指摘から、CookShare に当てはまる種類を選んだもの。レビューの観点にも使う。PR を書く前の手順つき（毎回最初に全部読み、テスト・実装・レビューの担当にもそのまま渡す）。2026-11-13 にレビュー 12 回分の指摘を反映（2026-11-14 に回 13＝PR⑩ の学びも追記） |

@@ -19,7 +19,7 @@ STORE_GO="$REPO_ROOT/backend/store.go"
 BASH_BIN="$(command -v bash)"
 ORIG_PATH="$PATH"
 
-# アプリの表 8 つ（C2）。backend/store.go の schema と同じ。増えたら ここ・script・DB を作る関数を直す
+# アプリの表 8 つ（C2）。backend/store.go の schema と同じ。増えたら ここ・APP_SCHEMA・script の ADDED_LATER_TABLES を直す（infrastructure.md 4.5）
 # （S3 のテストが store.go と照らして、足し忘れを見つける）
 APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
 # 中身を比べる表（refresh_tokens は revoked が変わるので別に比べる）
@@ -102,6 +102,7 @@ PASS_N=0
 FAIL_N=0
 SKIP_N=0
 FAILED_NAMES=()
+SKIPPED_NAMES=()
 CUR_FAILS=0
 CUR_SKIP=0
 CTX=""
@@ -145,6 +146,7 @@ run_test() {
     printf '  => FAIL（食いちがい %s 件）\n' "$CUR_FAILS"
   elif [ "$CUR_SKIP" -eq 1 ]; then
     SKIP_N=$((SKIP_N + 1))
+    SKIPPED_NAMES+=("$fn")
     printf '  => SKIP（飛ばした）\n'
   else
     PASS_N=$((PASS_N + 1))
@@ -203,6 +205,8 @@ new_ws() {
   : > "$T/fake/put-state.log"
   : > "$T/fake/secret-paths.log"
   : > "$T/fake/secret-modes.log"
+  : > "$T/fake/sqlite3.log"
+  : > "$T/fake/sqlite3-db.log"
   reset_env
   install_fake_aws
   install_fake_df
@@ -961,6 +965,17 @@ sha_of() {
   sha256sum "$1" | cut -d' ' -f1
 }
 
+# 「restore が DB を置こうとしている」合図（pending）を、その DB の中身の指紋つきで作る（8 節の C-1 の約束）。
+# 中身は 1 行「sha256=<DB の sha256>」。restore は、pending の指紋と今の DB が一致するときだけ「再開」する
+write_pending_for() { # DB
+  printf 'sha256=%s\n' "$(sha_of "$1")" > "$FAKE_STATE_DIR/.restore-pending"
+}
+
+# script に書かれた表の一覧（REQUIRED_TABLES=(...) などの 1 行）を、空白区切りで返す（なければ空）
+script_table_list() { # ファイル 変数名
+  sed -n -E "s/^$2=\(([^)]*)\).*/\1/p" "$1" | head -n 1 | tr -s ' ' | sed 's/^ //; s/ $//'
+}
+
 # ---------------------------------------------------------------------------
 # 「動いているサーバーが DB を開いている」状態（WAL）を作る
 #   DB を WAL にして、読み取りの接続を開いたままにする（最後の接続が閉じると -wal が消えてしまうので、それを防ぐ）
@@ -1054,7 +1069,8 @@ install_sqliterc() {
   SQLITERC_WHY=""
   home="$(getent passwd "$(id -un)" | cut -d: -f6)"
   if [ -z "$home" ] || [ ! -d "$home" ]; then SQLITERC_WHY="実行ユーザーの home が見つからない"; return 1; fi
-  if [ ! -f /.dockerenv ]; then SQLITERC_WHY="使い捨ての環境（Docker）ではないので、本物の $home に .sqliterc を置かない"; return 1; fi
+  # 使い捨ての環境＝Docker の中か、GitHub Actions の作業機（job ごとに捨てられる）
+  if [ ! -f /.dockerenv ] && [ "${GITHUB_ACTIONS:-}" != true ]; then SQLITERC_WHY="使い捨ての環境（Docker・GitHub Actions）ではないので、本物の $home に .sqliterc を置かない"; return 1; fi
   if [ -e "$home/.sqliterc" ]; then SQLITERC_WHY="$home/.sqliterc がもうある"; return 1; fi
   printf '.headers on\n.mode box\n' > "$home/.sqliterc"
   SQLITERC_PATH="$home/.sqliterc"
@@ -1206,7 +1222,12 @@ wait_until_after() { # ISO 8601 の時刻
 #     lose_update_at_db     … 本物の DB の場所（FAKE_DB）に触る呼び出しの前に、revoked を 0 に戻す
 #                             （置いたあとの DB で「全員ログアウト」の更新が失われた状態の再現。
 #                              置く前の確かめ（restore-tmp の中）をすり抜けた失敗を、置いたあとの確かめが見つけられるか）
-#   呼び出しの引数は sqlite3.log に残る
+#     update_leave_wal      … 「UPDATE refresh_tokens …」は本物を動かすが、そのあと対象のファイルの -wal を残す
+#                             （journal_mode の確かめは通り、更新のあとにだけ -wal が残る形。8 節の R42）
+#     vacuum_block          … 「VACUUM INTO …」の直前で、始めた時刻（UTC の秒）を vacuum-started に書き、
+#                             vacuum-release ができるまで待つ（写した時刻と VACUUM の前後を比べる。8 節の B20）
+#     require_readonly_db   … 本物の DB の場所（FAKE_DB）に触る呼び出しに -readonly がなければ、約束外として 99 で落ちる（B21）
+#   呼び出しの引数は sqlite3.log に、本物の DB に触る呼び出しは sqlite3-db.log（readonly=0/1）に残る
 # ---------------------------------------------------------------------------
 install_fake_sqlite3() {
   local real
@@ -1220,15 +1241,45 @@ set -u
 real="${FAKE_REAL_SQLITE3:?FAKE_REAL_SQLITE3 が未設定}"
 printf 'sqlite3 %s\n' "$*" >> "$FAKE_DIR/sqlite3.log"
 mode="${FAKE_SQLITE_MODE:-}"
-# 引数を見て、「journal_mode の SQL か（その直前の引数＝対象のファイル）」「本物の DB の場所に触るか」を調べる
-prev="" jm_file="" has_jm=0 touches_db=0 a=""
+# 引数を見て、「journal_mode の SQL か（その直前の引数＝対象のファイル）」「本物の DB の場所に触るか」を調べる。
+# target＝-batch のあとの、- で始まらない最初の引数（開くファイル）
+prev="" jm_file="" has_jm=0 touches_db=0 a="" ro=0 has_update=0 has_vacuum=0 target="" after_batch=0
 for a in "$@"; do
   case "$a" in
     *journal_mode*) has_jm=1; jm_file=$prev ;;
+    *"UPDATE refresh_tokens"*) has_update=1 ;;
+    *"VACUUM INTO"*) has_vacuum=1 ;;
+    -readonly) ro=1 ;;
   esac
+  if [ "$after_batch" = 1 ] && [ -z "$target" ] && [[ "$a" != -* ]]; then target=$a; fi
+  if [ "$a" = -batch ]; then after_batch=1; fi
   if [ -n "${FAKE_DB:-}" ] && [ "$a" = "$FAKE_DB" ]; then touches_db=1; fi
   prev=$a
 done
+if [ "$touches_db" = 1 ]; then printf 'db-call readonly=%s\n' "$ro" >> "$FAKE_DIR/sqlite3-db.log"; fi
+case "$mode" in
+  update_leave_wal)
+    if [ "$has_update" = 1 ] && [ -n "$target" ]; then
+      rc=0
+      out="$("$real" "$@")" || rc=$?
+      : > "$target-wal"
+      if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+      exit "$rc"
+    fi ;;
+  vacuum_block)
+    if [ "$has_vacuum" = 1 ]; then
+      date -u +%s > "$FAKE_DIR/vacuum-started.tmp"
+      mv -f "$FAKE_DIR/vacuum-started.tmp" "$FAKE_DIR/vacuum-started"
+      i=0
+      while [ ! -e "$FAKE_DIR/vacuum-release" ] && [ "$i" -lt 300 ]; do i=$((i + 1)); sleep 0.05; done
+    fi ;;
+  require_readonly_db)
+    if [ "$touches_db" = 1 ] && [ "$ro" != 1 ]; then
+      printf '%s\n' "sqlite3: 本物の DB を -readonly なしで開いた: $*" >> "$FAKE_DIR/unexpected.log"
+      echo "fake sqlite3: 本物の DB を -readonly なしで開いた" >&2
+      exit 99
+    fi ;;
+esac
 case "$mode" in
   journal_fail)
     if [ "$has_jm" = 1 ]; then echo "Error: attempt to write a readonly database (fake)" >&2; exit 1; fi ;;
@@ -1247,7 +1298,7 @@ case "$mode" in
       # DB に表がなくても（0 バイトでも）エラーを無視するだけ。本物の呼び出しの出力は変えない
       "$real" -batch "$FAKE_DB" "UPDATE refresh_tokens SET revoked = 0 WHERE id = 1;" >/dev/null 2>&1 || true
     fi ;;
-  "") ;;
+  ""|update_leave_wal|vacuum_block|require_readonly_db) ;;
   *) echo "fake sqlite3: FAKE_SQLITE_MODE が知らない値: $mode" >&2; exit 99 ;;
 esac
 exec "$real" "$@"

@@ -159,9 +159,22 @@ first_line() {
 
 # ---------------------------------------------------------------- T1：.gitignore
 echo "== T1 .gitignore =="
+# git が動けなかった（終了コード 128。ほかの git が同時に動いてインデックスを使っていたとき、1 度だけ起きた）ときだけ、
+# 1 秒あけて 1 回やり直す。0（ignore される）・1（されない）はそのまま使う（やり直しで「されない」を「される」に変えない）
+git_check_ignore() { # パス
+  local rc
+  git -C "$ROOT" check-ignore -q -- "$1" 2>/dev/null
+  rc=$?
+  if [ "$rc" -ge 2 ]; then
+    sleep 1
+    git -C "$ROOT" check-ignore -q -- "$1" 2>/dev/null
+    rc=$?
+  fi
+  return "$rc"
+}
 for d in app persist; do
   for p in "infra/$d/terraform.tfstate" "infra/$d/terraform.tfstate.backup" "infra/$d/.terraform/providers/x" "infra/$d/terraform.tfvars"; do
-    git -C "$ROOT" check-ignore -q -- "$p" 2>/dev/null
+    git_check_ignore "$p"
     rc=$?
     if [ "$rc" -eq 0 ]; then
       pass "T1 $p は Git に入らない（ignore される）"
@@ -171,7 +184,7 @@ for d in app persist; do
       fail "T1 $p：git check-ignore が動かなかった（Git の作業場所ではない？ 終了コード $rc）"
     fi
   done
-  git -C "$ROOT" check-ignore -q -- "infra/$d/terraform.tfvars.example" 2>/dev/null
+  git_check_ignore "infra/$d/terraform.tfvars.example"
   rc=$?
   if [ "$rc" -eq 1 ]; then
     pass "T1 infra/$d/terraform.tfvars.example は ignore されない（例は Git に入れる）"
