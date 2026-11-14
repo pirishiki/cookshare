@@ -1,6 +1,6 @@
 # レシピの設計：投稿・アレンジ・家系図の土台
 
-作成：2026-11-08。状態：**D1〜D5 は 2026-11-08 にユーザーが「おすすめ」で決定**。4 節（#7〜#10）の直し方は、[api-design-minimum.md](api-design-minimum.md)・[scenarios-minimum.md](scenarios-minimum.md) に反映済み（実装は PR #3 で完了）。D1〜D3・D5 は、アレンジ（フォーク）を作るときに実装する（今の表・API はまだ変えない）。
+作成：2026-11-08。状態：**D1〜D5 は 2026-11-08 にユーザーが「おすすめ」で決定**。4 節（#7〜#10）の直し方は、[api-design-minimum.md](api-design-minimum.md)・[scenarios-minimum.md](scenarios-minimum.md) に反映済み（実装は PR #3 で完了）。D1〜D3・D5 は、アレンジ（フォーク）を作るときに実装する（今の表・API はまだ変えない）。**2026-11-15：第 2 段階の設計書を書いた。D2 に、`root_recipe_id`・`generation`・投稿の `parentVersion` を足した（家系図を途切れさせない・差分が事実とずれない・数を保存しない。くわしくは [api-design-arrange.md](api-design-arrange.md)、場面は [scenarios-arrange.md](scenarios-arrange.md)）。**
 
 このアプリの核は、家系図（アレンジの枝）と、親と子の材料の差分。差分と家系図は、**レシピの持ち方**で決まる。表を作ったあとで変えると移行が要るので、先に決める。レビュー（2026-11-08）で出た #7〜#10 の直し方も、ここで決める。
 
@@ -37,7 +37,8 @@
 - 追加する列：`recipes.base_snapshot`（文字。JSON）。アレンジした**その時点**の親の `ingredients`・`steps` の写し。サーバーが親から作る（画面から受け取らない）。
 - **差分は、子の `base_snapshot` と子の材料・手順を比べる**。親が後から編集・削除されても、子の差分は変わらない。
 - 子を作るときの道：`POST /api/recipes` に `parentRecipeId`（任意）を足す。親がなければ 404。親が削除済みなら 404。画面は「アレンジして作る」で親の中身を入れた投稿画面を開き、利用者が直して送る。
-- 孫（アレンジのアレンジ）もできる。家系図は `parent_recipe_id` をたどる。深さの上限は、見せ方（未決）と一緒に決める。
+- 孫（アレンジのアレンジ）もできる。家系図は、子が持つ `root_recipe_id`（いちばん元の番号）で家族を 1 回で引き、`parent_recipe_id` で木に組む（途中のレシピが削除されても枝を途切れさせない）。深さの上限（★ 10 世代）と見せ方は、[scenarios-arrange.md](scenarios-arrange.md) 8 節の A2・A3 でユーザーと決める。
+- 子を作るときの `parentVersion`（画面が親を読んだときの `version`）：親がいま進んでいれば 409。写しと画面の入力がずれて、差分が事実と食いちがわないため（[api-design-arrange.md](api-design-arrange.md) 2.3 節）。
 - 編集・削除は「自分のレシピだけ」。編集しても `base_snapshot` は変えない。
 
 **親の削除の決まり**：親を消しても子は残る。子の `parent_recipe_id` はそのまま。親の詳細を引けなければ「削除されたレシピ」と出す。

@@ -33,7 +33,7 @@
 | E8 | `version` を送らない／整数でない | 400（`fields.version`） |
 | E9 | 古い `version`（別の画面で先に編集された） | 409。何も変わらない |
 | E10 | 同じ `version` で、2 本を同時に編集 | 200 が 1 つ、409 が 1 つ。後から来たほうが前の編集を消さない |
-| E11 | 編集しても `id`・`author`・`createdAt`・`parent_recipe_id`・`base_snapshot` は変わらない（`user_id` を送っても無視） | 変わらない |
+| E11 | 編集しても `id`・`author`・`createdAt`・`parent_recipe_id`・`root_recipe_id`・`generation`・`base_snapshot` は変わらない（`user_id` を送っても無視。第 2 段階の 4 列は [scenarios-arrange.md](scenarios-arrange.md) の AR28・PE1） | 変わらない |
 | E12 | 保存の途中で失敗させる（材料の追加で DB エラー） | 500。元の内容がそのまま残る（材料だけ消えた状態にならない） |
 | E13 | 編集と削除を同時に送る | どちらが先でも、「削除済みなのに材料だけ残る」にならない。編集が先なら 200→204（両方成功）、削除が先なら 204→編集 404。削除は必ず 204 |
 | E14 | 本文が壊れた JSON・64KB 超え・`Content-Type` 違い | 400／415（投稿と同じ） |
@@ -66,7 +66,7 @@
 | D6 | 同時に 2 本で削除 | 204 が 1 つ、404 が 1 つ |
 | D7 | 削除の途中で失敗させる | 500。レシピも材料も手順も全部残る |
 | D8 | 削除したレシピを投稿したときの `Idempotency-Key` で、同じ内容を送り直す | 404（作り直さない）。レシピは 1 件も増えない |
-| D9 | 親のレシピを削除しても、子（`parent_recipe_id` が親）は残る | 子の詳細は 200、`parent_recipe_id` は変わらない（第 2 段階で子が作れるようになったら確認。今は DB に直接入れて確かめる） |
+| D9 | 親のレシピを削除しても、子（`parent_recipe_id` が親）は残る | 子の詳細は 200、`parent_recipe_id` は変わらない（**第 2 段階で子が作れるようになったら、本物のアレンジで確かめる**：[scenarios-arrange.md](scenarios-arrange.md) の PE2。今は DB に直接入れて確かめる） |
 | D10 | 削除したレシピの id は、あとで別のレシピに再利用されない | 新しい投稿の id は、削除した id より大きい（`AUTOINCREMENT`） |
 | D11 | `/api/recipes/abc` などの番号でないもの | メソッドによらず 404（既存の決まり）。番号として読めるものに PATCH など道にない方法 → 405、`Allow: GET, PUT, DELETE` |
 
