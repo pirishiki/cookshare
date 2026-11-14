@@ -9,7 +9,7 @@
 #   aws_cloudwatch_metric_alarm.restore_failed      1 件でも鳴る・1 分
 #   aws_cloudwatch_log_metric_filter.server_failed  pattern に "server failed"（PR⑩ レビュー #1 で追加）
 #   aws_cloudwatch_metric_alarm.server_failed       1 件でも鳴る・1 分
-#   3 つの pattern はどれも、行の頭が日時の縛り %^[0-9]{4}-[0-9]{2}-[0-9]{2}T% を含む
+#   3 つの pattern はどれも、行の頭が日時の縛り %^[0-9]{4}-[0-9]{2}-[0-9]{2}T… で始まる 1 つの正規表現（引用符つきの言葉とは並べられない）
 #   aws_sns_topic.alerts／aws_sns_topic_subscription.email（protocol = "email"・endpoint = var.alert_email）
 # 入力の変数名：persist_bucket_name・alert_email・ami_id（既定値なし）
 #
@@ -190,8 +190,15 @@ run "M1_M2_M5_patterns_need_timestamp_at_line_start" {
   command = apply
 
   assert {
-    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern] : strcontains(p, "%^[0-9]{4}-[0-9]{2}-[0-9]{2}T%")])
-    error_message = "メトリクスフィルターの pattern に、行の頭が日時であることの縛り（%^[0-9]{4}-[0-9]{2}-[0-9]{2}T%）がないものがある"
+    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern] : startswith(p, "%^[0-9]{4}-[0-9]{2}-[0-9]{2}T")])
+    error_message = "メトリクスフィルターの pattern が、行の頭が日時であることの縛り（%^[0-9]{4}-[0-9]{2}-[0-9]{2}T…）で始まっていないものがある"
+  }
+
+  # 1-5 で本物の AWS に試して分かった（2026-11-15）：引用符つきの言葉（"backup ok"）と正規表現（%…%）は 1 つの pattern に並べて書けない
+  # （aws logs test-metric-filter が「Invalid character(s) in term '%'」で断る）。だから、日時の縛りと言葉を 1 つの正規表現（%…%）にまとめる
+  assert {
+    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern] : !strcontains(p, "\"") && endswith(p, "%") && length(regexall("%", p)) == 2])
+    error_message = "メトリクスフィルターの pattern は、引用符を含まない 1 つの正規表現（%…%）にしてください（引用符つきの言葉と正規表現は 1 つの pattern に並べられません）"
   }
 }
 

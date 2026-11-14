@@ -294,6 +294,10 @@ text_has "E4 aws_instance.app の ignore_changes に ami が入っている" "$i
 text_has "E4 aws_instance.app の ignore_changes に user_data が入っている" "$inst_block" 'ignore_changes[[:space:]]*=[[:space:]]*\[[^]]*\buser_data\b'
 text_lacks "E4/状態表 aws_instance.app に create_before_destroy がない（古い EC2 を先に消す）" "$inst_block" 'create_before_destroy'
 text_lacks "E2 aws_instance.app に key_name（キーペア）がない（SSH は使わない）" "$inst_block" '(^|[[:space:]])key_name[[:space:]]*='
+# 1-5（2026-11-15）で分かった：使われている VPC オリジンは更新できない。EC2 の作り直しで、新しい VPC オリジンを先に作る
+vpco_block="$(block 'resource "aws_cloudfront_vpc_origin" "app" {' "${APP_TF[@]}")"
+text_has "E4b VPC オリジンに create_before_destroy = true（新しいものを先に作り、CloudFront を付けかえてから古いものを消す）" "$vpco_block" 'create_before_destroy[[:space:]]*=[[:space:]]*true'
+text_has "E4b VPC オリジンが EC2 の作り直しで一緒に作り直される（replace_triggered_by に aws_instance.app）" "$vpco_block" 'replace_triggered_by[[:space:]]*=[[:space:]]*\[[^]]*aws_instance[.]app'
 absent "E2 aws_key_pair の資源がない" '^resource[[:space:]]+"aws_key_pair"' "${APP_TF[@]}"
 
 # ---------------------------------------------------------------- E5〜E7：門番と作る順番

@@ -2,8 +2,16 @@
 
 # CloudFront から EC2 への AWS の中の通路。EC2 は HTTPS を話さないので http-only・ポート 8080（Go のサーバー）
 resource "aws_cloudfront_vpc_origin" "app" {
+  # 使われている VPC オリジンは、更新も削除もできない（1-5 で CannotUpdateEntityWhileInUse になった）。
+  # EC2 を作り直すと arn が変わるので、新しい名前（EC2 の ID 入り）の VPC オリジンを先に作り、
+  # CloudFront を付けかえてから古いものを消す
+  lifecycle {
+    create_before_destroy = true
+    replace_triggered_by  = [aws_instance.app]
+  }
+
   vpc_origin_endpoint_config {
-    name                   = "cookshare-app"
+    name                   = "cookshare-app-${aws_instance.app.id}"
     arn                    = aws_instance.app.arn
     http_port              = 8080
     https_port             = 443

@@ -83,8 +83,8 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 | **戻す前に取ったアクセストークンが、戻した後に 401 になる**（鍵の作り直しがサーバーに届く）／止めてから取る手順で、`snapshot-at` が止めた時刻より新しい（timer のバックアップが走っている最中に試す）／印があるのに DB を消したとき、サーバーが起動しない（空の DB を作らない）／4.4 の手順どおりに（timer を止める→DB を退避→印を消す→restore）別の版へ戻せる | 実際に試す |
 | 4.4 の 3：`aws s3api copy-object` で、同じキーへ `--copy-source` に `versionId` を付けたコピーができ、新しい今の版になる（メタデータ `snapshot-at`・`users` も一緒にコピーされる）／そのあとの restore がその版を取る | 古い版を 1 つ選んで実際に試す（`list-object-versions` で今の版が変わったこと・`head-object` のメタデータ） |
 | `ListBucket` の条件（`s3:prefix`）が `list-object-versions` で効く／`PutParameter` だけで上書きできる／SSM エージェントの最小権限で Run Command が通る／ロググループの ARN の書き方で書き込める | 実際に動かして、`AccessDenied` が出ないこと |
-| 作り直したあとの VPC オリジンと門番の付けかえ／片づけの順番で消せる（EC2 側の入るルール → VPC オリジン → その門番 → VPC の順に消えるか。途中で止まったら `terraform destroy -refresh=false`。5.1） | `terraform destroy` が通る |
-| **（1-5 の最初）** `aws logs test-metric-filter` で、3 つのパターン（`backup ok`・`restore failed`・`server failed`）が、script の行（頭が日時）に一致し、アクセスログの JSON の行（path に同じ言葉）と日時のない行に一致しない（3.3 節） | 3 つのパターン × 一致する行・しない行 |
+| **【済み 2026-11-15・設計を直した（5.3 の 4）】**作り直したあとの VPC オリジンと門番の付けかえ／片づけの順番で消せる（EC2 側の入るルール → VPC オリジン → その門番 → VPC の順に消えるか。途中で止まったら `terraform destroy -refresh=false`。5.1） | `terraform destroy` が通る |
+| **【済み 2026-11-15・書き方を直した】（1-5 の最初）** `aws logs test-metric-filter` で、3 つのパターン（`backup ok`・`restore failed`・`server failed`）が、script の行（頭が日時）に一致し、アクセスログの JSON の行（path に同じ言葉）と日時のない行に一致しない（3.3 節） | 3 つのパターン × 一致する行・しない行 |
 | `terraform plan` を 2 回続けて、2 回目が No changes（persist・app とも。偽の provider のテストでは確かめられない） | plan の出力 |
 | 死活の見張り：サーバーを殺して 3 分で `server failed: health check` が 1 回だけ届く・`systemctl stop cookshare` で止めている間は鳴らない・戻すと次の失敗でまた 1 回届く／戻しのふつうの失敗で知らせが 1 通だけ（`systemctl show -p Result` が `exit-code`）／AL2023 に `curl` があり、`systemctl is-active` が再起動待ちを `activating` と返す | わざと止める・殺す |
 | `OnFailure` が、サーバーが 5 回で諦めたとき・印があって DB がないとき・戻しの unit が強制終了したときに動き、`server failed` のアラームが鳴る | わざと DB を退避・実行ファイルを壊して試す |
@@ -92,6 +92,31 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 | メモリ使用量／追加の費用（VPC オリジンの料金は、公式の料金表で 0 を確かめる）／CloudFront の無料枠が有料プランでも使えるか | Billing の画面 |
 | `sqlite3` コマンドが入っているか／`/tmp` が tmpfs か | 起動のログ（`/tmp` は使わない設計） |
 | **3.3 節の表で「1-5」と書いた行**（Terraform を書くときに既定値に任せた所・決めたことのうち、本物の AWS でしか確かめられないもの） | 3.3 節の表の「確かめ方」 |
+
+### 3.1.1 1-5 の結果（2026-11-15・本物の AWS で試した。シドニー）
+
+| 確かめたこと | 結果 |
+| --- | --- |
+| 公開サブネットの EC2 ＋ VPC オリジン（最初の小さな実験） | **動いた**。GET・POST・DELETE が EC2 まで届き、`Authorization` も届いた。D1 は今の設計のまま |
+| 登録・ログイン・投稿・編集・削除（本物の CloudFront 経由） | 通った（201・200・200・204）。画面（index.html）の `Cache-Control: no-cache`、API の `no-store` も付いた |
+| 最初の起動・戻し・サーバー・timer | 動いた。最初は `restore ok (empty start)`。SSM は最小権限で Online、Run Command も通った |
+| ログ（4 つのファイルが CloudWatch に届く）・logrotate のあとも追う | 届いた。logrotate を手で回したあとに書いた行も届いた |
+| メトリクスフィルター | **直した**：引用符つきの言葉と `%…%` は 1 つの pattern に並べられない。1 つの正規表現にした（`test-metric-filter` で確認） |
+| CloudFront の管理ポリシー ID | **直した**：1 つ写しまちがい。4 つとも `aws cloudfront get-…-policy` で名前を確かめた |
+| 最初のバックアップ（前の版がない）／毎時の timer／`snapshot-at`・`users` のメタデータ | 通った。`head-object` は 404 で返り（403 でない）、`backup ok` が出た。17:00 の timer も自動で 1 件取れた |
+| EC2 を作り直して、DB が戻る・全員ログアウト | **戻った**（レシピ 2 件）。作り直し前のアクセストークンは 401、新しくログインは 200 |
+| 作り直したときの VPC オリジンの付けかえ | **直した**：使用中の VPC オリジンは更新できない（409）。名前に EC2 の ID・`create_before_destroy`・`replace_triggered_by`（5.3 の 4）。回復は `-replace=aws_cloudfront_vpc_origin.app` |
+| 戻しの失敗：バケット名の間違い・認証エラー | `restore failed`（終了コード 1）で止まり、空の DB も印も作られず、サーバーは起動しない。**`restore failed` のアラームのメールが届いた** |
+| 戻しの失敗：最新の版が壊れている | `file is not a database` で拒否。unit は failed、DB・印なし、サーバーは起動しない |
+| 4.4（別の版へ戻す：timer 停止→`copy-object` で良い版を最新に→DB を退避→印を消す→restore） | 戻せた（`restore ok`・サーバー active・レシピが戻った） |
+| サーバーが起動を諦めた（実行ファイルの権限を外す） | `server failed: cookshare.service` が 1 行出て、**アラームのメールが届いた**。見張りは「知らせ済み」の印で、同じ出来事の 2 通目を出さない |
+| 死活の見張り（active なのに応答がない：`SIGSTOP`） | `server failed: health check` が約 2.5 分後に **1 回だけ**。再開で応答が戻り、印も消えた。`curl` は AL2023 に入っている |
+| メモリ | 910MB 中 約 200MB 使用（t4g.micro で足りる） |
+| `plan` を 2 回続けて 2 回目が No changes（persist・app とも） | 通った |
+
+**本物の AWS を Windows の Git Bash から触るときの注意**（1-5 で引っかかった）：(1) `aws` に `/aws/service/…`・`/cookshare/…` のように **/ で始まる引数**を渡すと、Git Bash が `C:/Program Files/Git/…` に書き換える。`MSYS_NO_PATHCONV=1` を付ける（ただし `curl` のファイル指定には付けない。読めなくなる）。(2) Windows の `curl` は、日本語を **UTF-8 でない文字コード**で送る（そのまま書くと 400）。日本語を含む本文は UTF-8 のファイルにして `--data-binary @ファイル` で送る。(3) `aws --query` の中のバッククォートは、ダブルクォートの中に書くとエラーになる。シングルクォートで書く。
+
+**まだ確かめていないこと**：バックアップ失敗のアラーム（3 時間 1 件もない）／戻しの途中で EC2 を止める（偽の S3 のテストで確認済み）／Billing（費用は日をまたいで反映される）／Android 実機の PWA／片づけ（5.1）の通し。
 
 ### 3.2 コードの側で、先に直しておくこと（1-5 より前。それぞれ落ちるテストを先に作る）
 
@@ -115,7 +140,7 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 | 戻し・バックアップの script（`scripts/restore.sh`・`backup.sh`）も、実行ファイルと一緒にユーザーが `programs/` に置く（キーは `programs/cookshare-linux-arm64`・`programs/restore.sh`・`programs/backup.sh`）。EC2 は最初の起動で 3 つとも取る | user_data は 16 KB までで、script を埋め込むと入らない。Terraform で上げると、CI の検査が `infra/` の外を読む必要が出る。置く人を 1 人（ユーザー）に決める（D3 と同じ） |
 | プログラムがまだ置かれていないとき、最初の起動は **最大 40 分**待つ（30 秒ごとに取り直す）。間に合わなければ止まる | プログラム用 S3 は同じ `apply` で作られるので、EC2 の起動より先に置けない。`apply` の途中（CloudFront を待つ間）に置けば間に合う。置き忘れは戻しより前に止まる（3 節の③） |
 | 最初の起動の準備が止まったら、`restore failed: setup: <理由>` を `/var/log/cookshare/setup.log` に書く | 準備が止まるとサーバーも戻しも動かない。戻しの失敗と同じアラームで知らせる（黙って止まらない）。ただし ① のエージェントを入れる前に止まったときは CloudWatch に届かない（EC2 の「システムログ」で見る） |
-| アラームが数えるのは「行の頭が日時（`2026-11-14T…`）で、決まった言葉を含む行」だけ（`"backup ok" %^[0-9]{4}-[0-9]{2}-[0-9]{2}T%`） | アプリのアクセスログは URL の道（path）をそのまま書く。だれかが `/backup%20ok` を開くと `backup ok` の行ができ、バックアップが止まっていてもアラームが黙る。アプリのログは JSON（頭が `{`）なので、日時で始まる script の行と見分けられる |
+| アラームが数えるのは「行の頭が日時（`2026-11-14T…`）で、決まった言葉を含む行」だけ（`%^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* backup ok%`。**引用符つきの言葉と正規表現は 1 つの pattern に並べて書けない**ので、1 つの正規表現にまとめる。1-5 で `aws logs test-metric-filter` が断って分かった） | アプリのアクセスログは URL の道（path）をそのまま書く。だれかが `/backup%20ok` を開くと `backup ok` の行ができ、バックアップが止まっていてもアラームが黙る。アプリのログは JSON（頭が `{`）なので、日時で始まる script の行と見分けられる |
 | バックアップ用 S3 の削除マーカーは掃除しない（`expired_object_delete_marker` を書かない） | 古い版が 14 日で消えたあとに削除マーカーまで消えると、「消された」跡がなくなり、戻しが「版が 1 つもない＝最初のデプロイ」と取り違えて空の DB で始める。削除マーカーは大きさ 0 |
 | 途中で止まった分割アップロードのかけらは 7 日で消す（3 つの S3 すべて） | 見えないまま費用がかかり続けないように。今の版には関係しない |
 | `cookshare-backup` の「印がある」の条件は timer ではなく service に付ける | timer に付けると、起動の時点で印がまだない（戻しの途中）とき、その起動の間ずっと timer が動かない |
@@ -158,7 +183,7 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 | アラームの最初の状態 | データなし | **最初の `apply` の直後は、`backup_missing` が鳴る**（最初の `backup ok` まで最大約 1 時間）。購読を承認する前の知らせは届かない |
 | SNS のトピックのポリシー | 同じアカウントからだけ送れる | CloudWatch のアラームは同じアカウントなので送れる見込み。**1-5**（アラームを鳴らして確かめる） |
 | ロググループの暗号化 | CloudWatch Logs の標準の暗号化 | 合う（自分のキーは使わない） |
-| メトリクスフィルターの `%…%`（正規表現）の書き方 | ― | `^` が「行の頭」として効くかは **1-5 の最初**に `aws logs test-metric-filter` で 3 つのパターンを確かめる（3.1。AWS の credentials が要るので PR⑩ では動かしていない）。日時の縛りが消えたら落ちるテストはある（M6） |
+| メトリクスフィルターの `%…%`（正規表現）の書き方 | ― | **【2026-11-15 確認済み】`^` は行の頭として効く。ただし引用符つきの言葉と並べられなかったので 1 つの正規表現にまとめた。** もとは、1-5 の最初に `aws logs test-metric-filter` で 3 つのパターンを確かめるとしていた（3.1。AWS の credentials が要るので PR⑩ では動かしていない）。日時の縛りが消えたら落ちるテストはある（M6） |
 | `ssm:UpdateInstanceInformation` の対象を `instance/*` に絞った | ― | 管理ポリシーは `*`。絞っても管理対象に出るかは **1-5**（3.1 の「SSM エージェントの最小権限」） |
 | `ListBucket` の `s3:prefix` の条件と `head-object` | `StringLikeIfExists`（`backups/*`） | `head-object` は `prefix` を付けない要求なので、`StringLike` だと条件が合わず 403 になり、最初のバックアップ（前回の版がない）が止まり続ける。**PR⑩ で `StringLikeIfExists` に直した**（このバケットには `backups/` しか入れない）。1-5 で、前の版がないときの `head-object` が 404 で返る（403 でない）ことを実際に確かめる |
 | AL2023 の `dnf` の置き場所に 443 だけで届く・`network-online.target` | ― | **1-5**（最初の起動のログ） |
@@ -253,6 +278,7 @@ SSM Parameter Store：/cookshare/jwt-secret（SecureString）… EC2 が作る�
 1. 止められるなら、5.2 の 2 のバックアップまでを先に行う（失うのは 0）。壊れていて止められないときは、最後のバックアップから戻す（最大 1 時間ぶん失う）。
 2. **古い EC2 を先に消してから、新しい EC2 を作る**（`create_before_destroy` にしない）。古い EC2 の timer が、戻した新しい DB のバックアップを古い DB で上書きしないように。
 3. 作り直したあと、4.2 で戻す（JWT_SECRET の SSM は残っているので、②は「ある」と分かって使い、4.2 の 6 で作り直す）。
+4. **【1-5 で分かった・2026-11-15】EC2 を作り直すと、CloudFront の VPC オリジンは「更新」できない**（使われている間は更新も削除もできず、`CannotUpdateEntityWhileInUse` で止まる）。だから Terraform は、VPC オリジンの名前に EC2 の ID を入れ、EC2 が作り直されるとき（`replace_triggered_by`）に**新しい VPC オリジンを先に作り（`create_before_destroy`）、CloudFront を付けかえてから古いものを消す**。`terraform apply -replace=aws_instance.app` 1 回で通る（CloudFront の更新に十数分かかる。その間は入口が新しい EC2 に付くまで届かない）。EC2 だけを先に作り直して VPC オリジンが取り残されたとき（この形で一度止まった）は、`terraform apply -replace=aws_cloudfront_vpc_origin.app` で回復する。
 
 ### 5.4 作る順番（Terraform）
 

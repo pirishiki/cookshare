@@ -22,11 +22,11 @@ locals {
   # JWT_SECRET の置き場所（SSM Parameter Store）。Terraform は入れ物を作らない（D5。値が tfstate に入るため）
   secret_param_name = "/cookshare/jwt-secret"
 
-  # CloudFront の管理されたポリシー（AWS が用意したもの）。ID を直接書く
+  # CloudFront の管理されたポリシー（AWS が用意したもの）。ID を直接書く。4 つとも 2026-11-15 に aws cloudfront get-…-policy で名前を確かめた（security_headers は最初の写しまちがいで apply が失敗した）
   cf_policy = {
     caching_disabled          = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # CachingDisabled
     caching_optimized         = "658327ea-f89d-4fab-a63d-7e88639e58f6" # CachingOptimized
     all_viewer_except_host    = "b689b0a8-53d0-40ab-baf2-68738e2966ac" # AllViewerExceptHostHeader
-    security_headers_response = "67f7725c-6f97-4210-82d7-5512b698a03c" # Managed-SecurityHeadersPolicy
+    security_headers_response = "67f7725c-6f97-4210-82d7-5512b31e9d03" # Managed-SecurityHeadersPolicy
   }
 }
