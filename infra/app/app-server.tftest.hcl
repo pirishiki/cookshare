@@ -320,13 +320,15 @@ run "E9_iam_s3_forbidden" {
   }
 }
 
-# E10：IAM（SSM パラメータ）。/cookshare/jwt-secret の Get・Put だけ。Delete なし・KMS なし・Resource は 1 つの ARN
+# E10：IAM（SSM パラメータ）。/cookshare/jwt-secret（と、PR⑪ で足す /cookshare/active-instance。下の E10b）の Get・Put だけ。
+# Delete なし・KMS なし・Resource は名前までそのままの ARN（* なし）。
+# Statement を 1 つにまとめても 2 つに分けてもよいので、ここは「ssm:GetParameter のある Statement 全部」を見る
 run "E10_iam_ssm_parameter" {
   command = apply
 
   assert {
-    condition     = length([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s if contains(flatten([s.Action]), "ssm:GetParameter")]) == 1
-    error_message = "ssm:GetParameter の Statement がちょうど 1 つない"
+    condition     = length([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s if contains(flatten([s.Action]), "ssm:GetParameter")]) >= 1
+    error_message = "ssm:GetParameter の Statement がない"
   }
 
   assert {
@@ -335,13 +337,54 @@ run "E10_iam_ssm_parameter" {
   }
 
   assert {
-    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : length(flatten([s.Resource])) == 1 && endswith(flatten([s.Resource])[0], ":parameter/cookshare/jwt-secret") if contains(flatten([s.Action]), "ssm:GetParameter")])
-    error_message = "パラメータの権限の Resource が、/cookshare/jwt-secret の 1 つの ARN ではない（* や別のパラメータが入っていないか）"
+    condition     = alltrue([for r in flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Resource if contains(flatten([s.Action]), "ssm:GetParameter")]) : endswith(r, ":parameter/cookshare/jwt-secret") || endswith(r, ":parameter/cookshare/active-instance")])
+    error_message = "パラメータの権限の Resource に、/cookshare/jwt-secret・/cookshare/active-instance の ARN 以外がある（* や別のパラメータが入っていないか）"
+  }
+
+  assert {
+    condition     = contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Resource if contains(flatten([s.Action]), "ssm:GetParameter")]), "arn:aws:ssm:ap-southeast-2:123456789012:parameter/cookshare/jwt-secret")
+    error_message = "パラメータの権限に、/cookshare/jwt-secret の ARN（名前までそのまま）がない"
   }
 
   assert {
     condition     = !contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Action]), "ssm:DeleteParameter") && length([for a in flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Action]) : a if startswith(a, "kms:")]) == 0
     error_message = "DeleteParameter か kms: の権限が付いている（SecureString は AWS 管理のキー aws/ssm で暗号化するので KMS の権限は要らない決め）"
+  }
+}
+
+# E10b（PR⑪・scenarios-restore.md の 9 節）：「動かす EC2 の札」/cookshare/active-instance の GetParameter・PutParameter を許す。
+# ARN は名前までそのまま（* なし）。DeleteParameter は付けない。札の ARN を許す Statement は、Get・Put の 2 つだけ
+run "E10b_iam_active_instance_parameter" {
+  command = apply
+
+  assert {
+    condition     = contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Resource if contains(flatten([s.Action]), "ssm:GetParameter")]), "arn:aws:ssm:ap-southeast-2:123456789012:parameter/cookshare/active-instance")
+    error_message = "札 /cookshare/active-instance の ARN（arn:aws:ssm:<地域>:<アカウント>:parameter/cookshare/active-instance。名前までそのまま）に ssm:GetParameter を許していない"
+  }
+
+  assert {
+    condition     = contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Resource if contains(flatten([s.Action]), "ssm:PutParameter")]), "arn:aws:ssm:ap-southeast-2:123456789012:parameter/cookshare/active-instance")
+    error_message = "札 /cookshare/active-instance の ARN に ssm:PutParameter を許していない（restore が札を書く）"
+  }
+
+  assert {
+    condition     = length([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s if contains(flatten([s.Resource]), "arn:aws:ssm:ap-southeast-2:123456789012:parameter/cookshare/active-instance")]) >= 1 && alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : toset(flatten([s.Action])) == toset(["ssm:GetParameter", "ssm:PutParameter"]) if contains(flatten([s.Resource]), "arn:aws:ssm:ap-southeast-2:123456789012:parameter/cookshare/active-instance")])
+    error_message = "札の ARN を許す Statement の権限が GetParameter・PutParameter の 2 つだけではない（DeleteParameter などを足していないか）"
+  }
+
+  assert {
+    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Effect == "Allow" && alltrue([for r in flatten([s.Resource]) : !strcontains(r, "*")]) if contains(flatten([s.Resource]), "arn:aws:ssm:ap-southeast-2:123456789012:parameter/cookshare/active-instance")])
+    error_message = "札の ARN を許す Statement が Allow でない、または Resource に * がまじっている（名前までそのままにする）"
+  }
+
+  assert {
+    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : alltrue([for r in flatten([s.Resource]) : !strcontains(r, "*")]) if anytrue([for a in flatten([s.Action]) : startswith(a, "ssm:") && a != "ssm:UpdateInstanceInformation"])])
+    error_message = "ssm:（パラメータ）の権限の Resource に * が入っている（札・JWT_SECRET の ARN は名前までそのまま）"
+  }
+
+  assert {
+    condition     = !contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Action]), "ssm:DeleteParameter")
+    error_message = "ssm:DeleteParameter が付いている（札は上書きで作り直す。消す権限は付けない）"
   }
 }
 

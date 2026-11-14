@@ -77,6 +77,7 @@
 - `flock` 中に `systemctl start` を重ねたときの動き
 - 実際の `PutParameter --overwrite` と `file://` での値の渡し方
 - Amazon Linux 2023 に `sqlite3` が最初から入っているか
+- **【9 節】**IMDSv2（`curl`・`--max-time 5`）で ID が取れる・札の `put-parameter --type String --overwrite` が、まだない札を作れる・`get-parameter` の「ない」が終了コード 254 と `ParameterNotFound` になる・作り直しで古い EC2 の backup が止まる（infrastructure.md の 3.1 の表）
 
 ## 5. script と偽の `aws` の約束（テストと実装がかみ合うように決める）
 
@@ -173,7 +174,7 @@ JSON は、`sqlite3` の JSON 関数（`json_each` など）で読む（`jq` や
 
 - `cookshare.service` は、印**と DB のファイル**があるときだけ起動する。empty start では restore が 0 バイトの DB を置く（R2）。**【PR⑩ のレビューで変更】**印は `ConditionPathExists`、DB は起動の前の確かめ（`ExecStartPre`）で失敗にして `OnFailure` で `server failed` を知らせる（黙って起動しない形をやめた。[scenarios-terraform.md](scenarios-terraform.md) の U11）。
 - `/run/cookshare.env`（新しい JWT_SECRET）は、`cookshare.service` の `ExecStartPre`（`After=cookshare-restore`）で書く。1-5 で「戻す前に取ったアクセストークンが 401 になる」を確かめる。
-- `cookshare-restore`・`cookshare-backup` の `StandardOutput`／`StandardError` は journal にする（同じログのファイルに append しない。script が自分で書くので、二重に出る）。`TimeoutStartSec` を付ける（restore 15 分・backup 20 分。ロックを待つ上限（既定 300 秒。restore は 2 つのロックで**合わせて** 300 秒＝8.1）＋ `aws` 1 回ごとの上限（`timeout -k` の 10 秒つき）の合計 ＋ 余裕 60 秒より長く。式は 8.1）。
+- `cookshare-restore`・`cookshare-backup` の `StandardOutput`／`StandardError` は journal にする（同じログのファイルに append しない。script が自分で書くので、二重に出る）。`TimeoutStartSec` を付ける（restore 17 分（**9 節の札で 15 分から延ばした**）・backup 20 分。ロックを待つ上限（既定 300 秒。restore は 2 つのロックで**合わせて** 300 秒＝8.1）＋ `aws` 1 回ごとの上限（`timeout -k` の 10 秒つき）の合計 ＋ IMDS の `curl` ＋ 余裕 60 秒より長く。式は 8.1）。
 - IAM に `s3:GetBucketVersioning`（バックアップ用バケット）を足す。`head-object` は、存在しないキーを 404 にするために `s3:ListBucket` も要る（1-5 で確かめる）。
 
 ### 6.4 状態の組み合わせ表（restore。印 M・DB D・pending P）
@@ -221,7 +222,7 @@ backup は、M なし → 何も上げない（B1）。M あり・D なし → �
 
 | 内容 | 決め |
 | --- | --- |
-| ロックを待つ上限の既定 | **300 秒**（600 から短くした）。unit の `TimeoutStartSec`（restore 15 分・backup 20 分）より**短く**する（待ちの途中で systemd に殺されると、失敗の行が出ない）。**【8 節で変更】**restore は 2 つのロックで 300 秒を**分け合う**（前は別々に 300 秒ずつ待ち、最長が約 1020 秒で 15 分を超ええた）。見積もりの式は 8.1 |
+| ロックを待つ上限の既定 | **300 秒**（600 から短くした）。unit の `TimeoutStartSec`（8 節の時点では restore 15 分・backup 20 分。**9 節で restore は 17 分に延ばした。いまは 17 分**）より**短く**する（待ちの途中で systemd に殺されると、失敗の行が出ない）。**【8 節で変更】**restore は 2 つのロックで 300 秒を**分け合う**（前は別々に 300 秒ずつ待ち、最長が約 1020 秒で 15 分を超ええた）。見積もりの式は 8.1 |
 | 取ってきた DB の journal_mode | `PRAGMA journal_mode = DELETE` の結果が `delete` でなければ止まる。`restore-tmp` に `-wal` が残っていたら止まる（全員ログアウトの更新が `-wal` の中だけに残り、置いた DB に入らないのを防ぐ） |
 | 置いたあとの確かめ | 名前を付けかえたあと、**本物の場所の DB** に「全員ログアウト済み」の確かめ（`revoked` が 1 でない行が 0 件）をもう一度かける。再開（R9）の経路も同じ。empty start（0 バイト）は対象外 |
 | STATE_DIR がすでにある | 持ち主・権限（`$COOKSHARE_SERVICE_USER`・0755）を、**あるときも**かける |
@@ -284,7 +285,7 @@ backup は、M なし → 何も上げない（B1）。M あり・D なし → �
 
 | # | 内容 | 決め |
 | --- | --- | --- |
-| N-1 | restore のロック待ちの合計 | 2 つのロック（`.restore.lock` → `.backup.lock`）で、**締切を共有する**（始める前に「今＋`COOKSHARE_LOCK_WAIT`」をミリ秒で決め、1 つ目で使った時間を引いた残りで 2 つ目を待つ。残りが 0 なら待たずに 1 回だけ試す）。見積もりの式：**ロック待ちの合計（300）＋ Σ（aws 1 回ごとの上限＋`timeout -k` の 10 秒）＋ 余裕 60 秒 ≦ `TimeoutStartSec`**。aws の回数は script の中の `run_aws` の行を全部数える（どの経路も一部しか通らないので、上から押さえた値）。restore は 300＋3×(60＋10)＋1×(300＋10)＝820 秒（＋60 ≦ 900）、backup は 300＋1×(60＋10)＋1×(300＋10)＝680 秒（＋60 ≦ 1200。backup のロックは 1 つ）。R31b が script と `infra/app/user_data.sh.tftpl` の値から計算して確かめる（unit が `COOKSHARE_LOCK_WAIT`・`AWS_*` を上書きしたら、R31b が落ちて計算の直しを求める） |
+| N-1 | restore のロック待ちの合計 | 2 つのロック（`.restore.lock` → `.backup.lock`）で、**締切を共有する**（始める前に「今＋`COOKSHARE_LOCK_WAIT`」をミリ秒で決め、1 つ目で使った時間を引いた残りで 2 つ目を待つ。残りが 0 なら待たずに 1 回だけ試す）。見積もりの式：**ロック待ちの合計（300）＋ Σ（aws 1 回ごとの上限＋`timeout -k` の 10 秒）＋ 余裕 60 秒 ≦ `TimeoutStartSec`**。aws の回数は script の中の `run_aws` の行を全部数える（どの経路も一部しか通らないので、上から押さえた値）。restore は 300＋3×(60＋10)＋1×(300＋10)＝820 秒（＋60 ≦ 900）、backup は 300＋1×(60＋10)＋1×(300＋10)＝680 秒（＋60 ≦ 1200。backup のロックは 1 つ）。**【9 節（札）で変更・2026-11-15】**札の `put-parameter`（restore）・`get-parameter`（backup）が `run_aws` に 1 回ずつ増え、IMDS の `curl`（`--max-time 5` を 2 回＝10 秒。`run_aws` ではないので R31b は数えない。式には足す）も増えた。restore は 300＋4×(60＋10)＋1×(300＋10)＋34（IMDS の curl 2 回。再レビューで `--retry 2 --retry-delay 1` を足して 10→34 秒）＝924 秒で、＋60 が 15 分（900）を超えるので、**`TimeoutStartSec` を 17 分（1020）に延ばした**（984 ≦ 1020）。`COOKSHARE_LOCK_WAIT` の既定（300）は変えない。backup は 300＋2×(60＋10)＋1×(300＋10)＋10＝760 秒（＋60 ≦ 1200。変えない）。R31b が script と `infra/app/user_data.sh.tftpl` の値から計算して確かめる（unit が `COOKSHARE_LOCK_WAIT`・`AWS_*` を上書きしたら、R31b が落ちて計算の直しを求める） |
 | N-2 | 守られていなかった所 | 下の 8.3 のテストを足し、1 か所ずつ壊して落ちることを確かめた |
 | N-3 | CI で root が要るテストが SKIP | CI の `scripts-test` を **root で動かす**（`sudo env COOKSHARE_TEST_REQUIRE_NO_SKIP=1 GITHUB_ACTIONS=true bash scripts/test/run.sh`）。`COOKSHARE_TEST_REQUIRE_NO_SKIP=1` のときは SKIP が 1 つでもあれば終了コード 1（SKIP したテストの名前はログに出る）。R26・B16 の `~/.sqliterc` は、Docker の中か GitHub Actions（使い捨ての作業機）でだけ置く。手元の Docker は S1（ShellCheck が画像にない）が SKIP なので、この指定はしない |
 | C-1 | 4.4 で pending を消し忘れたまま DB を退避しないと、「再開」に落ちて `restore ok (resumed …)` になる | pending の中身を「`sha256=<置く DB の sha256>`」の 1 行にする（一時ファイルに書いて rename。置く前に前の DB を消してから書く）。**再開は、今の DB の指紋が pending と同じときだけ**。ちがえば止まる（R35。DB も pending も変えない）。再開の経路は DB を書きかえない（読むだけの確かめ）。再開したときは `restore warning` の行を 1 行出す。指紋は中身で決める（rename・別のディスクへの移動・chown で変わらない）。sha256sum がなければ止まる |
@@ -330,3 +331,70 @@ backup は、M なし → 何も上げない（B1）。M あり・D なし → �
 | B24 | `backup-tmp/` に前回の `backup.XXXXXX`・その `-journal`・`aws-stderr.<pid>` と、形のちがうファイル | 成功でも失敗でも前の 3 つは消え、形のちがうファイルは残る |
 
 **できなかった守り**：再開の経路の「置いたあとの確かめをもう一度」（前の 345 行）は、再開の経路が DB を書かなくなったので 1 回にまとめた（R34 の再開の場合が守る）。`sync`・`timeout` の動きは今までどおり観察できない（1-5）。
+
+## 9. 古い EC2 が S3 を上書きしない「動かす EC2 の札」（2026-11-15・ユーザー決定の B 案。1-5 の PR⑪ で足す）
+
+**なぜ**：EC2 を作り直すと（5.3）、VPC オリジンの付けかえのために Terraform は**新しい EC2 を先に作り、古い EC2 をあとで消す**形になる（`create_before_destroy` は依存先の EC2 にも広がる。`terraform_data` で 3 通り再現して確かめた）。古い EC2 が動いている間に、その毎時の backup が新しい EC2 のデータのあとに S3 を古い DB で上書きすると、データが黙って巻き戻る。手順（古い EC2 を先に止める）だけに頼らず、script で守る。
+
+**決めたこと**
+- SSM に**札** `/cookshare/active-instance`（`String`。秘密ではない）を置く。値は「いま動かす EC2 の ID」（`i-…`）。
+- **restore が、自分の EC2 の ID を札に書く**（`put-parameter --overwrite`）。書くのは、JWT_SECRET の作り直しのあと・**印を作る前**。通常の戻し・最初のデプロイ（空の DB で始める）・再開（pending の続き）のどれでも、印を作る前に書く。**書けなければ止まる**（`restore failed:`・印なし）。印があって何もしない（M あり・P なし）ときは aws を呼ばない（今までどおり。札にも触らない）。
+- **backup が、S3 に上げる直前に札を読み、自分の EC2 の ID と同じときだけ上げる。** ちがう・札がない・読めない・自分の ID が分からないときは、**上げずに止まる**（`backup failed: …`・終了コード 1）。`backup ok` の行は書かない。
+- 自分の EC2 の ID は、環境変数 `COOKSHARE_INSTANCE_ID` があればそれ、なければ IMDSv2（`curl` で `PUT /latest/api/token`（`X-aws-ec2-metadata-token-ttl-seconds: 60`）→ `GET /latest/meta-data/instance-id`（`X-aws-ec2-metadata-token`）。どちらも `--max-time 5`）。取れなければ、restore は `restore failed:`、backup は `backup failed:` で止まる。
+- 札の名前は環境変数 `COOKSHARE_ACTIVE_PARAM`（既定 `/cookshare/active-instance`）。
+- 札は片づけ（5.1）で JWT_SECRET と一緒に手で消す。古い札が残っていても、新しい EC2 の restore が上書きするので害はない（backup は restore の後でしか動かない）。**印のある EC2 では restore は何もしない（札にも触らない）ので、動いている EC2 に新しい `backup.sh` だけを置くと札が書かれず、backup が「札がない」で止まる。**その EC2 の ID を手で書く手順を infrastructure.md の 5.2 の 4 に書いた（PR⑪ の再レビュー）。作り直し（5.3）の途中で止まったときの直し方は 5.3 の 3b。
+- **競合の窓**：古い EC2 の backup が「札を読んだ直後・上げる前」に、新しい EC2 の restore が札を書くと、古い DB が 1 回だけ上がりうる。そのとき新しい EC2 はまだ書き込みを受けていない（restore の直後）ので、新しい EC2 は古い版から始まり、次の backup で上書きする。**失うのは、作り直しのとき失うものと同じ範囲**（最後のバックアップ以降）で、それより増えない。**ただし、古い EC2 の上げ（最大 300 秒かかる）が札の書き込みより前に始まっていて、そのあいだに新しい EC2 が書き込みを受け、手で `start cookshare-backup` した上げがその上げより先に済むと、S3 が一時的に古い版になる**（次の毎時の backup で新しい DB に直る。S3 のバージョン管理で、その間の版も残る）。だから作り直しの直後は、新しい EC2 で手動の backup をしない（毎時の timer に任せる）。S3 の条件つき書き込み（If-Match）は、権限・複雑さが増えるので使わない。
+
+**`aws` の呼び方**（偽の `aws` はこの形に答える。`--query` は使わない）：
+
+| 目的 | 呼び方 |
+| --- | --- |
+| 札を読む | `aws ssm get-parameter --name "$P" --output json`（成功の返事は `{"Parameter":{"Name":…,"Value":"i-…"}}`。ない場合は終了コード 254 で、標準エラーに `ParameterNotFound`。ほかの失敗は別の文言） |
+| 札を書く | `aws ssm put-parameter --name "$P" --type String --overwrite --value "$ID"` |
+
+**場面**
+
+| # | 場面 | 期待 |
+| --- | --- | --- |
+| R50 | 通常の戻し（S3 から戻す）が成功 | 札に自分の ID が書かれる。**書く呼び出しは、印を作るより前**（偽の aws が順番を記録）。JWT_SECRET の作り直しもこれまでどおり |
+| R51 | 最初のデプロイ（空の DB で始める）が成功 | 札に自分の ID が書かれる（印の前） |
+| R52 | 再開（印なし・DB あり・pending あり・指紋が同じ）が成功 | 札に自分の ID が書かれる（印の前） |
+| R53 | 札を書くのが失敗する | `restore failed:` が **ちょうど 1 行**・終了コード 1・印は作らない（DB は置かれたあとでも、次の起動で再開できる） |
+| R54 | 印あり・pending なし（ふつうの再起動） | aws を呼ばない（札にも触らない）。今までの R のとおり |
+| R55 | `COOKSHARE_INSTANCE_ID` が空・偽の `curl`（IMDS）が `i-0abc` を返す | 札に `i-0abc` が書かれる（トークンを取ってから ID を取る順。どちらも `--max-time 5`） |
+| R56 | `COOKSHARE_INSTANCE_ID` が空・IMDS が失敗する（偽の `curl` が失敗）・空の返事 | `restore failed:`・印なし・鍵（JWT_SECRET）も作り直さない（早い段階で分かるので、取り消せない処理の前に止まる） |
+| B30 | 札が自分の ID と同じ | 上がる。`backup ok` の行 |
+| B31 | 札が別の EC2 の ID | **上げない**（S3 への cp なし）・終了コード 1・`backup failed:` の理由に自分の ID と札の ID・`backup ok` なし |
+| B32 | 札がない（`ParameterNotFound`） | 上げない・終了コード 1・`backup failed:` の理由に「札がない」 |
+| B33 | 札を読むのが別の理由で失敗（権限・通信） | 上げない・終了コード 1・`backup failed:` の理由に「読めない」。B32 と理由の文言がちがう |
+| B34 | 自分の ID が分からない（`COOKSHARE_INSTANCE_ID` が空・IMDS 失敗） | 上げない・終了コード 1・`backup failed:` |
+| B35 | 印がない（今までの「何も上げずに終わる」） | 終了コード 0・aws なし（札も読まない）。今までのとおり |
+| B36 | 札の値の前後に空白・改行が付いている／大文字小文字がちがう | 前後の空白・改行は取って比べる。大文字小文字は区別する（ちがえば B31） |
+| B37 | 札の確かめは、S3 に上げる呼び出しより前に 1 回（偽の aws が順番を記録）。札のちがいで止まったとき、一時ファイル（`backup-tmp/`）は消える | 順番が合う・一時ファイルが残らない |
+
+**【再レビュー（2026-11-15）で追加】IMDS の再試行（restore のみ）**：restore の IMDS の 2 回の curl には `--retry 2 --retry-delay 1` を付ける（起動の直後に 1 回つまずいても、サーバーが上がらなくならないように。restore は oneshot で自動の再試行がない）。backup は付けない（失敗しても 1 時間後の timer がやり直す）。1 回の curl の最悪は 5 秒×3 回＋待ち 2 秒＝17 秒、2 回で 34 秒。restore の最悪の見積もりは 300＋280＋310＋34＝924 秒、＋60 で 984 ≦ 1020（17 分）。R31b は curl を数えないので、docs と script のコメントの数字を手でそろえる（`--retry` を足したら、ここの数字も直す）。
+
+追加の場面（再レビューの指摘 3 の穴をふさぐ）：
+
+| # | 場面 | 期待 |
+| --- | --- | --- |
+| R57 | restore の IMDS の curl の引数 | 2 回とも `--max-time 5`・`--retry 2`・`--retry-delay 1` が付いている（偽の curl の引数の記録で確かめる）。backup の curl には `--retry` が付いていない |
+| R58 | IMDS の返事・`COOKSHARE_INSTANCE_ID` の形がちがう（`<html>…`・空白入り・大文字の `I-0ABC`・`i-` なし・33 文字以上の 16 進・`i-` の後が 16 進でない文字） | restore は `restore failed:`（ちょうど 1 行）・印なし・鍵（JWT_SECRET）も作り直さない・札も書かない。形が合う `i-0abc`・`i-` ＋ 17 桁・32 桁の 16 進は通る |
+| B38 | `COOKSHARE_INSTANCE_ID` や IMDS の返事が R58 の形ちがい | backup は上げずに `backup failed:`・終了コード 1。形が合うときは B30 のとおり上がる |
+| B39 | 札の返事が、(a) JSON でない文字列 (b) `Parameter` はあるが `Value` がない (c) `Value` が文字列でない（数・配列・null）(d) `Value` が空文字列 (e) `Value` が空白・タブ・改行だけ | どれも上げない・終了コード 1・`backup failed:`。(a)(b)(c) の理由は「読めない」（返事の形がちがう）、(d)(e) の理由は「値が空」。どれも「札がない」とは書かない |
+| R53b | 空の DB で始める経路で、札を書くのが失敗し、**直してもう一度動かす** | 1 回目は R53 のとおり（`restore failed:` 1 行・印なし）。2 回目は、残った 0 バイトの DB を壊れた途中の DB として捨て、もう一度空の DB で始める：`restore ok (empty start)`・札が書かれる・印ができる |
+
+**Terraform の側**（`scenarios-terraform.md` にも書く）：EC2 の IAM に `ssm:GetParameter`・`ssm:PutParameter` を、`parameter/cookshare/active-instance` の ARN だけに（`*` と `DeleteParameter` は付けない）。
+
+### 9.1 実装で決まったこと（2026-11-15）
+
+| 内容 | 決め |
+| --- | --- |
+| restore が自分の ID を取る時点 | 前提の確認（コマンド・数字の設定）の直後、ロック・STATE_DIR の持ち主の直し・JWT_SECRET の作り直し・DB を置くより前（R56）。印があるとき（R54）は、その前の 1 回目の印の確かめで終わるので、`curl` も呼ばない |
+| 札を書く順 | どの経路でも「JWT_SECRET の作り直し → 札 → 印」。通常の戻しは DB を置く → 置いたあとの確かめ → 鍵 → 札 → 印。空の DB で始めるときは 鍵 → 0 バイトの DB → 札 → 印。再開は 確かめ → 鍵 → 札 → 警告の行 → 印。札が書けずに止まったときは、DB と pending が残るので、次の起動は再開（通常の戻し）か、0 バイトの DB を「壊れた途中の DB」として捨ててやり直す（空の DB で始める） |
+| 自分の ID の形 | `^i-[0-9a-f]{1,32}$` だけを許す（`COOKSHARE_INSTANCE_ID` も IMDS の返事も同じ）。ちがえば restore は `restore failed:`、backup は `backup failed:`（HTML などの返事を札に書かない・比べない） |
+| backup が自分の ID を取る時点 | ロックを取って印を見直したあと、DB を写す前（分からなければ、写さずに止まる）。札を読むのは、`head-object` の比べのあと・`s3 cp` の直前の 1 回 |
+| 札の返事の読み方 | `sqlite3` の JSON 関数で `$.Parameter.Value` を読み、文字列のときだけ使う（JSON でない・値がない・文字列でないは「読めない」）。前後の空白・タブ・改行（`[[:space:]]`）だけを取る。取ったあと空なら「値が空」として上げない |
+| 理由の文言 | 札がない＝「札がないため上げません（…）」、読めない＝「札（…）を読めないため上げません（…「札なし」とは区別して止まります）」、ちがう＝「札（…）が別の EC2（<札の ID>）を指しているため上げません。この EC2 は <自分の ID> です」 |
+| unit の環境変数 | `COOKSHARE_ACTIVE_PARAM`・`COOKSHARE_INSTANCE_ID` は unit に書かない（札の名前は script の既定値と `infra/app/main.tf` の local `active_param_name` が同じ。ID は IMDS で取る） |
+| 時間の見積もり | 8.1 の N-1 の【9 節で変更】。restore の `TimeoutStartSec` を 17 分にした |

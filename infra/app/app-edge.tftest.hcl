@@ -20,7 +20,7 @@
 #   CachingDisabled                4135ea2d-6df8-44a3-9df3-4b5a84be39ad
 #   CachingOptimized               658327ea-f89d-4fab-a63d-7e88639e58f6
 #   AllViewerExceptHostHeader      b689b0a8-53d0-40ab-baf2-68738e2966ac
-#   Managed-SecurityHeadersPolicy  67f7725c-6f97-4210-82d7-5512b698a03c
+#   Managed-SecurityHeadersPolicy  67f7725c-6f97-4210-82d7-5512b31e9d03
 #
 # command = apply にしている理由：資源の arn・id は plan では「あとで決まる」になり、中身が読めないため。
 # 偽物の provider なので、本物の AWS には何も作られない。
@@ -183,12 +183,12 @@ run "A5_security_headers_policy" {
   command = apply
 
   assert {
-    condition     = one(aws_cloudfront_distribution.main.default_cache_behavior).response_headers_policy_id == "67f7725c-6f97-4210-82d7-5512b698a03c"
-    error_message = "既定の振る舞いに Managed-SecurityHeadersPolicy（67f7725c-6f97-4210-82d7-5512b698a03c）が付いていない"
+    condition     = one(aws_cloudfront_distribution.main.default_cache_behavior).response_headers_policy_id == "67f7725c-6f97-4210-82d7-5512b31e9d03"
+    error_message = "既定の振る舞いに Managed-SecurityHeadersPolicy（67f7725c-6f97-4210-82d7-5512b31e9d03）が付いていない"
   }
 
   assert {
-    condition     = length(aws_cloudfront_distribution.main.ordered_cache_behavior) >= 2 && alltrue([for b in aws_cloudfront_distribution.main.ordered_cache_behavior : b.response_headers_policy_id == "67f7725c-6f97-4210-82d7-5512b698a03c"])
+    condition     = length(aws_cloudfront_distribution.main.ordered_cache_behavior) >= 2 && alltrue([for b in aws_cloudfront_distribution.main.ordered_cache_behavior : b.response_headers_policy_id == "67f7725c-6f97-4210-82d7-5512b31e9d03"])
     error_message = "Managed-SecurityHeadersPolicy が付いていない ordered_cache_behavior がある"
   }
 }
@@ -229,6 +229,18 @@ run "A6_no_custom_domain_waf_edge" {
 }
 
 # A7：VPC オリジンは EC2 を指す・ポート 8080・http-only。CloudFront の origin もその VPC オリジンを使う
+# 1-5 で本物の AWS に試して分かった（2026-11-15）：CloudFront が使っている VPC オリジンは、更新も削除もできない
+# （CannotUpdateEntityWhileInUse）。EC2 を作り直すと arn が変わるので、「更新」ではなく「新しい名前の VPC オリジンを先に作り、
+# CloudFront を付けかえてから古いものを消す」形にする。名前に EC2 の ID を入れて、作り直しのたびに別の名前にする
+run "A7_vpc_origin_name_follows_instance" {
+  command = apply
+
+  assert {
+    condition     = strcontains(one(aws_cloudfront_vpc_origin.app.vpc_origin_endpoint_config).name, aws_instance.app.id)
+    error_message = "VPC オリジンの名前に EC2 の ID（aws_instance.app.id）が入っていない（作り直しのとき、同じ名前のまま更新しようとして AWS に断られる）"
+  }
+}
+
 run "A7_vpc_origin" {
   command = apply
 

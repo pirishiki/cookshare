@@ -13,15 +13,16 @@ resource "aws_cloudwatch_log_group" "app" {
 # アプリのログは JSON（行の頭が「{」）なので数えない。利用者が URL に「backup ok」と書いて送っても
 # （アクセスログの path に入る）、バックアップの知らせが黙らないように
 locals {
-  script_line_regex = "%^[0-9]{4}-[0-9]{2}-[0-9]{2}T%"
-  metric_namespace  = "CookShare"
+  # 日時の縛りと言葉を 1 つの正規表現（%…%）にまとめる。引用符つきの言葉と %…% は 1 つの pattern に並べられない（1-5 で test-metric-filter が断った）
+  script_line_prefix = "%^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* "
+  metric_namespace   = "CookShare"
 }
 
 # backup.sh が S3 に上げられたときに書く「backup ok」の行を数える
 resource "aws_cloudwatch_log_metric_filter" "backup_ok" {
   name           = "cookshare-backup-ok"
   log_group_name = aws_cloudwatch_log_group.app.name
-  pattern        = "\"backup ok\" ${local.script_line_regex}"
+  pattern        = "${local.script_line_prefix}backup ok%"
 
   metric_transformation {
     name      = "BackupOk"
@@ -34,7 +35,7 @@ resource "aws_cloudwatch_log_metric_filter" "backup_ok" {
 resource "aws_cloudwatch_log_metric_filter" "restore_failed" {
   name           = "cookshare-restore-failed"
   log_group_name = aws_cloudwatch_log_group.app.name
-  pattern        = "\"restore failed\" ${local.script_line_regex}"
+  pattern        = "${local.script_line_prefix}restore failed%"
 
   metric_transformation {
     name      = "RestoreFailed"
@@ -48,7 +49,7 @@ resource "aws_cloudwatch_log_metric_filter" "restore_failed" {
 resource "aws_cloudwatch_log_metric_filter" "server_failed" {
   name           = "cookshare-server-failed"
   log_group_name = aws_cloudwatch_log_group.app.name
-  pattern        = "\"server failed\" ${local.script_line_regex}"
+  pattern        = "${local.script_line_prefix}server failed%"
 
   metric_transformation {
     name      = "ServerFailed"

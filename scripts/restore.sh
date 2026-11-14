@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
 # 起動のたびに動く「戻し」（cookshare-restore.service の oneshot から呼ばれる）。
 # 決まりは docs/infrastructure.md の 4.2 と、docs/scenarios-restore.md（5・5.1 節、6 節、6 節を上書きする 7 節、
-# 7 節を上書きする 8 節）。
+# 7 節を上書きする 8 節、動かす EC2 の札の 9 節）。
 #
-# 2 つの合図の意味（1 つに決めておく。意味が曖昧だと、手作業で同じ状態を作ったときに黙って別の動きをする）
+# 3 つの合図の意味（1 つに決めておく。意味が曖昧だと、手作業で同じ状態を作ったときに黙って別の動きをする）
 #   印（M）＝$STATE_DIR/.restore-done … この EC2 の DB は確かめ済みで、サーバーを動かしてよい。必ず最後に作る
 #   pending（P）＝$STATE_DIR/.restore-pending … いま restore が DB を置こうとしている（置く前に作り、印のあとに消す）。
 #     中身は「sha256=<置く DB の sha256>」の 1 行（8 節）。いまの DB がこの指紋と同じときだけ「自分が置いたもの」とみなす
+#   札（A）＝SSM の $ACTIVE_PARAM（既定 /cookshare/active-instance）… いま動かす EC2 の ID。backup は札が自分の ID の
+#     ときだけ S3 に上げる（9 節。EC2 の作り直しで残った古い EC2 が、新しい EC2 のデータを古い DB で上書きしないため）。
+#     restore は、JWT_SECRET の作り直しのあと・印の前に、自分の ID を書く（通常の戻し・空の DB で始める・再開の 3 つとも）。
+#     書けなければ印を作らずに止まる。自分の ID（COOKSHARE_INSTANCE_ID、空なら IMDSv2）は、取り消せない処理
+#     （JWT_SECRET の作り直し・DB を置く）より前に取る（R56。取れなければ何も変えずに止まる）
 #
-# 状態の組み合わせ表（docs/scenarios-restore.md 6.4 と 8.2）
-#   M あり・P なし                  … 何もしない（aws を呼ばない）
+# 状態の組み合わせ表（docs/scenarios-restore.md 6.4・8.2・9 節）
+#   M あり・P なし                  … 何もしない（aws も curl も呼ばない。札にも触らない＝R54）
 #   M あり・P あり                  … P だけを消して終わる（残すと、4.4 で印だけ消したとき「途中の跡」と誤認する）
-#   M なし・D なし・P どちらでも    … 通常の戻し（S3 を調べる。古い -wal・-shm は消す）
-#   M なし・D あり・P あり・指紋が同じ … DB が確かめて OK なら、鍵の作り直しだけやり直す。壊れていればダウンロードからやり直す
+#   M なし・自分の ID が分からない  … 止まる（下のどの行よりも先。何も変えない＝R56）
+#   M なし・D なし・P どちらでも    … 通常の戻し（S3 を調べる。古い -wal・-shm は消す）→ 鍵 → 札 → 印
+#   M なし・D あり・P あり・指紋が同じ … DB が確かめて OK なら、鍵の作り直し → 札 → 印。壊れていればダウンロードからやり直す
 #   M なし・D あり・P あり・指紋がちがう … 止まる（置いたあとにサーバーが書いた・手で置いた DB。4.4 で退避を忘れた）
 #   M なし・D あり・P なし          … 止まる（自分が置いた DB ではない。手作業の途中かもしれない）
+#   札を書けない（どの経路でも）    … 止まる（印なし。DB を置いたあとなら pending が残り、次の起動で再開する＝R53）
 # 止まるときは「restore failed: <理由>」を 1 行出して終了コード 1。
 set -euo pipefail
 # 関数の中で失敗したときも ERR の trap が働くようにする（set -euo と同じ行に書くと S2 の検査が読めないので別の行）
@@ -29,6 +36,10 @@ STATE_DIR="${COOKSHARE_STATE_DIR:-/var/lib/cookshare}"
 DB="${COOKSHARE_DB:-$STATE_DIR/cookshare.db}"
 SERVICE_USER="${COOKSHARE_SERVICE_USER:-cookshare}"
 SECRET_PARAM="${COOKSHARE_SECRET_PARAM:-/cookshare/jwt-secret}"
+# 動かす EC2 の札（9 節）。値は EC2 の ID（秘密ではないので String）
+ACTIVE_PARAM="${COOKSHARE_ACTIVE_PARAM:-/cookshare/active-instance}"
+# 自分の EC2 の ID。空なら IMDSv2 で取る（本番の unit は渡さない。テストは決まった値を入れる）
+SELF_ID="${COOKSHARE_INSTANCE_ID:-}"
 LOG_FILE="${COOKSHARE_LOG:-/var/log/cookshare/restore.log}"
 export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-ap-southeast-2}"
 # aws が詰まっても無期限に待たない（oneshot の unit が止まったままになる）。通常の API と、DB の転送で分ける（秒）
@@ -36,8 +47,10 @@ AWS_TIMEOUT="${COOKSHARE_AWS_TIMEOUT:-60}"
 AWS_COPY_TIMEOUT="${COOKSHARE_AWS_COPY_TIMEOUT:-300}"
 # ロックを待つ上限（秒）。2 つのロック（.restore.lock と .backup.lock）を**合わせて**この時間まで待つ（締切を共有する。
 # 1 つ目で使った時間を引いた残りで 2 つ目を待つ）。backup が動いている間は待つが、永久には待たない。
-# 既定値での最長は「待ち 300 ＋ aws 1 回ごとの上限（timeout の -k 10 秒つき）の合計：一覧・バージョン管理・鍵が 60＋10、
-# ダウンロードが 300＋10 ＝ 820 秒」で、unit の TimeoutStartSec（restore 15 分＝900 秒）より短い（余裕 60 秒以上）。
+# 既定値での最長は「待ち 300 ＋ aws 1 回ごとの上限（timeout の -k 10 秒つき）の合計：一覧・バージョン管理・鍵・札の 4 回が
+# 60＋10、ダウンロードが 300＋10 ＋ IMDS（curl --max-time 5 に --retry 2 --retry-delay 1。1 回の最悪は 5×3＋待ち 2 ＝ 17 秒、
+# 2 回で 34 秒）＝ 924 秒」で、unit の TimeoutStartSec
+# （restore 17 分＝1020 秒）より短い（924＋60＝984 ≦ 1020。札を足す前は 820 秒・15 分だった）。
 # 待ちの途中で systemd に殺されると、trap が動かず失敗の行が出ないため（docs/scenarios-restore.md の 7.1・8.1。
 # この不等式は scripts/test の R31b が、script と infra/app/user_data.sh.tftpl の値から計算して確かめる）
 LOCK_WAIT="${COOKSHARE_LOCK_WAIT:-300}"
@@ -265,6 +278,36 @@ rotate_secret() {
   SECRET_FILE=""
 }
 
+# 自分の EC2 の ID を SELF_ID に入れる（9 節）。COOKSHARE_INSTANCE_ID があればそれ、なければ IMDSv2
+# （トークンを PUT で取ってから ID を GET。どちらも --max-time 5 --retry 2 --retry-delay 1。起動の直後に 1 回つまずいても、
+# サーバーが上がらなくならないように。restore は oneshot で自動の再試行がない）。取れない・形がちがうときは止まる。
+# 取り消せない処理（JWT_SECRET の作り直し・DB を置く）より前に呼ぶ（R56）
+resolve_self_id() {
+  local tok rc=0
+  if [ -z "$SELF_ID" ]; then
+    command -v curl >/dev/null 2>&1 || die "この EC2 の ID が分かりません（COOKSHARE_INSTANCE_ID が空で、IMDS に聞く curl コマンドが見つかりません）"
+    tok="$(curl -fsS -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" --max-time 5 --retry 2 --retry-delay 1 \
+      http://169.254.169.254/latest/api/token 2>/dev/null)" || rc=$?
+    [ "$rc" -eq 0 ] || die "この EC2 の ID が分かりません（IMDS のトークンを取れませんでした。curl の終了コード $rc）"
+    [ -n "$tok" ] || die "この EC2 の ID が分かりません（IMDS のトークンが空でした）"
+    SELF_ID="$(curl -fsS -H "X-aws-ec2-metadata-token: $tok" --max-time 5 --retry 2 --retry-delay 1 \
+      http://169.254.169.254/latest/meta-data/instance-id 2>/dev/null)" || rc=$?
+    tok=""
+    [ "$rc" -eq 0 ] || die "この EC2 の ID が分かりません（IMDS から instance-id を取れませんでした。curl の終了コード $rc）"
+    [ -n "$SELF_ID" ] || die "この EC2 の ID が分かりません（IMDS の instance-id が空でした）"
+  fi
+  # 札に書く値・backup が比べる値なので、EC2 の ID の形（i- と 16 進）だけを許す（HTML の返事などを札に書かない）
+  [[ "$SELF_ID" =~ ^i-[0-9a-f]{1,32}$ ]] \
+    || die "この EC2 の ID の形がちがいます（i- と 16 進数のはず: $(printf '%s' "$SELF_ID" | head -n 1 | cut -c 1-50)）"
+}
+
+# 動かす EC2 の札に自分の ID を書く（9 節・4.2 の 7）。JWT_SECRET の作り直しのあと・印の前に呼ぶ。
+# 書けなければ止まる（印を作らない。古い EC2 の backup が、新しい EC2 のデータを古い DB で上書きしうるため）
+write_active() {
+  run_aws "$AWS_TIMEOUT" ssm put-parameter --name "$ACTIVE_PARAM" --type String --overwrite --value "$SELF_ID" \
+    || die "動かす EC2 の札（$ACTIVE_PARAM）に、この EC2 の ID を書けませんでした（put-parameter。印を作らずに止まります）$(aws_reason)"
+}
+
 # DB を本物の場所に置く（5。これが戻しの本体）。pending は「置く前」に作る：
 # 置いたあとに止まっても、次の起動が「自分が置いた途中のもの」と分かるようにするため。
 # pending には置く DB の指紋（sha256）を書く（8 節の C-1）：置いたあとにサーバーが書いた DB や、手で置いた DB を、
@@ -316,7 +359,7 @@ finish_if_marked() {
 }
 
 # ---------------------------------------------------------------------------
-# 1. 印があれば何もしない（aws も sqlite3 も呼ばない）
+# 1. 印があれば何もしない（aws も sqlite3 も curl（IMDS）も呼ばない。札にも触らない＝R54）
 # ---------------------------------------------------------------------------
 finish_if_marked
 
@@ -334,6 +377,10 @@ command -v sha256sum >/dev/null 2>&1 || die "sha256sum コマンドが見つか�
 is_number "$LOCK_WAIT" || die "COOKSHARE_LOCK_WAIT が数字ではありません"
 is_number "$AWS_TIMEOUT" || die "COOKSHARE_AWS_TIMEOUT が数字ではありません"
 is_number "$AWS_COPY_TIMEOUT" || die "COOKSHARE_AWS_COPY_TIMEOUT が数字ではありません"
+[ -n "$ACTIVE_PARAM" ] || die "COOKSHARE_ACTIVE_PARAM が空です"
+# 自分の EC2 の ID を、取り消せない処理（JWT_SECRET の作り直し・DB を置く）より前に取る（9 節の R56。
+# 札を書く段になって分からないと、鍵だけ作り直して止まることになる）
+resolve_self_id
 
 # STATE_DIR がなければ作る。持ち主・権限は、すでにあるときも直す（root で作られたまま残っていると、
 # サーバーや backup が中に書けない。「なければ作る」だけだと、前の手作業や user_data が root で作った場合に直らない。7.1）
@@ -405,6 +452,8 @@ if [ -e "$DB" ]; then
     rotate_secret
     # 指紋が同じでも、「置いたあと何も書かれていない DB」を 4.4 で退避し忘れた場合とは区別できない（8.2 の残り）。
     # 人が気づけるように、警告の行を 1 行残す（アラームは鳴らない）
+    # 動かす EC2 の札（9 節。鍵のあと・印の前）
+    write_active
     log_line "restore warning: 途中で止まった戻しの続きをやり直しました（ダウンロードはしていません）。4.4 の手作業のあとなら、DB と -wal・-shm を退避し .restore-pending を消してから動かしたかを確かめてください（退避していなければ、選んだ版は戻っていません）"
     make_marker "restore ok (resumed after interruption)"
     exit 0
@@ -469,6 +518,9 @@ if [ "$N_ANY" -eq 0 ]; then
   # 新しい環境で使えないようにするため（7.1。通常の戻しと同じ決まり）。失敗したら印を作らずに止まる
   rotate_secret
   place_db "$EMPTY_DB"
+  # 動かす EC2 の札（9 節。鍵のあと・印の前）。書けなければ印なしで止まる（次の起動は、置いた 0 バイトの DB と
+  # pending から「壊れた途中の DB」としてやり直し、もう一度 empty start になる）
+  write_active
   make_marker "restore ok (empty start)"
   exit 0
 fi
@@ -503,8 +555,8 @@ revoke_all_tokens "$NEW_DB" "取ってきた DB"
 fix_owner_mode "$NEW_DB"
 
 # ---------------------------------------------------------------------------
-# 6. 名前を付けかえて置く（5）→ 鍵の作り直し（6）→ 印（7）
-#    鍵が失敗したら印は作らない（サーバーが古い鍵のまま起動しないように）。
+# 6. 名前を付けかえて置く（5）→ 鍵の作り直し（6）→ 動かす EC2 の札（7）→ 印（8）
+#    鍵か札が失敗したら印は作らない（サーバーが古い鍵のまま起動しないように。古い EC2 の backup が上書きしないように）。
 #    DB と pending は置いてあるので、次の起動は「印なし・DB あり・pending あり」として、3 からやり直す
 # ---------------------------------------------------------------------------
 place_db "$NEW_DB"
@@ -512,4 +564,6 @@ place_db "$NEW_DB"
 # 置く前の確かめをすり抜けて、更新が置いた DB に入っていない場合に、印を作らず止まるため（7.1・R34）
 verify_all_revoked "$DB" "置いたあとの DB"
 rotate_secret
+# 動かす EC2 の札（9 節。鍵のあと・印の前）。書けなければ印なしで止まる（DB と pending は置いてあるので、次の起動は再開になる）
+write_active
 make_marker "restore ok"
