@@ -527,6 +527,9 @@ do_put_active() { # type overwrite value
 # 9 節の呼び方：aws ssm get-parameter --name "$P" --output json（札を読む）
 #   FAKE_ACTIVE_GET_MODE: ok（既定。値は FAKE_ACTIVE_VALUE、なければ FAKE_SELF_ID）／notfound（終了コード 254・ParameterNotFound）／
 #                         fail_denied（254・権限）／fail_network（255・通信）
+#                         返事の形がおかしい（終了コード 0）：bad_json（JSON でない）／no_value（Parameter はあるが Value がない）／
+#                         value_number（Value が数）／value_array（配列）／value_null（null）
+#                         （Value が空文字列・空白だけは、ok のまま FAKE_ACTIVE_VALUE="" や $' \t\n' で作る）
 do_get_param() {
   local name="" output=""
   while [ $# -gt 0 ]; do
@@ -547,6 +550,11 @@ do_get_param() {
       v=${v//$'\t'/\\t}
       v=${v//$'\r'/\\r}
       printf '{"Parameter":{"Name":"%s","Type":"String","Value":"%s","Version":3,"LastModifiedDate":"2026-11-15T00:00:00.000000+00:00","ARN":"arn:aws:ssm:ap-southeast-2:123456789012:parameter%s","DataType":"text"}}\n' "$name" "$v" "$name" ;;
+    bad_json) echo 'これは JSON ではない {{{' ;;
+    no_value) printf '{"Parameter":{"Name":"%s","Type":"String","Version":3}}\n' "$name" ;;
+    value_number) printf '{"Parameter":{"Name":"%s","Type":"String","Value":42,"Version":3}}\n' "$name" ;;
+    value_array) printf '{"Parameter":{"Name":"%s","Type":"String","Value":["%s"],"Version":3}}\n' "$name" "$FAKE_SELF_ID" ;;
+    value_null) printf '{"Parameter":{"Name":"%s","Type":"String","Value":null,"Version":3}}\n' "$name" ;;
     notfound)
       errmsg "An error occurred (ParameterNotFound) when calling the GetParameter operation: "; exit 254 ;;
     fail_denied)
@@ -649,7 +657,8 @@ FAKE_DF_EOF
 # 偽の curl（PATH の先頭。9 節：自分の EC2 の ID を IMDSv2 で取る）。約束は次の 2 回だけ（順番どおり）：
 #   1) curl -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" --max-time 5 http://169.254.169.254/latest/api/token
 #   2) curl -H "X-aws-ec2-metadata-token: <1 の返事>" --max-time 5 http://169.254.169.254/latest/meta-data/instance-id
-#   （-s・-S・-f など、返事の形を変えないだけの旗は付いていてよい）
+#   （-s・-S・-f など、返事の形を変えないだけの旗は付いていてよい。--retry N・--retry-delay N（N は数字）も、どちらの script でも受けつける。
+#     restore には付き、backup には付かないことは、場面 R57 が curl.log の引数で確かめる）
 #   FAKE_IMDS_MODE: fail（既定。1 が失敗＝終了コード 7）／ok（ID は FAKE_IMDS_ID、既定 i-0abc）／
 #                   empty_token（1 が成功だが空の返事）／fail_id（2 が失敗）／empty_id（2 が成功だが空の返事）
 #   呼ばれたことは events.log の IMDS_TOKEN・IMDS_ID と curl.log に残る
@@ -675,6 +684,8 @@ while [ $# -gt 0 ]; do
     -X|--request) [ $# -ge 2 ] || bad "$@"; method=$2; shift 2 ;;
     -H|--header) [ $# -ge 2 ] || bad "$@"; headers+=("$(norm "$2")"); shift 2 ;;
     -m|--max-time) [ $# -ge 2 ] || bad "$@"; maxtime=$2; shift 2 ;;
+    # 再試行の旗（9 節の再レビュー）。restore だけが付ける約束だが、付いているかどうかは場面（R57）が curl.log で確かめる。値は数字だけ
+    --retry|--retry-delay) { [ $# -ge 2 ] && [[ "$2" =~ ^[0-9]+$ ]]; } || bad "$@"; shift 2 ;;
     -s|-S|-f|-sS|-Ss|-fs|-sf|-fsS|-fSs|-sSf|-sfS|-Sfs|-Ssf|--silent|--show-error|--fail) shift ;;
     http://*) url=$1; shift ;;
     *) bad "$1" ;;

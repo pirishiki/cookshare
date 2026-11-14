@@ -48,8 +48,9 @@ AWS_COPY_TIMEOUT="${COOKSHARE_AWS_COPY_TIMEOUT:-300}"
 # ロックを待つ上限（秒）。2 つのロック（.restore.lock と .backup.lock）を**合わせて**この時間まで待つ（締切を共有する。
 # 1 つ目で使った時間を引いた残りで 2 つ目を待つ）。backup が動いている間は待つが、永久には待たない。
 # 既定値での最長は「待ち 300 ＋ aws 1 回ごとの上限（timeout の -k 10 秒つき）の合計：一覧・バージョン管理・鍵・札の 4 回が
-# 60＋10、ダウンロードが 300＋10 ＋ IMDS（curl --max-time 5 を 2 回）10 ＝ 900 秒」で、unit の TimeoutStartSec
-# （restore 17 分＝1020 秒）より短い（余裕 60 秒以上。札を足す前は 820 秒・15 分だった）。
+# 60＋10、ダウンロードが 300＋10 ＋ IMDS（curl --max-time 5 に --retry 2 --retry-delay 1。1 回の最悪は 5×3＋待ち 2 ＝ 17 秒、
+# 2 回で 34 秒）＝ 924 秒」で、unit の TimeoutStartSec
+# （restore 17 分＝1020 秒）より短い（924＋60＝984 ≦ 1020。札を足す前は 820 秒・15 分だった）。
 # 待ちの途中で systemd に殺されると、trap が動かず失敗の行が出ないため（docs/scenarios-restore.md の 7.1・8.1。
 # この不等式は scripts/test の R31b が、script と infra/app/user_data.sh.tftpl の値から計算して確かめる）
 LOCK_WAIT="${COOKSHARE_LOCK_WAIT:-300}"
@@ -278,17 +279,18 @@ rotate_secret() {
 }
 
 # 自分の EC2 の ID を SELF_ID に入れる（9 節）。COOKSHARE_INSTANCE_ID があればそれ、なければ IMDSv2
-# （トークンを PUT で取ってから ID を GET。どちらも --max-time 5）。取れない・形がちがうときは止まる。
+# （トークンを PUT で取ってから ID を GET。どちらも --max-time 5 --retry 2 --retry-delay 1。起動の直後に 1 回つまずいても、
+# サーバーが上がらなくならないように。restore は oneshot で自動の再試行がない）。取れない・形がちがうときは止まる。
 # 取り消せない処理（JWT_SECRET の作り直し・DB を置く）より前に呼ぶ（R56）
 resolve_self_id() {
   local tok rc=0
   if [ -z "$SELF_ID" ]; then
     command -v curl >/dev/null 2>&1 || die "この EC2 の ID が分かりません（COOKSHARE_INSTANCE_ID が空で、IMDS に聞く curl コマンドが見つかりません）"
-    tok="$(curl -fsS -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" --max-time 5 \
+    tok="$(curl -fsS -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" --max-time 5 --retry 2 --retry-delay 1 \
       http://169.254.169.254/latest/api/token 2>/dev/null)" || rc=$?
     [ "$rc" -eq 0 ] || die "この EC2 の ID が分かりません（IMDS のトークンを取れませんでした。curl の終了コード $rc）"
     [ -n "$tok" ] || die "この EC2 の ID が分かりません（IMDS のトークンが空でした）"
-    SELF_ID="$(curl -fsS -H "X-aws-ec2-metadata-token: $tok" --max-time 5 \
+    SELF_ID="$(curl -fsS -H "X-aws-ec2-metadata-token: $tok" --max-time 5 --retry 2 --retry-delay 1 \
       http://169.254.169.254/latest/meta-data/instance-id 2>/dev/null)" || rc=$?
     tok=""
     [ "$rc" -eq 0 ] || die "この EC2 の ID が分かりません（IMDS から instance-id を取れませんでした。curl の終了コード $rc）"

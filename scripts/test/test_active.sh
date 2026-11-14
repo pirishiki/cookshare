@@ -3,6 +3,8 @@
 # （CTX は lib.sh の fail が読む。ここから見ると「使われていない」ように見えるだけ）
 # 「動かす EC2 の札」（SSM の /cookshare/active-instance）のテスト。場面は docs/scenarios-restore.md の 9 節：
 #   restore.sh が札を書く R50〜R56・backup.sh が札を読んで自分の ID のときだけ上げる B30〜B37（＋偽の aws・curl の自己テスト T0h）。
+#   再レビュー（2026-11-15）の穴：R53b（空の DB で始める経路の札の失敗→直して 2 回目）・R57（IMDS の curl の --retry）・
+#   R58／B38（自分の ID の形）・B39（札の返事のおかしい形 5 種類）。
 # 1 つの場面＝1 つの関数 test_R<番号>_...／test_B<番号>_...。run.sh から source される（lib.sh・test_restore.sh・test_backup.sh が先に読まれている）。
 # 道具：偽の aws の ssm get-parameter・ssm put-parameter（札）と、偽の curl（IMDS）は lib.sh。
 #   札を書く記録は events.log の ACTIVE_PUT と active-put.log（書いた値）・active-put-state.log（書いた時点の印・DB）、
@@ -133,6 +135,20 @@ test_T0h_fake_active_param_and_curl() {
   rc=0
   PATH="$RUN_PATH" curl -sS -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" http://169.254.169.254/latest/api/token >/dev/null 2>&1 || rc=$?
   assert_eq "$rc" "99" "--max-time なしは約束外（99）"
+  # 再試行の旗：数字つきなら通り、curl.log に残る。数字でない・値なし・知らない旗は約束外
+  : > "$FAKE_DIR/unexpected.log"
+  : > "$FAKE_DIR/curl.log"
+  tok="$(PATH="$RUN_PATH" curl -sS -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" --max-time 5 --retry 2 --retry-delay 1 http://169.254.169.254/latest/api/token)"
+  assert_eq "$tok" "AQAFAKEIMDSTOKEN0123456789abcdef==" "--retry 2 --retry-delay 1 つきでもトークンが取れる"
+  assert_eq "$(count_in_file '--retry 2 --retry-delay 1' "$FAKE_DIR/curl.log")" "1" "curl.log に再試行の旗が残る"
+  assert_eq "$(count_in_file 'unexpected' "$FAKE_DIR/unexpected.log")" "0" "再試行の旗は約束外にならない"
+  local flags
+  for flags in "--retry x" "--retry" "--retry-delay -1" "--retry-delay" "--retries 2"; do
+    rc=0
+    # shellcheck disable=SC2086  # 旗を単語に分けて渡したい
+    PATH="$RUN_PATH" curl -sS -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" --max-time 5 $flags http://169.254.169.254/latest/api/token >/dev/null 2>&1 || rc=$?
+    assert_eq "$rc" "99" "約束外の旗（$flags）は 99"
+  done
   : > "$FAKE_DIR/unexpected.log"
 }
 
@@ -484,5 +500,193 @@ test_B37_check_before_upload_and_tmp_removed() {
       assert_events UPLOAD 0
       assert_dir_empty_or_absent "$FAKE_STATE_DIR/backup-tmp" "札で止まったのに backup-tmp/ に一時ファイルが残っている"
     fi
+  done
+}
+
+# ---------------------------------------------------------------------------
+# 【再レビュー（2026-11-15）で追加】R53b・R57・R58・B38・B39（9 節の末尾の「追加の場面」）
+# ---------------------------------------------------------------------------
+
+# 形のちがう ID と、通る ID（R58・B38 で共有）。形は ^i-[0-9a-f]{1,32}$（9.1）
+BAD_ID_LABELS=(html inner_space upper_case no_prefix hex_33 non_hex_char prefix_only)
+BAD_ID_VALUES=('<html><body>404 Not Found</body></html>' 'i-0abc def' 'I-0ABC' '0abc1234' 'i-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' 'i-0xyz' 'i-')
+GOOD_ID_LABELS=(short seventeen_hex thirty_two_hex)
+GOOD_ID_VALUES=('i-0abc' 'i-0123456789abcdef0' 'i-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+
+# curl.log の 1 行（"curl 引数…"）に、旗と値が単語としてちょうど入っている
+curl_line_has() { # 行 "旗 値"
+  case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac
+}
+
+test_R53b_empty_start_active_put_fails_then_fixed() {
+  describe "R53b: 空の DB で始める経路で札を書くのが失敗したら、restore failed:（1 行）・印なし。直してもう一度動かすと、残った 0 バイトの DB を捨ててやり直し、restore ok (empty start)・札が書かれる・印ができる"
+  new_ws
+  need_script restore || return 0
+  CTX="empty_start・1 回目"
+  export FAKE_ACTIVE_PUT_MODE=fail FAKE_LIST_MODE=none_empty
+  prep_object
+  run_script restore
+  assert_rc 1
+  assert_restore_failed
+  assert_restore_failed_colon
+  assert_events ACTIVE_PUT 1
+  assert_exists "$FAKE_DB" "札の前に 0 バイトの DB は置かれているはず"
+  if [ -e "$FAKE_DB" ]; then assert_eq "$(stat -c %s "$FAKE_DB")" "0" "残った DB の大きさ（0 バイト）"; fi
+  CTX="empty_start・直して 2 回目"
+  export FAKE_ACTIVE_PUT_MODE=ok
+  reset_fake_logs
+  run_script restore
+  assert_empty_start
+  assert_active_written "$FAKE_SELF_ID"
+  assert_active_before_marker
+  assert_eq "$(count_in_file 'restore failed' "$RUN_LOG")" "0" "2 回目のログに restore failed がある"
+}
+
+test_R57_imds_curl_args() {
+  describe "R57: restore の IMDS の curl は 2 回とも --max-time 5・--retry 2・--retry-delay 1 が付く（偽の curl の引数の記録 curl.log で確かめる）。backup の curl には --retry も --retry-delay も付かない（--max-time 5 は付く）"
+  new_ws
+  need_script restore || return 0
+  local line n
+  CTX="restore"
+  export COOKSHARE_INSTANCE_ID="" FAKE_IMDS_MODE=ok FAKE_IMDS_ID=i-0abc
+  prep_object
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_active_written "i-0abc"
+  assert_eq "$(count_in_file 'curl ' "$FAKE_DIR/curl.log")" "2" "restore の curl の回数（トークン・ID）"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    curl_line_has "$line" "--max-time 5" || fail "restore の curl に --max-time 5 がない: $line"
+    curl_line_has "$line" "--retry 2" || fail "restore の curl に --retry 2 がない: $line"
+    curl_line_has "$line" "--retry-delay 1" || fail "restore の curl に --retry-delay 1 がない: $line"
+  done < "$FAKE_DIR/curl.log"
+  CTX="backup"
+  reset_fake_logs
+  reset_uploads
+  prep_backup
+  export COOKSHARE_INSTANCE_ID="" FAKE_IMDS_MODE=ok FAKE_IMDS_ID="$FAKE_SELF_ID"
+  run_script backup
+  assert_rc 0
+  assert_events UPLOAD 1
+  n="$(count_in_file 'curl ' "$FAKE_DIR/curl.log")"
+  assert_eq "$n" "2" "backup の curl の回数（トークン・ID）"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    curl_line_has "$line" "--max-time 5" || fail "backup の curl に --max-time 5 がない: $line"
+    case "$line" in *--retry*) fail "backup の curl に --retry 系の旗が付いている（失敗は 1 時間後の timer がやり直す）: $line" ;; esac
+  done < "$FAKE_DIR/curl.log"
+}
+
+# 自分の ID を、環境変数か IMDS の返事のどちらかで渡す（第 1 引数 env／imds、第 2 引数 ID）
+_set_own_id() {
+  if [ "$1" = env ]; then
+    export COOKSHARE_INSTANCE_ID="$2"
+    export FAKE_IMDS_MODE=fail
+  else
+    export COOKSHARE_INSTANCE_ID=""
+    export FAKE_IMDS_MODE=ok FAKE_IMDS_ID="$2"
+  fi
+}
+
+test_R58_instance_id_shape_restore() {
+  describe "R58: 自分の ID の形がちがう（<html>…・空白入り・大文字・i- なし・33 文字以上の 16 進・16 進でない文字・i- だけ）なら、COOKSHARE_INSTANCE_ID でも IMDS の返事でも restore failed:（1 行）・印なし・鍵（JWT_SECRET）も札も書かない。形が合う ID（i-0abc・17 桁・32 桁）は通る"
+  new_ws
+  need_script restore || return 0
+  local i via id
+  for via in env imds; do
+    for i in "${!BAD_ID_VALUES[@]}"; do
+      id="${BAD_ID_VALUES[$i]}"
+      CTX="bad・$via・${BAD_ID_LABELS[$i]}"
+      reset_restore_state
+      reset_fake_logs
+      _set_own_id "$via" "$id"
+      prep_object
+      run_script restore
+      assert_rc 1
+      assert_restore_failed
+      assert_restore_failed_colon
+      assert_no_db
+      assert_events PUT 0
+      assert_events ACTIVE_PUT 0
+      assert_events DOWNLOAD 0
+      assert_absent "$FAKE_STATE_DIR/.restore-pending" "取り消せない処理の前に止まるので、pending も作らないはず"
+      if [ "$via" = env ]; then assert_no_imds; fi
+    done
+    for i in "${!GOOD_ID_VALUES[@]}"; do
+      id="${GOOD_ID_VALUES[$i]}"
+      CTX="good・$via・${GOOD_ID_LABELS[$i]}"
+      reset_restore_state
+      reset_fake_logs
+      _set_own_id "$via" "$id"
+      prep_object
+      run_script restore
+      assert_restore_success "$FAKE_DB"
+      assert_put_once_before_marker
+      assert_active_written "$id"
+    done
+  done
+}
+
+test_B38_instance_id_shape_backup() {
+  describe "B38: 自分の ID の形がちがう（R58 と同じ）なら、COOKSHARE_INSTANCE_ID でも IMDS の返事でも、札が同じ値でも上げずに backup failed:（1 行）・終了コード 1。形が合う ID は B30 のとおり上がる"
+  new_ws
+  need_script backup || return 0
+  local i via id
+  for via in env imds; do
+    for i in "${!BAD_ID_VALUES[@]}"; do
+      id="${BAD_ID_VALUES[$i]}"
+      CTX="bad・$via・${BAD_ID_LABELS[$i]}"
+      reset_fake_logs
+      reset_uploads
+      prep_backup
+      _set_own_id "$via" "$id"
+      # 札にも同じ（形のちがう）値を入れておく。形の確かめがなければ「同じ」で上がってしまう
+      export FAKE_ACTIVE_VALUE="$id"
+      run_script backup
+      assert_backup_stopped_by_active
+      assert_events UPLOAD 0
+    done
+    for i in "${!GOOD_ID_VALUES[@]}"; do
+      id="${GOOD_ID_VALUES[$i]}"
+      CTX="good・$via・${GOOD_ID_LABELS[$i]}"
+      reset_fake_logs
+      reset_uploads
+      prep_backup
+      _set_own_id "$via" "$id"
+      export FAKE_ACTIVE_VALUE="$id"
+      run_script backup
+      assert_rc 0
+      assert_events UPLOAD 1
+      assert_eq "$(count_in_file 'backup ok' "$RUN_LOG")" "1" "backup.log の「backup ok」の行数"
+    done
+  done
+}
+
+test_B39_active_reply_malformed() {
+  describe "B39: 札の返事が、(a) JSON でない (b) Value がない (c) Value が文字列でない（数・配列・null） (d) 空文字列 (e) 空白・タブ・改行だけ、のどれでも、上げずに backup failed:・終了コード 1。(a)(b)(c) の理由は「読めない」、(d)(e) は「値が空」。どれも「札がない」とは書かない"
+  new_ws
+  need_script backup || return 0
+  local -a labels=(a_not_json b_no_value c_number c_array c_null d_empty e_blank_only e_tab_newline)
+  local -a modes=(bad_json no_value value_number value_array value_null ok ok ok)
+  local -a values=(unused unused unused unused unused "" "   " $'\t\n ')
+  local i label
+  for i in "${!labels[@]}"; do
+    label="${labels[$i]}"
+    CTX="$label"
+    reset_fake_logs
+    reset_uploads
+    prep_backup
+    export FAKE_ACTIVE_GET_MODE="${modes[$i]}"
+    if [ "${modes[$i]}" = ok ]; then export FAKE_ACTIVE_VALUE="${values[$i]}"; else unset FAKE_ACTIVE_VALUE; fi
+    run_script backup
+    assert_backup_stopped_by_active
+    assert_events UPLOAD 0
+    assert_events ACTIVE_GET 1
+    assert_file_lacks "$RUN_LOG" "札がない" "返事がおかしいだけなのに「札がない」と書かれている（B32 と混ぜない）"
+    case "$label" in
+      d_*|e_*) assert_file_has "$RUN_LOG" "値が空" "backup failed の理由に「値が空」がない" ;;
+      *) assert_file_has "$RUN_LOG" "読めない" "backup failed の理由に「読めない」がない"
+         assert_file_lacks "$RUN_LOG" "値が空" "返事の形がちがうだけなのに「値が空」と書かれている" ;;
+    esac
   done
 }
