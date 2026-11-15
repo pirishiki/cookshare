@@ -388,7 +388,9 @@ func TestArrange_FM11_QueryCountDoesNotGrow(t *testing.T) {
 		return atomic.LoadInt64(cnt) - before
 	}
 	small := measure(t, 20)
-	large := measure(t, 100)
+	// 家族 100 件（元 1＋子 99）。子を 100 件にすると家族が 101 件になり、上限 100 件（FM7）で nodes が 100 件に切れるので、
+	// 「nodes＝n+1」の確かめが成り立たない
+	large := measure(t, 99)
 	if small == 0 {
 		t.Fatalf("（準備の失敗）問い合わせの数を数えられていない")
 	}

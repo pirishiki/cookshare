@@ -185,11 +185,10 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
 		}
 	case strings.HasPrefix(path, "/api/recipes/"):
-		// 差分の道 /api/recipes/{id}/diff（GET だけ。札は不要）。番号として読めなければ、ほかの道と同じく 404。
-		// diff 以外の下の道（5/extra など）は、このあとの番号の確認で 404 になる
-		if idPart, ok := strings.CutSuffix(strings.TrimPrefix(path, "/api/recipes/"), "/diff"); ok {
-			id, ok := parseRecipeID(idPart)
-			if !ok {
+		// 差分 /api/recipes/{id}/diff・家系図 /api/recipes/{id}/family（GET だけ。札は不要）。
+		// 番号として読めなければ、ほかの道と同じく 404。diff・family 以外の下の道（5/extra など）は、このあとの番号の確認で 404 になる
+		if id, sub, ok := recipeSubPath(path); ok {
+			if id == 0 {
 				writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
 				return
 			}
@@ -198,7 +197,11 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
 				return
 			}
-			a.getRecipeDiff(w, id)
+			if sub == "diff" {
+				a.getRecipeDiff(w, id)
+			} else {
+				a.getRecipeFamily(w, id)
+			}
 			return
 		}
 		// 番号として読めないものは、メソッドと札のあるなしによらず「ない道」として 404（札の確認より先）。
