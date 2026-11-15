@@ -14,7 +14,7 @@
 | # | 決めること | 決定（おすすめ） | 理由 |
 | --- | --- | --- | --- |
 | C1 | 戻したあとの「全員ログアウト」の SQL | **script の中で、一時ファイルに対して `UPDATE refresh_tokens SET revoked = 1`**。Go の側は変えない。**JWT_SECRET の作り直し（4.2 の 6）が、手元に残っているアクセストークンを全部使えなくする**ので、2 つで全員がログアウトされる | `refresh_tokens` は `token_hash`・`revoked` の列を持つ表（`backend/store.go`）。アクセストークンは署名だけで確かめるので、鍵を変えるのが確実 |
-| C2 | 「アプリの表がそろっている」の中身 | 表 **8 つ**（`users`・`refresh_tokens`・`revoked_tokens`・`login_attempts`・`recipes`・`recipe_ingredients`・`recipe_steps`・`idempotency_keys`）が全部ある。**【8 節で変更】**script の「必須の表」（`REQUIRED_TABLES`）の名前が全部あるか、で見る（数の「ちょうど」では比べない）。あとから足す表は `ADDED_LATER_TABLES` に入れ、必須にしない | `backend/store.go` の `schema` と同じ。増えたら script とテストも直す（テストで `store.go` の表の一覧と照らして、足し忘れを検知する。8.1 の C-2） |
+| C2 | 「アプリの表がそろっている」の中身 | 表 **8 つ**（`users`・`refresh_tokens`・`revoked_tokens`・`login_attempts`・`recipes`・`recipe_ingredients`・`recipe_steps`・`idempotency_keys`）が全部ある。**【8 節で変更】**script の「必須の表」（`REQUIRED_TABLES`）の名前が全部あるか、で見る（数の「ちょうど」では比べない）。あとから足す表は `ADDED_LATER_TABLES` に入れ、必須にしない（**2026-11-16 にアレンジの削除の記録 `deleted_recipes` を足した**。必須は上の 8 つのまま、アプリの表は 9 つ） | `backend/store.go` が作る表（`schema` と `migrate`）と同じ。増えたら script とテストも直す（テストで `store.go` の表の一覧と照らして、足し忘れを検知する。8.1 の C-2） |
 | C3 | 設計書 4.2 の 3 にある「`user_version` が期待どおり」 | **確かめない（設計書から外す）** | アプリは `PRAGMA user_version` を使っておらず、いつも 0 で、確かめても何も守れない |
 | C4 | テストの動かし方 | **偽の `aws` コマンド（PATH の先頭に置く）＋本物の `sqlite3`・`flock`** を、Linux（Docker か CI）で動かす。この PC には `sqlite3`・`flock` がないので、手元では Docker で動かす。見つからなければテストは「飛ばした」と出す（黙って通さない） | AWS には何も作らずに確かめられる。CI（ubuntu）でも同じものが動く |
 | C5 | 秘密の扱い | JWT_SECRET の値は、ログ・標準出力・`aws` コマンドの引数に出さない（`file://` で渡す）。偽の `aws` は引数と標準入力を記録するので、テストで「出ていない」を確かめられる | ログは CloudWatch に送られる。引数は `ps` で見える |
@@ -67,7 +67,7 @@
 | --- | --- | --- |
 | S1 | ShellCheck | 2 つの script とも、指摘なしで通る（CI の必須チェックにも入れる） |
 | S2 | script の途中のエラー | `set -euo pipefail` で、黙って先へ進まない |
-| S3 | 表の一覧の食いちがい | script の「表 8 つ」が `backend/store.go` の `CREATE TABLE` の一覧と一致する（テストで照らす）。**【8 節で変更】**store.go の表が、script の `REQUIRED_TABLES` と `ADDED_LATER_TABLES` の、ちょうどどちらか 1 つに入っている（2 つの script で同じ）。Go の `TestScriptTableListsMatchStore` も、サーバーが実際に作る表と照らす |
+| S3 | 表の一覧の食いちがい | script の表の一覧（必須 8 つ＋あとから足した表）が `backend/store.go` の `CREATE TABLE` の一覧と一致する（テストで照らす）。**【8 節で変更】**store.go の表が、script の `REQUIRED_TABLES` と `ADDED_LATER_TABLES` の、ちょうどどちらか 1 つに入っている（2 つの script で同じ）。Go の `TestScriptTableListsMatchStore` も、サーバーが実際に作る表と照らす |
 
 ## 4. 1-5（本物の EC2）で確かめること
 
@@ -163,7 +163,7 @@ JSON は、`sqlite3` の JSON 関数（`json_each` など）で読む（`jq` や
 | B10 | 前回なし（`head-object` が 404） | 上げる（最初のバックアップ） |
 | B11 | `head-object` が 404 以外で失敗（権限・通信） | 上げない。`backup failed`。`backup ok` なし |
 | B12 | 前回 `users=3`・今の DB は 0 件／2 件／3 件／4 件 | 0・2 件は上げずに止まる（`backup failed`）。3・4 件は上がる。前回のメタデータに `users` がないときは、0 件でも上がる（比べない） |
-| B13 | 印があるが DB が空の SQLite（表が 8 つ）で、前回 `users=3` | B12 により止まる（空の DB が良い版を押し流さない） |
+| B13 | 印があるが DB が空の SQLite（アプリの表が全部ある）で、前回 `users=3` | B12 により止まる（空の DB が良い版を押し流さない） |
 | B14 | 偽の `df` が空き不足を返す | 写さない・上げない。`backup failed` |
 | B15 | backup がロック待ちの間に印が消される | 何も上げない。`backup ok` なし |
 | B16 | `HOME` に `.sqliterc` がある | B2 と同じ結果 |

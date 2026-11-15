@@ -220,7 +220,7 @@ func (e *testEnv) assertSnapshot(t *testing.T, childID int64, ings, steps any) {
 	if want := ingsOf(t, ings); !reflect.DeepEqual(s.Ingredients, want) {
 		t.Errorf("レシピ %d の写しの材料 = %v、期待 %v", childID, s.Ingredients, want)
 	}
-	if want := arrStepsOf(t, steps);!reflect.DeepEqual(s.Steps, want) {
+	if want := arrStepsOf(t, steps); !reflect.DeepEqual(s.Steps, want) {
 		t.Errorf("レシピ %d の写しの手順 = %v、期待 %v", childID, s.Steps, want)
 	}
 }

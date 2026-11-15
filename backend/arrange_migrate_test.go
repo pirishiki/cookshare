@@ -59,7 +59,10 @@ func TestArrange_MG1_OldDatabaseGetsNewColumns(t *testing.T) {
 			t.Errorf("既存の行 %d の arrange = %v、期待 元のレシピ", id, arr)
 		}
 	}
-	// 移行後の DB で、アレンジができる（アプリの道を通して）
+	// 移行後の DB で、アレンジができる（アプリの道を通して）。
+	// 前の形の表には recipe_steps がない（移行で作られる）ので、手順を 1 つ足してから親にする
+	// （手順が 0 個の親は、画面と同じ形の本文〔親の中身・parentCopy〕が「手順を1つ以上」「写しが正しくない」の 400 になる）
+	e.exec(t, "INSERT INTO recipe_steps (recipe_id, position, body) VALUES (1, 0, '混ぜる')")
 	b := e.signup(t, 9)
 	r := e.arrangeFrom(t, b.access, 1, nil)
 	if asInt(arrOf(t, r)["rootRecipeId"]) != 1 {

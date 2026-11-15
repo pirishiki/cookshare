@@ -58,14 +58,14 @@ LOCK_WAIT="${COOKSHARE_LOCK_WAIT:-300}"
 MARKER="$STATE_DIR/.restore-done"
 PENDING="$STATE_DIR/.restore-pending"
 TMP_DIR="$STATE_DIR/restore-tmp"
-# 戻す DB に必ずある表（8 節の C-2）。backend/store.go の schema の表は、ここか ADDED_LATER_TABLES の、ちょうどどちらか 1 つに書く。
+# 戻す DB に必ずある表（8 節の C-2）。backend/store.go が作る表（schema と migrate）は、ここか ADDED_LATER_TABLES の、ちょうどどちらか 1 つに書く。
 # 「必須の名前がすべてある」で確かめ、数の「ちょうど」では比べない（知らない表が増えていても戻せる）。
 # 表を足すときは、必須には足さず ADDED_LATER_TABLES に足す（足す前に取った古いバックアップには、その表がないため。
 # サーバーは起動のときに CREATE TABLE IF NOT EXISTS で作る）。手順は docs/infrastructure.md の 4.5。
 # 一致は scripts/test の S3 と backend の TestScriptTableListsMatchStore が確かめる（backup.sh も同じ一覧）
 REQUIRED_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
 # shellcheck disable=SC2034  # 確かめには使わない。表の分け方の一覧として、テストが読む
-ADDED_LATER_TABLES=()
+ADDED_LATER_TABLES=(deleted_recipes)
 
 # ---------------------------------------------------------------------------
 # ログ

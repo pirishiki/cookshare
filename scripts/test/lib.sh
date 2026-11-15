@@ -19,11 +19,12 @@ STORE_GO="$REPO_ROOT/backend/store.go"
 BASH_BIN="$(command -v bash)"
 ORIG_PATH="$PATH"
 
-# アプリの表 8 つ（C2）。backend/store.go の schema と同じ。増えたら ここ・APP_SCHEMA・script の ADDED_LATER_TABLES を直す（infrastructure.md 4.5）
+# アプリの表 9 つ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes は store.go の migrate が作る）。
+# 増えたら ここ・APP_SCHEMA・script の ADDED_LATER_TABLES を直す（infrastructure.md 4.5）
 # （S3 のテストが store.go と照らして、足し忘れを見つける）
-APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
+APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes)
 # 中身を比べる表（refresh_tokens は revoked が変わるので別に比べる）
-PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
+PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes)
 
 # 戻した DB の持ち主（C4）。root（Docker）で動くときは nobody にして、持ち主を変える処理が本当に効いたかを見る
 if [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
@@ -32,7 +33,7 @@ else
   SVC_USER="$(id -un)"
 fi
 
-# store.go の schema と同じ表（テスト用の本物そっくりの DB を作る）
+# store.go が作る表（schema と、migrate が作る deleted_recipes）と同じ形（テスト用の本物そっくりの DB を作る）
 APP_SCHEMA="
 CREATE TABLE IF NOT EXISTS users (
 	id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,7 +70,11 @@ CREATE TABLE IF NOT EXISTS recipes (
 	servings        INTEGER,
 	created_at      TEXT NOT NULL,
 	updated_at      TEXT NOT NULL DEFAULT '',
-	version         INTEGER NOT NULL DEFAULT 1
+	version         INTEGER NOT NULL DEFAULT 1,
+	parent_recipe_id INTEGER,
+	root_recipe_id   INTEGER,
+	generation       INTEGER NOT NULL DEFAULT 0,
+	base_snapshot    TEXT
 );
 CREATE TABLE IF NOT EXISTS recipe_ingredients (
 	id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -92,6 +97,11 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
 	recipe_id  INTEGER NOT NULL,
 	created_at TEXT NOT NULL,
 	PRIMARY KEY (user_id, key)
+);
+CREATE TABLE IF NOT EXISTS deleted_recipes (
+	id             INTEGER PRIMARY KEY,
+	root_recipe_id INTEGER NOT NULL,
+	generation     INTEGER NOT NULL
 );
 "
 
@@ -1018,7 +1028,7 @@ make_empty_sqlite() { # パス
   db_sql "$1" "CREATE TABLE unrelated(x INTEGER); INSERT INTO unrelated VALUES (1);"
 }
 
-# アプリの表 8 つはあるが、中身が 1 行もない DB（サーバーが新しく作った空の DB のつもり。integrity_check は ok）
+# アプリの表 9 つはあるが、中身が 1 行もない DB（サーバーが新しく作った空の DB のつもり。integrity_check は ok）
 make_empty_app_db() { # パス
   rm -f -- "$1" "$1-wal" "$1-shm" "$1-journal"
   sqlite3 -batch "$1" "$APP_SCHEMA"

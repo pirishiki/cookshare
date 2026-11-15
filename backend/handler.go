@@ -31,7 +31,14 @@ const (
 	textRefreshEmpty = "リフレッシュトークンを入力してください"
 )
 
-const maxBodyBytes = 1 << 16 // 本文は 64KB まで（巨大な本文でメモリを使い切られないように）
+// 本文の上限は道ごとに持つ（巨大な本文でメモリを使い切られないように）。
+//   - maxBodyBytes：ほとんどの道は 64KB まで
+//   - maxCreateBodyBytes：レシピの投稿（POST /api/recipes）だけ 128KB まで。アレンジでは親の材料・手順の写し（parentCopy）が付き、
+//     材料・手順が上限いっぱいの親では、自分の入力と写しで 64KB を超えて、正しい入力が 400 になるため（docs/api-design-arrange.md 3 節）
+const (
+	maxBodyBytes       = 1 << 16
+	maxCreateBodyBytes = 1 << 17
+)
 
 // App は、全部の道に共通する持ち物
 type App struct {
@@ -259,16 +266,21 @@ type pendingError struct {
 	code, detail string
 }
 
-// readBodyPending は、本文を読む。読めなければ、返事を書き出さずに、理由を返す。
+// readBodyPending は、本文を読む（64KB まで）。読めなければ、返事を書き出さずに、理由を返す。
 // 呼ぶ側が、ほかの確認（番号札など）をすませてから、返すかどうかを決めるため
 func readBodyPending(w http.ResponseWriter, r *http.Request) ([]byte, *pendingError) {
+	return readBodyPendingMax(w, r, maxBodyBytes)
+}
+
+// readBodyPendingMax は、readBodyPending と同じことを、上限 limit バイトで行う（道ごとに上限がちがうため）
+func readBodyPendingMax(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, *pendingError) {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		return nil, &pendingError{http.StatusUnsupportedMediaType, "unsupported_media_type", textUnsupported}
 	}
 	// 包む前の（net/http の本物の）ResponseWriter を渡す。上限を超えたとき、net/http が
 	// 返事に Connection: close を付けて、残りの本文を読まずに接続を閉じるようにするため（unwrapWriter を参照）
-	r.Body = http.MaxBytesReader(unwrapWriter(w), r.Body, maxBodyBytes)
+	r.Body = http.MaxBytesReader(unwrapWriter(w), r.Body, limit)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		return nil, &pendingError{http.StatusBadRequest, "invalid", textReadFail}

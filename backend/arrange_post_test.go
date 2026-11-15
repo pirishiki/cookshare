@@ -726,7 +726,8 @@ func TestArrange_AR27_AR34_UnicodeRoundTrip(t *testing.T) {
 	})
 	t.Run("AR34 親が削除済み（parentCopy から）：写しが同じ文字に戻る", func(t *testing.T) {
 		e.mustDelete(t, a.access, pid)
-		r := e.arrangeFrom(t, b.access, pid, nil)
+		// 親はもう読めない（詳細は 404）ので、削除の前に読んだ親の詳細（画面が持っていた内容）で送る
+		r := recipeOf(t, okMap(t, e.postRecipe(b.access, arrangeBody(parent, nil), nextKey()), 201))
 		e.assertSnapshotOf(t, asInt(r["id"]), parent)
 	})
 	t.Run("AR27・AR34 対でないサロゲート・壊れた UTF-8 の写しは U+FFFD に化けず 400", func(t *testing.T) {

@@ -251,7 +251,7 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 
 戻し・バックアップの script は、DB に「必須の表」（`REQUIRED_TABLES`）の名前が全部あるかを見る（数の「ちょうど」では比べない）。
 
-1. `backend/store.go` の `schema` に `CREATE TABLE IF NOT EXISTS <新しい表>` を足す（サーバーは起動のときに、古い DB にもこの表を作る）。
+1. `backend/store.go` に `CREATE TABLE IF NOT EXISTS <新しい表>` を足す（サーバーは起動のときに、古い DB にもこの表を作る）。置き場所は `schema` か、`migrate`（1 つのトランザクション。移行が途中で失敗したとき表も残さないなら、こちら。2026-11-16 に足した `deleted_recipes` はこちら）。**どちらでも、この書き方（`CREATE TABLE IF NOT EXISTS <名前>`）のまま書く**（`scripts/test` の S3 が、この字で store.go から表の一覧を取るため）。
 2. **同じ変更で**、`scripts/restore.sh` と `scripts/backup.sh` の **`ADDED_LATER_TABLES` に足す**（`REQUIRED_TABLES` には足さない。足す前に取った古いバックアップには、その表がないので、必須にすると古い版を戻せなくなる）。テストの DB（`scripts/test/lib.sh` の `APP_TABLES`・`APP_SCHEMA`）にも足す。
 3. 足し忘れ・2 つの script の食いちがいは、`go test` の `TestScriptTableListsMatchStore`（サーバーが実際に作る表と照らす）と `scripts/test` の S3 が落ちて知らせる。
 4. 表を消すときは、`REQUIRED_TABLES`・`ADDED_LATER_TABLES` からも消す（同じテストが落ちる）。必須の表を消すと、その表を確かめていた意味（空の DB を見分ける）が減らないかを見る。

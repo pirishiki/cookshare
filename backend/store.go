@@ -58,7 +58,11 @@ CREATE TABLE IF NOT EXISTS recipes (
 	servings        INTEGER,
 	created_at      TEXT NOT NULL,
 	updated_at      TEXT NOT NULL DEFAULT '',
-	version         INTEGER NOT NULL DEFAULT 1
+	version         INTEGER NOT NULL DEFAULT 1,
+	parent_recipe_id INTEGER,
+	root_recipe_id   INTEGER,
+	generation       INTEGER NOT NULL DEFAULT 0,
+	base_snapshot    TEXT
 );
 CREATE TABLE IF NOT EXISTS recipe_ingredients (
 	id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,6 +81,26 @@ CREATE TABLE IF NOT EXISTS recipe_steps (
 );
 CREATE TABLE IF NOT EXISTS idempotency_keys ` + idempotencyKeysColumns + `;
 `
+
+// アレンジ（第 2 段階）で recipes に足した 4 列（docs/api-design-arrange.md 2.1 節）。
+// 新しい DB は schema の CREATE TABLE で作り、前の形の DB は migrate が ALTER TABLE で足す（どちらも同じ型・既定値）。
+// 親・元の番号には REFERENCES を付けない（親が削除されても子は残す。D2）。
+// generation は既定 0 にして、前の版のバイナリ（この列を書かない INSERT）でも通るようにする
+var arrangeColumns = []struct{ name, def string }{
+	{"parent_recipe_id", "INTEGER"},
+	{"root_recipe_id", "INTEGER"},
+	{"generation", "INTEGER NOT NULL DEFAULT 0"},
+	{"base_snapshot", "TEXT"},
+}
+
+// 削除の記録（docs/api-design-arrange.md 2.6 節）。番号・元の番号・世代だけを持ち、レシピの中身は入れない。
+// schema ではなく migrate の中（1 つのトランザクション）で作る：移行が途中で失敗したとき、この表も残さないため（MG3）。
+// scripts/test の S3 は、このファイルの「CREATE TABLE IF NOT EXISTS <名前>」から表の一覧を取るので、この書き方を変えない
+const deletedRecipesTable = `CREATE TABLE IF NOT EXISTS deleted_recipes (
+	id             INTEGER PRIMARY KEY,
+	root_recipe_id INTEGER NOT NULL,
+	generation     INTEGER NOT NULL
+)`
 
 // 番号札の表の列。recipe_id は、レシピとつながりを持たせない（REFERENCES をつけない）。
 // レシピを消しても番号札の行は残し、同じ番号札の送り直しを 404 にするため（消したものを黙って作り直さない）。
@@ -117,6 +141,8 @@ func OpenStore(dsn string) (*Store, error) {
 //   - idempotency_keys の recipe_id が recipes につながっていたら（消すと番号札の行まで消える形）、
 //     つながりのない形に作り直す（行はそのまま移す）
 //   - 更新順の一覧のための索引を作る
+//   - アレンジの 4 列（parent_recipe_id・root_recipe_id・generation・base_snapshot）がなければ足し、
+//     その索引 2 つと、削除の記録の表 deleted_recipes を作る
 //
 // 全部を 1 つのトランザクションで行う（途中で失敗したら、元の形のまま）。
 // 2 つのプロセスが同時に起動しても、片方が「列がない」と見たあとに、もう片方が先に足して失敗、とならないように、
@@ -200,6 +226,28 @@ func migrate(db *sql.DB) (err error) {
 	if _, err := conn.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS recipes_updated_id ON recipes (updated_at, id)"); err != nil {
 		return err
 	}
+
+	// アレンジの 4 列（docs/api-design-arrange.md 8 節）。既存の行は、親・元・写しが NULL、世代が 0（＝みんな元のレシピ）。
+	// 列を足したあとでないと索引を作れないので、索引はこのあと
+	for _, c := range arrangeColumns {
+		if cols[c.name] {
+			continue
+		}
+		if _, err := conn.ExecContext(ctx, "ALTER TABLE recipes ADD COLUMN "+c.name+" "+c.def); err != nil {
+			return err
+		}
+	}
+	// 家系図・家族の数（root_recipe_id）と、子の数（parent_recipe_id）を、表を全部読まずに数えるための索引
+	if _, err := conn.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS recipes_root_id ON recipes (root_recipe_id, generation, id)"); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS recipes_parent_id ON recipes (parent_recipe_id, id)"); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, deletedRecipesTable); err != nil {
+		return err
+	}
+
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return err
 	}

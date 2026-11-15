@@ -814,7 +814,8 @@ func TestV04_Detail(t *testing.T) {
 	if r == nil {
 		t.Fatalf("recipe がない: %v", m)
 	}
-	wantKeys := []string{"id", "title", "description", "ingredients", "steps", "cookingMinutes", "servings", "author", "createdAt", "updatedAt", "version"}
+	// arrange はアレンジ（第 2 段階）で足した欄（docs/api-design-arrange.md 4 節。中身は arrange_detail_test.go が確かめる）
+	wantKeys := []string{"id", "title", "description", "ingredients", "steps", "cookingMinutes", "servings", "author", "createdAt", "updatedAt", "version", "arrange"}
 	if len(r) != len(wantKeys) {
 		t.Errorf("recipe のキー = %v、期待 %v", r, wantKeys)
 	}
