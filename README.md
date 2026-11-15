@@ -109,10 +109,13 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 | [docs/scenarios-restore.md](docs/scenarios-restore.md) | 場面の一覧：バックアップを取る・戻す script（PR⑨）。戻す（R1〜R42：印・最初のデプロイ・「ない」と「読めない」・壊れ・途中で止まる・2 回動く・秘密を出さない・ロック待ちと時間切れ（2 つのロックで締切を共有）・置いたあとの確かめ・pending の指紋）、取る（B1〜B24：印がなければ上げない・壊れた DB を上げない・待って順番に動かす・前回より利用者が減っていたら上げない・ロック待ちの時間切れ・写した時刻・読むだけで開く・空きの確かめ）、共通（S1〜S3）、決めたこと C1〜C6、レビューで直したこと（6・7・8 節）、古い EC2 が S3 を上書きしない「動かす EC2 の札」（9 節。R50〜R56・B30〜B37。PR⑪）|
 | [docs/scenarios-terraform.md](docs/scenarios-terraform.md) | 場面の一覧：Terraform（PR⑩）。台帳・秘密を Git に入れない（T1〜T4）・バックアップ用 S3（P1〜P7）・CloudFront と VPC オリジン（A1〜A9）・EC2 と門番と IAM（E1〜E13）・起動のしくみ（U1〜U14。サーバーが起動を諦めたときの知らせ・死活の見張りと、その組み合わせ表）・アラーム（M1〜M6）、apply・destroy・作り直しの状態の組み合わせ表。テストは `infra/*/*.tftest.hcl` と `scripts/test/infra-static.sh` |
 | [docs/api-design-minimum.md](docs/api-design-minimum.md) | API・データ設計：動く最小の形（道・送るもの返すもの・札の決まり・表の名前・テストの入口）。編集・削除・並びかえの約束（3.1 節）も含む |
+| [docs/api-design-arrange.md](docs/api-design-arrange.md) | API・データ設計：アレンジ（フォーク）・差分・家系図（第 2 段階）。親の写し（`base_snapshot`）・元の番号と世代・投稿の `parentVersion`・`parentCopy`（親が消えたときの写し）、削除の記録（`deleted_recipes`）、詳細の `arrange` 欄、差分と家系図の道、材料の比べ方（名前・量のキー）、移行 |
+| [docs/scenarios-arrange.md](docs/scenarios-arrange.md) | 場面の一覧：アレンジ・差分・家系図（第 2 段階）。投稿（AR）・詳細の `arrange`（DT）・差分（DF）・家系図（FM）・親の編集と削除（PE）・移行（MG）・画面（FA）、投稿の状態の組み合わせ表、チェックリストの確認、ユーザーと合わせること A1〜A10 |
+| [docs/screen-design-arrange.md](docs/screen-design-arrange.md) | 画面設計書（第 2 段階）：アレンジして作る・差分・家系図・詳細の入口。パソコンとスマホ（360px）の図、409 のときの動き・書いている間に親が削除されたときの動き |
 | [docs/checklist-before-writing.md](docs/checklist-before-writing.md) | 書く前のチェックリスト：過去の 4 アプリのレビュー指摘から、CookShare に当てはまる種類を選んだもの。レビューの観点にも使う。PR を書く前の手順つき（毎回最初に全部読み、テスト・実装・レビューの担当にもそのまま渡す）。2026-11-13 にレビュー 12 回分の指摘を反映（2026-11-14 に回 13＝PR⑩ の学びも追記） |
 | [docs/frontend-test-contract.md](docs/frontend-test-contract.md) | 画面のテストの約束：実装の入口（createCookShare）・偽のサーバーと道具の置き方・jsdom で確かめられないこと |
 | [docs/screen-design.md](docs/screen-design.md) | 画面設計書（1-2）：画面の一覧・URL、パソコンとスマホ（360px）の図、並べかえ・409・登録後のログインなど、ユーザーと合わせて決めた動き。場面は F12〜F40 |
-| [docs/recipe-design.md](docs/recipe-design.md) | レシピの設計（案）：材料の比べ方・アレンジの持ち方（親の写し）・派生で直せる範囲、レビュー #7〜#10 の直し方（#7〜#10 は実装済み。D1〜D5 は決定済みで、アレンジを作るときに実装する） |
+| [docs/recipe-design.md](docs/recipe-design.md) | レシピの設計（案）：材料の比べ方・アレンジの持ち方（親の写し）・派生で直せる範囲、レビュー #7〜#10 の直し方（#7〜#10 は実装済み。D1〜D5 は決定済み。アレンジの API・場面は上の 3 つの第 2 段階の文書） |
 | [docs/infrastructure.md](docs/infrastructure.md) | インフラ設計書（1-4）：EC2 + SQLite + CloudFront（VPC オリジン）の構成、決めること D1〜D8（おすすめつき）、部品、費用、片づけの手順、作らないもの、1-5 で確かめること |
 
 ドキュメントを足したら、この表にも足す。

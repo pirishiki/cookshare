@@ -267,7 +267,7 @@ F1〜F11 は scenarios-minimum.md の 4 節のとおり。この設計で足し�
 
 ## 8. この設計で作らないもの
 
-写真・お気に入り・コメント・フォロー・アレンジ・家系図・差分・作ってみた・マイ記録（第 2・第 3 段階。写真は、EC2 で SQLite を確かめたあと。[requirements.md](requirements.md) 6 節）。投稿・編集の画面に写真の欄は作らない。
+写真・お気に入り・コメント・フォロー・作ってみた・マイ記録（第 3 段階）。アレンジ・家系図・差分は第 2 段階で、[screen-design-arrange.md](screen-design-arrange.md) にまとめた。写真は、EC2 で SQLite を確かめたあと（[requirements.md](requirements.md) 6 節）。投稿・編集の画面に写真の欄は作らない。
 
 ## 8.1 作るときの決まり
 
