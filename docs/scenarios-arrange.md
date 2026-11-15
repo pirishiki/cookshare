@@ -72,10 +72,11 @@
 | AR34 | 削除済みの親で、`parentCopy` が絵文字・改行・ZWJ・対でないサロゲートを含む | 写しが同じ文字に戻る（AR27 と同じ）。U+FFFD に化けない |
 | AR35 | 削除済みの親（AR30）で、同じ番号札で 2 回目 | 200（最初の子）。子は 1 件 |
 | AR36 | 親を削除したあとに投稿した**別の**子（AR30 の子の兄弟）を、**同じ削除済みの親**から 2 件 | 2 件とも 201。家系図・数が合う（子 2 件・同じ `parentDeleted`） |
-| AR9 | `parentRecipeId` が `0`・`-1`・`1.5`・`"7"`・`true`・`[]`・`{}`・`1e3`・`9223372036854775808` | 400（`fields.parentRecipeId`）。500 にならない |
+| AR9 | `parentRecipeId` が `0`・`-1`・`1.5`・`7.0`・`"7"`・`true`・`[]`・`{}`・`1e3`・`9223372036854775808` | 400（`fields.parentRecipeId`）。500 にならない |
 | AR10 | `parentRecipeId: null` のみ | 201（今までどおりの投稿。「ない」と同じ） |
-| AR11 | `parentRecipeId` あり・`parentVersion` なし／`0`／`1.5`／`"1"`／null | 400（`fields.parentVersion`） |
-| AR12 | `parentVersion` あり・`parentRecipeId` なし（`null` も） | 400（`fields.parentVersion`） |
+| AR11 | `parentRecipeId` あり・`parentVersion` なし／`0`／`1.5`／`1.0`／`"1"`／null | 400（`fields.parentVersion`） |
+| AR12 | `parentVersion` あり・`parentRecipeId` なし（`null` も） | 400（`fields.parentVersion`）。`parentCopy` も不正にあるときは、`fields` に両方 |
+| AR12b | `parentRecipeId`・`parentVersion`・`parentCopy` が全部 `null` | 201（今までどおりの投稿。「ない」同士） |
 | AR13 | 親の `version` が進んでいる（読んだあとに親が編集された） | 409、`parent`＝親のいまの詳細。何も作らない。同じ `parent` の版で送り直せば 201 |
 | AR14 | `parentVersion` が親のいまの版**より大きい** | 409 |
 | AR15 | 親の `generation` が 9（子は 10 世代目）／10 | 201／400（`fields.parentRecipeId`） |
@@ -104,7 +105,7 @@
 | DT4 | 親を削除 | 子の詳細は 200。`parentDeleted`＝真、`parentTitle`＝`null`、`parentRecipeId` は変わらない |
 | DT5 | 子を作る・消す・同じ番号札で 2 回・2 つのタブで同時 | `childCount` は、**実在する直接の子の数**そのもの（足し引きしない） |
 | DT6 | 元に、A さんが 3 件・B さんが孫を 1 件・元の作者自身が 1 件アレンジ | `familyAuthorCount`＝2（同じ人は 1 人、元の作者は数えない） |
-| DT7 | 途中の子を削除（その下に孫がいる） | 元の `familySize` は、**実在するレシピだけ**（削除した子を数えない、孫は数える）。`familyAuthorCount` は孫の作者も数える |
+| DT7 | 途中の子を削除（その下に孫がいる） | 元の `familySize` は、**実在するレシピだけ**（削除した子を数えない、孫は数える）。`familyAuthorCount` は孫の作者も数える（削除した子の作者は、ほかに実在するレシピがなければ数えない） |
 | DT8 | 元のレシピを削除（子が残る） | 子の詳細は 200。`rootDeleted`＝真、`rootRecipeId` は元の番号のまま |
 | DT9 | 編集・投稿の返事の `recipe` にも `arrange` が入る | 入る（詳細と同じ形） |
 | DT10 | 今ある欄（`id`・`title`・`version` など）は変わらない | 変わらない。一覧の 1 件には `arrange` は入らない |
@@ -117,7 +118,7 @@
 | DF1 | 材料・手順を変えずにアレンジ | 全部 `same`、`counts` が 0、`steps` が空、`same: true` |
 | DF2 | 材料を足した・減らした・量を変えた（名前は同じ） | `added`・`removed`・`changed` が出て、`counts` が合う |
 | DF3 | 名前の書き方がちがう：「玉ねぎ」「タマネギ」「たまねぎ（みじん切り）」「ﾀﾏﾈｷﾞ」「ＴＯＭＡＴＯ」と「tomato」 | 名前のキーは同じに結ばれる。名前の元の文字がちがうものは `changed`（量が同じでも）。「たまねぎ（みじん切り）」と「たまねぎ」は `changed` |
-| DF4 | 量：「大さじ1」と「大さじ 1」と「大さじ１」／「大さじ1」と「15ml」 | 同じ（`same`）／ちがう（`changed`）。「Ml」と「ml」は**ちがう**（小文字にしない） |
+| DF4 | 量：「大さじ1」と「大さじ 1」と「大さじ１」／「大さじ1」と「15ml」 | 同じ（`same`。途中の空白は全部取る）／ちがう（`changed`）。「Ml」と「ml」は**ちがう**（小文字にしない） |
 | DF5 | 同じ名前の行が複数（親に「しょうゆ」2 行・子に 1 行／その逆） | 上から順に結ぶ。結ばれない側が `removed`／`added` |
 | DF6 | 並び：親 `[A,B,C]`・子 `[A,X,C]`／子の先頭に足した／親の先頭だけ消した／子で順番だけ変えた | `A,B(removed),X(added),C`。先頭に足した行は先頭。親の先頭の行が消えた `removed` はいちばん上。**順番だけの入れかえは全部 `same`** |
 | DF7 | 括弧だけの名前「（少々）」／括弧が入れ子「玉ねぎ（粗（大））」 | 括弧だけの名前は外さない。入れ子は末尾の 1 組（外側）を外す |
@@ -144,7 +145,7 @@
 | FM4 | 各枝の `changes` | その子と**その子の写し**の比べ。`replaced`（`removed` の直後の `added`）は 1 つ。最大 3 つ、残りは `moreChanges`。元のレシピは空 |
 | FM5 | 途中の子を削除（孫が残る） | 孫は残る。**削除された節の場所取り**（`deleted: true`・`title` などが `null`）が元の下に付き、孫は場所取りの下 |
 | FM6 | 元のレシピを削除 | 先頭が場所取り（`deleted: true`、`rootDeleted: true`）。子たちはその下 |
-| FM7 | 家族が 101 件以上 | `nodes` の実在のレシピは 100 件＋focus の先祖。`total` は本当の件数、`truncated`＝真。`focus` と先祖は必ず入る。切れた枝は、親の `childCount` が `nodes` 内の子より多いことで分かる |
+| FM7 | 家族が 101 件以上 | `nodes` の実在のレシピは 100 件＋focus と先祖（最大 11 件。枠に入っていれば足さない）。`total` は本当の件数、`truncated`＝真。`focus` と先祖は必ず入る。切れた枝は、親の `childCount` が `nodes` 内の子より多いことで分かる |
 | FM8 | 10 世代の木の一番下から呼ぶ | 先祖 10 件が全部入る |
 | FM9 | 存在しない id・`abc`・桁あふれ・POST | 404／404／404／405（`Allow: GET`） |
 | FM10 | 札なしでも読める・他人のレシピも読める | 200 |
