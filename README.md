@@ -111,7 +111,7 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 | [docs/api-design-minimum.md](docs/api-design-minimum.md) | API・データ設計：動く最小の形（道・送るもの返すもの・札の決まり・表の名前・テストの入口）。編集・削除・並びかえの約束（3.1 節）も含む |
 | [docs/api-design-arrange.md](docs/api-design-arrange.md) | API・データ設計：アレンジ（フォーク）・差分・家系図（第 2 段階）。親の写し（`base_snapshot`）・元の番号と世代・投稿の `parentVersion`、詳細の `arrange` 欄、差分と家系図の道、材料の比べ方（名前・量のキー）、移行 |
 | [docs/scenarios-arrange.md](docs/scenarios-arrange.md) | 場面の一覧：アレンジ・差分・家系図（第 2 段階）。投稿（AR）・詳細の `arrange`（DT）・差分（DF）・家系図（FM）・親の編集と削除（PE）・移行（MG）・画面（FA）、投稿の状態の組み合わせ表、チェックリストの確認、ユーザーと合わせること A1〜A9 |
-| [docs/screen-design-arrange.md](docs/screen-design-arrange.md) | 画面設計書（第 2 段階）：アレンジして作る・差分・家系図・詳細の入口。パソコンとスマホ（360px）の図、409・404 のときの動き |
+| [docs/screen-design-arrange.md](docs/screen-design-arrange.md) | 画面設計書（第 2 段階）：アレンジして作る・差分・家系図・詳細の入口。パソコンとスマホ（360px）の図、409 のときの動き・書いている間に親が削除されたときの動き |
 | [docs/checklist-before-writing.md](docs/checklist-before-writing.md) | 書く前のチェックリスト：過去の 4 アプリのレビュー指摘から、CookShare に当てはまる種類を選んだもの。レビューの観点にも使う。PR を書く前の手順つき（毎回最初に全部読み、テスト・実装・レビューの担当にもそのまま渡す）。2026-11-13 にレビュー 12 回分の指摘を反映（2026-11-14 に回 13＝PR⑩ の学びも追記） |
 | [docs/frontend-test-contract.md](docs/frontend-test-contract.md) | 画面のテストの約束：実装の入口（createCookShare）・偽のサーバーと道具の置き方・jsdom で確かめられないこと |
 | [docs/screen-design.md](docs/screen-design.md) | 画面設計書（1-2）：画面の一覧・URL、パソコンとスマホ（360px）の図、並べかえ・409・登録後のログインなど、ユーザーと合わせて決めた動き。場面は F12〜F40 |

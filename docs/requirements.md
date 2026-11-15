@@ -29,7 +29,7 @@
 - 他人のレシピから「アレンジして作る」を押すと、元のレシピが複写され、材料・手順を自分流に直して投稿できる（以下、**派生レシピ**）。
 - 元のレシピのページに家系図が出る。枝には「誰が・何を変えたか」を 1 行で出す（足した＝緑、減らした＝赤、変えた＝黄）。
 - 元の投稿者には「N 人がアレンジしました」と知らせる。**投稿者本人にだけ**出す。N は、家族（孫・ひ孫を含む）のうち、元の作者以外の作者の人数（同じ人は 1 人。途中のレシピが削除されても数える）。新着の管理や「今週 +N」は作らない（6 節）。通知で急かさず、開いたときに静かに出るだけ。
-- アレンジの設計は [api-design-arrange.md](api-design-arrange.md)・[scenarios-arrange.md](scenarios-arrange.md)・[screen-design-arrange.md](screen-design-arrange.md)（2026-11-15。見せ方の決まり A1〜A9 は決定済み。場面の一覧は次の確認で合わせる）。
+- アレンジの設計は [api-design-arrange.md](api-design-arrange.md)・[scenarios-arrange.md](scenarios-arrange.md)・[screen-design-arrange.md](screen-design-arrange.md)（2026-11-15。見せ方の決まり A1〜A9 は決定済み。A10＝アレンジを書いている間に元のレシピが削除されても、アレンジとして投稿できる、は 11-16 に決定。場面の一覧は次の確認で合わせる）。
 - 「ルーツを見る」で、いちばん元のレシピまでさかのぼれる。
 
 ### 3.2 差分
