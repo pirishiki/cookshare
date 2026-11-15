@@ -535,7 +535,7 @@ func TestC10_FailureLeavesNothing(t *testing.T) {
 func TestC11_BrokenOrHugeBody(t *testing.T) {
 	e := newTestEnv(t)
 	s := e.signup(t, 1)
-	huge := withOver(validRecipe(), map[string]any{"description": rep("あ", 70*1024)}) // 64KB を超える
+	huge := withOver(validRecipe(), map[string]any{"description": rep("あ", 70*1024)}) // 約 210KB。投稿の上限 128KB を超える
 	hugeBytes, _ := json.Marshal(huge)
 	cases := []struct {
 		name string
@@ -548,7 +548,7 @@ func TestC11_BrokenOrHugeBody(t *testing.T) {
 		{"オブジェクトでなく配列", `[]`},
 		{"オブジェクトでなく文字", `"title"`},
 		{"null", `null`},
-		{"64KB を超える本文", string(hugeBytes)},
+		{"128KB（投稿の上限）を超える本文", string(hugeBytes)},
 		{"JSON のあとにゴミ", `{"title":"a"} xxx`},
 	}
 	for _, c := range cases {

@@ -504,7 +504,9 @@ func TestArrange_AR20_DifferentKeysConcurrent(t *testing.T) {
 	}
 }
 
-// AR21：アレンジの投稿（parentCopy つき）と親の削除を同時に。どちらが先でも 201。root が空の行はできない
+// AR21：アレンジの投稿（parentCopy つき）と親の削除を同時に。どちらが先でも 201。root が空の行はできない。
+// ここは同時に流すだけ（先後はその回しだい）。「投稿が先」「削除が先」を 1 回ずつ確かめるのは、
+// arrange_review_test.go の TestArrangeReview4_PostAndParentDeleteOrdered（hook で順を固定する）
 func TestArrange_AR21_PostAndDeleteParentConcurrent(t *testing.T) {
 	e := newTestEnv(t)
 	a := e.signup(t, 1)
@@ -534,7 +536,8 @@ func TestArrange_AR21_PostAndDeleteParentConcurrent(t *testing.T) {
 	}
 }
 
-// AR22：アレンジの投稿と親の編集を同時に。編集が先なら 409、投稿が先なら 201（写しは編集前）
+// AR22：アレンジの投稿と親の編集を同時に。編集が先なら 409、投稿が先なら 201（写しは編集前）。
+// 先後を固定して 1 回ずつ確かめるのは、TestArrangeReview4_PostAndParentEditOrdered
 func TestArrange_AR22_PostAndEditParentConcurrent(t *testing.T) {
 	e := newTestEnv(t)
 	a := e.signup(t, 1)
@@ -922,12 +925,12 @@ func TestArrange_AR31_ParentCopyIgnoredWhileParentExists(t *testing.T) {
 	}
 }
 
-// parentCopyBadCases は、parentCopy の形のまちがい（400 になるもの）。api-design-arrange.md 3.2 節
-func parentCopyBadCases() []struct{ name, raw string } {
+// parentCopyShapeCases は、parentCopy の「形」のまちがい（オブジェクトでない・欄がない／配列でない・行の型ちがい）。
+// 親がいるときも・削除済みのときも 400。api-design-arrange.md 3.2 節
+func parentCopyShapeCases() []struct{ name, raw string } {
 	okIng := `[{"name":"鶏肉","amount":"1個"}]`
 	okSteps := `["切る"]`
 	mk := func(ings, steps string) string { return `{"ingredients":` + ings + `,"steps":` + steps + `}` }
-	jsonOf := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 	return []struct{ name, raw string }{
 		{"文字", `"x"`},
 		{"配列", `[]`},
@@ -938,15 +941,28 @@ func parentCopyBadCases() []struct{ name, raw string } {
 		{"ingredients がない", `{"steps":` + okSteps + `}`},
 		{"ingredients が配列でない", mk(`"x"`, okSteps)},
 		{"steps が配列でない", mk(okIng, `"s"`)},
-		{"ingredients が空配列", mk(`[]`, okSteps)},
-		{"steps が空配列", mk(okIng, `[]`)},
-		{"材料が 31 行", mk(jsonOf(ingN(31)), okSteps)},
-		{"手順が 21 個", mk(okIng, jsonOf(stepsN(21)))},
+		{"ingredients が null", mk(`null`, okSteps)},
 		{"材料の行が数", mk(`[1]`, okSteps)},
 		{"材料の行が配列", mk(`[[]]`, okSteps)},
 		{"材料の名前が数", mk(`[{"name":5,"amount":"b"}]`, okSteps)},
 		{"手順が数", mk(okIng, `[5]`)},
 		{"手順が配列", mk(okIng, `[["s"]]`)},
+	}
+}
+
+// parentCopyContentCases は、parentCopy の「中身」のまちがい（行数・字数・使えない字・空の行）。
+// 写しを使うとき（親が削除済み）だけ 400。親がいるときは中身を読まずに捨てるので 201（レビューの指摘 3。
+// 古い行が親だと、画面がいつも送る写しが今の決まりに合わず、正しい操作が毎回 400 で回り続けるため）
+func parentCopyContentCases() []struct{ name, raw string } {
+	okIng := `[{"name":"鶏肉","amount":"1個"}]`
+	okSteps := `["切る"]`
+	mk := func(ings, steps string) string { return `{"ingredients":` + ings + `,"steps":` + steps + `}` }
+	jsonOf := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+	return []struct{ name, raw string }{
+		{"ingredients が空配列", mk(`[]`, okSteps)},
+		{"steps が空配列", mk(okIng, `[]`)},
+		{"材料が 31 行", mk(jsonOf(ingN(31)), okSteps)},
+		{"手順が 21 個", mk(okIng, jsonOf(stepsN(21)))},
 		{"名前が 51 文字", mk(jsonOf([]map[string]any{ing(rep("あ", 51), "")}), okSteps)},
 		{"量が 31 文字", mk(jsonOf([]map[string]any{ing("鶏肉", rep("い", 31))}), okSteps)},
 		{"手順が 501 文字", mk(okIng, jsonOf([]string{rep("う", 501)}))},
@@ -957,8 +973,8 @@ func parentCopyBadCases() []struct{ name, raw string } {
 	}
 }
 
-// AR32：parentCopy の形。形のまちがいは 400（親がいるときも・削除済みのときも同じ）。500 にならず、何も残さない。
-// null は「ない」。知らない欄は無視して通る
+// AR32：parentCopy の形。形のまちがいは 400（親がいるときも・削除済みのときも同じ）。中身のまちがいは、削除済みのときだけ 400。
+// 500 にならず、何も残さない。null は「ない」。知らない欄は無視して通る
 func TestArrange_AR32_ST5_ParentCopyShape(t *testing.T) {
 	e, a, b, parent := arrSetup(t)
 	gone := e.mustRecipe(t, a.access, validRecipe())
@@ -968,8 +984,12 @@ func TestArrange_AR32_ST5_ParentCopyShape(t *testing.T) {
 		name   string
 		parent map[string]any
 	}{{"親あり", parent}, {"親が削除済み", goneDetail}}
-	for _, tg := range targets {
-		for _, c := range parentCopyBadCases() {
+	for i, tg := range targets {
+		cases := parentCopyShapeCases()
+		if i == 1 { // 親が削除済み：写しを使うので、中身のまちがいも 400
+			cases = append(cases, parentCopyContentCases()...)
+		}
+		for _, c := range cases {
 			t.Run(tg.name+"："+c.name, func(t *testing.T) {
 				before := e.counts(t)
 				body := rawWith(t, arrangeBody(tg.parent, nil), "parentCopy", c.raw)
@@ -1093,12 +1113,13 @@ func TestArrange_AR33_ST9_DeletedParentGenerationLimit(t *testing.T) {
 	})
 }
 
-// AR33b・MG8：削除の記録がない削除済みの親（記録の表ができる前の削除）は、元のレシピだった扱い
+// AR33b：削除の記録がない削除済みの親（記録の表とトリガーができる前の削除）は、元のレシピだった扱い。
+// 古い版のバイナリの削除は、トリガーが記録を書くので、ここには入らない（MG8 は arrange_review_test.go）
 func TestArrange_AR33b_NoDeleteRecordMeansWasRoot(t *testing.T) {
 	e, a, b, parent := arrSetup(t)
 	pid := asInt(parent["id"])
 	e.mustDelete(t, a.access, pid)
-	e.exec(t, "DELETE FROM deleted_recipes WHERE id = ?", pid) // 古い版のバイナリが削除したときの状態
+	e.exec(t, "DELETE FROM deleted_recipes WHERE id = ?", pid) // 記録の表ができる前に削除されたときの状態
 	if e.deletedRecord(t, pid) != "" {
 		t.Fatalf("準備：削除の記録が消えていない")
 	}

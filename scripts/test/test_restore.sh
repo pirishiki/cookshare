@@ -1526,3 +1526,69 @@ test_R42_wal_left_after_update() {
   assert_events PUT 0
   assert_dir_empty_or_absent "$FAKE_STATE_DIR/restore-tmp" "restore-tmp/ に一時ファイルが残っている"
 }
+
+# 戻した DB の sqlite_sequence の値（行がなければ「なし」）
+seq_of() { # DB 表の名前
+  db_sql "$1" "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = '$2'), 'なし');"
+}
+
+test_R43_sequences_jumped() {
+  describe "R43（2026-11-16。PR 前レビューの指摘 2）: 戻す DB の sqlite_sequence の recipes・users を 10 億進めてから置く（戻した時点のあとに付いた番号を使い回さない）。行がない・表が空・2 回戻す、のどれでも進む"
+  new_ws
+  need_script restore || return 0
+  CTX="行あり（最大の番号 2）"
+  prep_object
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_eq "$(seq_of "$FAKE_DB" recipes)" "1000000002" "recipes の番号"
+  assert_eq "$(seq_of "$FAKE_DB" users)" "1000000002" "users の番号"
+  # 取ってきたものは変えない（S3 の版の中身は、置く前の一時ファイルの上でだけ書きかえる）
+  assert_eq "$(seq_of "$FAKE_OBJECT" recipes)" "2" "S3 の版の番号が変わった"
+
+  CTX="行なし（sqlite_sequence に recipes の行がなく、レシピも 0 件）・users は行なしでも最大の番号から"
+  reset_restore_state
+  reset_fake_logs
+  prep_object
+  db_sql "$FAKE_OBJECT" "DELETE FROM recipe_ingredients; DELETE FROM recipe_steps; DELETE FROM recipes; DELETE FROM sqlite_sequence WHERE name IN ('recipes', 'users');"
+  assert_eq "$(seq_of "$FAKE_OBJECT" recipes)" "なし" "（準備）recipes の行が消えていない"
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_eq "$(seq_of "$FAKE_DB" recipes)" "1000000000" "行がなかった recipes の番号"
+  assert_eq "$(seq_of "$FAKE_DB" users)" "1000000002" "行がなかった users の番号（最大の番号 2 から進める）"
+
+  CTX="2 回戻す（前の戻しのあとに取ったバックアップを、もう一度戻す）"
+  reset_restore_state
+  reset_fake_logs
+  prep_object
+  db_sql "$FAKE_OBJECT" "UPDATE sqlite_sequence SET seq = 1000000002 WHERE name IN ('recipes', 'users');"
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_eq "$(seq_of "$FAKE_DB" recipes)" "2000000002" "2 回目の recipes の番号"
+  assert_eq "$(seq_of "$FAKE_DB" users)" "2000000002" "2 回目の users の番号"
+}
+
+test_R43b_sequence_jump_failures() {
+  describe "R43b: 番号を進めると 64 ビットの上限を超える・進める更新が失敗する、のどちらでも、本物に置かず止まる（印も DB も作らない・鍵も作り直さない）"
+  new_ws
+  need_script restore || return 0
+  CTX="64 ビットの上限を超える"
+  prep_object
+  db_sql "$FAKE_OBJECT" "UPDATE sqlite_sequence SET seq = 9223372036000000000 WHERE name = 'recipes';"
+  run_script restore
+  assert_restore_stopped
+  assert_events PUT 0
+  assert_file_has "$RUN_LOG" "64 ビットの上限" "理由が出ていない"
+  assert_dir_empty_or_absent "$FAKE_STATE_DIR/restore-tmp" "restore-tmp/ に一時ファイルが残っている"
+
+  CTX="進める更新が失敗する（偽の sqlite3）"
+  reset_restore_state
+  reset_fake_logs
+  install_fake_sqlite3
+  export FAKE_SQLITE_MODE=seq_fail
+  prep_object
+  run_script restore
+  assert_file_has "$FAKE_DIR/sqlite3.log" "UPDATE sqlite_sequence" "（準備）script が番号の更新を呼んでいない"
+  assert_restore_stopped
+  assert_events PUT 0
+  assert_file_has "$RUN_LOG" "番号（sqlite_sequence）を進められませんでした" "理由が出ていない"
+}

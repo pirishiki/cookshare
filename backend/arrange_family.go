@@ -127,10 +127,22 @@ func (a *App) loadFamily(w http.ResponseWriter, focusID int64) (familyJSON, bool
 		}
 	}
 	rootMember, rootExists := byID[rootID]
-	// 元として扱うレシピに親がある＝ほんとうの元ではない（親をたどると輪になる、など。2.5 節）。元として扱い、ERROR を残す
+	// 元として扱うレシピに親があり、その親を家族の中でたどると元に戻る＝輪（2.5 節）。元として扱い、ERROR を残す。
+	// 元の番号が NULL の壊れた行から呼んだとき（親を元として扱う。2.5 節）は、元に親があっても輪ではないので出さない
+	// （たどる先が家族の外に出る。詳細も同じ行で ERROR を出さない。PR 前レビューの指摘 5）
 	if rootExists {
-		if _, hasParent := rootMember.row.effectiveParent(); hasParent {
-			report(rootID, "元として扱うレシピに親がある（親をたどると輪になる）")
+		seen := map[int64]bool{rootID: true}
+		for p, ok := rootMember.row.effectiveParent(); ok; {
+			if p == rootID {
+				report(rootID, "親をたどると元に戻る（輪）")
+				break
+			}
+			m := byID[p]
+			if m == nil || seen[p] {
+				break // 家族の外・元を通らない輪（それは下の先祖のたどりと木の組み立てで見つける）
+			}
+			seen[p] = true
+			p, ok = m.row.effectiveParent()
 		}
 	}
 

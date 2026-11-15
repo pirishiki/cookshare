@@ -181,42 +181,52 @@ func TestArrange_MG5_ScriptsListDeletedRecipesAsAddedLater(t *testing.T) {
 	}
 }
 
-// MG6：バックアップから戻したあと。戻した時点のあとに付いた番号は「使われたことがない」に戻る。
-// 戻す前に取った札は、JWT_SECRET を作り直すので 401。戻したあとの DB で未使用に戻った番号を親にすると 404
+// MG6：バックアップから戻したあと（scripts/restore.sh は、戻す DB の sqlite_sequence の recipes・users を 10 億進める。
+// docs/infrastructure.md 4.2）。戻した時点のあとに付いた番号は、もう新しいレシピに付かない（使い回さない）。
+// 戻す前に取った札は、JWT_SECRET を作り直すので 401。
+// 戻す前の画面の預かり（その番号を親にした parentCopy つきの投稿）は、「削除済み・記録なし」として 201・世代 1・元は自分になり、
+// 別の人の無関係なレシピの子にはならない（PR 前レビューの指摘 2）
 func TestArrange_MG6_AfterRestore(t *testing.T) {
 	e := newTestEnv(t)
 	a := e.signup(t, 1)
 	b := e.signup(t, 2)
 	r1 := asInt(e.mustRecipe(t, a.access, validRecipe())["id"])
 	r2 := asInt(e.mustRecipe(t, a.access, validRecipe())["id"])
-	r3 := asInt(e.mustRecipe(t, a.access, validRecipe())["id"])
-	r3Detail := e.getRecipe(t, r3)
-	// 「戻す」：r2・r3 が付く前の時点（レシピ r1 だけ）に戻す。レシピの行・削除の記録・sqlite_sequence が同じ時点に戻る
-	e.exec(t, "DELETE FROM recipe_ingredients WHERE recipe_id IN (?, ?)", r2, r3)
-	e.exec(t, "DELETE FROM recipe_steps WHERE recipe_id IN (?, ?)", r2, r3)
-	e.exec(t, "DELETE FROM recipes WHERE id IN (?, ?)", r2, r3)
-	e.exec(t, "UPDATE sqlite_sequence SET seq = ? WHERE name = 'recipes'", r1)
+	r2Detail := e.getRecipe(t, r2)
+	// 「戻す」：r2 が付く前の時点（レシピ r1 だけ）に戻す。レシピの行・削除の記録が同じ時点に戻り、
+	// restore.sh が sqlite_sequence を 10 億進める
+	e.exec(t, "DELETE FROM recipe_ingredients WHERE recipe_id = ?", r2)
+	e.exec(t, "DELETE FROM recipe_steps WHERE recipe_id = ?", r2)
+	e.exec(t, "DELETE FROM recipes WHERE id = ?", r2)
+	e.exec(t, "DELETE FROM deleted_recipes WHERE id = ?", r2) // 戻した時点には、r2 の削除の記録もない
+	e.exec(t, "UPDATE sqlite_sequence SET seq = ? WHERE name = 'recipes'", r1+1000000000)
 
 	t.Run("戻す前に取ったアクセストークンは、JWT_SECRET が変わるので 401", func(t *testing.T) {
 		rotated := NewHandler(e.store, e.clock, testJWTSecret+"-rotated-after-restore")
 		e2 := &testEnv{store: e.store, clock: e.clock, h: rotated}
-		assertErr(t, e2.postRecipe(b.access, arrangeBody(r3Detail, nil), nextKey()), 401, "unauthorized")
+		assertErr(t, e2.postRecipe(b.access, arrangeBody(r2Detail, nil), nextKey()), 401, "unauthorized")
 	})
-	t.Run("ログインし直した人が、未使用に戻った番号を親にすると 404（別のレシピの子にならない）", func(t *testing.T) {
+	t.Run("戻したあとの新しいレシピは、戻した時点のあとに付いた番号を使い回さない", func(t *testing.T) {
+		c := e.signup(t, 3)
+		reused := asInt(e.mustRecipe(t, c.access, withOver(validRecipe(), map[string]any{"title": "まったく別の料理"}))["id"])
+		if reused != r1+1000000001 {
+			t.Errorf("戻した後の新しい番号 = %d、期待 %d（10 億進めた次）", reused, r1+1000000001)
+		}
+	})
+	t.Run("ログインし直した人の預かり（r2 を親・parentCopy つき）は、削除済み・記録なしとして 201。別のレシピの子にならない", func(t *testing.T) {
+		r := recipeOf(t, okMap(t, e.postRecipe(b.access, arrangeBody(r2Detail, nil), nextKey()), 201))
+		if got := e.arrCols(t, asInt(r["id"])); got != wantCols(r2, r2, 1) {
+			t.Errorf("子の 親:元:世代 = %s、期待 %s（元は自分・世代 1）", got, wantCols(r2, r2, 1))
+		}
+		if arrOf(t, r)["parentDeleted"] != true {
+			t.Errorf("parentDeleted が真でない")
+		}
+	})
+	t.Run("parentCopy なしなら 404（何も作らない）", func(t *testing.T) {
 		before := e.counts(t)
-		assertErr(t, e.postRecipe(b.access, arrangeBody(r3Detail, nil), nextKey()), 404, "not_found")
+		assertErr(t, e.postRecipe(b.access, arrangeBody(r2Detail, map[string]any{"parentCopy": omit{}}), nextKey()), 404, "not_found")
 		if got := e.counts(t); got != before {
 			t.Errorf("404 なのに DB が変わった")
-		}
-	})
-	t.Run("新しいレシピがその番号になっていれば、そのレシピの子になる（それが事実）。壊れない", func(t *testing.T) {
-		reused := asInt(e.mustRecipe(t, a.access, validRecipe())["id"])
-		if reused != r2 {
-			t.Fatalf("（準備）戻した後の新しい番号 = %d、期待 %d（sqlite_sequence が戻っている）", reused, r2)
-		}
-		child := e.arrangeFrom(t, b.access, reused, nil)
-		if asInt(arrOf(t, child)["parentRecipeId"]) != reused {
-			t.Errorf("arrange = %v", child["arrange"])
 		}
 	})
 }

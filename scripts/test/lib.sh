@@ -1395,6 +1395,7 @@ wait_until_after() { # ISO 8601 の時刻
 #     vacuum_block          … 「VACUUM INTO …」の直前で、始めた時刻（UTC の秒）を vacuum-started に書き、
 #                             vacuum-release ができるまで待つ（写した時刻と VACUUM の前後を比べる。8 節の B20）
 #     require_readonly_db   … 本物の DB の場所（FAKE_DB）に触る呼び出しに -readonly がなければ、約束外として 99 で落ちる（B21）
+#     seq_fail              … 「UPDATE sqlite_sequence …」（番号を進める更新）だけがエラーで失敗する（R43）
 #   呼び出しの引数は sqlite3.log に、本物の DB に触る呼び出しは sqlite3-db.log（readonly=0/1）に残る
 # ---------------------------------------------------------------------------
 install_fake_sqlite3() {
@@ -1411,8 +1412,11 @@ printf 'sqlite3 %s\n' "$*" >> "$FAKE_DIR/sqlite3.log"
 mode="${FAKE_SQLITE_MODE:-}"
 # 引数を見て、「journal_mode の SQL か（その直前の引数＝対象のファイル）」「本物の DB の場所に触るか」を調べる。
 # target＝-batch のあとの、- で始まらない最初の引数（開くファイル）
-prev="" jm_file="" has_jm=0 touches_db=0 a="" ro=0 has_update=0 has_vacuum=0 target="" after_batch=0
+prev="" jm_file="" has_jm=0 touches_db=0 a="" ro=0 has_update=0 has_vacuum=0 has_seq=0 target="" after_batch=0
 for a in "$@"; do
+  case "$a" in
+    *"UPDATE sqlite_sequence"*) has_seq=1 ;;
+  esac
   case "$a" in
     *journal_mode*) has_jm=1; jm_file=$prev ;;
     *"UPDATE refresh_tokens"*) has_update=1 ;;
@@ -1466,6 +1470,8 @@ case "$mode" in
       # DB に表がなくても（0 バイトでも）エラーを無視するだけ。本物の呼び出しの出力は変えない
       "$real" -batch "$FAKE_DB" "UPDATE refresh_tokens SET revoked = 0 WHERE id = 1;" >/dev/null 2>&1 || true
     fi ;;
+  seq_fail)
+    if [ "$has_seq" = 1 ]; then echo "Error: disk I/O error (fake)" >&2; exit 1; fi ;;
   ""|update_leave_wal|vacuum_block|require_readonly_db) ;;
   *) echo "fake sqlite3: FAKE_SQLITE_MODE が知らない値: $mode" >&2; exit 99 ;;
 esac

@@ -102,6 +102,25 @@ const deletedRecipesTable = `CREATE TABLE IF NOT EXISTS deleted_recipes (
 	generation     INTEGER NOT NULL
 )`
 
+// 削除の記録を書くトリガー（docs/api-design-arrange.md 2.6 節）。recipes の行が消える直前に、同じ文（同じトランザクション）の中で 1 行書く。
+// アプリの削除の道だけで書くと、古い版のバイナリの削除・利用者の削除の CASCADE・手作業の DELETE で記録が残らず、
+// その番号を親にした投稿が「元のレシピだった」扱いになって、本当の家族から外れ、世代の上限もこえられてしまうため（PR 前レビューの指摘 1）。
+// 元の番号は arrangeRow.effectiveRoot と同じ決め方（親なし・親が自分なら自分、元の番号が NULL の子は親）。
+// 同じ番号がすでにあれば置きかえる（INSERT OR REPLACE。手で DB を直した場合などに、削除を失敗させない）。
+// 記録の書き込みが失敗すれば、DELETE の文ごと失敗し、レシピも消えない
+const deletedRecipesTrigger = `CREATE TRIGGER IF NOT EXISTS recipes_record_deletion
+	BEFORE DELETE ON recipes
+	BEGIN
+		INSERT OR REPLACE INTO deleted_recipes (id, root_recipe_id, generation) VALUES (
+			OLD.id,
+			CASE
+				WHEN OLD.parent_recipe_id IS NULL OR OLD.parent_recipe_id = OLD.id THEN OLD.id
+				WHEN OLD.root_recipe_id IS NOT NULL THEN OLD.root_recipe_id
+				ELSE OLD.parent_recipe_id
+			END,
+			OLD.generation);
+	END`
+
 // 番号札の表の列。recipe_id は、レシピとつながりを持たせない（REFERENCES をつけない）。
 // レシピを消しても番号札の行は残し、同じ番号札の送り直しを 404 にするため（消したものを黙って作り直さない）。
 // recipes の id は AUTOINCREMENT で使い回さないので、残った recipe_id が別のレシピを指すことはない
@@ -142,7 +161,7 @@ func OpenStore(dsn string) (*Store, error) {
 //     つながりのない形に作り直す（行はそのまま移す）
 //   - 更新順の一覧のための索引を作る
 //   - アレンジの 4 列（parent_recipe_id・root_recipe_id・generation・base_snapshot）がなければ足し、
-//     その索引 2 つと、削除の記録の表 deleted_recipes を作る
+//     その索引 2 つと、削除の記録の表 deleted_recipes と、記録を書くトリガー recipes_record_deletion を作る
 //
 // 全部を 1 つのトランザクションで行う（途中で失敗したら、元の形のまま）。
 // 2 つのプロセスが同時に起動しても、片方が「列がない」と見たあとに、もう片方が先に足して失敗、とならないように、
@@ -245,6 +264,10 @@ func migrate(db *sql.DB) (err error) {
 		return err
 	}
 	if _, err := conn.ExecContext(ctx, deletedRecipesTable); err != nil {
+		return err
+	}
+	// 削除の記録は、DB のトリガーで書く（どの道で消しても残す。古い版のバイナリの削除・利用者の削除の CASCADE・手作業の DELETE も）
+	if _, err := conn.ExecContext(ctx, deletedRecipesTrigger); err != nil {
 		return err
 	}
 

@@ -350,7 +350,11 @@ func (a *App) createRecipe(w http.ResponseWriter, r *http.Request) {
 	case parentTooDeep:
 		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"parentRecipeId": textParentTooDeep})
 		return
+	case parentBadCopy:
+		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"parentCopy": textParentBadCopy})
+		return
 	case parentConflict:
+		logBrokenArrange(w, res.parent) // 返す親が壊れた行（親が自分）なら ERROR を 1 行（2.5 節）
 		writeJSON(w, http.StatusConflict, parentConflictBody{Code: "conflict", Detail: textParentConflict, Parent: res.parent})
 		return
 	}
@@ -453,6 +457,7 @@ type insertResult struct {
 // arr があればアレンジ：同じトランザクションの中で親を読み、世代・版を確かめ、写し（base_snapshot）を作って保存する
 // （親を読んでから書くまでの間に、親が変わったり消えたりしないように）。親のせいで保存しないときは outcome で返す
 func (a *App) insertRecipe(userID int64, key string, c cleanRecipe, arr *arrangeRequest) (insertResult, error) {
+	a.runBeforeTxHook("create")
 	tx, err := a.store.db.Begin()
 	if err != nil {
 		return insertResult{}, err
@@ -678,6 +683,7 @@ const (
 // 0 行のときは、同じトランザクションの中で、レシピがあるか（404）・持ち主か（403）・version ちがい（409）を分ける。
 // 返す recipe は、同じトランザクションの中で読んだもの（200 なら書いたあと、409 ならいまの内容）
 func (a *App) saveEdit(id, userID, version int64, c cleanRecipe) (changeResult, recipeJSON, error) {
+	a.runBeforeTxHook("edit")
 	tx, err := a.store.db.Begin()
 	if err != nil {
 		return 0, recipeJSON{}, err
@@ -770,10 +776,11 @@ func (a *App) deleteRecipe(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// removeRecipe は、レシピと、その材料・手順を 1 つのトランザクションで消し、削除の記録を 1 行書く。途中で失敗したら、全部残る。
+// removeRecipe は、レシピと、その材料・手順を 1 つのトランザクションで消す（削除の記録はトリガーが同じ文で 1 行書く）。途中で失敗したら、全部残る。
 // あるか・持ち主かの確認も同じトランザクションの中で行う（接続が 1 本なので、同時の削除はここで順番になり、
 // 2 本目は「もうない」を見て 404 になる）。番号札（idempotency_keys）の行は消さない
 func (a *App) removeRecipe(id, userID int64) (changeResult, error) {
+	a.runBeforeTxHook("delete")
 	tx, err := a.store.db.Begin()
 	if err != nil {
 		return 0, err
@@ -789,12 +796,8 @@ func (a *App) removeRecipe(id, userID int64) (changeResult, error) {
 	case owner != userID:
 		return changeForbidden, nil
 	}
-	// 削除の記録（docs/api-design-arrange.md 2.6 節）を、レシピを消すのと同じトランザクションで書く。
-	// どちらかだけが残る状態を作らない（記録のない削除済み＝途中の状態を、アレンジの投稿に見せない）。
-	// 中身（タイトル・材料・手順）は入れず、番号・元の番号・世代だけ
-	if err := recordDeletion(tx, id); err != nil {
-		return 0, err
-	}
+	// 削除の記録（docs/api-design-arrange.md 2.6 節）は、下の DELETE FROM recipes のときに、DB のトリガー（store.go の
+	// recipes_record_deletion）が同じ文の中で書く。ここでは書かない（二重にしない。どの道で消しても同じ記録になる）。
 	// 材料・手順を先に消し、最後にレシピ本体を消す（DB のつながりの設定に頼らず、自分で消す）
 	if err := deleteChildren(tx, id); err != nil {
 		return 0, err

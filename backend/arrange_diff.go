@@ -216,6 +216,9 @@ func amountKey(amount string) string {
 	}, norm.NFKC.String(amount))
 }
 
+// nameText は、changed かどうかを比べるときの名前の字：前後の空白を取り、NFC にそろえる
+func nameText(name string) string { return norm.NFC.String(strings.TrimSpace(name)) }
+
 // stepKey は、手順のキー：NFKC → 空白の連続を 1 つにして前後を取る（ひらがな・カタカナはそのまま）
 func stepKey(body string) string { return collapseSpaces(norm.NFKC.String(body)) }
 
@@ -285,8 +288,10 @@ func buildDiff(base, child snapshotJSON) diffJSON {
 		if i := childToParent[j]; i >= 0 {
 			p := base.Ingredients[i]
 			kind := "same"
-			// 名前のキーが同じでも、元の文字（前後の空白を取ったもの）か量のキーがちがえば changed（「玉ねぎ」→「タマネギ」など）
-			if strings.TrimSpace(p.Name) != strings.TrimSpace(c.Name) || amountKey(p.Amount) != amountKey(c.Amount) {
+			// 名前のキーが同じでも、元の文字（前後の空白を取り、NFC にそろえたもの）か量のキーがちがえば changed（「たまねぎ」→「タマネギ」など）。
+			// NFC にそろえるのは、見た目が同じ字（分解した濁点「カ＋゛」と「ガ」）を、ちがう字として黄色に出さないため。
+			// 半角カナは NFC では全角にならないので、「ﾀﾏﾈｷﾞ」→「タマネギ」は changed のまま（見た目がちがう）
+			if nameText(p.Name) != nameText(c.Name) || amountKey(p.Amount) != amountKey(c.Amount) {
 				kind = "changed"
 				d.Counts.Changed++
 			}

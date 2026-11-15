@@ -47,7 +47,7 @@ func TestReview7_ReplayIgnoresBrokenBody(t *testing.T) {
 		"壊れた JSON":      `{"title":`,
 		"配列":             `[1,2]`,
 		"null":           `null`,
-		"64KB を超える本文":    strings.Repeat("x", 70000),
+		"128KB（投稿の上限）を超える本文": strings.Repeat("x", 130*1024),
 		"空の本文":           "",
 		"型のちがう欄":         `{"title":123,"ingredients":"x"}`,
 	}

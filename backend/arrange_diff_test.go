@@ -94,7 +94,8 @@ func TestArrange_DF3_DF19_NameKeys(t *testing.T) {
 		{"連続する空白 オリーブ  オイル と オリーブ オイル", "オリーブ  オイル", "オリーブ オイル", "changed"},
 		{"全角の空白 オリーブ　オイル と オリーブ オイル", "オリーブ　オイル", "オリーブ オイル", "changed"},
 		{"DF19 半角カナの濁点 ｶﾞ と ガ", halfwidthGa + "ーリック", "ガーリック", "changed"},
-		{"DF19 分解した濁点 カ+U+3099 と ガ", decomposedGa + "ーリック", "ガーリック", "changed"},
+		// 名前の元の文字は NFC にそろえて比べる（見た目が同じ NFC/NFD のちがいは same。半角カナは NFC では畳まれないので上の行は changed）
+		{"DF19 分解した濁点 カ+U+3099 と ガ（NFC で同じ字）", decomposedGa + "ーリック", "ガーリック", "same"},
 		{"DF19 ヴ と ゔ（U+30F4 は U+3094 に）", "ヴァイオリン", "ゔぁいおりん", "changed"},
 		{"DF19 長音 ー は変えない：ラーメン と らーめん は同じキー", "ラーメン", "らーめん", "changed"},
 		{"DF19 長音 ー は消さない：ラーメン と ラメン はちがう", "ラーメン", "ラメン", "removed+added"},
@@ -139,9 +140,8 @@ func TestArrange_DF4_AmountKeys(t *testing.T) {
 			assertRows(t, d.e.mustDiff(t, cid), fmt.Sprintf("changed|水/%s|水/%s", c.p, c.c))
 		})
 	}
-	// 設計書の食いちがい：5.1 節は「大さじ1」と「大さじ 1」は同じと書くが、量のキーの作り方（空白の連続を 1 つの空白にする）では
-	// 「大さじ1」と「大さじ 1」は同じにならない。例のほうを正として書く（作る前に、どちらを正にするか決めてもらう）
-	t.Run("same：大さじ1 と 大さじ 1（5.1 節・DF4 の例。作り方の文と食いちがう）", func(t *testing.T) {
+	// 量のキーは、空白を途中も含めて全部取る（5.1 節。設計書を直して解決済み）ので、「大さじ1」と「大さじ 1」は同じ
+	t.Run("same：大さじ1 と 大さじ 1（途中の空白も取る）", func(t *testing.T) {
 		_, cid := d.pair(t, one("醤油", "大さじ1"), defaultSteps, one("醤油", "大さじ 1"), defaultSteps)
 		assertRows(t, d.e.mustDiff(t, cid), "same|醤油/大さじ1|醤油/大さじ 1")
 	})

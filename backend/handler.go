@@ -59,6 +59,10 @@ type App struct {
 	// テスト用の合図：番号札の鍵がふさがっていて、待ちに入るときに呼ばれる（本番では nil）
 	idemWaitHook func()
 
+	// テスト用の差しこみ口：投稿（op＝"create"）・編集（"edit"）・削除（"delete"）のトランザクションを始める直前に呼ばれる（本番では nil）。
+	// 同時に動いたときの先後（投稿が先か、親の削除・編集が先か）を、時間ではなく順番で固定して確かめるために使う
+	beforeTxHook func(op string)
+
 	// テスト用の合図：ログインの鍵がふさがっていて、待ちに入るときに呼ばれる（本番では nil）。
 	// 「待ちに入った」を、時間の長さ（sleep）で当てずに、合図で知るために使う
 	loginWaitHook func()
@@ -75,6 +79,13 @@ const (
 	loginMuCount = 64
 	idemMuCount  = 64
 )
+
+// runBeforeTxHook は、テスト用の差しこみ口（beforeTxHook）があれば呼ぶ（本番では何もしない）
+func (a *App) runBeforeTxHook(op string) {
+	if a.beforeTxHook != nil {
+		a.beforeTxHook(op)
+	}
+}
 
 // idemSlot は、その人・その番号札の担当の鍵を返す
 func (a *App) idemSlot(userID int64, key string) chan struct{} {

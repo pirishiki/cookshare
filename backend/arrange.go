@@ -43,7 +43,7 @@ type snapshotJSON struct {
 type arrangeRequest struct {
 	parentID   int64
 	version    int64
-	parentCopy *snapshotJSON // nil は「ない」。親の行がもう無いときだけ使う（A10）
+	parentCopy *parentCopyInput // nil は「ない」。親の行がもう無いときだけ使う（A10）
 }
 
 // arrangeJSON は、詳細の返事の recipe に足す arrange 欄（api-design-arrange.md 4 節）
@@ -109,7 +109,7 @@ func readArrangeRequest(obj map[string]json.RawMessage, fields map[string]string
 	} else if req.version, ok = parsePositiveInt(verRaw); !ok {
 		fields["parentVersion"] = textParentBadVersion
 	}
-	// 写しの形は、親がいても先に確かめる（親がいるときは、あとで読まずに捨てる）
+	// 写しの形（オブジェクト・配列・行の型）は、親がいても先に確かめる（親がいるときは、中身は読まずに捨てる）
 	if hasCopy {
 		snap, ok := parseParentCopy(copyRaw)
 		if !ok {
@@ -132,17 +132,26 @@ func parsePositiveInt(raw json.RawMessage) (int64, bool) {
 	return n, true
 }
 
-// parseParentCopy は、parentCopy（{"ingredients": […], "steps": […]}）を読み、
-// 投稿の材料・手順と同じ決まり（前後の字の取りのぞき・空の行の取りのぞき・行数・字数・使えない字）で整える。
-// オブジェクトでない・欄がない／配列でない・行の型ちがい・整えたあとの行数が範囲の外は ok=false。知らない欄は無視する
-func parseParentCopy(raw json.RawMessage) (snapshotJSON, bool) {
+// parentCopyInput は、形を確かめたあとの parentCopy（中身はまだ整えていない）
+type parentCopyInput struct {
+	ingredients []ingredientInput
+	steps       []*string
+}
+
+// parseParentCopy は、parentCopy（{"ingredients": […], "steps": […]}）の「形」だけを確かめる：
+// オブジェクトである・ingredients と steps が配列である（null も配列でない）・行の型（材料は名前と量が文字のオブジェクト、手順は文字）。
+// 形がちがえば ok=false。知らない欄は無視する。
+// 中身の決まり（行数・字数・使えない字・空の行）は、ここでは見ない。親がいるときは写しを読まずに捨てるので、
+// 古い行が親（今の決まりに合わない字・手順 0 個）でも、画面がいつも送る写しのせいで正しい操作が 400 にならないようにする
+// （PR 前レビューの指摘 3）。中身は、写しを使うとき（親が削除済み）だけ clean で確かめる
+func parseParentCopy(raw json.RawMessage) (parentCopyInput, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return snapshotJSON{}, false
+		return parentCopyInput{}, false
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &obj); err != nil {
-		return snapshotJSON{}, false
+		return parentCopyInput{}, false
 	}
 	// isArray は、欄があり、JSON の配列であるか（null・文字・オブジェクトは配列でない）
 	isArray := func(key string) bool {
@@ -150,19 +159,24 @@ func parseParentCopy(raw json.RawMessage) (snapshotJSON, bool) {
 		return len(v) > 0 && v[0] == '['
 	}
 	if !isArray("ingredients") || !isArray("steps") {
-		return snapshotJSON{}, false
+		return parentCopyInput{}, false
 	}
-	var ings []ingredientInput
-	var steps []*string
-	if json.Unmarshal(obj["ingredients"], &ings) != nil || json.Unmarshal(obj["steps"], &steps) != nil {
-		return snapshotJSON{}, false // 行が数・配列、名前が数、手順が数、など
+	var in parentCopyInput
+	if json.Unmarshal(obj["ingredients"], &in.ingredients) != nil || json.Unmarshal(obj["steps"], &in.steps) != nil {
+		return parentCopyInput{}, false // 行が数・配列、名前が数、手順が数、など
 	}
-	cleanIngs, ingMsg := cleanIngredients(ings)
-	cleanSt, stepMsg := cleanSteps(steps)
+	return in, true
+}
+
+// clean は、写しの中身を、投稿の材料・手順と同じ決まり（前後の字の取りのぞき・空の行の取りのぞき・行数・字数・使えない字）で整える。
+// 決まりに合わなければ ok=false
+func (in parentCopyInput) clean() (snapshotJSON, bool) {
+	ings, ingMsg := cleanIngredients(in.ingredients)
+	steps, stepMsg := cleanSteps(in.steps)
 	if ingMsg != "" || stepMsg != "" {
 		return snapshotJSON{}, false
 	}
-	return snapshotJSON{Ingredients: cleanIngs, Steps: cleanSt}, true
+	return snapshotJSON{Ingredients: ings, Steps: steps}, true
 }
 
 // ---------------------------------------------------------------------------
@@ -215,6 +229,7 @@ const (
 	parentNotFound                      // 404：番号が一度も使われていない、または削除済みで写しがない
 	parentTooDeep                       // 400：親の世代が上限
 	parentConflict                      // 409：親の版がちがう
+	parentBadCopy                       // 400：親が削除済みで、使う写し（parentCopy）の中身が決まりに合わない
 )
 
 // childLink は、新しいレシピに書く 4 列。元のレシピは、全部 nil と世代 0（NULL のまま）
@@ -280,7 +295,12 @@ func resolveParent(tx *sql.Tx, arr *arrangeRequest) (parentResolution, error) {
 	if gen >= maxGeneration {
 		return parentResolution{outcome: parentTooDeep}, nil
 	}
-	snap, err := marshalSnapshot(*arr.parentCopy)
+	// 写しを parentCopy から作るときだけ、中身の決まり（行数・字数・使えない字・空の行）を、投稿の材料・手順と同じ部品で当てる
+	copied, ok := arr.parentCopy.clean()
+	if !ok {
+		return parentResolution{outcome: parentBadCopy}, nil
+	}
+	snap, err := marshalSnapshot(copied)
 	if err != nil {
 		return parentResolution{}, err
 	}
@@ -336,25 +356,6 @@ func marshalSnapshot(s snapshotJSON) (string, error) {
 	}
 	b, err := json.Marshal(s)
 	return string(b), err
-}
-
-// ---------------------------------------------------------------------------
-// 削除の記録（removeRecipe のトランザクションの中）
-// ---------------------------------------------------------------------------
-
-// recordDeletion は、これから消すレシピの「番号・元の番号・世代」を deleted_recipes に書く（2.6 節）。
-// 元のレシピを消すなら、元の番号は自分の番号。中身（タイトル・材料・手順）は書かない。
-// 番号は使い回さないので、同じ番号の行は 2 度できないはずだが、手で DB を直した場合などに 500 にしないよう、
-// 同じ番号があれば、いま消す行の値で置きかえる（いちばん新しい事実を残す）
-func recordDeletion(tx *sql.Tx, id int64) error {
-	var r arrangeRow
-	if err := tx.QueryRow("SELECT id, parent_recipe_id, root_recipe_id, generation FROM recipes WHERE id = ?", id).
-		Scan(&r.id, &r.parent, &r.root, &r.generation); err != nil {
-		return err // 同じトランザクションの中で、あることを確かめたばかり。ないなら 500 で何も消さない
-	}
-	_, err := tx.Exec("INSERT OR REPLACE INTO deleted_recipes (id, root_recipe_id, generation) VALUES (?, ?, ?)",
-		id, r.effectiveRoot(), r.generation)
-	return err
 }
 
 // ---------------------------------------------------------------------------

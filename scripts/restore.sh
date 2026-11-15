@@ -248,6 +248,41 @@ revoke_all_tokens() { # ファイル 呼び名
   verify_all_revoked "$1" "$2"
 }
 
+# 番号の飛ばし（docs/infrastructure.md 4.2。2026-11-16 に決定）：戻す DB の sqlite_sequence の recipes と users を、
+# SEQ_JUMP（10 億）進める。戻すと、戻した時点のあとに付いた番号が「使われたことがない」に戻り、新しいレシピ・利用者が
+# 同じ番号になりうる。そのままだと、戻す前の画面の預かり（アレンジの親・編集の版 1）が、別の人の無関係なレシピを指してしまう。
+# 進めておけば、戻した時点のあとに付いた番号は二度と付かない（10 億にしたのは、作る数の上限〔1 時間・14 日の窓〕が設計に
+# 決まっていないため。どれだけ作られても、戻すまでに 10 億件は超えない）。
+# 行がない（まだ 1 件もない）ときは作る（UPDATE だけでは何も起きないため）。今の値より、表の最大の番号が大きければ、そちらから進める。
+# 64 ビットの上限（9223372036854775807）を超えるなら、置かずに止まる（何回戻しても、黙って桁あふれしない）
+SEQ_JUMP=1000000000
+SEQ_LIMIT=9223372036854775807
+bump_sequences() { # ファイル 呼び名
+  local f=$1 t cur after
+  for t in recipes users; do
+    # 上限との比べは SQLite の中で行う（値は 19 桁になりうるので、15 桁までしか扱わない is_number・bash の計算では比べない）。
+    # 足す前に比べる（足してから比べると桁あふれする）
+    cur="$(sq "$f" ".timeout 5000" "SELECT CASE WHEN v > $SEQ_LIMIT - $SEQ_JUMP THEN 'over' ELSE 'ok' END
+      FROM (SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = '$t'), 0), coalesce((SELECT max(id) FROM $t), 0)) AS v);")" \
+      || die "$2 の番号（sqlite_sequence の $t）を読めませんでした"
+    case "$cur" in
+      ok) ;;
+      over) die "$2 の番号（sqlite_sequence の $t）を $SEQ_JUMP 進めると 64 ビットの上限を超えます。置かずに止まります" ;;
+      *) die "$2 の番号（sqlite_sequence の $t）を確かめた結果が読めません（$(printf '%s' "$cur" | head -n 1 | cut -c 1-50)）" ;;
+    esac
+  done
+  sq "$f" ".timeout 5000" "BEGIN IMMEDIATE;
+INSERT INTO sqlite_sequence (name, seq) SELECT 'recipes', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'recipes');
+INSERT INTO sqlite_sequence (name, seq) SELECT 'users', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'users');
+UPDATE sqlite_sequence SET seq = max(seq, coalesce((SELECT max(id) FROM recipes), 0)) + $SEQ_JUMP WHERE name = 'recipes';
+UPDATE sqlite_sequence SET seq = max(seq, coalesce((SELECT max(id) FROM users), 0)) + $SEQ_JUMP WHERE name = 'users';
+COMMIT;" || die "$2 の番号（sqlite_sequence）を進められませんでした"
+  # 進んだかを確かめる（どちらの行も 1 つだけ・SEQ_JUMP 以上）。確かめられなければ置かずに止まる
+  after="$(sq "$f" ".timeout 5000" "SELECT count(*) FROM sqlite_sequence WHERE name IN ('recipes', 'users') AND seq >= $SEQ_JUMP;")" \
+    || die "$2 の番号（sqlite_sequence）を確かめられませんでした"
+  [ "$after" = "2" ] || die "$2 の番号（sqlite_sequence）が進んでいません（進んだ行の数: $after）"
+}
+
 # 持ち主をサーバーのユーザーに、権限を 0600 にする（サーバーが書けないと、起動を繰り返して失敗する）。
 # DB と一緒に -wal・-shm があるときは、それにもかける（root の持ち主のまま残ると、サーバーが開けない）
 fix_owner_mode() { # ファイル...
@@ -550,8 +585,10 @@ JOURNAL_MODE="$(sq "$NEW_DB" "PRAGMA journal_mode = DELETE;")" \
   || die "取ってきた DB の journal_mode が delete になりませんでした（結果: $(printf '%s' "$JOURNAL_MODE" | head -n 1 | cut -c 1-50)）"
 [ ! -e "$NEW_DB-wal" ] || die "取ってきた DB に -wal が残っています（更新が -wal の中だけに残り、置いた DB に入らないおそれがあるため止まります）"
 revoke_all_tokens "$NEW_DB" "取ってきた DB"
+# 番号を 10 億進める（整合性の確かめのあと・本物に置き換える前。置く前の一時ファイルの上でだけ書く）
+bump_sequences "$NEW_DB" "取ってきた DB"
 # 更新のあとにも -wal が残っていないこと（残っていれば、更新が本体に入っていない）
-[ ! -e "$NEW_DB-wal" ] || die "全員ログアウトの更新のあと、取ってきた DB に -wal が残っています（更新が本体に入っていないおそれがあるため止まります）"
+[ ! -e "$NEW_DB-wal" ] || die "全員ログアウト・番号の更新のあと、取ってきた DB に -wal が残っています（更新が本体に入っていないおそれがあるため止まります）"
 fix_owner_mode "$NEW_DB"
 
 # ---------------------------------------------------------------------------
