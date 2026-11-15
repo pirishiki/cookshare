@@ -77,7 +77,7 @@
 | --- | --- | --- |
 | X1 | 300,000 文字のおかしなメソッド（トークンに使える字だけ） | 返事は 405。ログは 1 行のまま・短い（`method` は 16 文字まで。決まったメソッド GET/POST/PUT/DELETE/HEAD/OPTIONS/PATCH 以外は `"OTHER"`） |
 | X2 | DB を開いた行 | 起動の行（待ち受けの場所。`runServer` が出す）とは**別の行**として、`realMain` が OpenStore に成功したあと INFO で出す。DB のファイルの場所（フィールド `db`）が入る（`COOKSHARE_DB` を忘れたとき、どこに保存されるか分かるように）。`msg` は `"request"` にしない |
-| X3 | 200KB の本文を送る（64KB を超える） | 400 のあと、**接続を閉じる印**が付く（返事の `Connection: close`／クライアント側で `resp.Close` が真）。ログを入れる前の動きを保つ |
+| X3 | 200KB の本文を送る（上限を超える。レシピの投稿は 128KB、ほかは 64KB） | 400 のあと、**接続を閉じる印**が付く（返事の `Connection: close`／クライアント側で `resp.Close` が真）。ログを入れる前の動きを保つ |
 | X4 | 返事を書き出し始めたあとで panic する | アクセスログは **ERROR** で、`panic: true` の項目が付く（`status` は、書き出し済みの状態番号のままでよい）。エラーの行と同じ `request_id`。**500 の JSON を後ろに足さない**（200 の本文のあとにエラーの JSON が続くと、画面が成功と取りちがえるため）。`http.ErrAbortHandler` を投げて接続ごと切り、相手には通信の失敗として届く（画面からは「結果が分からない失敗」＝[scenarios-uncertain-failure.md](scenarios-uncertain-failure.md)）。書き出す前の panic（L3）は、今までどおり 500 の JSON を返し、`panic: true` が付く |
 | X5 | ミドルウェアの外まで panic が漏れる | 行を出したあと `http.ErrAbortHandler` を投げ直す。net/http が `http: panic serving` の行（値と相手の IP つき）を **出さない** |
 | X6 | 待ちきれず強制停止する（途中のリクエストあり） | 強制停止の行は **ERROR** で、途中だったリクエストの数 `in_flight`（整数。net/http の Shutdown が待っている**接続**の数＝要求の処理中の接続と、つながったばかりでまだ要求が来ていない新しい接続。handler が終わっても返事を書き出している最中の接続は数える。何も来ない待機中の接続は数えない）が入る。強制停止の行なのに `in_flight` が 0、という矛盾した行を出さない |
