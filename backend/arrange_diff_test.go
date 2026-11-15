@@ -234,8 +234,14 @@ func TestArrange_DF7_Parentheses(t *testing.T) {
 		assertRows(t, d.e.mustDiff(t, cid), "changed|玉ねぎ（粗（大））/1個|玉ねぎ/1個")
 	})
 	t.Run("末尾の 1 組だけを外す（2 組あれば内側は残る）", func(t *testing.T) {
+		// 親「玉ねぎ（大）（粗）」のキーは「玉ねぎ(大)」（内側は残る）。子「玉ねぎ（大）」も末尾の 1 組を外すのでキーは「玉ねぎ」。
+		// キーがちがうので結ばれない（5.1 節の⑤どおり。2 組とも外していたら「玉ねぎ」どうしで結ばれて changed になる）
 		_, cid := d.pair(t, one("玉ねぎ（大）（粗）", "1個"), defaultSteps, one("玉ねぎ（大）", "1個"), defaultSteps)
-		assertRows(t, d.e.mustDiff(t, cid), "changed|玉ねぎ（大）（粗）/1個|玉ねぎ（大）/1個")
+		assertRows(t, d.e.mustDiff(t, cid), "removed|玉ねぎ（大）（粗）/1個|-", "added|-|玉ねぎ（大）/1個")
+	})
+	t.Run("末尾の 1 組だけを外す：キーが同じ「玉ねぎ(大)」になる名前どうしは結ばれる", func(t *testing.T) {
+		_, cid := d.pair(t, one("玉ねぎ（大）（粗）", "1個"), defaultSteps, one("玉ねぎ（大）（細）", "1個"), defaultSteps)
+		assertRows(t, d.e.mustDiff(t, cid), "changed|玉ねぎ（大）（粗）/1個|玉ねぎ（大）（細）/1個")
 	})
 }
 

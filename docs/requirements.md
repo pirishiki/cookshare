@@ -197,6 +197,7 @@ AWS の価格 API（`aws pricing get-products`）で取った、シドニー（a
 | --- | --- | --- |
 | サーバー | Go | 1.27.4 |
 | データベースの部品 | modernc.org/sqlite（C のコンパイラーが要らない Go 製の SQLite） | 1.62.0 |
+| 文字をそろえる部品（差分の NFKC） | golang.org/x/text（`unicode/norm`。2026-11-16 にアレンジの差分で足した。api-design-arrange.md 5.4 節） | 0.44.0 |
 | 実行環境（画面） | Node.js | 26.13.1 |
 | パッケージ管理 | npm | 11.20.0 |
 | 画面 | Vue | 3.5.45 |
@@ -206,6 +207,7 @@ AWS の価格 API（`aws pricing get-products`）で取った、シドニー（a
 | 型チェック | vue-tsc | 3.3.14 |
 | コンテナー | Docker | 29.9.2（PostgreSQL に切りかえる場合などに使う） |
 
+- **Go か golang.org/x/text の版を上げたとき**: Unicode の版が変わると、差分の判定（NFKC・カタカナ→ひらがな・空白）がずれうる。上げたら `backend/arrange_diff_test.go` の DF3・DF19（api-design-arrange.md 5.1 節の例）を通し直す。
 - **TypeScript は 6.0.3 のまま（7 に上げない・2026-11-13 に確かめた）**: TypeScript 7.0.2 に上げると、型チェックの vue-tsc 3.3.14（部品の volar が「7 未満」を求める）が `Package subpath './lib/tsc' is not defined` で動かず、`npm run build` が止まる（画面のテスト 461 件は通る）。型チェックが黙って外れるのを避けるため、vue-tsc が 7 に対応するまで `~6.0.3` に固定している。上げ直すときは、`npm run build` と `npm test` の両方を通す。
   - 公式の方針（vuejs/language-tools の issue #5381、2026-07-23 にメンテナーが決定）: vue-tsc を 7 で動かす道は **typescript-native-bridge**（`typescript` の形をした差し替え部品。中の型チェックだけを 7 の高速エンジンにする）。ただし安定版の記載がなく（版は `6.0.3-bridge.6.tsgo.7.0.2` のようなプレリリース）、診断結果が TypeScript 6 と少し違う場合がある・メモリが増える、という制限がある。速くなるのは 2〜3 倍が上限。7.1 への対応は「ロードマップにある」だけで時期は未定。将来は TypeScript 本体が .vue を直接調べられるようにして、vue-tsc を非推奨にする計画（これも時期は未定）。
   - **見直す条件**: ① typescript-native-bridge が安定版になる、または ② TypeScript 本体が .vue を直接調べられるようになる。どちらかが来たら、ビルドの時間と結果の同じさを比べてから上げるか決める（ビルドが数秒の今は急がない）。

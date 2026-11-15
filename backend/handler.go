@@ -185,6 +185,22 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
 		}
 	case strings.HasPrefix(path, "/api/recipes/"):
+		// 差分の道 /api/recipes/{id}/diff（GET だけ。札は不要）。番号として読めなければ、ほかの道と同じく 404。
+		// diff 以外の下の道（5/extra など）は、このあとの番号の確認で 404 になる
+		if idPart, ok := strings.CutSuffix(strings.TrimPrefix(path, "/api/recipes/"), "/diff"); ok {
+			id, ok := parseRecipeID(idPart)
+			if !ok {
+				writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+				return
+			}
+			if r.Method != http.MethodGet {
+				w.Header().Set("Allow", http.MethodGet)
+				writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
+				return
+			}
+			a.getRecipeDiff(w, id)
+			return
+		}
 		// 番号として読めないものは、メソッドと札のあるなしによらず「ない道」として 404（札の確認より先）。
 		// 番号のときだけ、GET・PUT・DELETE 以外が 405
 		if _, ok := parseRecipeID(strings.TrimPrefix(path, "/api/recipes/")); !ok {

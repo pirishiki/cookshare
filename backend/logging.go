@@ -279,6 +279,12 @@ func routeOf(path string) string {
 		if _, ok := parseRecipeID(rest); ok {
 			return "/api/recipes/{id}"
 		}
+		// 差分の道（serve と同じ決まり：/diff の前が番号として読めるときだけ）
+		if idPart, ok := strings.CutSuffix(rest, "/diff"); ok {
+			if _, ok := parseRecipeID(idPart); ok {
+				return "/api/recipes/{id}/diff"
+			}
+		}
 	}
 	if path == "/api/healthz" {
 		return routeHealthz // 画面の有無によらず出る道（A1）
