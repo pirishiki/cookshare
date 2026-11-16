@@ -211,3 +211,68 @@ describe('指摘 7: 「もう一度読み込む」の途中で別のレシピへ
     await leaveDuringRetry(api, ctx, gate, `/recipes/${b.id}/edit`)
   })
 })
+
+// ---------------------------------------------------------------- 再レビュー：件数の行の置き場所・読み直し中の目印
+describe('再レビュー 1: 件数の行は「削除する」「やめる」より下（読み直しで文字が入っても、ボタンが動かない）', () => {
+  it('role="status" の入れ物は、DOM の順で 2 つのボタンのあと', async () => {
+    const { api, me, root } = world()
+    const ctx = await mountAt(`/recipes/${root.id}`, { api, user: me })
+    await ctx.press('削除する')
+    const box = ctx.box(FRAME)!
+    const holder = box.querySelector<HTMLElement>('[role="status"]')!
+    const buttons = Array.from(box.querySelectorAll('button'))
+    expect(buttons.length).toBe(2)
+    for (const b of buttons) expect(!!(b.compareDocumentPosition(holder) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+  })
+})
+
+describe('再レビュー 3: 別のレシピへ移ったあと、前の読み直しが終わっていなくても、移動先の「もう一度読み込む」は効く', () => {
+  type Case = [string, string, (id: number) => (r: FakeRequest) => boolean, (api: FakeApi, ids: number[]) => void, string]
+  const noop = () => undefined
+  const cases: Case[] = [
+    ['詳細', '', isGetOf, noop, '詳細B'],
+    ['編集', '/edit', isGetOf, noop, '編集B'],
+    [
+      '差分',
+      '/diff',
+      isDiffOf,
+      (api, ids) => {
+        for (const id of ids) api.seedDiff(id, diffBody({ parent: { id: 1, title: '親', deleted: false }, rows: [dRow('added', null, { name: 'ねぎ', amount: '1本' })], counts: { added: 1, removed: 0, changed: 0 } }))
+      },
+      'ねぎ',
+    ],
+    [
+      '家系図',
+      '/family',
+      isFamilyOf,
+      (api, ids) => {
+        for (const id of ids) api.seedFamily(id, familyBody([famNode({ id, title: `家${id}` })], { focusId: id }))
+      },
+      '家系図',
+    ],
+  ]
+  it.each(cases)('%s', async (name, suffix, matcher, seed, shown) => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const a = api.seedRecipe({ author: me, title: `${name}A` })
+    const b = api.seedRecipe({ author: me, title: name === '詳細' || name === '編集' ? `${name}B` : `${name}B` })
+    seed(api, [a.id, b.id])
+    api.networkDown(matcher(a.id), { times: 1 })
+    api.networkDown(matcher(b.id), { times: 1 }) // 移った先も、最初の読み込みは失敗する
+    const ctx = await mountAt(`/recipes/${a.id}${suffix}`, { api, user: suffix === '/edit' ? me : undefined })
+    const gate = api.hold(matcher(a.id)) // A の読み直しは、返事が来ないまま
+    const retryA = ctx.get('もう一度読み込む')
+    retryA.click()
+    await settle()
+    await ctx.router.push(`/recipes/${b.id}${suffix}`)
+    await settle(6)
+    expect(ctx.has('読み込めませんでした')).toBe(true)
+    await ctx.press('もう一度読み込む') // B の読み直し：送られて、読み込める
+    await settle(6)
+    expect(ctx.has('読み込めませんでした')).toBe(false)
+    // 編集は題名が入力欄の中なので、欄の値で確かめる
+    if (suffix === '/edit') expect(ctx.field('タイトル').value).toBe(`${name}B`)
+    else expect(ctx.has(shown)).toBe(true)
+    gate.releaseAll()
+  })
+})

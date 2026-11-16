@@ -169,17 +169,17 @@ const formEl = ref<HTMLFormElement | null>(null)
 const submitBtn = ref<HTMLButtonElement | null>(null)
 const heading = ref<HTMLElement | null>(null)
 /** 「もう一度読み込む」：押したボタンは読み込むと消えるので、読めたら見出しへ、見つからなければ「← 一覧へ」へ印を移す */
-let retrying = false // 読み直している間（2 回押しで 2 回送らない）
+let retryingFor: unknown = null // どの番号を読み直している間か（同じ番号の 2 回押しだけ弾く。別のレシピへ移ったあとは効く）
 async function retry() {
-  if (retrying) return
-  retrying = true
+  if (retryingFor === idParam.value) return
+  retryingFor = idParam.value
   const startedFor = idParam.value // 読み直しの間に別のレシピへ移っていたら、新しい画面の見出しに印を移さない
   // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない。focus.ts）
   const ticket = takeFocusTicket()
   try {
     await load()
   } finally {
-    retrying = false
+    if (retryingFor === startedFor) retryingFor = null
   }
   await nextTick()
   if (startedFor !== idParam.value) return

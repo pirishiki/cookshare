@@ -97,17 +97,17 @@ const errorBox = ref<HTMLElement | null>(null)
 const confirmBox = ref<HTMLElement | null>(null)
 const openDeleteBtn = ref<HTMLButtonElement | null>(null)
 /** 「もう一度読み込む」：押したボタンは読み込むと消えるので、読めたら見出し・見つからなければ「← 一覧へ」・また失敗なら出し直したボタンへ */
-let retrying = false // 読み直している間（2 回押しで 2 回送らない）
+let retryingFor: string | null = null // どの番号を読み直している間か（同じ番号の 2 回押しだけ弾く。別のレシピへ移ったあとは効く）
 async function retry() {
-  if (retrying) return
-  retrying = true
+  if (retryingFor === idParam.value) return
+  retryingFor = idParam.value
   const startedFor = idParam.value // 読み直しの間に別のレシピへ移っていたら、新しい画面の見出しに印を移さない
   // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない）
   const ticket = takeFocusTicket()
   try {
     await load()
   } finally {
-    retrying = false
+    if (retryingFor === startedFor) retryingFor = null
   }
   await nextTick()
   if (startedFor !== idParam.value) return
@@ -344,12 +344,12 @@ const keptChildren = computed(() => {
       <div v-if="confirming" ref="confirmBox" class="confirm" role="group" aria-label="削除の確認" @keydown.esc="closeConfirm">
         <p><strong>このレシピを削除しますか？</strong></p>
         <p>元に戻せません。</p>
-        <!-- 件数の行の入れ物：読み直しの前から 1 行ぶん確保して、数が分かって文字が入っても「削除する」「やめる」が動かないようにする（誤タップ防止） -->
+        <button type="button" class="btn btn-danger btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="remove">{{ deleting ? '削除しています…' : '削除する' }}</button>
+        <button type="button" class="btn btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="closeConfirm">やめる</button>
+        <!-- 件数の行の入れ物：ボタンより下に置く（数の読み直しで文字が入って行の高さが変わっても、「削除する」「やめる」の位置が動かない＝誤タップ防止）。入れ物は作り直さず、文言だけ変える -->
         <p class="arrange-kept" role="status">
           <template v-if="keptChildren !== null">{{ keptChildren }} 件のアレンジが残ります（家系図には「削除されたレシピ」と出ます）</template>
         </p>
-        <button type="button" class="btn btn-danger btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="remove">{{ deleting ? '削除しています…' : '削除する' }}</button>
-        <button type="button" class="btn btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="closeConfirm">やめる</button>
       </div>
       <div v-else class="actions">
         <RouterLink :to="`/recipes/${recipe.id}/edit`" class="btn btn-primary">編集する</RouterLink>

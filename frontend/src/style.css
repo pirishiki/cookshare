@@ -8,7 +8,7 @@
   /* アレンジに関わるものは橙（桃色の薄い地に、赤みのある橙の文字。screen-design-arrange.md 1 節）。緑は「足した」と成功だけ */
   --orange: #b53a09;
   --orange-bg: #ffe2d1;
-  --green-text: #2f7d4f; /* 緑の字（暗い設定では明るい緑にする。緑の地の上でも 4.5:1 以上） */
+  --green-text: #2f7d4f; /* 緑の字（暗い設定では明るい緑にする）。白・暗い地の上で 4.5:1 以上。緑の地（--green-bg）の上では使わない */
   --line: #d9d9d9;
   --text: #222;
   --muted: #666;
@@ -662,8 +662,6 @@ fieldset.plain > .drag-hint + .rows {
 }
 .arrange-kept {
   margin: 0;
-  /* 件数の行の入れ物：文字がなくても 1 行ぶんの高さを確保する（読み直しで行が増減して、ボタンが動かないように） */
-  min-height: 1.6em;
   color: var(--orange);
 }
 .family-page,
