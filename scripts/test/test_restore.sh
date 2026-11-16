@@ -1592,3 +1592,19 @@ test_R43b_sequence_jump_failures() {
   assert_events PUT 0
   assert_file_has "$RUN_LOG" "番号（sqlite_sequence）を進められませんでした" "理由が出ていない"
 }
+
+test_R43c_sequence_not_advanced_with_big_seq() {
+  describe "R43c（Sonnet 再レビューの指摘）: 元から 10 億以上の番号を持つ版（一度戻したあとに取ったバックアップ）で、更新が成功の顔で進めていなくても、置かずに止まる（「10 億以上」でなく「前の値＋10 億ちょうど」を確かめる）"
+  new_ws
+  need_script restore || return 0
+  install_fake_sqlite3
+  export FAKE_SQLITE_MODE=seq_noop
+  prep_object
+  db_sql "$FAKE_OBJECT" "UPDATE sqlite_sequence SET seq = 1000000002 WHERE name IN ('recipes', 'users');"
+  run_script restore
+  assert_file_has "$FAKE_DIR/sqlite3.log" "UPDATE sqlite_sequence" "（準備）script が番号の更新を呼んでいない"
+  assert_restore_stopped
+  assert_events PUT 0
+  assert_file_has "$RUN_LOG" "進んでいません" "理由が出ていない"
+  assert_dir_empty_or_absent "$FAKE_STATE_DIR/restore-tmp" "restore-tmp/ に一時ファイルが残っている"
+}

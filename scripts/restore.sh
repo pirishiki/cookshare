@@ -258,7 +258,7 @@ revoke_all_tokens() { # ファイル 呼び名
 SEQ_JUMP=1000000000
 SEQ_LIMIT=9223372036854775807
 bump_sequences() { # ファイル 呼び名
-  local f=$1 t cur after
+  local f=$1 t cur after want_recipes want_users
   for t in recipes users; do
     # 上限との比べは SQLite の中で行う（値は 19 桁になりうるので、15 桁までしか扱わない is_number・bash の計算では比べない）。
     # 足す前に比べる（足してから比べると桁あふれする）
@@ -266,19 +266,28 @@ bump_sequences() { # ファイル 呼び名
       FROM (SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = '$t'), 0), coalesce((SELECT max(id) FROM $t), 0)) AS v);")" \
       || die "$2 の番号（sqlite_sequence の $t）を読めませんでした"
     case "$cur" in
-      ok) ;;
+      ok)
+        # 進めたあとの「あるべき値」＝（今の値と表の最大の番号の大きいほう）＋10 億。更新の前に決めておく。
+        # 更新のあとに「10 億以上」だけを見ると、元から 10 億以上の版（一度戻したあとに取ったバックアップ）では、
+        # 進んでいなくても通ってしまう。ちょうどこの値かを比べる（上の比べで 64 ビットに収まると分かっている）
+        cur="$(sq "$f" ".timeout 5000" "SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = '$t'), 0), coalesce((SELECT max(id) FROM $t), 0)) + $SEQ_JUMP;")" \
+          || die "$2 の番号（sqlite_sequence の $t）を読めませんでした"
+        [[ "$cur" =~ ^[0-9]{1,19}$ ]] || die "$2 の番号（sqlite_sequence の $t）の進め先が読めません（$(printf '%s' "$cur" | head -n 1 | cut -c 1-50)）"
+        if [ "$t" = recipes ]; then want_recipes=$cur; else want_users=$cur; fi
+        ;;
       over) die "$2 の番号（sqlite_sequence の $t）を $SEQ_JUMP 進めると 64 ビットの上限を超えます。置かずに止まります" ;;
       *) die "$2 の番号（sqlite_sequence の $t）を確かめた結果が読めません（$(printf '%s' "$cur" | head -n 1 | cut -c 1-50)）" ;;
     esac
   done
-  sq "$f" ".timeout 5000" "BEGIN IMMEDIATE;
+  # -bail：途中の 1 文が失敗したら、あとの文（COMMIT を含む）を動かさず止まる（一部だけ書かれて確定しない）
+  sq -bail "$f" ".timeout 5000" "BEGIN IMMEDIATE;
 INSERT INTO sqlite_sequence (name, seq) SELECT 'recipes', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'recipes');
 INSERT INTO sqlite_sequence (name, seq) SELECT 'users', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'users');
 UPDATE sqlite_sequence SET seq = max(seq, coalesce((SELECT max(id) FROM recipes), 0)) + $SEQ_JUMP WHERE name = 'recipes';
 UPDATE sqlite_sequence SET seq = max(seq, coalesce((SELECT max(id) FROM users), 0)) + $SEQ_JUMP WHERE name = 'users';
 COMMIT;" || die "$2 の番号（sqlite_sequence）を進められませんでした"
-  # 進んだかを確かめる（どちらの行も 1 つだけ・SEQ_JUMP 以上）。確かめられなければ置かずに止まる
-  after="$(sq "$f" ".timeout 5000" "SELECT count(*) FROM sqlite_sequence WHERE name IN ('recipes', 'users') AND seq >= $SEQ_JUMP;")" \
+  # 進んだかを確かめる（どちらの行も 1 つだけ・あるべき値とちょうど同じ）。確かめられなければ置かずに止まる
+  after="$(sq "$f" ".timeout 5000" "SELECT count(*) FROM sqlite_sequence WHERE (name = 'recipes' AND seq = $want_recipes) OR (name = 'users' AND seq = $want_users);")" \
     || die "$2 の番号（sqlite_sequence）を確かめられませんでした"
   [ "$after" = "2" ] || die "$2 の番号（sqlite_sequence）が進んでいません（進んだ行の数: $after）"
 }

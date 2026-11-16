@@ -1396,6 +1396,7 @@ wait_until_after() { # ISO 8601 の時刻
 #                             vacuum-release ができるまで待つ（写した時刻と VACUUM の前後を比べる。8 節の B20）
 #     require_readonly_db   … 本物の DB の場所（FAKE_DB）に触る呼び出しに -readonly がなければ、約束外として 99 で落ちる（B21）
 #     seq_fail              … 「UPDATE sqlite_sequence …」（番号を進める更新）だけがエラーで失敗する（R43）
+#     seq_noop              … 「UPDATE sqlite_sequence …」が成功するが、足す幅を 0 にして進めない（R43c）
 #   呼び出しの引数は sqlite3.log に、本物の DB に触る呼び出しは sqlite3-db.log（readonly=0/1）に残る
 # ---------------------------------------------------------------------------
 install_fake_sqlite3() {
@@ -1472,6 +1473,14 @@ case "$mode" in
     fi ;;
   seq_fail)
     if [ "$has_seq" = 1 ]; then echo "Error: disk I/O error (fake)" >&2; exit 1; fi ;;
+  seq_noop)
+    # 番号を進める更新が「成功の顔（終了コード 0）で、実は進めていない」状態の再現（R43c）：
+    # 足す幅（10 億）を 0 に書きかえて本物へ渡す。元の seq が 10 億以上なら、「10 億以上」の確かめは通ってしまう
+    if [ "$has_seq" = 1 ]; then
+      newargs=()
+      for a in "$@"; do newargs+=("${a//+ 1000000000 WHERE/+ 0 WHERE}"); done
+      exec "$real" "${newargs[@]}"
+    fi ;;
   ""|update_leave_wal|vacuum_block|require_readonly_db) ;;
   *) echo "fake sqlite3: FAKE_SQLITE_MODE が知らない値: $mode" >&2; exit 99 ;;
 esac
