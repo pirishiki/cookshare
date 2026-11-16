@@ -1,7 +1,7 @@
 // PR 前レビューの指摘への直し（読む画面）：アレンジ画面の「準備中」のつなぎ・削除の確認の件数の入れ物・読み直しの古い返事・arrange の形の確認・読み直しのあとの印
 import { describe, it, expect } from 'vitest'
 import { mountAt, settle, squash } from './testing/harness'
-import { createFakeApi, diffBody, dRow, famNode, familyBody, type FakeRequest, type FakeApi } from './testing/fakeApi'
+import { createFakeApi, diffBody, dRow, famNode, familyBody, MSG, type FakeRequest, type FakeApi } from './testing/fakeApi'
 
 const FRAME = 'このレシピを削除しますか？'
 const READY = 'アレンジして作る画面は準備中です。もうしばらくお待ちください'
@@ -84,7 +84,7 @@ describe('指摘 4: 件数の行の入れ物は、読み直しの前から 1 つ
     expect(order()).toEqual(before)
   })
 
-  it('0 件に確定しても入れ物は残る（文字だけ消える）', async () => {
+  it('0 件に確定しても行は残る（同じ要素の文言が「アレンジは残りません…」になる）', async () => {
     const { api, me, root } = world()
     const ctx = await mountAt(`/recipes/${root.id}`, { api, user: me })
     api.setArrange(root.id, { childCount: 0 })
@@ -94,7 +94,7 @@ describe('指摘 4: 件数の行の入れ物は、読み直しの前から 1 つ
     gate.release()
     await settle(6)
     expect(ctx.box(FRAME)!.querySelector('[role="status"]')).toBe(holder)
-    expect(squash(holder!.textContent ?? '')).toBe('')
+    expect(squash(holder!.textContent ?? '')).toContain(squash('アレンジは残りません（家系図には「削除されたレシピ」と出ます）'))
   })
 })
 
@@ -213,16 +213,116 @@ describe('指摘 7: 「もう一度読み込む」の途中で別のレシピへ
 })
 
 // ---------------------------------------------------------------- 再レビュー：件数の行の置き場所・読み直し中の目印
-describe('再レビュー 1: 件数の行は「削除する」「やめる」より下（読み直しで文字が入っても、ボタンが動かない）', () => {
-  it('role="status" の入れ物は、DOM の順で 2 つのボタンのあと', async () => {
+describe('再レビュー 1（決め直し）: 件数の行は、開いた時点で 1 件以上ならボタンの上。ボタンの下には、いつも空の入れ物', () => {
+  const kept = (n: number) => squash(`${n} 件のアレンジが残ります（家系図には「削除されたレシピ」と出ます）`)
+  const none = squash('アレンジは残りません（家系図には「削除されたレシピ」と出ます）')
+  const parts = (box: HTMLElement) => {
+    const statuses = Array.from(box.querySelectorAll<HTMLElement>('[role="status"]'))
+    const buttons = Array.from(box.querySelectorAll('button'))
+    const after = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+    const above = statuses.filter((s) => buttons.every((b) => after(s, b)))
+    const below = statuses.filter((s) => buttons.every((b) => after(b, s)))
+    return { statuses, buttons, above, below }
+  }
+  const text = (e: HTMLElement | undefined) => squash(e?.textContent ?? '')
+  async function open(count: number) {
     const { api, me, root } = world()
+    api.setArrange(root.id, { childCount: count })
     const ctx = await mountAt(`/recipes/${root.id}`, { api, user: me })
+    return { api, ctx, root }
+  }
+
+  it('(a) 開いた時点で 3 件：「3 件…」の行がボタンの上（DOM の順）。ボタンの下には空の入れ物', async () => {
+    const { api, ctx, root } = await open(3)
+    const gate = api.hold(isGetOf(root.id))
+    await ctx.press('削除する')
+    const p = parts(ctx.box(FRAME)!)
+    expect(p.above).toHaveLength(1)
+    expect(text(p.above[0])).toContain(kept(3))
+    expect(p.below).toHaveLength(1)
+    expect(text(p.below[0])).toBe('')
+    gate.release()
+  })
+
+  it('(b) 3→5：同じ要素のまま「5 件…」。ボタンの DOM の順は変わらず、行は 1 つのまま', async () => {
+    const { api, ctx, root } = await open(3)
+    api.setArrange(root.id, { childCount: 5 })
+    const gate = api.hold(isGetOf(root.id))
     await ctx.press('削除する')
     const box = ctx.box(FRAME)!
-    const holder = box.querySelector<HTMLElement>('[role="status"]')!
-    const buttons = Array.from(box.querySelectorAll('button'))
-    expect(buttons.length).toBe(2)
-    for (const b of buttons) expect(!!(b.compareDocumentPosition(holder) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    const before = parts(box)
+    const row = before.above[0]
+    const names = before.buttons.map((b) => squash(b.textContent ?? ''))
+    gate.release()
+    await settle(6)
+    const after = parts(ctx.box(FRAME)!)
+    expect(after.above).toHaveLength(1)
+    expect(after.above[0]).toBe(row)
+    expect(text(row)).toContain(kept(5))
+    expect(text(row)).not.toContain(kept(3))
+    expect(after.buttons.map((b) => squash(b.textContent ?? ''))).toEqual(names)
+    expect(text(after.below[0])).toBe('')
+  })
+
+  it('(c) 3→0：同じ要素の文言が「アレンジは残りません…」になる（行は消えない）', async () => {
+    const { api, ctx, root } = await open(3)
+    api.setArrange(root.id, { childCount: 0 })
+    const gate = api.hold(isGetOf(root.id))
+    await ctx.press('削除する')
+    const row = parts(ctx.box(FRAME)!).above[0]
+    gate.release()
+    await settle(6)
+    const after = parts(ctx.box(FRAME)!)
+    expect(after.above).toHaveLength(1)
+    expect(after.above[0]).toBe(row)
+    expect(text(row)).toContain(none)
+    expect(text(after.below[0])).toBe('')
+  })
+
+  it('(d) 0→2：ボタンの下の入れ物に「2 件…」が出る。ボタンの上に行は増えない', async () => {
+    const { api, ctx, root } = await open(0)
+    api.setArrange(root.id, { childCount: 2 })
+    const gate = api.hold(isGetOf(root.id))
+    await ctx.press('削除する')
+    const first = parts(ctx.box(FRAME)!)
+    expect(first.above).toHaveLength(0)
+    const holder = first.below[0]
+    expect(text(holder)).toBe('')
+    gate.release()
+    await settle(6)
+    const after = parts(ctx.box(FRAME)!)
+    expect(after.above).toHaveLength(0)
+    expect(after.below[0]).toBe(holder)
+    expect(text(holder)).toContain(kept(2))
+  })
+
+  it('(e) 0→0：どこにも出ない', async () => {
+    const { api, ctx, root } = await open(0)
+    const gate = api.hold(isGetOf(root.id))
+    await ctx.press('削除する')
+    gate.release()
+    await settle(6)
+    const p = parts(ctx.box(FRAME)!)
+    expect(p.above).toHaveLength(0)
+    expect(text(p.below[0])).toBe('')
+    expect(text(ctx.box(FRAME)!)).not.toContain('アレンジ')
+  })
+
+  it('(f) 読み直しが 500・通信切れ：数も位置も変わらない', async () => {
+    for (const fail of ['500', 'net']) {
+      const { api, ctx, root } = await open(3)
+      api.setArrange(root.id, { childCount: 9 })
+      if (fail === '500') api.replyError(isGetOf(root.id), 500, 'server_error', MSG.server)
+      else api.networkDown(isGetOf(root.id))
+      await ctx.press('削除する')
+      await settle(6)
+      const p = parts(ctx.box(FRAME)!)
+      expect(p.above).toHaveLength(1)
+      expect(text(p.above[0])).toContain(kept(3))
+      expect(text(p.below[0])).toBe('')
+      expect(ctx.container.querySelectorAll('[role="alert"]')).toHaveLength(0)
+      ctx.dispose()
+    }
   })
 })
 

@@ -48,6 +48,8 @@ const confirming = ref(false) // 削除の確認の枠を出しているか
 const deleting = ref(false) // 削除を送っている間（2 回押しを防ぐ）
 /** 削除の確認の枠を開いたときに読み直した、アレンジの件数（null＝まだ・読み直せなかった。そのときは読み込んだときの数のまま） */
 const freshChildCount = ref<number | null>(null)
+/** 枠を開いた時点の件数（ボタンの上に件数の行を出すかどうかを、開いたとき 1 回だけ決める） */
+const openedChildCount = ref(0)
 const banner = ref('')
 
 // 返事が来たとき「いま開いているレシピの番号と同じか」を確かめるための番号。
@@ -122,6 +124,8 @@ watch(confirming, async (open) => {
   else if (ticket) focusAfter(ticket, openDeleteBtn.value)
 })
 function openConfirm() {
+  // 枠を開いた時点の件数（詳細を読んだときの値）。これが 1 以上なら、件数の行をボタンの上に出し、以後は行を増減させない
+  openedChildCount.value = arrange.value?.childCount ?? 0
   confirming.value = true
   freshChildCount.value = null
   void refreshChildCount()
@@ -276,11 +280,21 @@ const arrangeAuthors = computed(() => {
   const n = arrange.value?.familyAuthorCount
   return isOwner.value && n != null && n >= 1 ? n : null
 })
-/** 削除の確認の枠に足す 1 行の件数（0・arrange なしのときは出さない） */
-const keptChildren = computed(() => {
-  const n = freshChildCount.value ?? arrange.value?.childCount
-  return n != null && n >= 1 ? n : null
+/**
+ * 削除の確認の枠の件数の文言。
+ * - ボタンの上の行：枠を開いた時点の件数が 1 以上のときだけ出す。読み直しで数が変わっても、同じ行の文字だけ書き換える
+ *   （行は増減しない＝ボタンが動かない）。0 件になったら「アレンジは残りません」にする（行は消さない）
+ * - ボタンの下の入れ物：開いた時点で 0 件で、読み直しで 1 件以上に変わったときだけ、同じ文言を出す
+ *   （上に足すと、ボタンが動いて誤タップになるため）
+ */
+const KEPT_TAIL = '（家系図には「削除されたレシピ」と出ます）'
+const currentChildCount = computed(() => freshChildCount.value ?? openedChildCount.value)
+const keptTopText = computed(() => {
+  if (openedChildCount.value < 1) return null
+  const n = currentChildCount.value
+  return n >= 1 ? `${n} 件のアレンジが残ります${KEPT_TAIL}` : `アレンジは残りません${KEPT_TAIL}`
 })
+const keptBottomText = computed(() => (openedChildCount.value < 1 && currentChildCount.value >= 1 ? `${currentChildCount.value} 件のアレンジが残ります${KEPT_TAIL}` : ''))
 </script>
 
 <template>
@@ -344,12 +358,12 @@ const keptChildren = computed(() => {
       <div v-if="confirming" ref="confirmBox" class="confirm" role="group" aria-label="削除の確認" @keydown.esc="closeConfirm">
         <p><strong>このレシピを削除しますか？</strong></p>
         <p>削除すると元に戻せません。</p>
+        <!-- 件数の行（ボタンの上）：開いた時点で 1 以上のときだけ。読み込み直しで数が変わっても、行は作り直さず文字だけ変える -->
+        <p v-if="keptTopText !== null" class="arrange-kept" role="status">{{ keptTopText }}</p>
         <button type="button" class="btn btn-danger btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="remove">{{ deleting ? '削除しています…' : '削除する' }}</button>
         <button type="button" class="btn btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="closeConfirm">やめる</button>
-        <!-- 件数の行の入れ物：ボタンより下に置く（数の読み直しで文字が入って行の高さが変わっても、「削除する」「やめる」の位置が動かない＝誤タップ防止）。入れ物は作り直さず、文言だけ変える -->
-        <p class="arrange-kept" role="status">
-          <template v-if="keptChildren !== null">{{ keptChildren }} 件のアレンジが残ります（家系図には「削除されたレシピ」と出ます）</template>
-        </p>
+        <!-- ボタンの下の入れ物：いつも置く。開いた時点で 0 件だったのが読み直しで増えたときだけ、ここに出す（上に足すとボタンが動く） -->
+        <p class="arrange-kept" role="status">{{ keptBottomText }}</p>
       </div>
       <div v-else class="actions">
         <RouterLink :to="`/recipes/${recipe.id}/edit`" class="btn btn-primary">編集する</RouterLink>
