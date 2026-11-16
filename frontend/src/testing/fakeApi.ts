@@ -11,6 +11,18 @@ export type FakeUser = {
   createdAt: string
 }
 export type Ingredient = { name: string; amount: string }
+/** 詳細の返事の arrange 欄（api-design-arrange.md 4 節）。元のレシピも rootRecipeId は自分の id */
+export type ArrangeInfo = {
+  parentRecipeId: number | null
+  parentDeleted: boolean
+  parentTitle: string | null
+  rootRecipeId: number
+  rootDeleted: boolean
+  generation: number
+  childCount: number
+  familySize: number | null
+  familyAuthorCount: number | null
+}
 export type FakeRecipe = {
   id: number
   title: string
@@ -23,6 +35,11 @@ export type FakeRecipe = {
   createdAt: string
   updatedAt: string
   version: number
+  /**
+   * 仕込んだ arrange（一部だけでよい。足りない欄は「元のレシピ」の値）。
+   * なし＝第 1 段階までの形（返事に arrange を入れない）。事実とずれた値も仕込める（画面が計算しないことを確かめるため）
+   */
+  arrange?: Partial<ArrangeInfo>
 }
 export type FakeRequest = {
   method: string
@@ -108,6 +125,89 @@ export function networkError(): never {
   throw new TypeError('Failed to fetch')
 }
 
+// ---------- 第 2 段階・読む画面（差分・家系図）の返事の形（api-design-arrange.md 5・6 節） ----------
+// 見た目が似た字（＋ − ～ と → ）を、コードの中で取りちがえないよう、コード番号で作る
+export const SYM = {
+  plus: String.fromCharCode(0xff0b), // ＋ 足した
+  minus: String.fromCharCode(0x2212), // − 減らした
+  tilde: String.fromCharCode(0xff5e), // ～ 変えた
+  arrow: String.fromCharCode(0x2192), // →
+}
+export type DiffItem = { name: string; amount: string }
+export type DiffRow = { kind: 'same' | 'added' | 'removed' | 'changed'; parent: DiffItem | null; child: DiffItem | null }
+export type DiffBody = {
+  parent: { id: number; title: string | null; deleted: boolean }
+  rows: DiffRow[]
+  counts: { added: number; removed: number; changed: number }
+  steps: { added: { number: number; body: string }[]; removedCount: number; reordered: boolean }
+  same: boolean
+}
+/** 差分の返事（計算しない。足りない欄は「何も差がない」ではなく、空・0 の値。数・same は仕込んだとおり） */
+export function diffBody(p: Partial<DiffBody> = {}): DiffBody {
+  return {
+    parent: { id: 1, title: '親のレシピ', deleted: false },
+    rows: [],
+    counts: { added: 0, removed: 0, changed: 0 },
+    steps: { added: [], removedCount: 0, reordered: false },
+    same: false,
+    ...p,
+  }
+}
+export const dRow = (kind: DiffRow['kind'], parent: DiffItem | null, child: DiffItem | null): DiffRow => ({ kind, parent, child })
+
+export type FamilyChange = { kind: 'added' | 'removed' | 'changed' | 'replaced'; from: DiffItem | null; to: DiffItem | null }
+export type FamilyNode = {
+  id: number
+  parentId: number | null
+  deleted: boolean
+  title: string | null
+  author: { id: number; displayName: string } | null
+  createdAt: string | null
+  generation: number
+  childCount: number
+  changes: FamilyChange[]
+  moreChanges: number
+  stepChanges: number
+}
+export type FamilyBody = {
+  rootId: number
+  rootDeleted: boolean
+  focusId: number
+  total: number
+  truncated: boolean
+  nodes: FamilyNode[]
+}
+/** 家系図の節。deleted:true なら場所取り（title・author・createdAt は null、changes は空） */
+export function famNode(p: Partial<FamilyNode> & { id: number }): FamilyNode {
+  const deleted = p.deleted ?? false
+  return {
+    parentId: null,
+    deleted,
+    title: deleted ? null : `レシピ${p.id}`,
+    author: deleted ? null : { id: 1, displayName: 'みどり' },
+    createdAt: deleted ? null : '2026-11-01T00:00:00Z',
+    generation: 0,
+    childCount: 0,
+    changes: [],
+    moreChanges: 0,
+    stepChanges: 0,
+    ...p,
+  }
+}
+/** 家系図の返事。total の既定は「実在の節の数」（仕込みで事実とずれた数にもできる） */
+export function familyBody(nodes: FamilyNode[], p: Partial<Omit<FamilyBody, 'nodes'>> = {}): FamilyBody {
+  const root = nodes.find((n) => n.parentId === null) ?? nodes[0]
+  return {
+    rootId: root?.id ?? 1,
+    rootDeleted: root?.deleted ?? false,
+    focusId: root?.id ?? 1,
+    total: nodes.filter((n) => !n.deleted).length,
+    truncated: false,
+    nodes,
+    ...p,
+  }
+}
+
 export type Gate = {
   readonly pending: number
   readonly requests: FakeRequest[]
@@ -152,7 +252,7 @@ export function createFakeApi() {
   })
   const detail = (r: FakeRecipe) => {
     const a = users.find((u) => u.id === r.authorId)
-    return {
+    const base = {
       id: r.id,
       title: r.title,
       description: r.description,
@@ -165,6 +265,20 @@ export function createFakeApi() {
       updatedAt: r.updatedAt,
       version: r.version,
     }
+    if (!r.arrange) return base // arrange を持たない仕込み＝第 1 段階までの形
+    const arrange: ArrangeInfo = {
+      parentRecipeId: null,
+      parentDeleted: false,
+      parentTitle: null,
+      rootRecipeId: r.id,
+      rootDeleted: false,
+      generation: 0,
+      childCount: 0,
+      familySize: null,
+      familyAuthorCount: null,
+      ...r.arrange,
+    }
+    return { ...base, arrange }
   }
   const listItem = (r: FakeRecipe) => ({
     id: r.id,
@@ -423,6 +537,17 @@ export function createFakeApi() {
     return json(200, { recipe: detail(r) })
   }
 
+  // 差分・家系図：返事の中身はテストが仕込む（計算しない）。レシピがない・仕込みがない（＝親のないレシピ）は 404
+  const diffs = new Map<number, unknown>()
+  const families = new Map<number, unknown>()
+  function readOnlyRoute(req: FakeRequest, id: number, kind: 'diff' | 'family'): Response {
+    if (req.method !== 'GET') return errorResponse(405, 'method_not_allowed', 'この方法は使えません')
+    const r = recipes.find((x) => x.id === id)
+    const store = kind === 'diff' ? diffs : families
+    if (!r || !store.has(id)) return errorResponse(404, 'not_found', MSG.notFound)
+    return json(200, { [kind]: store.get(id) })
+  }
+
   async function handle(req: FakeRequest): Promise<Response> {
     const { method, path } = req
     const only = (m: string, f: () => Response) => (method === m ? f() : errorResponse(405, 'method_not_allowed', 'この方法は使えません'))
@@ -442,6 +567,8 @@ export function createFakeApi() {
     }
     const m = /^\/api\/recipes\/([1-9]\d*)$/.exec(path)
     if (m) return recipeRoute(req, Number(m[1]))
+    const sub = /^\/api\/recipes\/([1-9]\d*)\/(diff|family)$/.exec(path)
+    if (sub) return readOnlyRoute(req, Number(sub[1]), sub[2] as 'diff' | 'family')
     return errorResponse(404, 'not_found', MSG.notFound)
   }
 
@@ -556,6 +683,21 @@ export function createFakeApi() {
   ) {
     return intercept(match, () => errorResponse(status, code, detailText, fields), { times: opts.times ?? 1 })
   }
+  /** 本文を文字のまま返す（JSON でない・壊れた・null などの「読めない返事」を作る）。times の既定は 1 回 */
+  function replyRaw(match: Matcher, status: number, text: string, opts: { contentType?: string; times?: number } = {}) {
+    return intercept(
+      match,
+      () => new Response(text, { status, headers: { 'Content-Type': opts.contentType ?? 'application/json; charset=utf-8' } }),
+      { times: opts.times ?? 1 },
+    )
+  }
+  /** 無料 Wi-Fi のログイン画面のような HTML を返す（status は 200 でも 404 でもよい。code のない返事） */
+  function replyHtml(match: Matcher, status = 200, opts: { times?: number } = {}) {
+    return replyRaw(match, status, '<html><body><h1>ログインしてください</h1></body></html>', {
+      contentType: 'text/html; charset=utf-8',
+      times: opts.times,
+    })
+  }
   /** 通信切れ（処理されないまま失敗する） */
   function networkDown(match: Matcher, opts: { times?: number } = {}) {
     return intercept(match, () => networkError(), { times: opts.times ?? 1 })
@@ -605,6 +747,7 @@ export function createFakeApi() {
       createdAt,
       updatedAt: p.updatedAt ?? createdAt,
       version: p.version ?? 1,
+      ...(p.arrange ? { arrange: p.arrange } : {}),
     }
     recipes.push(r)
     return r
@@ -628,6 +771,20 @@ export function createFakeApi() {
   function removeBehindTheScenes(id: number) {
     const i = recipes.findIndex((x) => x.id === id)
     if (i >= 0) recipes.splice(i, 1)
+  }
+  /** 詳細の arrange を、あとから（別のタブの出来事として）変える。なければ作る */
+  function setArrange(id: number, patch: Partial<ArrangeInfo>) {
+    const r = recipes.find((x) => x.id === id)
+    if (!r) throw new Error(`recipe ${id} がない`)
+    r.arrange = { ...(r.arrange ?? {}), ...patch }
+  }
+  /** GET /api/recipes/:id/diff の返事の中身を仕込む（{ diff: body } で返る。計算はしない）。仕込まないと 404（親のないレシピ） */
+  function seedDiff(id: number, body: unknown) {
+    diffs.set(id, body)
+  }
+  /** GET /api/recipes/:id/family の返事の中身を仕込む（{ family: body } で返る）。仕込みなおすと次の読み込みから変わる */
+  function seedFamily(id: number, body: unknown) {
+    families.set(id, body)
   }
 
   return {
@@ -653,6 +810,9 @@ export function createFakeApi() {
     seedMany,
     editBehindTheScenes,
     removeBehindTheScenes,
+    setArrange,
+    seedDiff,
+    seedFamily,
     /** アクセストークン（15 分）が切れた状態にする */
     expireAccessTokens() {
       accessTokens.clear()
@@ -670,6 +830,8 @@ export function createFakeApi() {
     hold,
     replyWith,
     replyError,
+    replyRaw,
+    replyHtml,
     networkDown,
     lostReply,
   }

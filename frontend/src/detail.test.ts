@@ -214,13 +214,13 @@ describe('F22: 編集・削除は本人にだけ出す（詳細）', () => {
 })
 
 describe('F17: 自分のレシピを削除する', () => {
-  it('F17: 「削除する」で画面の中に確認の枠（「このレシピを削除しますか？」「元に戻せません。」）。「やめる」で閉じ、何も送らない', async () => {
+  it('F17: 「削除する」で画面の中に確認の枠（「このレシピを削除しますか？」「削除すると元に戻せません。」）。「やめる」で閉じ、何も送らない', async () => {
     const { api, me, mine } = setup()
     const ctx = await mountAt(`/recipes/${mine.id}`, { api, user: me })
     expect(ctx.has(FRAME)).toBe(false)
     await ctx.press('削除する')
     expect(ctx.has(FRAME)).toBe(true)
-    expect(ctx.has('元に戻せません。')).toBe(true)
+    expect(ctx.has('削除すると元に戻せません。')).toBe(true)
     expect(frameButton(ctx, '削除する')).toBeTruthy()
     await ctx.press(frameButton(ctx, 'やめる'))
     expect(ctx.has(FRAME)).toBe(false)
