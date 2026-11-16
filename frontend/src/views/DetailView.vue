@@ -101,6 +101,7 @@ let retrying = false // 読み直している間（2 回押しで 2 回送らな
 async function retry() {
   if (retrying) return
   retrying = true
+  const startedFor = idParam.value // 読み直しの間に別のレシピへ移っていたら、新しい画面の見出しに印を移さない
   // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない）
   const ticket = takeFocusTicket()
   try {
@@ -109,6 +110,7 @@ async function retry() {
     retrying = false
   }
   await nextTick()
+  if (startedFor !== idParam.value) return
   focusAfter(ticket, heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
 }
 // 確認の枠を開いたら枠の中の最初のボタンへ、閉じたら元の「削除する」へ印を移す（押したボタンが消えると、印がページの先頭へ飛ぶため）
@@ -129,15 +131,17 @@ function openConfirm() {
  * （開いている間に別の人がアレンジすると、読み込んだときの数が古くなるため）。枠はすぐ開いたまま・印は動かさない。
  * 失敗しても帯は出さず、今の数のまま。返事が届いたとき、同じレシピ・枠がまだ開いている・同じ人でなければ何もしない
  */
+let refreshSeq = 0 // 読み直しの番号（呼ばれるたびに数える。返事が来たとき最新の番号のものだけ使う）
 async function refreshChildCount() {
   const r = recipe.value
   if (!r) return
+  const mySeq = ++refreshSeq
   const myLoad = loadId
   const wanted = idParam.value
   const userId = cs.session.state.user?.id
   try {
     const { data } = await cs.session.call<{ recipe: Recipe }>('GET', `/api/recipes/${r.id}`)
-    if (!alive || myLoad !== loadId || wanted !== idParam.value || !confirming.value) return
+    if (!alive || mySeq !== refreshSeq || myLoad !== loadId || wanted !== idParam.value || !confirming.value) return
     if (recipe.value?.id !== r.id || cs.session.state.user?.id !== userId) return
     const n = data?.recipe?.id === r.id ? data.recipe.arrange?.childCount : undefined
     if (typeof n === 'number' && Number.isFinite(n) && n >= 0) freshChildCount.value = n
@@ -249,7 +253,18 @@ const meta = computed(() => {
 const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recipe.value.createdAt)
 
 // ---- アレンジの入口（screen-design-arrange.md 2 節・8.1 節）。値は API の arrange のまま出す（画面で数えない） ----
-const arrange = computed(() => recipe.value?.arrange ?? null)
+// 形が外れた arrange（parentRecipeId・childCount などが想定外）は、arrange なし（今までの形）として扱う（リンク先に abc を入れない）
+const isCount = (x: unknown) => typeof x === 'number' && Number.isInteger(x) && x >= 0
+const isCountOrNull = (x: unknown) => x === null || isCount(x)
+function validArrange(a: unknown): Arrange | null {
+  if (!a || typeof a !== 'object') return null
+  const x = a as Record<string, unknown>
+  const p = x.parentRecipeId
+  const parentOk = p === null || (typeof p === 'number' && Number.isInteger(p) && p >= 1)
+  if (!parentOk || !isCount(x.childCount) || !isCountOrNull(x.familySize) || !isCountOrNull(x.familyAuthorCount)) return null
+  return a as Arrange
+}
+const arrange = computed(() => validArrange(recipe.value?.arrange))
 /** 子（親がいるレシピ）か。親が削除済みでも子 */
 const isChild = computed(() => arrange.value?.parentRecipeId != null)
 /** 親が削除済み（または、タイトルが分からない）なら、リンクなしの「削除されたレシピ」 */
@@ -329,7 +344,10 @@ const keptChildren = computed(() => {
       <div v-if="confirming" ref="confirmBox" class="confirm" role="group" aria-label="削除の確認" @keydown.esc="closeConfirm">
         <p><strong>このレシピを削除しますか？</strong></p>
         <p>元に戻せません。</p>
-        <p v-if="keptChildren !== null" class="arrange-kept">{{ keptChildren }} 件のアレンジが残ります（家系図には「削除されたレシピ」と出ます）</p>
+        <!-- 件数の行の入れ物：読み直しの前から 1 行ぶん確保して、数が分かって文字が入っても「削除する」「やめる」が動かないようにする（誤タップ防止） -->
+        <p class="arrange-kept" role="status">
+          <template v-if="keptChildren !== null">{{ keptChildren }} 件のアレンジが残ります（家系図には「削除されたレシピ」と出ます）</template>
+        </p>
         <button type="button" class="btn btn-danger btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="remove">{{ deleting ? '削除しています…' : '削除する' }}</button>
         <button type="button" class="btn btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="closeConfirm">やめる</button>
       </div>

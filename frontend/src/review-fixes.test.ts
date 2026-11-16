@@ -1,0 +1,213 @@
+// PR 前レビューの指摘への直し（読む画面）：アレンジ画面の「準備中」のつなぎ・削除の確認の件数の入れ物・読み直しの古い返事・arrange の形の確認・読み直しのあとの印
+import { describe, it, expect } from 'vitest'
+import { mountAt, settle, squash } from './testing/harness'
+import { createFakeApi, diffBody, dRow, famNode, familyBody, type FakeRequest, type FakeApi } from './testing/fakeApi'
+
+const FRAME = 'このレシピを削除しますか？'
+const READY = 'アレンジして作る画面は準備中です。もうしばらくお待ちください'
+const isGetOf = (id: number) => (r: FakeRequest) => r.method === 'GET' && r.path === `/api/recipes/${id}`
+const isDiffOf = (id: number) => (r: FakeRequest) => r.method === 'GET' && r.path === `/api/recipes/${id}/diff`
+const isFamilyOf = (id: number) => (r: FakeRequest) => r.method === 'GET' && r.path === `/api/recipes/${id}/family`
+const active = () => document.activeElement as HTMLElement | null
+const status = (ctx: { container: HTMLElement }, text: string) =>
+  Array.from(ctx.container.querySelectorAll<HTMLElement>('[role="status"]')).find((e) => squash(e.textContent ?? '').includes(squash(text)))
+
+function world() {
+  const api = createFakeApi()
+  const me = api.seedUser()
+  const root = api.seedRecipe({ author: me, title: '肉じゃが', arrange: { familySize: 4, familyAuthorCount: 2, childCount: 3 } })
+  return { api, me, root }
+}
+
+// ---------------------------------------------------------------- 1. アレンジして作る画面のつなぎ
+describe('指摘 1: /recipes/new?parent= は、準備中の帯だけ（親なしの投稿にしない）', () => {
+  it('parent あり：入力欄も「投稿する」もなく、role="status" の帯と「← 戻る」（親の詳細へ）が出る', async () => {
+    const { api, me, root } = world()
+    const ctx = await mountAt(`/recipes/new?parent=${root.id}`, { api, user: me })
+    expect(status(ctx, READY)).toBeTruthy()
+    expect(ctx.container.querySelector('form')).toBeNull()
+    expect(ctx.container.querySelector('input, textarea')).toBeNull()
+    expect(ctx.has('投稿する')).toBe(false)
+    expect(ctx.hrefOf(ctx.get('← 戻る'))).toBe(`/recipes/${root.id}`)
+  })
+
+  it('parent が正の整数でない：「← 戻る」は一覧へ。それでも投稿の入力欄は出さない', async () => {
+    const { api, me } = world()
+    for (const p of ['abc', '0', '1.5', '']) {
+      const ctx = await mountAt(`/recipes/new?parent=${p}`, { api, user: me })
+      expect(status(ctx, READY), p).toBeTruthy()
+      expect(ctx.container.querySelector('form'), p).toBeNull()
+      expect(ctx.hrefOf(ctx.get('← 戻る')), p).toBe('/')
+      ctx.dispose()
+    }
+  })
+
+  it('ログインなしで「🌱 アレンジして作る」を押す：ログイン後も同じ帯（投稿画面にならない）', async () => {
+    const { api, me, root } = world()
+    const ctx = await mountAt(`/recipes/${root.id}`, { api })
+    await ctx.press('🌱 アレンジして作る')
+    expect(ctx.pathname()).toBe('/login')
+    await ctx.logIn(me)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(status(ctx, READY)).toBeTruthy()
+    expect(ctx.container.querySelector('form')).toBeNull()
+  })
+
+  it('parent なし：今までの投稿画面（入力欄がある・帯は出ない）', async () => {
+    const { api, me } = world()
+    const ctx = await mountAt('/recipes/new', { api, user: me })
+    expect(ctx.has(READY)).toBe(false)
+    expect(ctx.container.querySelector('form')).not.toBeNull()
+    expect(ctx.field('タイトル')).toBeTruthy()
+  })
+})
+
+// ---------------------------------------------------------------- 4・5. 削除の確認の件数
+describe('指摘 4: 件数の行の入れ物は、読み直しの前から 1 つあり、作り直されない', () => {
+  it('枠を開いた直後と読み直し後で、role="status" の入れ物は同じ要素。文言だけ変わり、ボタンの並びは変わらない', async () => {
+    const { api, me, root } = world()
+    const ctx = await mountAt(`/recipes/${root.id}`, { api, user: me })
+    api.setArrange(root.id, { childCount: 5 })
+    const gate = api.hold(isGetOf(root.id))
+    await ctx.press('削除する')
+    const box = ctx.box(FRAME)!
+    const holder = box.querySelector<HTMLElement>('[role="status"]')
+    expect(holder).toBeTruthy()
+    const order = () => Array.from(box.querySelectorAll('button, [role="status"]')).map((e) => (e.getAttribute('role') === 'status' ? '#status' : squash(e.textContent ?? '')))
+    const before = order()
+    expect(squash(holder!.textContent ?? '')).toContain('3件のアレンジが残ります')
+    gate.release()
+    await settle(6)
+    const after = ctx.box(FRAME)!.querySelector<HTMLElement>('[role="status"]')
+    expect(after).toBe(holder)
+    expect(squash(after!.textContent ?? '')).toContain('5件のアレンジが残ります')
+    expect(order()).toEqual(before)
+  })
+
+  it('0 件に確定しても入れ物は残る（文字だけ消える）', async () => {
+    const { api, me, root } = world()
+    const ctx = await mountAt(`/recipes/${root.id}`, { api, user: me })
+    api.setArrange(root.id, { childCount: 0 })
+    const gate = api.hold(isGetOf(root.id))
+    await ctx.press('削除する')
+    const holder = ctx.box(FRAME)!.querySelector<HTMLElement>('[role="status"]')
+    gate.release()
+    await settle(6)
+    expect(ctx.box(FRAME)!.querySelector('[role="status"]')).toBe(holder)
+    expect(squash(holder!.textContent ?? '')).toBe('')
+  })
+})
+
+describe('指摘 5: 開く→閉じる→また開くで、1 回目の読み直しの返事が遅れて届いても、古い数を入れない', () => {
+  it('2 回目の返事を先に返し、1 回目をあとから返す→2 回目の数のまま', async () => {
+    const { api, me, root } = world()
+    const ctx = await mountAt(`/recipes/${root.id}`, { api, user: me })
+    const g1 = api.hold(isGetOf(root.id))
+    await ctx.press('削除する') // 1 回目（止める）
+    await ctx.press('やめる')
+    const g2 = api.hold(isGetOf(root.id))
+    await ctx.press('削除する') // 2 回目（止める）
+    expect(g1.pending).toBe(1)
+    expect(g2.pending).toBe(1)
+    api.setArrange(root.id, { childCount: 7 })
+    g2.release() // 2 回目が先に届く（7 件）
+    await settle(6)
+    expect(ctx.has('7 件のアレンジが残ります')).toBe(true)
+    api.setArrange(root.id, { childCount: 2 })
+    g1.release() // 1 回目があとから届く（このとき 2 件を返す）
+    await settle(6)
+    expect(ctx.has('7 件のアレンジが残ります')).toBe(true)
+    expect(ctx.has('2 件のアレンジが残ります')).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------- 6. arrange の形
+describe('指摘 6: arrange の形が外れた返事は、arrange なし（今までの形）として扱う', () => {
+  const bad: [string, Record<string, unknown>][] = [
+    ['parentRecipeId が abc', { parentRecipeId: 'abc', parentTitle: '親', childCount: 1 }],
+    ['parentRecipeId が 0', { parentRecipeId: 0, parentTitle: '親', childCount: 1 }],
+    ['childCount が文字', { parentRecipeId: 1, parentTitle: '親', childCount: 'x' }],
+    ['childCount が負', { parentRecipeId: null, childCount: -1, familySize: 3, familyAuthorCount: 1 }],
+    ['familySize が文字', { parentRecipeId: null, childCount: 1, familySize: 'x', familyAuthorCount: 1 }],
+    ['familyAuthorCount が小数', { parentRecipeId: null, childCount: 1, familySize: 3, familyAuthorCount: 1.5 }],
+  ]
+  it.each(bad)('%s：入口・アレンジ元の行は出ず、詳細の本文は出る', async (_n, arr) => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '卵焼き', steps: ['焼く'], arrange: arr as never })
+    const ctx = await mountAt(`/recipes/${r.id}`, { api, user: me })
+    expect(ctx.has('卵焼き')).toBe(true)
+    expect(ctx.has('焼く')).toBe(true)
+    expect(ctx.has('アレンジ元')).toBe(false)
+    expect(ctx.find('🔍 差分を見る')).toBeNull()
+    expect(ctx.buttons(/家系図/)).toHaveLength(0)
+    expect(ctx.has('人がアレンジ')).toBe(false)
+    expect(ctx.container.innerHTML).not.toContain('abc')
+  })
+})
+
+// ---------------------------------------------------------------- 7. 読み直しのあとの印（別の画面へ移っていたら、移さない）
+describe('指摘 7: 「もう一度読み込む」の途中で別のレシピへ移り、返事が遅れて届いても、新しい画面の見出しに印を移さない', () => {
+  async function leaveDuringRetry(api: FakeApi, ctx: Awaited<ReturnType<typeof mountAt>>, gate: { release(): void }, nextUrl: string) {
+    const retry = ctx.get('もう一度読み込む')
+    retry.focus()
+    retry.click()
+    await settle()
+    void ctx.router.push(nextUrl)
+    await settle(6)
+    gate.release()
+    await settle(8)
+    expect(ctx.pathname()).toBe(nextUrl)
+    expect(active()?.tagName).not.toBe('H1')
+  }
+
+  it('差分', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const mk = (t: string) => {
+      const r = api.seedRecipe({ author: me, title: t, arrange: { parentRecipeId: 1, parentTitle: '親', rootRecipeId: 1, generation: 1 } })
+      api.seedDiff(r.id, diffBody({ parent: { id: 1, title: '親', deleted: false }, rows: [dRow('added', null, { name: 'ねぎ', amount: '1本' })], counts: { added: 1, removed: 0, changed: 0 } }))
+      return r
+    }
+    const a = mk('子その 1')
+    const b = mk('子その 2')
+    api.networkDown(isDiffOf(a.id), { times: 1 })
+    const ctx = await mountAt(`/recipes/${a.id}/diff`, { api })
+    const gate = api.hold(isDiffOf(a.id))
+    await leaveDuringRetry(api, ctx, gate, `/recipes/${b.id}/diff`)
+  })
+
+  it('家系図', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const a = api.seedRecipe({ author: me, title: '家その 1' })
+    const b = api.seedRecipe({ author: me, title: '家その 2' })
+    for (const r of [a, b]) api.seedFamily(r.id, familyBody([famNode({ id: r.id, title: r.title })], { focusId: r.id }))
+    api.networkDown(isFamilyOf(a.id), { times: 1 })
+    const ctx = await mountAt(`/recipes/${a.id}/family`, { api })
+    const gate = api.hold(isFamilyOf(a.id))
+    await leaveDuringRetry(api, ctx, gate, `/recipes/${b.id}/family`)
+  })
+
+  it('詳細', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const a = api.seedRecipe({ author: me, title: '詳細その 1' })
+    const b = api.seedRecipe({ author: me, title: '詳細その 2' })
+    api.networkDown(isGetOf(a.id), { times: 1 })
+    const ctx = await mountAt(`/recipes/${a.id}`, { api })
+    const gate = api.hold(isGetOf(a.id))
+    await leaveDuringRetry(api, ctx, gate, `/recipes/${b.id}`)
+  })
+
+  it('編集', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const a = api.seedRecipe({ author: me, title: '編集その 1' })
+    const b = api.seedRecipe({ author: me, title: '編集その 2' })
+    api.networkDown(isGetOf(a.id), { times: 1 })
+    const ctx = await mountAt(`/recipes/${a.id}/edit`, { api, user: me })
+    const gate = api.hold(isGetOf(a.id))
+    await leaveDuringRetry(api, ctx, gate, `/recipes/${b.id}/edit`)
+  })
+})

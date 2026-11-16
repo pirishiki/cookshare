@@ -6,8 +6,9 @@
   --yellow-bg: #fff6d6;
   --green-bg: #e3f4e8;
   /* アレンジに関わるものは橙（桃色の薄い地に、赤みのある橙の文字。screen-design-arrange.md 1 節）。緑は「足した」と成功だけ */
-  --orange: #c2410c;
+  --orange: #b53a09;
   --orange-bg: #ffe2d1;
+  --green-text: #2f7d4f; /* 緑の字（暗い設定では明るい緑にする。緑の地の上でも 4.5:1 以上） */
   --line: #d9d9d9;
   --text: #222;
   --muted: #666;
@@ -26,6 +27,7 @@
     --red: #ff8a7d;
     --orange: #ff9a5c;
     --orange-bg: #4d2813;
+    --green-text: #6fcf97;
   }
 }
 * {
@@ -44,7 +46,7 @@ h1 {
   font-size: 1.4rem;
 }
 a {
-  color: var(--green);
+  color: var(--green-text);
 }
 .muted {
   color: var(--muted);
@@ -441,7 +443,7 @@ fieldset.plain > .drag-hint + .rows {
   justify-content: center;
   min-width: 32px;
   min-height: 44px;
-  color: var(--green);
+  color: var(--green-text);
   font-weight: bold;
   cursor: grab;
   user-select: none;
@@ -619,7 +621,7 @@ fieldset.plain > .drag-hint + .rows {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--green);
+  color: var(--green-text);
   font-size: 1rem;
   text-decoration: underline;
   cursor: pointer;
@@ -660,9 +662,8 @@ fieldset.plain > .drag-hint + .rows {
 }
 .arrange-kept {
   margin: 0;
-  padding: 8px;
-  border-radius: 8px;
-  background: var(--orange-bg);
+  /* 件数の行の入れ物：文字がなくても 1 行ぶんの高さを確保する（読み直しで行が増減して、ボタンが動かないように） */
+  min-height: 1.6em;
   color: var(--orange);
 }
 .family-page,
@@ -679,7 +680,7 @@ fieldset.plain > .drag-hint + .rows {
   font-weight: bold;
 }
 .diff-count-added {
-  color: var(--green);
+  color: var(--green-text);
 }
 .diff-count-removed {
   color: var(--red);
@@ -787,7 +788,7 @@ fieldset.plain > .drag-hint + .rows {
   font-size: 0.9rem;
 }
 .fam-added {
-  color: var(--green);
+  color: var(--green-text);
 }
 .fam-removed {
   color: var(--red);

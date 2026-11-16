@@ -11,7 +11,7 @@ import { COOKSHARE } from './context'
 import type { CookShare } from './context'
 import ListView from './views/ListView.vue'
 import DetailView from './views/DetailView.vue'
-import NewView from './views/NewView.vue'
+import NewEntry from './views/NewEntry.vue'
 import EditView from './views/EditView.vue'
 import LoginView from './views/LoginView.vue'
 import RegisterView from './views/RegisterView.vue'
@@ -42,7 +42,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     history: deps.history,
     routes: [
       { path: '/', component: ListView },
-      { path: '/recipes/new', component: NewView, meta: { requiresAuth: true } },
+      { path: '/recipes/new', component: NewEntry, meta: { requiresAuth: true } },
       // 番号として読めない URL（/recipes/abc・/recipes/abc/edit）も、詳細・編集の画面が受けて
       // 「このレシピは見つかりませんでした」を出す（番号の判定は recipeId.ts の 1 か所）
       { path: '/recipes/:id', component: DetailView },

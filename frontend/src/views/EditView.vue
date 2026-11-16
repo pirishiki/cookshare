@@ -173,6 +173,7 @@ let retrying = false // 読み直している間（2 回押しで 2 回送らな
 async function retry() {
   if (retrying) return
   retrying = true
+  const startedFor = idParam.value // 読み直しの間に別のレシピへ移っていたら、新しい画面の見出しに印を移さない
   // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない。focus.ts）
   const ticket = takeFocusTicket()
   try {
@@ -181,6 +182,7 @@ async function retry() {
     retrying = false
   }
   await nextTick()
+  if (startedFor !== idParam.value) return
   // また失敗したときは、出し直した「もう一度読み込む」へ
   focusAfter(ticket,heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
 }

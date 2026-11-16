@@ -201,6 +201,7 @@ const tree = ref<HTMLElement | null>(null)
 async function retry() {
   if (retrying) return // 2 回押し
   retrying = true
+  const startedFor = idParam.value // 読み直しの間に別のレシピへ移っていたら、新しい画面の見出しに印を移さない
   const ticket = takeFocusTicket() // 押した時点の控え（待つ間に別の場所を押したら、終わっても印を奪わない）
   try {
     await load()
@@ -208,6 +209,7 @@ async function retry() {
     retrying = false
   }
   await nextTick()
+  if (startedFor !== idParam.value) return
   focusAfter(ticket, headingEl.value ?? stateBox.value?.querySelector<HTMLElement>('button') ?? stateBox.value?.querySelector<HTMLElement>('a') ?? null)
 }
 
