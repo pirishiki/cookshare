@@ -15,6 +15,8 @@ import NewView from './views/NewView.vue'
 import EditView from './views/EditView.vue'
 import LoginView from './views/LoginView.vue'
 import RegisterView from './views/RegisterView.vue'
+import DiffView from './views/DiffView.vue'
+import FamilyView from './views/FamilyView.vue'
 import { parseRecipeId } from './recipeId'
 import { isTimeout } from './saveError'
 
@@ -44,6 +46,9 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
       // 番号として読めない URL（/recipes/abc・/recipes/abc/edit）も、詳細・編集の画面が受けて
       // 「このレシピは見つかりませんでした」を出す（番号の判定は recipeId.ts の 1 か所）
       { path: '/recipes/:id', component: DetailView },
+      // 読む画面（差分・家系図。ログイン不要）。番号として読めない URL も、画面が「見つかりませんでした」を出す
+      { path: '/recipes/:id/diff', component: DiffView },
+      { path: '/recipes/:id/family', component: FamilyView },
       { path: '/recipes/:id/edit', component: EditView, meta: { requiresAuth: true, recipeIdParam: true } },
       { path: '/register', component: RegisterView },
       { path: '/login', component: LoginView },

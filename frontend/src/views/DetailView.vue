@@ -22,6 +22,16 @@ type Recipe = {
   createdAt: string
   updatedAt: string
   version: number
+  /** アレンジの情報（api-design-arrange.md 4 節）。第 1 段階までの形の返事には無い */
+  arrange?: Arrange
+}
+type Arrange = {
+  parentRecipeId: number | null
+  parentDeleted: boolean
+  parentTitle: string | null
+  childCount: number
+  familySize: number | null
+  familyAuthorCount: number | null
 }
 
 /** 削除の結果が分からない失敗の帯（画面設計書 4 節の表・2.2 節） */
@@ -36,6 +46,8 @@ const phase = ref<'loading' | 'ready' | 'notfound' | 'error'>('loading')
 const recipe = ref<Recipe | null>(null)
 const confirming = ref(false) // 削除の確認の枠を出しているか
 const deleting = ref(false) // 削除を送っている間（2 回押しを防ぐ）
+/** 削除の確認の枠を開いたときに読み直した、アレンジの件数（null＝まだ・読み直せなかった。そのときは読み込んだときの数のまま） */
+const freshChildCount = ref<number | null>(null)
 const banner = ref('')
 
 // 返事が来たとき「いま開いているレシピの番号と同じか」を確かめるための番号。
@@ -55,6 +67,7 @@ async function load() {
   const id = ++loadId
   const wanted = idParam.value
   recipe.value = null
+  freshChildCount.value = null
   closeTicket = null // 開き直しで枠が閉じるときは、印を動かさない
   confirming.value = false
   deleting.value = false
@@ -84,10 +97,17 @@ const errorBox = ref<HTMLElement | null>(null)
 const confirmBox = ref<HTMLElement | null>(null)
 const openDeleteBtn = ref<HTMLButtonElement | null>(null)
 /** 「もう一度読み込む」：押したボタンは読み込むと消えるので、読めたら見出し・見つからなければ「← 一覧へ」・また失敗なら出し直したボタンへ */
+let retrying = false // 読み直している間（2 回押しで 2 回送らない）
 async function retry() {
+  if (retrying) return
+  retrying = true
   // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない）
   const ticket = takeFocusTicket()
-  await load()
+  try {
+    await load()
+  } finally {
+    retrying = false
+  }
   await nextTick()
   focusAfter(ticket, heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
 }
@@ -101,6 +121,29 @@ watch(confirming, async (open) => {
 })
 function openConfirm() {
   confirming.value = true
+  freshChildCount.value = null
+  void refreshChildCount()
+}
+/**
+ * 削除の確認の枠を開いたとき、詳細を静かに 1 回読み直して「N 件のアレンジが残ります」の数を新しくする
+ * （開いている間に別の人がアレンジすると、読み込んだときの数が古くなるため）。枠はすぐ開いたまま・印は動かさない。
+ * 失敗しても帯は出さず、今の数のまま。返事が届いたとき、同じレシピ・枠がまだ開いている・同じ人でなければ何もしない
+ */
+async function refreshChildCount() {
+  const r = recipe.value
+  if (!r) return
+  const myLoad = loadId
+  const wanted = idParam.value
+  const userId = cs.session.state.user?.id
+  try {
+    const { data } = await cs.session.call<{ recipe: Recipe }>('GET', `/api/recipes/${r.id}`)
+    if (!alive || myLoad !== loadId || wanted !== idParam.value || !confirming.value) return
+    if (recipe.value?.id !== r.id || cs.session.state.user?.id !== userId) return
+    const n = data?.recipe?.id === r.id ? data.recipe.arrange?.childCount : undefined
+    if (typeof n === 'number' && Number.isFinite(n) && n >= 0) freshChildCount.value = n
+  } catch {
+    // 読み直せなくても、いまの数のまま（黙って枠を壊さない。帯も出さない）
+  }
 }
 function closeConfirm() {
   if (deleting.value) return // 送っている間は閉じない（押せない見た目と同じ）
@@ -204,6 +247,25 @@ const meta = computed(() => {
   return parts.join('／')
 })
 const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recipe.value.createdAt)
+
+// ---- アレンジの入口（screen-design-arrange.md 2 節・8.1 節）。値は API の arrange のまま出す（画面で数えない） ----
+const arrange = computed(() => recipe.value?.arrange ?? null)
+/** 子（親がいるレシピ）か。親が削除済みでも子 */
+const isChild = computed(() => arrange.value?.parentRecipeId != null)
+/** 親が削除済み（または、タイトルが分からない）なら、リンクなしの「削除されたレシピ」 */
+const parentGone = computed(() => !!arrange.value && (arrange.value.parentDeleted || arrange.value.parentTitle == null))
+/** 元のレシピの家族の件数（2 以上のときだけ「🌳 家系図（N 件）」）。子は件数がない（null）ので、いつも「🌳 家系図を見る」 */
+const familySize = computed(() => (!isChild.value && arrange.value?.familySize != null && arrange.value.familySize >= 2 ? arrange.value.familySize : null))
+/** 「N 人がアレンジしました」：元の作者本人がログイン中のときだけ（他人・ログインなしには出さない） */
+const arrangeAuthors = computed(() => {
+  const n = arrange.value?.familyAuthorCount
+  return isOwner.value && n != null && n >= 1 ? n : null
+})
+/** 削除の確認の枠に足す 1 行の件数（0・arrange なしのときは出さない） */
+const keptChildren = computed(() => {
+  const n = freshChildCount.value ?? arrange.value?.childCount
+  return n != null && n >= 1 ? n : null
+})
 </script>
 
 <template>
@@ -231,7 +293,14 @@ const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recip
     <p class="muted">
       投稿日 {{ localDate(recipe.createdAt) }}<template v-if="edited">／更新日 {{ localDate(recipe.updatedAt) }}</template>
     </p>
+    <!-- 元の作者本人にだけ。通知で急かさない（開いたとき静かに出るだけ）ので、赤の alert にはしない -->
+    <p v-if="arrangeAuthors !== null" class="arrange-band" role="status">{{ arrangeAuthors }} 人がアレンジしました</p>
     <p v-if="banner" class="banner banner-error" role="alert">{{ banner }}</p>
+    <p v-if="isChild" class="arrange-from">
+      <template v-if="parentGone">アレンジ元：削除されたレシピ</template>
+      <template v-else>アレンジ元：<RouterLink :to="`/recipes/${arrange!.parentRecipeId}`">{{ arrange!.parentTitle }}</RouterLink></template>
+      <RouterLink :to="`/recipes/${recipe.id}/diff`" class="btn arrange-diff">🔍 差分を見る</RouterLink>
+    </p>
     <!-- 入れた改行を、表示でも改行のまま見せる -->
     <p v-if="recipe.description" style="white-space: pre-wrap">{{ recipe.description }}</p>
 
@@ -248,11 +317,19 @@ const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recip
       <li v-for="(s, i) in recipe.steps" :key="i" style="white-space: pre-wrap">{{ s }}</li>
     </ol>
 
+    <!-- アレンジの入口：ログインなしでも出す（押すとログイン画面へ移り、ログイン後にここへ戻る） -->
+    <div class="arrange-actions">
+      <RouterLink :to="{ path: '/recipes/new', query: { parent: String(recipe.id) } }" class="btn btn-block btn-arrange">🌱 アレンジして作る</RouterLink>
+      <RouterLink v-if="isChild" :to="`/recipes/${recipe.id}/family`" class="btn btn-block">🌳 家系図を見る</RouterLink>
+      <RouterLink v-else-if="familySize !== null" :to="`/recipes/${recipe.id}/family`" class="btn btn-block">🌳 家系図（{{ familySize }} 件）</RouterLink>
+    </div>
+
     <template v-if="isOwner">
       <!-- 送っている間のボタンは disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。押しても何もしない -->
       <div v-if="confirming" ref="confirmBox" class="confirm" role="group" aria-label="削除の確認" @keydown.esc="closeConfirm">
         <p><strong>このレシピを削除しますか？</strong></p>
         <p>元に戻せません。</p>
+        <p v-if="keptChildren !== null" class="arrange-kept">{{ keptChildren }} 件のアレンジが残ります（家系図には「削除されたレシピ」と出ます）</p>
         <button type="button" class="btn btn-danger btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="remove">{{ deleting ? '削除しています…' : '削除する' }}</button>
         <button type="button" class="btn btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="closeConfirm">やめる</button>
       </div>

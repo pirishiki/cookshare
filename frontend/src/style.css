@@ -5,6 +5,9 @@
   --red-bg: #fbe9e7;
   --yellow-bg: #fff6d6;
   --green-bg: #e3f4e8;
+  /* アレンジに関わるものは橙（桃色の薄い地に、赤みのある橙の文字。screen-design-arrange.md 1 節）。緑は「足した」と成功だけ */
+  --orange: #c2410c;
+  --orange-bg: #ffe2d1;
   --line: #d9d9d9;
   --text: #222;
   --muted: #666;
@@ -21,6 +24,8 @@
     --yellow-bg: #4a4220;
     --green-bg: #1f3f2b;
     --red: #ff8a7d;
+    --orange: #ff9a5c;
+    --orange-bg: #4d2813;
   }
 }
 * {
@@ -621,4 +626,169 @@ fieldset.plain > .drag-hint + .rows {
 }
 .kept {
   margin: 0 0 16px;
+}
+
+/* ---- アレンジ・差分・家系図（読む画面。screen-design-arrange.md） ---- */
+/* 詳細：「アレンジ元」の行と「N 人がアレンジしました」の帯（橙。色だけに頼らず、文字でも伝える） */
+.arrange-from,
+.arrange-band {
+  margin: 0 0 16px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--orange-bg);
+  color: var(--orange);
+  overflow-wrap: anywhere;
+}
+.arrange-from a {
+  color: var(--orange);
+}
+.arrange-from .arrange-diff {
+  margin-left: 8px;
+  color: var(--orange);
+  border-color: var(--orange);
+}
+.arrange-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 24px;
+}
+.btn-arrange {
+  background: var(--orange-bg);
+  border-color: var(--orange);
+  color: var(--orange);
+}
+.arrange-kept {
+  margin: 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--orange-bg);
+  color: var(--orange);
+}
+.family-page,
+.diff-page {
+  overflow-wrap: anywhere;
+}
+
+/* 差分：パソコン幅は親と子を左右に（行がそろうよう、列ごとに並べた格子）、スマホ幅は親の次に子を上下に */
+.diff-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0 0 16px;
+  font-weight: bold;
+}
+.diff-count-added {
+  color: var(--green);
+}
+.diff-count-removed {
+  color: var(--red);
+}
+.diff-count-changed {
+  /* 黄の文字は読みにくいので、文字は本文の色のまま、下線で「変えた」を示す */
+  text-decoration: underline;
+  text-decoration-color: #c9a400;
+  text-underline-offset: 4px;
+}
+.diff-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  margin-bottom: 16px;
+}
+@media (min-width: 481px) {
+  .diff-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(var(--diff-rows, 1), auto);
+    grid-auto-flow: column;
+    column-gap: 16px;
+  }
+}
+.diff-head {
+  margin: 0;
+  font-size: 1rem;
+}
+.diff-cell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  align-items: baseline;
+  min-height: 44px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.diff-added {
+  background: var(--green-bg);
+}
+.diff-removed {
+  background: var(--red-bg);
+}
+.diff-removed .diff-name {
+  text-decoration: line-through;
+}
+.diff-changed {
+  background: var(--yellow-bg);
+}
+.diff-mark {
+  font-weight: bold;
+}
+.diff-steps {
+  margin: 0 0 16px;
+  padding-left: 1.2em;
+}
+
+/* 家系図：インデントの木（深さ 4 で頭打ち）。節のリンクは高さ 44px 以上 */
+.fam-tree {
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.fam-node {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  border-left: 2px solid var(--line);
+  margin-left: 4px;
+}
+.fam-line,
+.fam-changes {
+  margin: 0;
+  padding-left: 8px;
+}
+.fam-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+}
+.fam-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+.fam-focus .fam-link {
+  font-weight: bold;
+}
+.fam-arrange {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--orange-bg);
+  color: var(--orange);
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+.fam-mark {
+  font-weight: bold;
+}
+.fam-changes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  font-size: 0.9rem;
+}
+.fam-added {
+  color: var(--green);
+}
+.fam-removed {
+  color: var(--red);
 }

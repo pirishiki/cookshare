@@ -104,10 +104,17 @@ async function loadHead(reset = true) {
 // 押したボタンが読み直しで消えたとき、印がページの先頭へ飛ばないよう、選んでいる並びのチップへ移す
 const cardList = ref<HTMLElement | null>(null)
 const moreError = ref<HTMLElement | null>(null)
+let reloading = false // 読み直している間（2 回押しで 2 回送らない）
 async function reloadFromButton(reset: boolean) {
+  if (reloading) return
+  reloading = true
   // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない）
   const ticket = takeFocusTicket()
-  await loadHead(reset)
+  try {
+    await loadHead(reset)
+  } finally {
+    reloading = false
+  }
   await nextTick()
   focusAfter(ticket, chips[sort.value].value)
 }

@@ -169,10 +169,17 @@ const formEl = ref<HTMLFormElement | null>(null)
 const submitBtn = ref<HTMLButtonElement | null>(null)
 const heading = ref<HTMLElement | null>(null)
 /** 「もう一度読み込む」：押したボタンは読み込むと消えるので、読めたら見出しへ、見つからなければ「← 一覧へ」へ印を移す */
+let retrying = false // 読み直している間（2 回押しで 2 回送らない）
 async function retry() {
+  if (retrying) return
+  retrying = true
   // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない。focus.ts）
   const ticket = takeFocusTicket()
-  await load()
+  try {
+    await load()
+  } finally {
+    retrying = false
+  }
   await nextTick()
   // また失敗したときは、出し直した「もう一度読み込む」へ
   focusAfter(ticket,heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
