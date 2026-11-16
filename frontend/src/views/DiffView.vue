@@ -33,7 +33,9 @@ const childTitle = ref('')
 let loadId = 0
 let alive = true
 // 「もう一度読み込む」を押して読み直している間（2 回押しで 2 回送らない）
-let retryingFor: string | null = null // どの番号を読み直している間か（同じ番号の 2 回押しだけ弾く。別のレシピへ移ったあとは効く）
+// 読み直しごとの札（押すたびに作る。2 回押しを弾く）。別のレシピへ移ったとき（番号が変わったとき）は null に戻す
+// （古い読み直しが残っていても、戻った先の「もう一度読み込む」を弾かないため）
+let retryToken: object | null = null
 onBeforeUnmount(() => {
   alive = false
   loadId++
@@ -101,21 +103,29 @@ async function load() {
   diff.value = body
   phase.value = 'ready'
 }
-watch(idParam, () => void load(), { immediate: true })
+watch(
+  idParam,
+  () => {
+    retryToken = null // 番号が変わった：前の読み直しの札は、もう効かせない
+    void load()
+  },
+  { immediate: true },
+)
 
 // ---- 入力の印（フォーカス）の行き先（focus.ts） ----
 const heading = ref<HTMLElement | null>(null)
 const stateBox = ref<HTMLElement | null>(null)
 /** 「もう一度読み込む」：押したボタンは読み込むと消えるので、読めたら見出し・見つからなければ戻るリンク・また失敗なら出し直したボタンへ */
 async function retry() {
-  if (retryingFor === idParam.value) return // 2 回押し
-  retryingFor = idParam.value
+  if (retryToken !== null) return // 2 回押し
+  const mine = {}
+  retryToken = mine
   const startedFor = idParam.value // 読み直しの間に別のレシピへ移っていたら、新しい画面の見出しに印を移さない
   const ticket = takeFocusTicket() // 押した時点の控え（待つ間に別の場所を押したら、終わっても印を奪わない）
   try {
     await load()
   } finally {
-    if (retryingFor === startedFor) retryingFor = null
+    if (retryToken === mine) retryToken = null
   }
   await nextTick()
   if (startedFor !== idParam.value) return

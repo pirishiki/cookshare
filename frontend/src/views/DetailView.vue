@@ -50,12 +50,19 @@ const deleting = ref(false) // 削除を送っている間（2 回押しを防�
 const freshChildCount = ref<number | null>(null)
 /** 枠を開いた時点の件数（ボタンの上に件数の行を出すかどうかを、開いたとき 1 回だけ決める） */
 const openedChildCount = ref(0)
+/** 読み直しで最後に分かった件数（null＝まだ分かっていない）。枠を閉じてまた開くとき、「開いた時点の数」はこれを使う（詳細を最初に読んだ古い値にしない） */
+const knownChildCount = ref<number | null>(null)
+/** 件数の行をボタンの上に出す枠か（開いた時点で 1 以上だった。一度出したら、同じ画面の間は出し続ける＝行は増減しない） */
+const topRowKept = ref(false)
 const banner = ref('')
 
 // 返事が来たとき「いま開いているレシピの番号と同じか」を確かめるための番号。
 // 番号を変えて続けて開いたとき、前のレシピの内容を別のレシピの画面に入れない
 let loadId = 0
 let alive = true
+// 読み直しごとの札（押すたびに作る。2 回押しを弾く）。別のレシピへ移ったとき（番号が変わったとき）は null に戻す
+// （古い読み直しが残っていても、戻った先の「もう一度読み込む」を弾かないため）。watch(immediate) が先に動くので、ここに置く
+let retryToken: object | null = null
 // 確認の枠を閉じる操作をした時点の控え（「やめる」・Esc のとき、または「削除する」を押したとき＝403 で閉じる場合）。
 // 閉じたとき、この控えで「印が枠の中にあり、そのあと別の場所を押していない」ときだけ、元の「削除する」へ戻す（focus.ts）。
 // 開いたときにすぐ読み込み（load）が動くので、load より前に置く
@@ -70,6 +77,8 @@ async function load() {
   const wanted = idParam.value
   recipe.value = null
   freshChildCount.value = null
+  knownChildCount.value = null
+  topRowKept.value = false
   closeTicket = null // 開き直しで枠が閉じるときは、印を動かさない
   confirming.value = false
   deleting.value = false
@@ -90,7 +99,14 @@ async function load() {
     phase.value = e instanceof ApiError && e.status === 404 ? 'notfound' : 'error'
   }
 }
-watch(idParam, () => void load(), { immediate: true })
+watch(
+  idParam,
+  () => {
+    retryToken = null // 番号が変わった：前の読み直しの札は、もう効かせない
+    void load()
+  },
+  { immediate: true },
+)
 
 // ---- 入力の印（フォーカス）の行き先（focus.ts） ----
 const heading = ref<HTMLElement | null>(null)
@@ -99,17 +115,17 @@ const errorBox = ref<HTMLElement | null>(null)
 const confirmBox = ref<HTMLElement | null>(null)
 const openDeleteBtn = ref<HTMLButtonElement | null>(null)
 /** 「もう一度読み込む」：押したボタンは読み込むと消えるので、読めたら見出し・見つからなければ「← 一覧へ」・また失敗なら出し直したボタンへ */
-let retryingFor: string | null = null // どの番号を読み直している間か（同じ番号の 2 回押しだけ弾く。別のレシピへ移ったあとは効く）
 async function retry() {
-  if (retryingFor === idParam.value) return
-  retryingFor = idParam.value
+  if (retryToken !== null) return
+  const mine = {}
+  retryToken = mine
   const startedFor = idParam.value // 読み直しの間に別のレシピへ移っていたら、新しい画面の見出しに印を移さない
   // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない）
   const ticket = takeFocusTicket()
   try {
     await load()
   } finally {
-    if (retryingFor === startedFor) retryingFor = null
+    if (retryToken === mine) retryToken = null
   }
   await nextTick()
   if (startedFor !== idParam.value) return
@@ -124,10 +140,12 @@ watch(confirming, async (open) => {
   else if (ticket) focusAfter(ticket, openDeleteBtn.value)
 })
 function openConfirm() {
-  // 枠を開いた時点の件数（詳細を読んだときの値）。これが 1 以上なら、件数の行をボタンの上に出し、以後は行を増減させない
-  openedChildCount.value = arrange.value?.childCount ?? 0
+  // 枠を開いた時点の件数：前の読み直しで分かった数があればそれ、なければ詳細を読んだときの値。
+  // これが 1 以上なら件数の行をボタンの上に出し、以後（閉じて開き直しても）行を増減させない
+  openedChildCount.value = knownChildCount.value ?? arrange.value?.childCount ?? 0
+  if (openedChildCount.value >= 1) topRowKept.value = true
   confirming.value = true
-  freshChildCount.value = null
+  freshChildCount.value = null // 今回の読み直しの前だけ戻す（失敗しても、開いた時点の数は残る）
   void refreshChildCount()
 }
 /**
@@ -148,7 +166,10 @@ async function refreshChildCount() {
     if (!alive || mySeq !== refreshSeq || myLoad !== loadId || wanted !== idParam.value || !confirming.value) return
     if (recipe.value?.id !== r.id || cs.session.state.user?.id !== userId) return
     const n = data?.recipe?.id === r.id ? data.recipe.arrange?.childCount : undefined
-    if (typeof n === 'number' && Number.isFinite(n) && n >= 0) freshChildCount.value = n
+    if (typeof n === 'number' && Number.isFinite(n) && n >= 0) {
+      freshChildCount.value = n
+      knownChildCount.value = n // 閉じて開き直したとき、開いた時点の数にする
+    }
   } catch {
     // 読み直せなくても、いまの数のまま（黙って枠を壊さない。帯も出さない）
   }
@@ -290,11 +311,11 @@ const arrangeAuthors = computed(() => {
 const KEPT_TAIL = '（家系図には「削除されたレシピ」と出ます）'
 const currentChildCount = computed(() => freshChildCount.value ?? openedChildCount.value)
 const keptTopText = computed(() => {
-  if (openedChildCount.value < 1) return null
+  if (!topRowKept.value) return null
   const n = currentChildCount.value
   return n >= 1 ? `${n} 件のアレンジが残ります${KEPT_TAIL}` : `アレンジは残りません${KEPT_TAIL}`
 })
-const keptBottomText = computed(() => (openedChildCount.value < 1 && currentChildCount.value >= 1 ? `${currentChildCount.value} 件のアレンジが残ります${KEPT_TAIL}` : ''))
+const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.value >= 1 ? `${currentChildCount.value} 件のアレンジが残ります${KEPT_TAIL}` : ''))
 </script>
 
 <template>
@@ -359,7 +380,7 @@ const keptBottomText = computed(() => (openedChildCount.value < 1 && currentChil
         <p><strong>このレシピを削除しますか？</strong></p>
         <p>削除すると元に戻せません。</p>
         <!-- 件数の行（ボタンの上）：開いた時点で 1 以上のときだけ。読み込み直しで数が変わっても、行は作り直さず文字だけ変える -->
-        <p v-if="keptTopText !== null" class="arrange-kept" role="status">{{ keptTopText }}</p>
+        <p v-if="keptTopText !== null" class="arrange-kept arrange-kept-top" role="status">{{ keptTopText }}</p>
         <button type="button" class="btn btn-danger btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="remove">{{ deleting ? '削除しています…' : '削除する' }}</button>
         <button type="button" class="btn btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="closeConfirm">やめる</button>
         <!-- ボタンの下の入れ物：いつも置く。開いた時点で 0 件だったのが読み直しで増えたときだけ、ここに出す（上に足すとボタンが動く） -->

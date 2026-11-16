@@ -791,3 +791,10 @@ fieldset.plain > .drag-hint + .rows {
 .fam-removed {
   color: var(--red);
 }
+/* 件数の行（ボタンの上）：スマホ幅では文言が 2 行に折り返すので、2 行ぶんの高さを先に確保する
+   （数の読み直しで文言の長さが変わって、折り返しの行数が変わっても、ボタンが動かない）。広い画面は 1 行で、1 行ぶんの余白が残るのは許す */
+@media (max-width: 480px) {
+  .arrange-kept-top {
+    min-height: 3.2em;
+  }
+}
