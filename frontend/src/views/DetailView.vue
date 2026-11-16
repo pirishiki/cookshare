@@ -343,7 +343,7 @@ const keptChildren = computed(() => {
       <!-- 送っている間のボタンは disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。押しても何もしない -->
       <div v-if="confirming" ref="confirmBox" class="confirm" role="group" aria-label="削除の確認" @keydown.esc="closeConfirm">
         <p><strong>このレシピを削除しますか？</strong></p>
-        <p>元に戻せません。</p>
+        <p>削除すると元に戻せません。</p>
         <button type="button" class="btn btn-danger btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="remove">{{ deleting ? '削除しています…' : '削除する' }}</button>
         <button type="button" class="btn btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="closeConfirm">やめる</button>
         <!-- 件数の行の入れ物：ボタンより下に置く（数の読み直しで文字が入って行の高さが変わっても、「削除する」「やめる」の位置が動かない＝誤タップ防止）。入れ物は作り直さず、文言だけ変える -->
