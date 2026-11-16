@@ -47,3 +47,15 @@ export function createCookShare(deps: Deps): { app: App; router: Router }
 ## 6. 時間切れ
 
 `settle()` は `setTimeout(0)` を 4 回待つ。Windows ではタイマーの細かさが約 15ms なので、1 回の `press()` に約 50ms かかる。ボタンを 100 回ほど押すテスト（材料 30 行・手順 20 個の上限）は、画面の作りによらず既定の 5 秒を超えるので、そのテストだけ時間切れを 30 秒にする。
+
+## 7. 第 2 段階・読む画面（PR⑫）の約束（2026-11-17）
+
+テストは [screen-design-arrange.md](screen-design-arrange.md)（1・2・4・5・8.1 節）と [scenarios-arrange.md](scenarios-arrange.md) の FA1・FA10〜FA15 だけから書く。API の形は [api-design-arrange.md](api-design-arrange.md)（4・5・6 節）。
+
+- **URL を足す**：`/recipes/:id/diff`・`/recipes/:id/family`（どちらもログイン不要）。`createCookShare` の引数は変えない（`deps` はそのまま）。
+- **偽のサーバー（`src/testing/fakeApi.ts`）に足す**：
+  - 詳細（`GET /api/recipes/:id`）の返事の `recipe.arrange`（4 節の 9 欄。**元のレシピも `rootRecipeId` は自分の id**）。今ある第 1 段階のテストが通ったまま、`arrange` を持たない仕込み（`arrange` なし＝今までの形）も作れること。
+  - `GET /api/recipes/:id/diff`（5 節）と `GET /api/recipes/:id/family`（6 節）を、**テストごとに返事の中身を仕込める**形で（計算はしない。画面が計算せず出すだけのことを確かめるため）。404・500・通信切れ・読めない返事（HTML）・遅延（古い返事の場面）を仕込める。呼び出しの記録（道）を取り出せる。
+  - 削除（`DELETE /api/recipes/:id`）の確認の枠に使う `childCount` は、詳細の `arrange.childCount` から。
+- **確かめること**：画面が差分を**自分で計算していない**こと（仕込んだ `rows`・`counts` をそのまま出す。仕込みが「事実とずれた数」でも、そのとおり出る）。家系図の木は、仕込んだ `nodes` の `parentId` から組む（ふつうの並び・場所取り・切れた枝・輪のように壊れた並びでも固まらない）。
+- **jsdom では確かめない**：360px で横スクロールが出ない・44px・色（橙・緑・赤・黄が見分けられるか）・ダーク表示。ブラウザで確かめ、PR の説明文の「実機の確認」に書く。記号（＋ − ～）と「🌱 アレンジ」の文字は、見える文字として jsdom で確かめる。
