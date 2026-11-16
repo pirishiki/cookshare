@@ -49,12 +49,12 @@ LOCK_WAIT="${COOKSHARE_LOCK_WAIT:-300}"
 
 MARKER="$STATE_DIR/.restore-done"
 TMP_DIR="$STATE_DIR/backup-tmp"
-# 上げる DB に必ずある表（restore.sh と同じ一覧。8 節の C-2）。backend/store.go の schema の表は、ここか ADDED_LATER_TABLES の、
+# 上げる DB に必ずある表（restore.sh と同じ一覧。8 節の C-2）。backend/store.go が作る表（schema と migrate）は、ここか ADDED_LATER_TABLES の、
 # ちょうどどちらか 1 つに書く。表を足すときは ADDED_LATER_TABLES に足す（手順は docs/infrastructure.md の 4.5）。
 # 「必須の名前がすべてある」で確かめ、数の「ちょうど」では比べない
 REQUIRED_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
 # shellcheck disable=SC2034  # 確かめには使わない。表の分け方の一覧として、テストが読む
-ADDED_LATER_TABLES=()
+ADDED_LATER_TABLES=(deleted_recipes)
 
 # ---------------------------------------------------------------------------
 # ログ

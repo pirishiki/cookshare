@@ -19,11 +19,12 @@ STORE_GO="$REPO_ROOT/backend/store.go"
 BASH_BIN="$(command -v bash)"
 ORIG_PATH="$PATH"
 
-# アプリの表 8 つ（C2）。backend/store.go の schema と同じ。増えたら ここ・APP_SCHEMA・script の ADDED_LATER_TABLES を直す（infrastructure.md 4.5）
+# アプリの表 9 つ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes は store.go の migrate が作る）。
+# 増えたら ここ・APP_SCHEMA・script の ADDED_LATER_TABLES を直す（infrastructure.md 4.5）
 # （S3 のテストが store.go と照らして、足し忘れを見つける）
-APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
+APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes)
 # 中身を比べる表（refresh_tokens は revoked が変わるので別に比べる）
-PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
+PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes)
 
 # 戻した DB の持ち主（C4）。root（Docker）で動くときは nobody にして、持ち主を変える処理が本当に効いたかを見る
 if [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
@@ -32,7 +33,7 @@ else
   SVC_USER="$(id -un)"
 fi
 
-# store.go の schema と同じ表（テスト用の本物そっくりの DB を作る）
+# store.go が作る表（schema と、migrate が作る deleted_recipes）と同じ形（テスト用の本物そっくりの DB を作る）
 APP_SCHEMA="
 CREATE TABLE IF NOT EXISTS users (
 	id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,7 +70,11 @@ CREATE TABLE IF NOT EXISTS recipes (
 	servings        INTEGER,
 	created_at      TEXT NOT NULL,
 	updated_at      TEXT NOT NULL DEFAULT '',
-	version         INTEGER NOT NULL DEFAULT 1
+	version         INTEGER NOT NULL DEFAULT 1,
+	parent_recipe_id INTEGER,
+	root_recipe_id   INTEGER,
+	generation       INTEGER NOT NULL DEFAULT 0,
+	base_snapshot    TEXT
 );
 CREATE TABLE IF NOT EXISTS recipe_ingredients (
 	id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -92,6 +97,11 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
 	recipe_id  INTEGER NOT NULL,
 	created_at TEXT NOT NULL,
 	PRIMARY KEY (user_id, key)
+);
+CREATE TABLE IF NOT EXISTS deleted_recipes (
+	id             INTEGER PRIMARY KEY,
+	root_recipe_id INTEGER NOT NULL,
+	generation     INTEGER NOT NULL
 );
 "
 
@@ -1018,7 +1028,7 @@ make_empty_sqlite() { # パス
   db_sql "$1" "CREATE TABLE unrelated(x INTEGER); INSERT INTO unrelated VALUES (1);"
 }
 
-# アプリの表 8 つはあるが、中身が 1 行もない DB（サーバーが新しく作った空の DB のつもり。integrity_check は ok）
+# アプリの表 9 つはあるが、中身が 1 行もない DB（サーバーが新しく作った空の DB のつもり。integrity_check は ok）
 make_empty_app_db() { # パス
   rm -f -- "$1" "$1-wal" "$1-shm" "$1-journal"
   sqlite3 -batch "$1" "$APP_SCHEMA"
@@ -1385,6 +1395,8 @@ wait_until_after() { # ISO 8601 の時刻
 #     vacuum_block          … 「VACUUM INTO …」の直前で、始めた時刻（UTC の秒）を vacuum-started に書き、
 #                             vacuum-release ができるまで待つ（写した時刻と VACUUM の前後を比べる。8 節の B20）
 #     require_readonly_db   … 本物の DB の場所（FAKE_DB）に触る呼び出しに -readonly がなければ、約束外として 99 で落ちる（B21）
+#     seq_fail              … 「UPDATE sqlite_sequence …」（番号を進める更新）だけがエラーで失敗する（R43）
+#     seq_noop              … 「UPDATE sqlite_sequence …」が成功するが、足す幅を 0 にして進めない（R43c）
 #   呼び出しの引数は sqlite3.log に、本物の DB に触る呼び出しは sqlite3-db.log（readonly=0/1）に残る
 # ---------------------------------------------------------------------------
 install_fake_sqlite3() {
@@ -1401,8 +1413,11 @@ printf 'sqlite3 %s\n' "$*" >> "$FAKE_DIR/sqlite3.log"
 mode="${FAKE_SQLITE_MODE:-}"
 # 引数を見て、「journal_mode の SQL か（その直前の引数＝対象のファイル）」「本物の DB の場所に触るか」を調べる。
 # target＝-batch のあとの、- で始まらない最初の引数（開くファイル）
-prev="" jm_file="" has_jm=0 touches_db=0 a="" ro=0 has_update=0 has_vacuum=0 target="" after_batch=0
+prev="" jm_file="" has_jm=0 touches_db=0 a="" ro=0 has_update=0 has_vacuum=0 has_seq=0 target="" after_batch=0
 for a in "$@"; do
+  case "$a" in
+    *"UPDATE sqlite_sequence"*) has_seq=1 ;;
+  esac
   case "$a" in
     *journal_mode*) has_jm=1; jm_file=$prev ;;
     *"UPDATE refresh_tokens"*) has_update=1 ;;
@@ -1455,6 +1470,16 @@ case "$mode" in
     if [ "$touches_db" = 1 ] && [ -s "$FAKE_DB" ]; then
       # DB に表がなくても（0 バイトでも）エラーを無視するだけ。本物の呼び出しの出力は変えない
       "$real" -batch "$FAKE_DB" "UPDATE refresh_tokens SET revoked = 0 WHERE id = 1;" >/dev/null 2>&1 || true
+    fi ;;
+  seq_fail)
+    if [ "$has_seq" = 1 ]; then echo "Error: disk I/O error (fake)" >&2; exit 1; fi ;;
+  seq_noop)
+    # 番号を進める更新が「成功の顔（終了コード 0）で、実は進めていない」状態の再現（R43c）：
+    # 足す幅（10 億）を 0 に書きかえて本物へ渡す。元の seq が 10 億以上なら、「10 億以上」の確かめは通ってしまう
+    if [ "$has_seq" = 1 ]; then
+      newargs=()
+      for a in "$@"; do newargs+=("${a//+ 1000000000 WHERE/+ 0 WHERE}"); done
+      exec "$real" "${newargs[@]}"
     fi ;;
   ""|update_leave_wal|vacuum_block|require_readonly_db) ;;
   *) echo "fake sqlite3: FAKE_SQLITE_MODE が知らない値: $mode" >&2; exit 99 ;;

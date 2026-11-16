@@ -30,7 +30,7 @@
 - **色は意味ごとに 1 つ**：足した＝緑・減らした＝赤・変えた＝黄・**アレンジ＝橙**（「🌱 アレンジ」の文字の印も付ける）。リベンジ＝青紫（第 3 段階）。
 - 元のレシピのページに家系図が出る。枝には「誰が・何を変えたか」を 1 行で出す（足した＝緑、減らした＝赤、変えた＝黄）。
 - 元の投稿者には「N 人がアレンジしました」と知らせる。**投稿者本人にだけ**出す。N は、家族（孫・ひ孫を含む）のうち、元の作者以外の作者の人数（同じ人は 1 人。途中のレシピが削除されても数える）。新着の管理や「今週 +N」は作らない（6 節）。通知で急かさず、開いたときに静かに出るだけ。
-- アレンジの設計は [api-design-arrange.md](api-design-arrange.md)・[scenarios-arrange.md](scenarios-arrange.md)・[screen-design-arrange.md](screen-design-arrange.md)（2026-11-15。見せ方の決まり A1〜A9 は決定済み。A10＝アレンジを書いている間に元のレシピが削除されても、アレンジとして投稿できる、は 11-16 に決定。場面の一覧は次の確認で合わせる）。
+- アレンジの設計は [api-design-arrange.md](api-design-arrange.md)・[scenarios-arrange.md](scenarios-arrange.md)・[screen-design-arrange.md](screen-design-arrange.md)（2026-11-15。見せ方の決まり A1〜A9 は決定済み。A10＝アレンジを書いている間に元のレシピが削除されても、アレンジとして投稿できる、は 11-16 に決定。場面の一覧もユーザーと合わせ済み）。バックエンド（2-1 投稿・詳細の `arrange`・削除の記録、2-2 差分、2-3 家系図）は 2026-11-16 に実装し、PR 前レビューの指摘 9 件も直した（削除の記録は DB のトリガーで書く・戻しのとき番号を 10 億進める、など）。画面はこのあと。
 - 「ルーツを見る」で、いちばん元のレシピまでさかのぼれる。
 
 ### 3.2 差分
@@ -133,6 +133,7 @@
 | ログの中の相手の IP | 書き出しの失敗の行（`write tcp 自分->相手の IP:ポート: broken pipe`）に相手の IP が入りうる（前の `log.Printf` でも同じ）。**決定（2026-11-13）**：CloudFront を前に置くと、Go に届く接続の相手は CloudFront の通路になるので、アプリのログに利用者の IP は出ない。利用者の IP は CloudFront のログだけに残り、14 日で消す（infrastructure.md D8） |
 | ログの CloudWatch Logs への送信・保存期間 | ログは標準出力に JSON 1 行で出る形まで 1-3.5 で済ませた。**決定（2026-11-13）**：CloudWatch エージェントで `/cookshare/app`（ap-southeast-2）へ、保存 30 日（infrastructure.md D6） |
 | SQLite のバックアップ・戻しの script | **決定（2026-11-13）**：1 時間ごとに S3 へ取る `scripts/backup.sh`、起動のたびに戻す `scripts/restore.sh`（印・「ない」と「読めない」を混ぜない・途中で止まっても空の DB で始めない・戻したあと全員ログアウト）。**実装済み（PR⑨）**：場面の一覧は [scenarios-restore.md](scenarios-restore.md)、偽の `aws` を使うテストを `scripts/test/` に置き、CI の `scripts-test` で動かす（2026-11-14 から root で動かし、SKIP が 1 つでもあれば失敗）。本物の S3・EC2 での確かめと、unit・timer（systemd）は Terraform と 1-5 で作る（infrastructure.md 3.1・4） |
+| **作成数・DB の大きさの上限（登録・投稿）。第 2 段階のあと・1 回目のデプロイ前の PR で作る（2026-11-16 に決定）** | いまは 1 人のレシピ数・登録の数・DB の大きさに上限がなく、1 人（または不具合の無限ループ）が EC2 のディスク（gp3 8GB。空きは約 4〜5GB、バックアップの写し・戻しの一時ファイルで DB の約 2.2 倍の空きが要るので、DB は 1.5〜2GB まで）を埋めうる。レシピ 1 件は、入力の上限から計算して最大 約 40KB（アレンジは親の写しが付いて約 80KB）。最大サイズだけなら 1.5〜2 万件で 1.5〜2GB に届く（概算・誤差 2 倍）。**案（仮・決めるのは着手時）**：①DB 全体の大きさの見張り（約 1GB を超えたら新しい書き込みを断る）②1 人のレシピ数（200 件）③1 人の投稿の速さ（1 時間 30 件）④登録の速さ（全体で 1 時間 20 人）。守ること：同じ番号札の 2 回押しは数えない・「数える→作る」は 1 つのトランザクション・超えたら画面に理由を出す・削除したら数は戻る。時間あたりの上限が決まれば、戻しで進める番号の幅（10 億。infrastructure.md 4.2）の根拠が「14 日で作られる最大数」の計算になる |
 | 利用者を消す機能（退会など）を足すとき：バックアップの「利用者の数」の比べ | `scripts/backup.sh` は、今の利用者の数が前回の版（S3 のメタデータ `users`）より少なければ上げない（空の DB が良い版を押し流さないため。アプリに利用者を消す機能がない前提）。**退会などを足すときは、同じ変更でこの比べを直す**（そのままだと退会のあとから `backup failed` が続く）。直し方はそのとき決める（infrastructure.md 4.1。2026-11-14 に記録） |
 | 4.4 の手作業で、退避し忘れた DB が「再開」として通る残り | **2026-11-14 に一部を直した**：pending に置いた DB の指紋（sha256）を書き、今の DB と同じときだけ再開する（サーバーが一度でも書いた DB は止まる。scenarios-restore.md の 8.2）。**防げない残り**：前の戻しのあと一度もサーバーが書いていない DB を退避し忘れ、pending も残っていた場合は「再開」になり、選んだ版にならない（前に戻した確かめ済みの版のまま）。`restore warning` の行と、4.4 の 4 の `ls` の確かめで補う |
 | CI の `infra`（ShellCheck・Terraform・TFLint・Trivy） | **実装済み（PR⑨）**：ShellCheck は動いている。Terraform・TFLint・Trivy は `infra/` ができたら自動で動く形。**PR⑩ で `infra/` を作り、Terraform・TFLint・Trivy も動き出した**（`terraform test` と `scripts/test/infra-static.sh` も足した。場面は [scenarios-terraform.md](scenarios-terraform.md)）。「必須のチェック」にするのは GitHub の設定（ユーザー） |
@@ -197,6 +198,7 @@ AWS の価格 API（`aws pricing get-products`）で取った、シドニー（a
 | --- | --- | --- |
 | サーバー | Go | 1.27.4 |
 | データベースの部品 | modernc.org/sqlite（C のコンパイラーが要らない Go 製の SQLite） | 1.62.0 |
+| 文字をそろえる部品（差分の NFKC） | golang.org/x/text（`unicode/norm`。2026-11-16 にアレンジの差分で足した。api-design-arrange.md 5.4 節） | 0.44.0 |
 | 実行環境（画面） | Node.js | 26.13.1 |
 | パッケージ管理 | npm | 11.20.0 |
 | 画面 | Vue | 3.5.45 |
@@ -206,6 +208,7 @@ AWS の価格 API（`aws pricing get-products`）で取った、シドニー（a
 | 型チェック | vue-tsc | 3.3.14 |
 | コンテナー | Docker | 29.9.2（PostgreSQL に切りかえる場合などに使う） |
 
+- **Go か golang.org/x/text の版を上げたとき**: Unicode の版が変わると、差分の判定（NFKC・カタカナ→ひらがな・空白）がずれうる。上げたら `backend/arrange_diff_test.go` の DF3・DF19（api-design-arrange.md 5.1 節の例）を通し直す。
 - **TypeScript は 6.0.3 のまま（7 に上げない・2026-11-13 に確かめた）**: TypeScript 7.0.2 に上げると、型チェックの vue-tsc 3.3.14（部品の volar が「7 未満」を求める）が `Package subpath './lib/tsc' is not defined` で動かず、`npm run build` が止まる（画面のテスト 461 件は通る）。型チェックが黙って外れるのを避けるため、vue-tsc が 7 に対応するまで `~6.0.3` に固定している。上げ直すときは、`npm run build` と `npm test` の両方を通す。
   - 公式の方針（vuejs/language-tools の issue #5381、2026-07-23 にメンテナーが決定）: vue-tsc を 7 で動かす道は **typescript-native-bridge**（`typescript` の形をした差し替え部品。中の型チェックだけを 7 の高速エンジンにする）。ただし安定版の記載がなく（版は `6.0.3-bridge.6.tsgo.7.0.2` のようなプレリリース）、診断結果が TypeScript 6 と少し違う場合がある・メモリが増える、という制限がある。速くなるのは 2〜3 倍が上限。7.1 への対応は「ロードマップにある」だけで時期は未定。将来は TypeScript 本体が .vue を直接調べられるようにして、vue-tsc を非推奨にする計画（これも時期は未定）。
   - **見直す条件**: ① typescript-native-bridge が安定版になる、または ② TypeScript 本体が .vue を直接調べられるようになる。どちらかが来たら、ビルドの時間と結果の同じさを比べてから上げるか決める（ビルドが数秒の今は急がない）。

@@ -279,6 +279,10 @@ func routeOf(path string) string {
 		if _, ok := parseRecipeID(rest); ok {
 			return "/api/recipes/{id}"
 		}
+		// 差分・家系図の道（serve と同じ決まり：/diff・/family の前が番号として読めるときだけ）
+		if id, sub, ok := recipeSubPath(path); ok && id != 0 {
+			return "/api/recipes/{id}/" + sub
+		}
 	}
 	if path == "/api/healthz" {
 		return routeHealthz // 画面の有無によらず出る道（A1）

@@ -31,7 +31,14 @@ const (
 	textRefreshEmpty = "リフレッシュトークンを入力してください"
 )
 
-const maxBodyBytes = 1 << 16 // 本文は 64KB まで（巨大な本文でメモリを使い切られないように）
+// 本文の上限は道ごとに持つ（巨大な本文でメモリを使い切られないように）。
+//   - maxBodyBytes：ほとんどの道は 64KB まで
+//   - maxCreateBodyBytes：レシピの投稿（POST /api/recipes）だけ 128KB まで。アレンジでは親の材料・手順の写し（parentCopy）が付き、
+//     材料・手順が上限いっぱいの親では、自分の入力と写しで 64KB を超えて、正しい入力が 400 になるため（docs/api-design-arrange.md 3 節）
+const (
+	maxBodyBytes       = 1 << 16
+	maxCreateBodyBytes = 1 << 17
+)
 
 // App は、全部の道に共通する持ち物
 type App struct {
@@ -52,6 +59,10 @@ type App struct {
 	// テスト用の合図：番号札の鍵がふさがっていて、待ちに入るときに呼ばれる（本番では nil）
 	idemWaitHook func()
 
+	// テスト用の差しこみ口：投稿（op＝"create"）・編集（"edit"）・削除（"delete"）のトランザクションを始める直前に呼ばれる（本番では nil）。
+	// 同時に動いたときの先後（投稿が先か、親の削除・編集が先か）を、時間ではなく順番で固定して確かめるために使う
+	beforeTxHook func(op string)
+
 	// テスト用の合図：ログインの鍵がふさがっていて、待ちに入るときに呼ばれる（本番では nil）。
 	// 「待ちに入った」を、時間の長さ（sleep）で当てずに、合図で知るために使う
 	loginWaitHook func()
@@ -68,6 +79,13 @@ const (
 	loginMuCount = 64
 	idemMuCount  = 64
 )
+
+// runBeforeTxHook は、テスト用の差しこみ口（beforeTxHook）があれば呼ぶ（本番では何もしない）
+func (a *App) runBeforeTxHook(op string) {
+	if a.beforeTxHook != nil {
+		a.beforeTxHook(op)
+	}
+}
 
 // idemSlot は、その人・その番号札の担当の鍵を返す
 func (a *App) idemSlot(userID int64, key string) chan struct{} {
@@ -178,6 +196,25 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
 		}
 	case strings.HasPrefix(path, "/api/recipes/"):
+		// 差分 /api/recipes/{id}/diff・家系図 /api/recipes/{id}/family（GET だけ。札は不要）。
+		// 番号として読めなければ、ほかの道と同じく 404。diff・family 以外の下の道（5/extra など）は、このあとの番号の確認で 404 になる
+		if id, sub, ok := recipeSubPath(path); ok {
+			if id == 0 {
+				writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+				return
+			}
+			if r.Method != http.MethodGet {
+				w.Header().Set("Allow", http.MethodGet)
+				writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
+				return
+			}
+			if sub == "diff" {
+				a.getRecipeDiff(w, id)
+			} else {
+				a.getRecipeFamily(w, id)
+			}
+			return
+		}
 		// 番号として読めないものは、メソッドと札のあるなしによらず「ない道」として 404（札の確認より先）。
 		// 番号のときだけ、GET・PUT・DELETE 以外が 405
 		if _, ok := parseRecipeID(strings.TrimPrefix(path, "/api/recipes/")); !ok {
@@ -259,16 +296,21 @@ type pendingError struct {
 	code, detail string
 }
 
-// readBodyPending は、本文を読む。読めなければ、返事を書き出さずに、理由を返す。
+// readBodyPending は、本文を読む（64KB まで）。読めなければ、返事を書き出さずに、理由を返す。
 // 呼ぶ側が、ほかの確認（番号札など）をすませてから、返すかどうかを決めるため
 func readBodyPending(w http.ResponseWriter, r *http.Request) ([]byte, *pendingError) {
+	return readBodyPendingMax(w, r, maxBodyBytes)
+}
+
+// readBodyPendingMax は、readBodyPending と同じことを、上限 limit バイトで行う（道ごとに上限がちがうため）
+func readBodyPendingMax(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, *pendingError) {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		return nil, &pendingError{http.StatusUnsupportedMediaType, "unsupported_media_type", textUnsupported}
 	}
 	// 包む前の（net/http の本物の）ResponseWriter を渡す。上限を超えたとき、net/http が
 	// 返事に Connection: close を付けて、残りの本文を読まずに接続を閉じるようにするため（unwrapWriter を参照）
-	r.Body = http.MaxBytesReader(unwrapWriter(w), r.Body, maxBodyBytes)
+	r.Body = http.MaxBytesReader(unwrapWriter(w), r.Body, limit)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		return nil, &pendingError{http.StatusBadRequest, "invalid", textReadFail}

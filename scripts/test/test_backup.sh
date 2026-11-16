@@ -385,12 +385,12 @@ test_B12_user_count_drop() {
 }
 
 test_B13_empty_app_db_does_not_overwrite() {
-  describe "B13: 印があり、DB が表 8 つだけの空の SQLite で、前回 users=3 なら、B12 により止まる（空の DB が良い版を押し流さない）"
+  describe "B13: 印があり、DB が表 9 つだけの空の SQLite で、前回 users=3 なら、B12 により止まる（空の DB が良い版を押し流さない）"
   new_ws
   need_script backup || return 0
   : > "$FAKE_STATE_DIR/.restore-done"
   make_empty_app_db "$FAKE_DB"
-  # 準備の確認：表は 8 つそろい（B4 の「表が欠けている」ではない）、integrity_check は ok、利用者は 0 件
+  # 準備の確認：表は 9 つそろい（B4 の「表が欠けている」ではない）、integrity_check は ok、利用者は 0 件
   assert_has_all_tables "$FAKE_DB" "（準備）空の DB"
   assert_integrity_ok "$FAKE_DB" "（準備）空の DB"
   assert_eq "$(db_sql "$FAKE_DB" 'SELECT count(*) FROM users;')" "0" "（準備）利用者の数"
