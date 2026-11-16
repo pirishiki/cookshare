@@ -169,17 +169,20 @@ const formEl = ref<HTMLFormElement | null>(null)
 const submitBtn = ref<HTMLButtonElement | null>(null)
 const heading = ref<HTMLElement | null>(null)
 /** 「もう一度読み込む」：押したボタンは読み込むと消えるので、読めたら見出しへ、見つからなければ「← 一覧へ」へ印を移す */
-let retryingFor: unknown = null // どの番号を読み直している間か（同じ番号の 2 回押しだけ弾く。別のレシピへ移ったあとは効く）
+// 読み直しごとの札（押すたびに作る。2 回押しを弾く）。別のレシピへ移ったとき（番号が変わったとき）は null に戻す
+// （古い読み直しが残っていても、戻った先の「もう一度読み込む」を弾かないため）
+let retryToken: object | null = null
 async function retry() {
-  if (retryingFor === idParam.value) return
-  retryingFor = idParam.value
+  if (retryToken !== null) return
+  const mine = {}
+  retryToken = mine
   const startedFor = idParam.value // 読み直しの間に別のレシピへ移っていたら、新しい画面の見出しに印を移さない
   // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない。focus.ts）
   const ticket = takeFocusTicket()
   try {
     await load()
   } finally {
-    if (retryingFor === startedFor) retryingFor = null
+    if (retryToken === mine) retryToken = null
   }
   await nextTick()
   if (startedFor !== idParam.value) return
@@ -388,7 +391,14 @@ function showDeleted(id: number, ver: number, owner: number, saved: RecipeForm) 
   banner.value = { kind: 'error', lines: [DELETED_WHILE_EDITING] }
   phase.value = 'ready'
 }
-watch(idParam, () => void load(), { immediate: true })
+watch(
+  idParam,
+  () => {
+    retryToken = null // 番号が変わった：前の読み直しの札は、もう効かせない
+    void load()
+  },
+  { immediate: true },
+)
 
 // 預けているあいだに入力を直したら、預かりも直す（直したあとで再読み込みしても、直した入力が戻るように）。
 // version は預けたときのまま（heldVersion）

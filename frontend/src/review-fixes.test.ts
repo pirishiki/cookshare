@@ -376,3 +376,83 @@ describe('再レビュー 3: 別のレシピへ移ったあと、前の読み直
     gate.releaseAll()
   })
 })
+
+// ---------------------------------------------------------------- 再々レビュー
+describe('再々レビュー 1: 枠を閉じてまた開いたとき、「開いた時点の数」は、最後に分かった数', () => {
+  const kept = (n: number) => squash(`${n} 件のアレンジが残ります（家系図には「削除されたレシピ」と出ます）`)
+  const none = squash('アレンジは残りません（家系図には「削除されたレシピ」と出ます）')
+  /** 枠の中の role="status" のうち、ボタンの上のもの */
+  const topRow = (box: HTMLElement) => {
+    const buttons = Array.from(box.querySelectorAll('button'))
+    return Array.from(box.querySelectorAll<HTMLElement>('[role="status"]')).filter((s) => buttons.every((b) => !!(s.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)))
+  }
+
+  it.each(['読み直しが成功', '読み直しが 500'])('(a) 読み込み 0 件→1 回目の読み直しで 2 件→閉じて開き直す→上の行に「2 件…」が最初から（2 回目の %s）', async (mode) => {
+    const { api, me, root } = world()
+    api.setArrange(root.id, { childCount: 0 })
+    const ctx = await mountAt(`/recipes/${root.id}`, { api, user: me })
+    api.setArrange(root.id, { childCount: 2 })
+    await ctx.press('削除する')
+    await settle(6)
+    await ctx.press('やめる')
+    if (mode === '読み直しが 500') api.replyError(isGetOf(root.id), 500, 'server_error', MSG.server)
+    else api.hold(isGetOf(root.id)) // 2 回目の返事が来る前の「最初の見え方」を確かめる
+    await ctx.press('削除する')
+    const rows = topRow(ctx.box(FRAME)!)
+    expect(rows).toHaveLength(1)
+    expect(squash(rows[0].textContent ?? '')).toContain(kept(2))
+    await settle(6)
+    expect(squash(topRow(ctx.box(FRAME)!)[0].textContent ?? '')).toContain(kept(2))
+  })
+
+  it('(b) 読み込み 3 件→読み直しで 0 件→閉じて開き直す→「アレンジは残りません…」が最初から。古い「3 件」は出ない', async () => {
+    const { api, me, root } = world()
+    const ctx = await mountAt(`/recipes/${root.id}`, { api, user: me })
+    api.setArrange(root.id, { childCount: 0 })
+    await ctx.press('削除する')
+    await settle(6)
+    await ctx.press('やめる')
+    api.hold(isGetOf(root.id))
+    await ctx.press('削除する')
+    const rows = topRow(ctx.box(FRAME)!)
+    expect(rows).toHaveLength(1)
+    expect(squash(rows[0].textContent ?? '')).toContain(none)
+    expect(ctx.has('3 件のアレンジ')).toBe(false)
+  })
+})
+
+describe('再々レビュー 2: A→B→A と戻ったとき、前の読み直しが終わっていなくても、A の「もう一度読み込む」は効く', () => {
+  type Case = [string, string, (id: number) => (r: FakeRequest) => boolean, (api: FakeApi, ids: number[]) => void]
+  const cases: Case[] = [
+    ['詳細', '', isGetOf, () => undefined],
+    ['編集', '/edit', isGetOf, () => undefined],
+    ['差分', '/diff', isDiffOf, (api, ids) => {
+      for (const id of ids) api.seedDiff(id, diffBody({ parent: { id: 1, title: '親', deleted: false }, rows: [dRow('added', null, { name: 'ねぎ', amount: '1本' })], counts: { added: 1, removed: 0, changed: 0 } }))
+    }],
+    ['家系図', '/family', isFamilyOf, (api, ids) => {
+      for (const id of ids) api.seedFamily(id, familyBody([famNode({ id, title: `家${id}` })], { focusId: id }))
+    }],
+  ]
+  it.each(cases)('%s', async (name, suffix, matcher, seed) => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const a = api.seedRecipe({ author: me, title: `${name}A` })
+    const b = api.seedRecipe({ author: me, title: `${name}B` })
+    seed(api, [a.id, b.id])
+    api.networkDown(matcher(a.id), { times: 1 })
+    const ctx = await mountAt(`/recipes/${a.id}${suffix}`, { api, user: suffix === '/edit' ? me : undefined })
+    const gate = api.hold(matcher(a.id), { times: 1 }) // A の 1 回目の読み直しは、返事が来ないまま
+    ctx.get('もう一度読み込む').click()
+    await settle()
+    api.networkDown(matcher(a.id), { times: 1 }) // 戻ったあとの A の読み込みは失敗する
+    await ctx.router.push(`/recipes/${b.id}${suffix}`)
+    await settle(6)
+    await ctx.router.push(`/recipes/${a.id}${suffix}`)
+    await settle(6)
+    expect(ctx.has('読み込めませんでした')).toBe(true)
+    await ctx.press('もう一度読み込む') // 古い読み直しが残っていても、新しい読み込みが送られる
+    await settle(6)
+    expect(ctx.has('読み込めませんでした')).toBe(false)
+    gate.releaseAll()
+  })
+})
