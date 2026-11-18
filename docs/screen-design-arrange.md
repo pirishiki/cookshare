@@ -341,4 +341,4 @@
 | LS11 | 親が削除されたアレンジ版 | 「アレンジ版」の印が出る（親の有無は一覧では分からなくてよい） |
 | LS12 | 同じレシピが続きにもう一度出た（`childCount` が変わっている） | 1 つにまとまり、新しい `childCount` の印が出る。位置は最初に出ていた場所 |
 
-**画面のテストの約束（偽サーバーの返事に `childCount`・`isArrangement` を足す・`sort=arranged` の目印の形）は、画面の PR の最初に、frontend-test-contract.md に足す**（今は足さない。API の PR が先）。
+**画面のテストの約束（偽サーバーの返事に `childCount`・`isArrangement` を足す・`sort=arranged` の目印の形）は、frontend-test-contract.md の 9 節に足した**（2026-11-19。API の PR のあと、画面の PR の最初に）。

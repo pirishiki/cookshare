@@ -509,7 +509,7 @@ export function createFakeApi() {
   function listRecipes(req: FakeRequest): Response {
     const sortRaw = req.query.sort
     if (sortRaw !== undefined && sortRaw !== 'created' && sortRaw !== 'updated' && sortRaw !== 'arranged')
-      return errorResponse(400, 'invalid', MSG.invalid, { sort: '並びの指定が正しくありません' })
+      return errorResponse(400, 'invalid', MSG.invalid, { sort: '並び順の指定が正しくありません' })
     const sort = (sortRaw ?? 'created') as 'created' | 'updated' | 'arranged'
     const before = req.query.before
     let rows = [...recipes]
@@ -521,21 +521,21 @@ export function createFakeApi() {
         const m = /^(\d+)-([1-9]\d*)$/.exec(before) // 目印は <子の数>-<id>
         // 桁あふれ（64 ビット整数を超える）も、本物のサーバーと同じく 400（api-design-arrange.md 9 節）
         const MAX64 = 2n ** 63n - 1n
-        if (!m || BigInt(m[1]) > MAX64 || BigInt(m[2]) > MAX64) return errorResponse(400, 'invalid', MSG.invalid, { before: '形が正しくありません' })
+        if (!m || BigInt(m[1]) > MAX64 || BigInt(m[2]) > MAX64) return errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
         const [c, id] = [Number(m[1]), Number(m[2])]
         rows = rows.filter((r) => cc(r) < c || (cc(r) === c && r.id < id))
       }
     } else if (sort === 'created') {
       rows.sort((a, b) => b.id - a.id)
       if (before !== undefined) {
-        if (!/^[1-9]\d*$/.test(before)) return errorResponse(400, 'invalid', MSG.invalid, { before: '形が正しくありません' })
+        if (!/^[1-9]\d*$/.test(before)) return errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
         rows = rows.filter((r) => r.id < Number(before))
       }
     } else {
       rows.sort((a, b) => epochSec(b.updatedAt) - epochSec(a.updatedAt) || b.id - a.id)
       if (before !== undefined) {
         const m = /^(\d+)-([1-9]\d*)$/.exec(before)
-        if (!m) return errorResponse(400, 'invalid', MSG.invalid, { before: '形が正しくありません' })
+        if (!m) return errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
         const [sec, id] = [Number(m[1]), Number(m[2])]
         rows = rows.filter((r) => epochSec(r.updatedAt) < sec || (epochSec(r.updatedAt) === sec && r.id < id))
       }
