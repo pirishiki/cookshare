@@ -498,8 +498,11 @@ describe('FA9: 送っている間に離れた画面の結果', () => {
     const raw = ctx.sessionStorage.getItem(DRAFT_KEY)
     expect(raw).not.toBeNull()
     for (const k of ['parentRecipeId', 'parentVersion', 'parentCopy', 'parentTitle']) expect(raw!, k).toContain(`"${k}"`)
-    expect(ctx.pathname()).toBe('/') // 離れた画面に、移動も帯も出さない
-    expect(ctx.container.querySelectorAll('[role="alert"]')).toHaveLength(0)
+    expect(ctx.pathname()).toBe('/') // 離れた画面に移動しない
+    // アレンジ画面の帯・ボタンは別の画面に出さない。結果が分からないことは、赤の知らせ（role="alert"）で黙らずに伝える（2026-11-18 決定）
+    expect(ctx.has('アレンジして作ります')).toBe(false)
+    expect(ctx.find('もう一度読み込む')).toBeNull()
+    expect(bandOf(ctx, 'alert', '「鶏肉・カレー風味」は保存できたか確かめられませんでした')).toBeTruthy()
     w.api.clearCalls()
     await ctx.router.push(urlOf(w.parent))
     await settle(6)
@@ -525,15 +528,17 @@ describe('FA9: 送っている間に離れた画面の結果', () => {
     expect(childrenOf(w.api, w.parent)).toHaveLength(1)
   })
 
-  it('離れたあとに 409 が届いた：離れた画面は動かさず、帯も出さない（古い返事で、いまの画面に赤の帯を出さない）', async () => {
+  it('離れたあとに 409 が届いた：離れた画面は動かさず、409 の帯の文言・ボタンは出さない。保存できなかったことは赤の知らせで伝える', async () => {
     const w = world()
     const { ctx, gate } = await leaveWhileSending(w)
     w.api.editBehindTheScenes(w.parent.id, NEW_PARENT)
     gate.respond(409, { code: 'conflict', detail: '元のレシピが先に更新されました', parent: w.api.detailOf(w.parent.id) })
     await settle(8)
     expect(ctx.pathname()).toBe('/')
-    expect(ctx.container.querySelectorAll('[role="alert"]')).toHaveLength(0)
     expect(ctx.has('元のレシピが先に更新されました')).toBe(false)
+    expect(ctx.find('最新の元に合わせて書き直す')).toBeNull()
+    expect(ctx.find('新しいレシピとして投稿する')).toBeNull()
+    expect(bandOf(ctx, 'alert', '「鶏肉・カレー風味」は保存できませんでした')).toBeTruthy()
   })
 })
 

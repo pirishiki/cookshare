@@ -28,24 +28,15 @@ export type Draft = {
  */
 export type ArrangeFields = {
   arrangeOf?: number
+  /**
+   * 「新しいレシピとして投稿する」でふつうの投稿に切りかえた画面の預かり（2026-11-18 決定・必須 1）。
+   * URL は ?parent= のまま（決めたこと 8）なので、arrangeOf はその親の番号。同じ URL で開き直すと「親なしの投稿」として戻す
+   */
+  detached?: boolean
   parentRecipeId?: unknown
   parentVersion?: unknown
   parentCopy?: unknown
   parentTitle?: unknown
-}
-
-/**
- * 預かりが、どの親のアレンジ画面のものか（null＝ふつうの投稿画面のもの）。
- * 印（arrangeOf）を先に見て、なければ parentRecipeId を見る。どちらも正の整数でなければ、ふつうの投稿の預かり。
- * 画面は「同じ親の預かりだけ」を戻す（別の親・ふつうの投稿の預かりは、使わず消さない。決めたこと 9）
- */
-export function arrangeTargetOf(x: unknown): number | null {
-  if (!x || typeof x !== 'object') return null
-  const o = x as Record<string, unknown>
-  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
-  if (ok(o.arrangeOf)) return o.arrangeOf
-  if (ok(o.parentRecipeId)) return o.parentRecipeId
-  return null
 }
 
 export const DRAFT_KEY = 'cookshare.draft'

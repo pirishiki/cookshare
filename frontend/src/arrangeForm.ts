@@ -30,6 +30,10 @@ export const ARRANGE_MSG = {
    * 預かりは「ふつうの投稿」の預かりに移してあるので、「新しいレシピを書く」から開くと戻る（黙って使われないままにしない）
    */
   handedOver: '前に書いていた内容は、「新しいレシピを書く」から開くと戻ります',
+  /** 親の読み込みの失敗の画面で、預かりの入力が残っているとき（推奨 4。実装で足した一言） */
+  keptOnError: '前に書いていた内容は預かってあります。「もう一度読み込む」で読み込めると戻ります',
+  /** 親の読み直しを待つ間にログアウト・別の人のログインがあった（必須 4。返事は使わず、ボタンは押せる形に戻す） */
+  switched: 'ログインが切りかわったため、読み込んだ内容は使いませんでした。もう一度お試しください',
 } as const
 
 /**
@@ -98,13 +102,30 @@ export function readParentFields(x: unknown, id: number): ParentInfo | null {
   return { id, version: o.parentVersion, copy, title: o.parentTitle }
 }
 
+// ---------------------------------------------------------------- どの画面の預かりか（書くのも読むのも、この 2 つだけを通す）
 /**
- * 預かりに入れる親の欄。arrangeOf（どの親の画面の預かりか）は、親をまだ読めていなくても入れる
- * （読み込みの途中で預けても、別の画面の預かりと取りちがえないため）
+ * 画面の状態から、預かりに入れる欄を作る。
+ * - urlParent：URL の ?parent= の親の番号（ふつうの投稿画面は null）。預かりの「どの URL の画面か」の印（arrangeOf）
+ * - arranging：アレンジとして送る画面か（false＝「新しいレシピとして投稿する」でふつうの投稿にした。detached を付け、親の欄は入れない）
+ * - p：持っている親の情報（まだ読めていなければ null。印だけ入れる＝読み込みの途中で預けても、別の画面の預かりと取りちがえない）
  */
-export function parentFieldsOf(arrangeOf: number, p: ParentInfo | null): ArrangeFields {
-  if (!p) return { arrangeOf }
-  return { arrangeOf, parentRecipeId: p.id, parentVersion: p.version, parentCopy: copyOf(p), parentTitle: p.title }
+export function screenFieldsOf(urlParent: number | null, arranging: boolean, p: ParentInfo | null): ArrangeFields {
+  if (urlParent === null) return {}
+  if (!arranging) return { arrangeOf: urlParent, detached: true }
+  if (!p) return { arrangeOf: urlParent }
+  return { arrangeOf: urlParent, parentRecipeId: p.id, parentVersion: p.version, parentCopy: copyOf(p), parentTitle: p.title }
+}
+
+/**
+ * 預かりが、どの画面のものか。target＝URL の ?parent= の親の番号（null＝ふつうの投稿画面 /recipes/new）、
+ * detached＝その URL の画面で「新しいレシピとして投稿する」を押したあと（親なしの投稿として戻す）。
+ * 印（arrangeOf）を先に見て、なければ parentRecipeId を見る。どちらも正の整数でなければ、ふつうの投稿画面のもの
+ */
+export function screenOf(x: unknown): { target: number | null; detached: boolean } {
+  if (!x || typeof x !== 'object') return { target: null, detached: false }
+  const o = x as Record<string, unknown>
+  const target = isPosInt(o.arrangeOf) ? o.arrangeOf : isPosInt(o.parentRecipeId) ? o.parentRecipeId : null
+  return { target, detached: target !== null && o.detached === true }
 }
 
 /** 投稿の本文に足す 3 つの欄（世代・元の番号・写しの別名は送らない。サーバーが決める） */

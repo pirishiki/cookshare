@@ -179,6 +179,31 @@ a {
 .banner-done {
   background: var(--green-bg);
 }
+/* アレンジ画面の赤の帯の中のボタン（2 つ並ぶので、間を空ける） */
+.arrange-fail-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+/* 世代の上限の文言と「新しいレシピとして投稿する」 */
+.arrange-gen-limit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+/* 直前の入力の折りたたみ：改行を保ち、長い字は折り返す（360px で横にはみ出さない） */
+.arrange-prev,
+.arrange-prev-item,
+.arrange-prev p,
+.arrange-prev li {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.arrange-prev {
+  margin-top: 16px;
+}
 /* アレンジに関わる知らせ（橙。色だけに頼らず、文言でも伝える） */
 .banner-arrange {
   background: var(--orange-bg);

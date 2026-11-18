@@ -39,6 +39,11 @@ export function createFlash(router: Router) {
       remaining.delete(keyOf(dropped))
     }
   }
+  /** その文の一言だけを外す（移動先に出すつもりだった知らせを、移れなかったときに持ちこさない） */
+  function hide(text: string) {
+    state.items = state.items.filter((i) => i.text !== text)
+    remaining.delete(text)
+  }
   function clear() {
     state.items = []
     remaining.clear()
@@ -56,6 +61,6 @@ export function createFlash(router: Router) {
       return false
     })
   })
-  return { state, show, clear }
+  return { state, show, hide, clear }
 }
 export type Flash = ReturnType<typeof createFlash>

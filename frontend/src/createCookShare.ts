@@ -6,7 +6,10 @@ import type { Router, RouterHistory } from 'vue-router'
 import AppRoot from './App.vue'
 import { createSession } from './session'
 import { createFlash } from './flash'
-import { createDraftStore, createPendingEditStore, createPendingPostStore } from './draft'
+import { PENDING_DROPPED, createDraftStore, createPendingEditStore, createPendingPostStore } from './draft'
+import type { Draft, DraftStore } from './draft'
+import { readDraftForm } from './recipeForm'
+import { screenOf } from './arrangeForm'
 import { COOKSHARE } from './context'
 import type { CookShare } from './context'
 import ListView from './views/ListView.vue'
@@ -31,12 +34,60 @@ export type Deps = {
 
 export function createCookShare(deps: Deps): { app: App; router: Router } {
   const session = createSession({ fetch: deps.fetch, localStorage: deps.localStorage })
-  const draft = createDraftStore(deps.sessionStorage)
   const now = deps.now ?? (() => Date.now())
   // 結果が分からない失敗のあとの預かりは、ログイン画面へ移るときの預かりと別の置き場（片方が、もう片方を上書きして消さないように）。
   // 投稿は番号札ごとの一覧（U14）、編集はレシピごとに 1 つ（U13）
   const pendingPost = createPendingPostStore(deps.sessionStorage)
   const pendingEdit = createPendingEditStore(deps.sessionStorage)
+  const rawDraft = createDraftStore(deps.sessionStorage)
+
+  /**
+   * ログイン画面へ移るときの預かり（1 件だけ）が、別の画面の預かりで上書きされるとき、前の預かりを一覧の預かりへ移す（推奨 5）。
+   * 例：アレンジ画面の預かりが、親を読めるまで残っている間に、別のレシピの編集で札が切れた。
+   * 同じ画面（同じ人・同じ種類・投稿は同じ番号札と同じ URL・編集は同じレシピ）の書き直しは、そのまま上書きしてよい
+   */
+  function keepDisplaced(next: Draft) {
+    const old = rawDraft.peek()
+    if (!old) return
+    const sameScreen =
+      old.userId === next.userId &&
+      old.kind === next.kind &&
+      (old.kind === 'new'
+        ? (old.idempotencyKey ?? '') === (next.idempotencyKey ?? '') && screenOf(old).target === screenOf(next).target
+        : old.recipeId === next.recipeId)
+    if (sameScreen) return
+    const form = readDraftForm(old.form)
+    if (!form) return // 読めない預かり：peek と同じく「読み取れなかった」の扱い（移せるものがない）
+    if (old.kind === 'new') {
+      // 番号札がない預かり（「新しいレシピとして投稿し直す」の引き継ぎ）は、まだ送っていないので新しい札で預ける
+      const key = typeof old.idempotencyKey === 'string' && old.idempotencyKey !== '' ? old.idempotencyKey : deps.randomId()
+      const cur = pendingPost.find(key)
+      const { arrangeOf, detached, parentRecipeId, parentVersion, parentCopy, parentTitle } = old
+      const { dropped } = pendingPost.upsert({
+        userId: old.userId,
+        idempotencyKey: key,
+        // 同じ番号札の預かりがもうあれば、その預けた時刻のまま（期限を延ばさない）
+        savedAt: cur ? cur.savedAt : now(),
+        form,
+        ...(arrangeOf !== undefined ? { arrangeOf } : {}),
+        ...(detached !== undefined ? { detached } : {}),
+        ...(parentRecipeId !== undefined ? { parentRecipeId, parentVersion, parentCopy, parentTitle } : {}),
+      })
+      if (dropped > 0) flash.show(PENDING_DROPPED, 'notice')
+    } else if (typeof old.recipeId === 'number' && typeof old.version === 'number' && pendingEdit.get(old.recipeId) === null) {
+      pendingEdit.save({ userId: old.userId, recipeId: old.recipeId, version: old.version, savedAt: now(), form, alreadySaved: old.alreadySaved })
+    } else {
+      // そのレシピの編集の預かりがもうある：上書きせず、移せなかったことを伝える（黙って消さない）
+      flash.show(PENDING_DROPPED, 'notice')
+    }
+  }
+  const draft: DraftStore = {
+    ...rawDraft,
+    save(d: Draft) {
+      keepDisplaced(d)
+      return rawDraft.save(d)
+    },
+  }
 
   const router = createRouter({
     history: deps.history,
