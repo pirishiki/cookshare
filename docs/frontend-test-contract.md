@@ -62,7 +62,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router }
 
 ## 8. 第 2 段階・アレンジして作る画面（PR⑬）の約束（2026-11-18）
 
-テストは [screen-design-arrange.md](screen-design-arrange.md)（1・3・8・8.2 節）と [scenarios-arrange.md](scenarios-arrange.md) の FA1〜FA9・FA5b・FA6b・FA6c・FA7b・FA8b・FA8c、預かりの決まり（[screen-design.md](screen-design.md) 2.4 節・[scenarios-uncertain-failure.md](scenarios-uncertain-failure.md)）だけから書く。API の形は [api-design-arrange.md](api-design-arrange.md)（3 節。3.2 の表・3.4 節）。
+テストは [screen-design-arrange.md](screen-design-arrange.md)（1・3・8・8.2 節）と [scenarios-arrange.md](scenarios-arrange.md) の FA1〜FA9・FA5b・FA6b・FA6c・FA7b・FA8b・FA8c・FA8d・FA8e・FA8f（FA8d〜FA8f は 2026-11-18 にレビューの直しで足した）、預かりの決まり（[screen-design.md](screen-design.md) 2.4 節・[scenarios-uncertain-failure.md](scenarios-uncertain-failure.md)）だけから書く。API の形は [api-design-arrange.md](api-design-arrange.md)（3 節。3.2 の表・3.4 節）。
 
 - **URL**：`/recipes/new?parent=<番号>`（ログイン必要）。`/recipes/new`（`parent` なし）は今までの投稿画面のまま。`createCookShare` の引数（`deps`）は変えない。今ある「準備中です」のテスト（`review-fixes.test.ts` の「指摘 1」の「つなぎ」の分。2026-11-18 に、前に書いていたファイル名 `arrange-entry.test.ts` を直した）は、本物の画面に置きかえたので**書きかえた**（消していない。同じ場面を本物の動きで確かめる。2026-11-18）。
 - **偽のサーバー（`src/testing/fakeApi.ts`）に足す**：

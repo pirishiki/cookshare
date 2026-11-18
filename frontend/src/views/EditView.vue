@@ -635,7 +635,8 @@ async function repost() {
   // 開くまでの間は入力欄も押せない（預けたあとに打った字が、引き継がれずに消えないように）。
   // 入力を引き継ぐので、投稿画面へ移るときだけ書きかけの確認を出さない（leave の skip）
   // sessionStorage に書けず、メモリにしか預けられなかった：移った投稿画面までは届くが、閉じると消えることを伝える（黙らない）
-  if (!cs.draft.save({ userId: ownerId, kind: 'new', form: plainForm(form) })) cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true })
+  const notStored = !cs.draft.save({ userId: ownerId, kind: 'new', form: plainForm(form) })
+  if (notStored) cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true })
   const my = loadId
   let failed = false
   try {
@@ -647,6 +648,8 @@ async function repost() {
     // 移れなかった（別の移動が先に入った、など）：入力はここに残っているので、預かりを捨てて、また押せるようにする
     cs.draft.clear()
     reposting.value = false
+    // 預かりを捨てたので、「閉じると消えます」の一言も外す（入力はこの画面に残っている。次の画面へ持ちこさない）
+    if (notStored) cs.flash.hide(PENDING_NOT_STORED)
   }
 }
 

@@ -8,6 +8,7 @@ import type { CookShare } from './context'
 import { MemoryStorage } from './testing/harness'
 import { createFakeApi } from './testing/fakeApi'
 import { PENDING_DROPPED, PENDING_NOT_STORED, DRAFT_UNREADABLE } from './draft'
+import { readDraftForm } from './recipeForm'
 
 const FORM = (title: string) => ({ title, description: '', minutes: '', servings: '', ingredients: [{ name: '卵', amount: '2 個' }], steps: ['焼く'] })
 
@@ -84,6 +85,73 @@ describe('決めたこと 21：別の画面の預かりで上書きするとき'
     cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: { こわれている: true } })
     cs.draft.save({ userId: 1, kind: 'edit', recipeId: 9, version: 2, form: FORM('編集') })
     expect(said()).toContain(DRAFT_UNREADABLE)
+  })
+
+  // 必須 1：一言は、このあとすぐのログイン画面への移動（goLogin）のあとにも残る（移った先で読める）
+  it.each<[string, (cs: CookShare) => void, string]>([
+    [
+      '前の預かりが読めない',
+      (cs) => cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: { こわれている: true } }),
+      DRAFT_UNREADABLE,
+    ],
+    [
+      '編集の預かりがもうある（移せない）',
+      (cs) => {
+        cs.pendingEdit.save({ userId: 1, recipeId: 9, version: 1, savedAt: 1, form: FORM('先の預かり') })
+        cs.draft.save({ userId: 1, kind: 'edit', recipeId: 9, version: 2, form: FORM('ログインの預かり') })
+      },
+      PENDING_DROPPED,
+    ],
+  ])('%s：上書きしてからログイン画面へ移っても、一言が残る', async (_n, before, text) => {
+    const { cs, said } = make()
+    before(cs)
+    cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k9', form: FORM('別の画面') })
+    expect(said()).toContain(text)
+    await cs.goLogin()
+    expect(cs.router.currentRoute.value.path).toBe('/login')
+    expect(said()).toContain(text)
+  })
+
+  it('書けない（入力を預かれませんでした）：ログイン画面へ移っても、一言が残る', async () => {
+    const storage = new MemoryStorage()
+    const { cs, said } = make(storage)
+    cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('移すもの') })
+    const real = storage.setItem.bind(storage)
+    storage.setItem = (k: string, v: string) => {
+      if (k === 'cookshare.pendingPost') throw new Error('いっぱい')
+      real(k, v)
+    }
+    cs.draft.save({ userId: 1, kind: 'edit', recipeId: 9, version: 2, form: FORM('編集') })
+    await cs.goLogin()
+    expect(said()).toContain(PENDING_NOT_STORED)
+  })
+
+  // 推奨 3
+  it('別の人の預かりを移す：持ち主（userId）のまま移すので、いまの人の預かりとしては戻らない', () => {
+    const { cs } = make()
+    cs.draft.save({ userId: 2, kind: 'new', idempotencyKey: 'k1', form: FORM('前の人の入力') })
+    cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k2', form: FORM('いまの人の入力') })
+    expect((cs.pendingPost.find('k1') as any).userId).toBe(2)
+    expect(cs.pendingPost.newestFor(1, readDraftForm)).toBeNull()
+    expect((cs.pendingPost.newestFor(2, readDraftForm) as any).form.title).toBe('前の人の入力')
+  })
+
+  it('同じ番号札でも別の画面（URL の親がちがう）なら移す。印（arrangeOf）は前の預かりのまま', () => {
+    const { cs } = make()
+    cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('アレンジの入力'), arrangeOf: 7 })
+    cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('ふつうの投稿') })
+    expect((cs.pendingPost.find('k1') as any).arrangeOf).toBe(7)
+    expect((cs.pendingPost.find('k1') as any).form.title).toBe('アレンジの入力')
+  })
+
+  it('同じ番号札の預かりがもう一覧にある：預けた時刻（期限の始まり）を引き継ぐ（新しい時刻にして期限を延ばさない）', () => {
+    const { cs } = make()
+    cs.pendingPost.upsert({ userId: 1, idempotencyKey: 'k1', savedAt: 5, form: FORM('前に預けた') })
+    cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('ログインの預かり') })
+    cs.draft.save({ userId: 1, kind: 'edit', recipeId: 9, version: 2, form: FORM('編集') })
+    const p = cs.pendingPost.find('k1') as any
+    expect(p.savedAt).toBe(5)
+    expect(p.form.title).toBe('ログインの預かり')
   })
 
   it('移す先（sessionStorage）に書けない：画面を閉じると消えることを伝える（「入力を預かれませんでした…」）', () => {

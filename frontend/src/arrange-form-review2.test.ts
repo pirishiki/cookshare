@@ -18,6 +18,10 @@ const RETRY = 'もう一度読み込む'
 const REWRITE = '最新の元に合わせて書き直す'
 const RESTORED = '前に書いていた内容を戻しました'
 const SWITCHED = 'ログインが切りかわったため、読み込んだ内容は使いませんでした。もう一度お試しください'
+/** 押した時点で別の人がログインしている（何も読んでいない）ときの一言（推奨 5。screen-design-arrange.md の「人が変わったとき」の表） */
+const BLOCKED = 'ログインが切りかわっているため、この画面ではいまの操作はできません。画面を開き直してください'
+const NOT_STORED = '入力を預かれませんでした。この画面を閉じると消えます'
+const UNREADABLE = '前に書いていた内容を読み取れなかったので、戻せませんでした'
 const PARENT_FIELDS = ['parentRecipeId', 'parentVersion', 'parentCopy'] as const
 const active = () => document.activeElement as HTMLElement | null
 
@@ -153,18 +157,123 @@ describe('D：ログアウトしたまま「もう一度読み込む」を押す
 
 // ================================================================ B
 describe('B：別の人がログインしている間に「もう一度読み込む」を押しても、預かりの入力が消えない', () => {
-  it.each<['pending' | 'draft']>([['pending'], ['draft']])('預かりの置き場：%s。何度押しても、一言だけ出て、移らず、預かりは残る', async (how) => {
+  it.each<['pending' | 'draft']>([['pending'], ['draft']])('預かりの置き場：%s。何度押しても、事実どおりの一言だけ出て、移らず、預かりには一度も書かない', async (how) => {
     const w = world()
     const ctx = await keptErrorScreen(w, how)
     const taro = w.api.seedUser({ displayName: 'たろう' })
     csOf(ctx).session.state.user = { id: taro.id, username: taro.username, displayName: taro.displayName, email: taro.email, createdAt: taro.createdAt }
+    // 預かりの置き場への書きこみ・消しこみを数える（「触らない」を確かめる。書いてから消す形も見のがさない）
+    const touched: string[] = []
+    const realSet = ctx.sessionStorage.setItem.bind(ctx.sessionStorage)
+    const realRemove = ctx.sessionStorage.removeItem.bind(ctx.sessionStorage)
+    ctx.sessionStorage.setItem = (k: string, v: string) => {
+      touched.push(`set:${k}`)
+      realSet(k, v)
+    }
+    ctx.sessionStorage.removeItem = (k: string) => {
+      touched.push(`remove:${k}`)
+      realRemove(k)
+    }
     for (let i = 0; i < 3; i++) {
       await ctx.press(RETRY)
       await settle(4)
     }
     expect(ctx.pathname()).toBe('/recipes/new')
-    expect(ctx.has(SWITCHED)).toBe(true)
+    expect(ctx.has(BLOCKED)).toBe(true)
+    expect(ctx.has(SWITCHED)).toBe(false) // 押した時点では何も読んでいないので「読み込んだ内容は使いませんでした」とは言わない
+    expect(touched.filter((t) => t.includes('cookshare.draft') || t.includes('cookshare.pendingPost'))).toEqual([])
     expect(ctx.sessionStorage.holds('カレー粉を炒める')).toBe(true)
+  })
+})
+
+// ================================================================ 推奨 2：待つ間に別の人がログインして、ログイン画面へ移れなかった
+describe('推奨 2：ログアウトしたまま押してログイン画面へ移ろうとしたが、移れなかった', () => {
+  /** ログイン画面への移動を止める（待つ間に別の人がログインして、goLogin が移らなかったのと同じ結果にする） */
+  const blockLogin = (ctx: Ctx) => ctx.router.beforeEach((to: { path: string }) => to.path !== '/login')
+
+  it('ログイン画面用の預かりにしか入力がない画面（draftPending）：移れなかったあとも、その預かりを消さない', async () => {
+    const w = world()
+    const ctx = await keptErrorScreen(w, 'draft')
+    blockList(ctx)
+    await logout(ctx)
+    blockLogin(ctx)
+    await ctx.press(RETRY)
+    await settle(6)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.sessionStorage.getItem('cookshare.draft') ?? '').toContain('カレー粉を炒める')
+  })
+
+  it('投稿の預かりの画面：このとき預けたもの（ログイン画面用の預かり）だけを外し、投稿の預かりは残す', async () => {
+    const w = world()
+    const ctx = await keptErrorScreen(w, 'pending')
+    blockList(ctx)
+    await logout(ctx)
+    blockLogin(ctx)
+    await ctx.press(RETRY)
+    await settle(6)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.sessionStorage.getItem('cookshare.draft')).toBeNull()
+    expect(ctx.sessionStorage.getItem('cookshare.pendingPost') ?? '').toContain('カレー粉を炒める')
+  })
+
+  it('書けずにメモリにしか預けられなかった一言は、移れなかったら外す（預けたものを外したので、もう当てはまらない）', async () => {
+    const w = world()
+    const ctx = await keptErrorScreen(w, 'pending')
+    blockList(ctx)
+    await logout(ctx)
+    blockLogin(ctx)
+    const realSet = ctx.sessionStorage.setItem.bind(ctx.sessionStorage)
+    ctx.sessionStorage.setItem = (k: string, v: string) => {
+      if (k === 'cookshare.draft') throw new Error('いっぱい')
+      realSet(k, v)
+    }
+    await ctx.press(RETRY)
+    await settle(6)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.has(NOT_STORED)).toBe(false)
+  })
+})
+
+// ================================================================ 必須 1（画面側）
+describe('必須 1：別の画面の預かりで上書きしたときの一言が、ログイン画面に見える', () => {
+  it('アレンジ画面のログイン用の預かりが残っている（読めない形）まま、ふつうの投稿画面で札が切れる：ログイン画面に「読み取れなかった」の一言', async () => {
+    const w = world()
+    const ctx = await keptErrorScreen(w, 'draft')
+    const d = JSON.parse(ctx.sessionStorage.getItem('cookshare.draft')!)
+    ctx.sessionStorage.setItem('cookshare.draft', JSON.stringify({ ...d, form: 'こわれている' }))
+    await ctx.router.push('/recipes/new')
+    await settle(4)
+    await ctx.fill({ title: '卵焼き', ingredients: [['卵', '2 個']], steps: ['焼く'] })
+    w.api.revokeAllSessions()
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(ctx.pathname()).toBe('/login')
+    expect(ctx.has(UNREADABLE)).toBe(true)
+  })
+})
+
+// ================================================================ 推奨 6
+describe('推奨 6：編集画面の「新しいレシピとして投稿し直す」で、書けなかった一言を出したあと、移れなかった', () => {
+  it('一言を外す（入力は画面に残っているので、「閉じると消えます」を持ちこさない）', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '直している途中' })
+    api.removeBehindTheScenes(r.id)
+    await ctx.press('保存する')
+    await settle(4)
+    const realSet = ctx.sessionStorage.setItem.bind(ctx.sessionStorage)
+    ctx.sessionStorage.setItem = (k: string, v: string) => {
+      if (k === 'cookshare.draft') throw new Error('いっぱい')
+      realSet(k, v)
+    }
+    ctx.router.beforeEach((to: { path: string }) => to.path !== '/recipes/new')
+    await ctx.press('新しいレシピとして投稿し直す')
+    await settle(6)
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+    expect(ctx.has(NOT_STORED)).toBe(false)
+    expect(ctx.field('タイトル').value).toBe('直している途中')
   })
 })
 

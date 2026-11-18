@@ -455,19 +455,26 @@ function retry() {
  */
 async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = false) {
   if (cs.session.state.user !== null) {
-    if (reading) cs.flash.show(M.switched, 'error')
+    // 押した時点では何も読んでいないので、事実どおり「いまの操作はできません」と言う（「読み込んだ内容は使いませんでした」は、待つ間に変わったときだけ）
+    if (reading) cs.flash.show(M.blocked, 'error')
     else await cs.goLogin() // 「ログインが切りかわったため、操作は送られませんでした…」を出し、移らない
     return
   }
   const saving = keepForm && ownerId !== null
+  let notStored = false
   if (saving && ownerId !== null && !cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form), ...fields })) {
     cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: 2 })
+    notStored = true
   }
   leave.release()
   await cs.goLogin()
   if (alive && router.currentRoute.value.path === '/recipes/new') {
     leave.hold()
-    if (saving && !draftPending) cs.draft.clear()
+    if (saving && !draftPending) {
+      cs.draft.clear()
+      // 預けたものを外したので、「預かれませんでした…閉じると消えます」はもう当てはまらない（入力は画面に残っている。持ちこさない）
+      if (notStored) cs.flash.hide(PENDING_NOT_STORED)
+    }
   }
 }
 

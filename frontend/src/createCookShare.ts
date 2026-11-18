@@ -46,6 +46,12 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
    * 例：アレンジ画面の預かりが、親を読めるまで残っている間に、別のレシピの編集で札が切れた。
    * 同じ画面（同じ人・同じ種類・投稿は同じ番号札と同じ URL・編集は同じレシピ）の書き直しは、そのまま上書きしてよい
    */
+  /**
+   * keepDisplaced の一言の出し方。上書きのすぐあとに、ログイン画面（札切れ）か投稿画面（「投稿し直す」）へ移るので、
+   * 移ったあとも出し続ける（flash.ts：navs＝あと何回の移動まで残すか）。2 にして、移った先と、そこからもう 1 回移った先まで残す
+   * （ログインしたあとは finishLogin が知らせを消し直すので、ログイン画面で読める）
+   */
+  const MOVING = { navigating: true, navs: 2 } as const
   function keepDisplaced(next: Draft) {
     const old = rawDraft.peek()
     if (!old) return
@@ -59,7 +65,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     const form = readDraftForm(old.form)
     if (!form) {
       // 読めない預かり（形がちがう・壊れた）：移せるものがない。黙って上書きせず、戻せなかったと伝える
-      flash.show(DRAFT_UNREADABLE, 'notice')
+      flash.show(DRAFT_UNREADABLE, 'notice', MOVING)
       return
     }
     if (old.kind === 'new') {
@@ -77,15 +83,15 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
         ...(detached !== undefined ? { detached } : {}),
         ...(parentRecipeId !== undefined ? { parentRecipeId, parentVersion, parentCopy, parentTitle } : {}),
       })
-      if (dropped > 0) flash.show(PENDING_DROPPED, 'notice')
+      if (dropped > 0) flash.show(PENDING_DROPPED, 'notice', MOVING)
       // sessionStorage に書けず、メモリにしか移せなかった：画面を閉じると消えることを伝える
-      if (!stored) flash.show(PENDING_NOT_STORED, 'error')
+      if (!stored) flash.show(PENDING_NOT_STORED, 'error', MOVING)
     } else if (typeof old.recipeId === 'number' && typeof old.version === 'number' && pendingEdit.get(old.recipeId) === null) {
       const stored = pendingEdit.save({ userId: old.userId, recipeId: old.recipeId, version: old.version, savedAt: now(), form, alreadySaved: old.alreadySaved })
-      if (!stored) flash.show(PENDING_NOT_STORED, 'error')
+      if (!stored) flash.show(PENDING_NOT_STORED, 'error', MOVING)
     } else {
       // そのレシピの編集の預かりがもうある：上書きせず、移せなかったことを伝える（黙って消さない）
-      flash.show(PENDING_DROPPED, 'notice')
+      flash.show(PENDING_DROPPED, 'notice', MOVING)
     }
   }
   const draft: DraftStore = {
