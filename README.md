@@ -8,7 +8,17 @@
 - 親と子の**材料の差分**を色で見分けられる
 - 失敗も、ワンタップで記録できる。元の投稿者へのヒントになる
 
-状態: Go ＋ Vue ＋ SQLite で進めている。**「動く最小の形」のバックエンド（`backend/`）ができた**（ユーザー登録・ログイン・ログアウト、レシピの投稿・一覧・詳細・編集・削除、一覧の並びかえ）。構造化ログ（`log/slog`、JSON 1 行。リクエストごとの id つき）も入れた。画面（Vue のビルド結果）を実行ファイルに埋め込んでサーバーが配る形と、生きているかの確認 `/api/healthz` も入れた。第 2 段階のアレンジのバックエンドもできた（親を指定した投稿・詳細のアレンジの情報・削除の記録・差分 `/api/recipes/{id}/diff`・家系図 `/api/recipes/{id}/family`。画面は、読む画面〔詳細の入口・差分・家系図〕を作り、「アレンジして作る」画面は次の PR⑬ で作る）。サーバーのテストは 1648 件（サブテスト込み。一番上のテストで 328 本。うち 1 本は、`backend/web/` に画面のビルド結果をコピーしていないときだけ動き、コピー済みなら飛ばす）。SQLite を S3 へ取る・戻す script（`scripts/backup.sh`・`scripts/restore.sh`）と、そのテスト（偽の `aws` で 109 件。戻すとき番号を 10 億進めて、戻す前の画面の預かりが別の人のレシピを指さないことも守る。「動かす EC2 の札」で、作り直しの間に古い EC2 が S3 を上書きしないことも守る）もできた（本物の AWS でも動かして確かめた。docs/infrastructure.md の 3.1.1）。AWS の設計図（Terraform。`infra/`）も書いた（偽の provider のテスト 55 件と、読んで確かめる検査 73 件と、user_data の型紙の ShellCheck が通る。1 回目のデプロイは、本物の AWS（シドニー）で動かして確かめた。確かめて見つかった 3 つの不具合（メトリクスフィルターの書き方・CloudFront の policy ID・EC2 作り直しのときの VPC オリジンの付けかえ）は直した）。`frontend/`（Vue）は、登録・ログイン・ヘッダー・一覧・詳細・削除・投稿・編集までできた。第 2 段階の読む画面（詳細の「アレンジ元」「差分を見る」「家系図」の入口・差分・家系図）もできた（画面のテストは 767 件。「アレンジして作る」の本物の画面は PR⑬ までは「準備中です」と出る）（同時編集（409）の画面・先に削除されていたときの「新しいレシピとして投稿し直す」・PWA の manifest とアイコンも入れた）。
+## いまの状態
+
+Go ＋ Vue ＋ SQLite で作っています。**第 1 段階（レシピの投稿・編集・削除と、AWS への 1 回目のデプロイ）は済み、いまは第 2 段階（アレンジ・差分・家系図）の画面を作っています。**
+
+| 部分 | できていること | まだのこと |
+| --- | --- | --- |
+| サーバー（`backend/`） | ユーザー登録・ログイン・ログアウト／レシピの投稿・一覧（並びかえ）・詳細・編集・削除／アレンジの投稿・差分（`/api/recipes/{id}/diff`）・家系図（`/api/recipes/{id}/family`）／構造化ログ（JSON 1 行）／画面のファイルを埋め込んで配る・生きているかの確認（`/api/healthz`） | 「作ってみた」の記録・お気に入り・コメント・フォロー・写真（第 3 段階） |
+| 画面（`frontend/`） | 登録・ログイン・一覧・詳細・削除・投稿・編集／同時編集（409）の画面・「新しいレシピとして投稿し直す」／PWA（ホーム画面に追加できる）／詳細の「アレンジ元」・差分・家系図 | 「アレンジして作る」画面（いまは「準備中です」と出る） |
+| バックアップ | SQLite を S3 へ取る・戻す script（`scripts/backup.sh`・`scripts/restore.sh`）。本物の AWS でも動かして確かめた | - |
+| AWS（`infra/`） | Terraform の設計図。1 回目のデプロイは本物の AWS（シドニー）で動かして確かめ、確認のあと片づけた（**いまは作っていない**） | 2 回目のデプロイ（提出の前） |
+| テスト | サーバー 1648 件・画面 767 件・バックアップ script 109 件・Terraform 128 件（偽の provider 55 件＋読んで確かめる検査 73 件）。件数はサブテスト込み | - |
 
 ## 技術スタック
 
@@ -75,7 +85,7 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 
 ### 2. 画面（`frontend/`）
 
-`npm install` のあと `npm run dev`。<http://localhost:5180> を開く（`/api` は 8080 番のサーバーに転送される）。いまの画面は、登録・ログイン・一覧・詳細・削除・投稿・編集・409 の画面まで。
+`npm install` のあと `npm run dev`。<http://localhost:5180> を開く（`/api` は 8080 番のサーバーに転送される）。
 
 ### 3. テスト
 
@@ -103,27 +113,27 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 | --- | --- |
 | [docs/requirements.md](docs/requirements.md) | 要件定義書（目的・核になる機能・ボタン・守る決まり・後回し・技術の候補・未決） |
 | [docs/scenarios-minimum.md](docs/scenarios-minimum.md) | 場面の一覧：動く最小の形（登録・ログイン・レシピの投稿・一覧と詳細）と、画面の場面 F1〜F38。テストの観点（ユーザーと合わせて決めた）。テストの種類の表つき |
-| [docs/scenarios-logging.md](docs/scenarios-logging.md) | 場面の一覧：構造化ログ（1-3.5）。リクエストごとのアクセスログ・request_id・出してはいけないもの・既存ログの置きかえ（L・R・S・P・M）、レビューで足した場面（X。書き出し後の panic・強制停止・待ち受けが先に止まるとき）、handler の前に net/http が返すものは記録されない例外（2.7 節） |
-| [docs/scenarios-uncertain-failure.md](docs/scenarios-uncertain-failure.md) | 場面の一覧：結果が分からない失敗（通信切れ・時間切れ・5xx）のあとの扱い。入力と番号札の預かり・登録のあとの自動ログイン・帯の文言（U1〜U12）、編集の預かり・預かりの一覧・離れる確認（U13〜U16） |
-| [docs/scenarios-edit-delete.md](docs/scenarios-edit-delete.md) | 場面の一覧：レシピの編集・削除・並びかえ（1-1）。同時編集（409）・削除済み・2 回押しなど。画面で確かめることも書く（1-2 で確かめる） |
-| [docs/scenarios-web.md](docs/scenarios-web.md) | 場面の一覧：Go のサーバーが画面のファイルを配る（`go:embed`。キャッシュの決まり・道のすり抜け・履歴モード）、`/api/healthz`、ビルドと起動（画面がなければ起動を断る・`COOKSHARE_DEV_NO_WEB`・`-trimpath`）（W・H・B）。決めること C1〜C4・あいまいな点 A1〜A9・最初のレビューで足した場面 R1〜R12 とビルドの確かめ（5.1 節）つき |
-| [docs/scenarios-restore.md](docs/scenarios-restore.md) | 場面の一覧：バックアップを取る・戻す script（PR⑨）。戻す（R1〜R42：印・最初のデプロイ・「ない」と「読めない」・壊れ・途中で止まる・2 回動く・秘密を出さない・ロック待ちと時間切れ（2 つのロックで締切を共有）・置いたあとの確かめ・pending の指紋）、取る（B1〜B24：印がなければ上げない・壊れた DB を上げない・待って順番に動かす・前回より利用者が減っていたら上げない・ロック待ちの時間切れ・写した時刻・読むだけで開く・空きの確かめ）、共通（S1〜S3）、決めたこと C1〜C6、レビューで直したこと（6・7・8 節）、古い EC2 が S3 を上書きしない「動かす EC2 の札」（9 節。R50〜R56・B30〜B37。PR⑪）|
-| [docs/scenarios-terraform.md](docs/scenarios-terraform.md) | 場面の一覧：Terraform（PR⑩）。台帳・秘密を Git に入れない（T1〜T4）・バックアップ用 S3（P1〜P7）・CloudFront と VPC オリジン（A1〜A9）・EC2 と門番と IAM（E1〜E13）・起動のしくみ（U1〜U14。サーバーが起動を諦めたときの知らせ・死活の見張りと、その組み合わせ表）・アラーム（M1〜M6）、apply・destroy・作り直しの状態の組み合わせ表。テストは `infra/*/*.tftest.hcl` と `scripts/test/infra-static.sh` |
+| [docs/scenarios-logging.md](docs/scenarios-logging.md) | 場面の一覧：構造化ログ。アクセスログ・リクエスト id・ログに出してはいけないもの・書き出し後の panic・強制停止 |
+| [docs/scenarios-uncertain-failure.md](docs/scenarios-uncertain-failure.md) | 場面の一覧：結果が分からない失敗（通信切れ・時間切れ・5xx）のあとの扱い。入力と番号札の預かり・登録後の自動ログイン・編集の預かり・離れる確認 |
+| [docs/scenarios-edit-delete.md](docs/scenarios-edit-delete.md) | 場面の一覧：レシピの編集・削除・並びかえ。同時編集（409）・削除済み・2 回押しなど。画面で確かめることも書く |
+| [docs/scenarios-web.md](docs/scenarios-web.md) | 場面の一覧：サーバーが画面のファイルを配る（`go:embed`・キャッシュ・履歴モード）、`/api/healthz`、ビルドと起動 |
+| [docs/scenarios-restore.md](docs/scenarios-restore.md) | 場面の一覧：バックアップを取る・戻す script。印・「ない」と「読めない」の区別・壊れた DB を上げない・途中で止まる・2 回動く・古い EC2 が S3 を上書きしない仕組み |
+| [docs/scenarios-terraform.md](docs/scenarios-terraform.md) | 場面の一覧：Terraform。秘密を Git に入れない・バックアップ用 S3・CloudFront と VPC オリジン・EC2 と IAM・起動のしくみ・アラーム・apply／destroy／作り直し |
 | [docs/api-design-minimum.md](docs/api-design-minimum.md) | API・データ設計：動く最小の形（道・送るもの返すもの・札の決まり・表の名前・テストの入口）。編集・削除・並びかえの約束（3.1 節）も含む |
 | [docs/api-design-arrange.md](docs/api-design-arrange.md) | API・データ設計：アレンジ（フォーク）・差分・家系図（第 2 段階）。親の写し（`base_snapshot`）・元の番号と世代・投稿の `parentVersion`・`parentCopy`（親が消えたときの写し）、削除の記録（`deleted_recipes`）、詳細の `arrange` 欄、差分と家系図の道、材料の比べ方（名前・量のキー）、移行 |
-| [docs/scenarios-arrange.md](docs/scenarios-arrange.md) | 場面の一覧：アレンジ・差分・家系図（第 2 段階）。投稿（AR）・詳細の `arrange`（DT）・差分（DF）・家系図（FM）・親の編集と削除（PE）・移行（MG）・画面（FA）、投稿の状態の組み合わせ表、チェックリストの確認、ユーザーと合わせること A1〜A10 |
+| [docs/scenarios-arrange.md](docs/scenarios-arrange.md) | 場面の一覧：アレンジ・差分・家系図（第 2 段階）。投稿・詳細・差分・家系図・親の編集と削除・移行・画面、投稿の状態の組み合わせ表 |
 | [docs/screen-design-arrange.md](docs/screen-design-arrange.md) | 画面設計書（第 2 段階）：アレンジして作る・差分・家系図・詳細の入口。パソコンとスマホ（360px）の図、409 のときの動き・書いている間に親が削除されたときの動き |
-| [docs/checklist-before-writing.md](docs/checklist-before-writing.md) | 書く前のチェックリスト：過去の 4 アプリのレビュー指摘から、CookShare に当てはまる種類を選んだもの。レビューの観点にも使う。PR を書く前の手順つき（毎回最初に全部読み、テスト・実装・レビューの担当にもそのまま渡す）。2026-11-13 にレビュー 12 回分の指摘を反映（2026-11-14 に回 13＝PR⑩ の学びも追記） |
+| [docs/checklist-before-writing.md](docs/checklist-before-writing.md) | 書く前のチェックリスト：過去のレビュー指摘から作った、テスト・実装・レビューの共通の観点 |
 | [docs/frontend-test-contract.md](docs/frontend-test-contract.md) | 画面のテストの約束：実装の入口（createCookShare）・偽のサーバーと道具の置き方・jsdom で確かめられないこと |
-| [docs/screen-design.md](docs/screen-design.md) | 画面設計書（1-2）：画面の一覧・URL、パソコンとスマホ（360px）の図、並べかえ・409・登録後のログインなど、ユーザーと合わせて決めた動き。場面は F12〜F40 |
-| [docs/recipe-design.md](docs/recipe-design.md) | レシピの設計（案）：材料の比べ方・アレンジの持ち方（親の写し）・派生で直せる範囲、レビュー #7〜#10 の直し方（#7〜#10 は実装済み。D1〜D5 は決定済み。アレンジの API・場面は上の 3 つの第 2 段階の文書） |
-| [docs/infrastructure.md](docs/infrastructure.md) | インフラ設計書（1-4）：EC2 + SQLite + CloudFront（VPC オリジン）の構成、決めること D1〜D8（おすすめつき）、部品、費用、片づけの手順、作らないもの、1-5 で確かめること |
+| [docs/screen-design.md](docs/screen-design.md) | 画面設計書（第 1 段階）：画面の一覧・URL、パソコンとスマホ（360px）の図、並べかえ・409・登録後のログインなど、ユーザーと合わせて決めた動き。場面は F12〜F40 |
+| [docs/recipe-design.md](docs/recipe-design.md) | レシピの設計：材料の比べ方・アレンジの持ち方（親の写し）・派生で直せる範囲 |
+| [docs/infrastructure.md](docs/infrastructure.md) | インフラ設計書：EC2 + SQLite + CloudFront（VPC オリジン）の構成、決めたこと、費用、片づけの手順、1 回目のデプロイの結果 |
 
 ドキュメントを足したら、この表にも足す。
 
-## インフラ構成（設計は決定。Terraform の設計図は書き、1 回目のデプロイで本物の AWS に作って確かめた。確認が済んだら片づけ（destroy）して、今は作っていない）
+## インフラ構成
 
-1 回目のデプロイ（1-5）は 2026-11-15 に済ませた（結果は [docs/infrastructure.md](docs/infrastructure.md) の 3.1.1）。Terraform の設計図（`infra/persist/`＝バックアップ用 S3、`infra/app/`＝それ以外）は PR⑩ で書き、偽の provider のテストまで通した（`apply` は 1-5 で実行した）。最初に「動く最小の形」（ログインとレシピ 1 件の投稿・一覧）を EC2 まで出し、**SQLite が EC2 で消えないか・費用**を早めに確かめる（要件定義書 8 節）。Terraform で作り、動くことを確かめて記録を残したら destroy する（家計簿アプリと同じ使い方）。
+設計は決定済みです。Terraform の設計図（`infra/persist/`＝バックアップ用 S3、`infra/app/`＝それ以外）を書き、**1 回目のデプロイを 2026-11-15 に本物の AWS で行って確かめ（結果は [docs/infrastructure.md](docs/infrastructure.md) の 3.1.1）、片づけました（いまは作っていません）**。Terraform で作り、動くことを確かめて記録を残したら destroy する使い方です。
 
 **決まっていること**
 
@@ -149,4 +159,4 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 - EC2 には公開アドレスがあるが、入る道は開けていない（CloudFront の VPC オリジン専用の門番からだけ通す）。
 - destroy の前後の手順は [docs/infrastructure.md](docs/infrastructure.md) の 5 節。
 
-**1-5 で確かめたこと（2026-11-15）**：公開サブネットの EC2 を VPC オリジンにできるか（公式文書に明記がない）は、**できた**（docs/infrastructure.md の 3.1.1）。
+**1 回目のデプロイで確かめたこと（2026-11-15）**：公開サブネットの EC2 を CloudFront の VPC オリジンにできるか（公式文書に明記がない）は、**できた**（[docs/infrastructure.md](docs/infrastructure.md) の 3.1.1）。
