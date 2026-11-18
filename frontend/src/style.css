@@ -3,6 +3,7 @@
   --green: #2f7d4f;
   --red: #b3362b;
   --red-bg: #fbe9e7;
+  --on-red: #fff; /* 赤の地（--red）の上の字の色 */
   --yellow-bg: #fff6d6;
   --green-bg: #e3f4e8;
   /* アレンジに関わるものは橙（桃色の薄い地に、赤みのある橙の文字。screen-design-arrange.md 1 節）。緑は「足した」と成功だけ */
@@ -25,6 +26,7 @@
     --yellow-bg: #4a4220;
     --green-bg: #1f3f2b;
     --red: #ff8a7d;
+    --on-red: #1b1b1b;
     --orange: #ff9a5c;
     --orange-bg: #4d2813;
     --green-text: #6fcf97;
@@ -303,7 +305,7 @@ article {
 .btn-danger {
   background: var(--red);
   border-color: var(--red);
-  color: #fff;
+  color: var(--on-red); /* 暗い設定では --red が明るい赤になるので、白でなく暗い字（白だと 2.29:1 で読めなかった） */
 }
 
 /* スマホ幅：詳細の「編集する」「削除する」も横いっぱい（画面設計書 2.3 節）。横に並べて 2 つで幅を分ける */
