@@ -584,3 +584,32 @@ describe('札切れ：ログイン画面へ移るときの入力の預かり（�
     expect(ctx.sessionStorage.holds('カレー粉')).toBe(false)
   })
 })
+
+// ================================================================ detached（「新しいレシピとして投稿する」のあと）の期限切れ
+describe('「新しいレシピとして投稿する」のあとの預かり（detached）が期限切れ（組み合わせ表の「detached・切れた」の行）', () => {
+  it('同じ URL で開き直す：親を読まず親なしの投稿として入力を戻し、番号札は新しく、「一覧で確かめてから…」を出す。親の欄は送らない', async () => {
+    const w = world()
+    const ctx = await openForm(w)
+    await ctx.fill(EDITED)
+    w.api.replyCreate(404, 'not_found', MSG.notFound, { parentRecipeId: NOT_FOUND })
+    await ctx.press('投稿する')
+    await settle(4)
+    await ctx.press(POST_AS_NEW)
+    w.api.networkDown(isCreateCall)
+    await ctx.press('投稿する')
+    await settle(4)
+    const oldKey = posts(w.api)[posts(w.api).length - 1].headers['idempotency-key']
+    clock.t = T0 + SIX_DAYS + 60 * 1000
+    w.api.clearCalls()
+    await ctx.reload(urlOf(w.parent))
+    expect(w.api.detailGets(w.parent.id)).toHaveLength(0)
+    expect(ctx.has(EXPIRED_NOTICE)).toBe(true)
+    expect(ctx.read().title).toBe('鶏肉・カレー風味')
+    expect(ctx.has('アレンジして作ります')).toBe(false)
+    await ctx.press('投稿する')
+    await settle(6)
+    const last = posts(w.api)[posts(w.api).length - 1]
+    expect(last.headers['idempotency-key']).not.toBe(oldKey)
+    for (const k of ['parentRecipeId', 'parentVersion', 'parentCopy']) expect(last.body?.[k] ?? null, k).toBeNull()
+  })
+})

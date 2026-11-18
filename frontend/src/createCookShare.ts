@@ -6,7 +6,7 @@ import type { Router, RouterHistory } from 'vue-router'
 import AppRoot from './App.vue'
 import { createSession } from './session'
 import { createFlash } from './flash'
-import { PENDING_DROPPED, createDraftStore, createPendingEditStore, createPendingPostStore } from './draft'
+import { DRAFT_UNREADABLE, PENDING_DROPPED, PENDING_NOT_STORED, createDraftStore, createPendingEditStore, createPendingPostStore } from './draft'
 import type { Draft, DraftStore } from './draft'
 import { readDraftForm } from './recipeForm'
 import { screenOf } from './arrangeForm'
@@ -57,13 +57,17 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
         : old.recipeId === next.recipeId)
     if (sameScreen) return
     const form = readDraftForm(old.form)
-    if (!form) return // 読めない預かり：peek と同じく「読み取れなかった」の扱い（移せるものがない）
+    if (!form) {
+      // 読めない預かり（形がちがう・壊れた）：移せるものがない。黙って上書きせず、戻せなかったと伝える
+      flash.show(DRAFT_UNREADABLE, 'notice')
+      return
+    }
     if (old.kind === 'new') {
       // 番号札がない預かり（「新しいレシピとして投稿し直す」の引き継ぎ）は、まだ送っていないので新しい札で預ける
       const key = typeof old.idempotencyKey === 'string' && old.idempotencyKey !== '' ? old.idempotencyKey : deps.randomId()
       const cur = pendingPost.find(key)
       const { arrangeOf, detached, parentRecipeId, parentVersion, parentCopy, parentTitle } = old
-      const { dropped } = pendingPost.upsert({
+      const { dropped, stored } = pendingPost.upsert({
         userId: old.userId,
         idempotencyKey: key,
         // 同じ番号札の預かりがもうあれば、その預けた時刻のまま（期限を延ばさない）
@@ -74,8 +78,11 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
         ...(parentRecipeId !== undefined ? { parentRecipeId, parentVersion, parentCopy, parentTitle } : {}),
       })
       if (dropped > 0) flash.show(PENDING_DROPPED, 'notice')
+      // sessionStorage に書けず、メモリにしか移せなかった：画面を閉じると消えることを伝える
+      if (!stored) flash.show(PENDING_NOT_STORED, 'error')
     } else if (typeof old.recipeId === 'number' && typeof old.version === 'number' && pendingEdit.get(old.recipeId) === null) {
-      pendingEdit.save({ userId: old.userId, recipeId: old.recipeId, version: old.version, savedAt: now(), form, alreadySaved: old.alreadySaved })
+      const stored = pendingEdit.save({ userId: old.userId, recipeId: old.recipeId, version: old.version, savedAt: now(), form, alreadySaved: old.alreadySaved })
+      if (!stored) flash.show(PENDING_NOT_STORED, 'error')
     } else {
       // そのレシピの編集の預かりがもうある：上書きせず、移せなかったことを伝える（黙って消さない）
       flash.show(PENDING_DROPPED, 'notice')

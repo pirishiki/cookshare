@@ -395,6 +395,9 @@ async function openParent(ticket: FocusTicket | null) {
     // 待っている間に人が変わった：返事は使わず、もう一度読み込める画面にして伝える（押すと、ログインの状態に応じて進む）
     phase.value = 'error'
     cs.flash.show(M.switched, 'error')
+    await nextTick()
+    // ほかの分岐と同じく、押したボタンが消えたので、出し直した「もう一度読み込む」へ印を移す（body に飛ばさない）
+    if (ticket) focusAfter(ticket, errorBox.value?.querySelector<HTMLElement>('button') ?? null)
     return
   }
   if (r.kind === 'ok') {
@@ -434,24 +437,37 @@ function retry() {
   if (opening.value) return // 続けて 2 回押しても、読み込みは 1 回
   // ログアウトしたあと・別の人に変わったあと：読まずに、ログインし直す道へ（ボタンを押しても何も起きない、にしない）
   // 入力欄がまだない画面なので、預かりの入力を戻したとき（keepInput）だけ入力を預ける（空の入力を預けて、親の中身で開けなくしない）
-  if (userChanged()) return void goLoginKeeping(currentFields(), keepInput)
+  if (userChanged()) return void goLoginKeeping(currentFields(), keepInput, true)
   void openParent(takeFocusTicket())
 }
 
 /**
  * ログインし直す道（札切れ・ログアウトしたあとに押した）：入力と番号札・どの画面かの欄を預けて、ログイン画面へ。
  * この強制的な移動では確認を出さない。sessionStorage に書けなかったら（メモリだけ）、画面を閉じると消えることを伝える。
- * 待っている間に別の人がログインしていて移らなかったときは、入力は画面に残っているので預かりを捨てる（goLogin が一言を出す）
+ * reading：親を読む操作（もう一度読み込む・元を読み込み直す・書き直す）から呼んだか（一言の言い方を変える）。
+ *
+ * 人の状態ごとの動き（組み合わせ表「人が変わった」）：
+ * - だれもログインしていない → 預けるものがあれば預けて、ログイン画面へ
+ * - 別の人がログインしている → ログイン画面へ移さず（その人を追い出さない）、預かりにも触らない（前の人の預かりは、
+ *   別の人が投稿画面を開いたときに、今までの決まり〈DRAFT_MISMATCH〉で戻さずに捨てて一言を出す）。一言だけ出す
+ * - 待っている間に別の人がログインして移れなかった → このとき預けたものだけ外す（入力は画面に残っている）。
+ *   前からあった預かり（親を読めるまで残しているログイン画面用の預かり＝draftPending）は消さない（そこにしか入力がないことがある）
  */
-async function goLoginKeeping(fields: ArrangeFields, keepForm = true) {
-  if (keepForm && ownerId !== null && !cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form), ...fields })) {
+async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = false) {
+  if (cs.session.state.user !== null) {
+    if (reading) cs.flash.show(M.switched, 'error')
+    else await cs.goLogin() // 「ログインが切りかわったため、操作は送られませんでした…」を出し、移らない
+    return
+  }
+  const saving = keepForm && ownerId !== null
+  if (saving && ownerId !== null && !cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form), ...fields })) {
     cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: 2 })
   }
   leave.release()
   await cs.goLogin()
   if (alive && router.currentRoute.value.path === '/recipes/new') {
     leave.hold()
-    cs.draft.clear()
+    if (saving && !draftPending) cs.draft.clear()
   }
 }
 
@@ -482,7 +498,7 @@ async function rewrite() {
   let got = readParentDetail(conflictParent, parentId)
   if (!got) {
     // ログアウトしたあと・別の人に変わったあと：読まずに、ログインし直す道へ（入力は預ける）
-    if (userChanged()) return void goLoginKeeping(currentFields())
+    if (userChanged()) return void goLoginKeeping(currentFields(), true, true)
     // 409 の返事に parent がない・使えない：親の詳細を読む（決めたこと 6）
     rewriting.value = true
     reloadFail.value = false
@@ -528,7 +544,7 @@ async function rewrite() {
 async function reloadParent() {
   if (arrangeBand.value !== 'badinfo' || reloading.value || sending.value) return
   // ログアウトしたあと・別の人に変わったあと：読まずに、ログインし直す道へ（入力は預ける）
-  if (userChanged()) return void goLoginKeeping(currentFields())
+  if (userChanged()) return void goLoginKeeping(currentFields(), true, true)
   const ticket = takeFocusTicket()
   reloading.value = true
   reloadFail.value = false
