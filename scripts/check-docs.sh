@@ -31,7 +31,7 @@ done
 
 # 3. コードの枠（```）が閉じていない文書（行数が奇数）
 for src in README.md "${docs[@]}"; do
-  fences=$(tr -d '' <"$src" | grep -ac '^```' || true)
+  fences=$(tr -d '\r' <"$src" | grep -ac '^```' || true)
   if [ $((fences % 2)) -ne 0 ]; then
     echo "NG: ${src} のコードの枠が閉じていません（枠の行が ${fences} 行＝奇数）"
     status=1
