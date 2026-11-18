@@ -1,10 +1,10 @@
 package main
 
-// 一覧の並び「アレンジが多い順」（2-7。GET /api/recipes?sort=arranged）の落ちるテスト。場面 SR1〜SR17・SR19・SR20。
+// 一覧の並び「アレンジが多い順」（2-7。GET /api/recipes?sort=arranged）のテスト。場面 SR1〜SR17・SR19・SR20。
 // （SR18・SR21＝件数が多い DB の 2 つは arrange_sort_big_test.go）
 // 決まりは docs/api-design-arrange.md 9 節・2.5 節と、docs/scenarios-arrange.md 4.7 節。
 // 本番のコードは使わず、HTTP 越し（NewHandler）と store.DB() の SQL だけで確かめる。
-// 実装がまだ無いので、これらは落ちるのが正しい。レスポンスは map で読む（childCount・isArrangement の欄が無くても、コンパイルは通る）。
+// 先に落ちるテストとして書き、そのあと実装して緑にした。いまは設計書の決まりを固定する。レスポンスは map で読む（欄の有無でコンパイルが変わらないように）。
 
 import (
 	"fmt"
@@ -521,9 +521,8 @@ func TestSR10_Paging_CountChangesAtPageBoundary(t *testing.T) {
 // SR10b：目印の件が子ありの最後の件（次のページが子 0 件から始まる）
 func TestSR10b_Paging_CursorAtLastWithChildren(t *testing.T) {
 	e, a, b := srSetup(t)
-	var plains []int64
 	for i := 0; i < 10; i++ {
-		plains = append(plains, e.srOrig(t, a.access))
+		e.srOrig(t, a.access)
 	}
 	pa := e.srOrig(t, a.access) // 子 2 件
 	pb := e.srOrig(t, a.access) // 子 1 件（id の小さいほう＝子ありの最後）
@@ -532,7 +531,7 @@ func TestSR10b_Paging_CursorAtLastWithChildren(t *testing.T) {
 	e.srKids(t, b.access, pb, 1)
 	e.srKids(t, b.access, pc, 1)
 	for i := 0; i < 11; i++ {
-		plains = append(plains, e.srOrig(t, a.access))
+		e.srOrig(t, a.access)
 	}
 	zeros := e.srZeros(t)
 	if len(zeros) != 25 {
@@ -560,7 +559,6 @@ func TestSR10b_Paging_CursorAtLastWithChildren(t *testing.T) {
 	}
 	// 先頭から全部読んでも、同じ並び
 	assertIDList(t, "全ページ", itemIDs(e.srReadAll(t, "sort=arranged", "")), e.srOracle(t))
-	_ = plains
 }
 
 // SR11：before=0-N（子 0 件の目印）は通り、id が N より小さい子 0 件が続く
@@ -603,6 +601,13 @@ func TestSR12_BadBeforeIs400(t *testing.T) {
 			continue
 		}
 		assertFieldErr(t, rec, "before", "")
+	}
+	// 壊れたバイト・対でないサロゲート・壊れた %（B3）。arranged でも 500 にならず 400 になる
+	for _, v := range []string{"%FF", "%ED%A0%80", "%zz", "3-%FF"} {
+		rec := e.listRaw("sort=arranged&before=" + v)
+		if rec.Code != 400 {
+			t.Errorf("before=%q：状態番号 %d、期待 400", v, rec.Code)
+		}
 	}
 	// 対：正しい形は 200（子の数 0 も、64 ビットの大きい数も）
 	for _, v := range []string{"0-5", "3-4", "1-1", "0-1", "9223372036854775807-1", "1-9223372036854775807"} {
@@ -652,7 +657,7 @@ func TestSR14_AddedWhilePaging(t *testing.T) {
 		t.Fatalf("1 ページ目 = %d 件・nextBefore %#v", len(items), next)
 	}
 	// まだ読んでいない、いちばん古いレシピに、別の人がアレンジを足す
-	kid := e.srKid(t, b.access, plains[0])
+	e.srKid(t, b.access, plains[0])
 	rest := e.srContinue(t, "sort=arranged", next) // どのページも 200（listItems が確かめる）
 	existing := map[int64]bool{}
 	for _, id := range e.srInts(t, "SELECT id FROM recipes") {
@@ -669,7 +674,6 @@ func TestSR14_AddedWhilePaging(t *testing.T) {
 	if got := asInt(again[0]["id"]); got != plains[0] || srItemCount(t, again[0]) != 1 {
 		t.Errorf("読み直しの先頭 = %d（childCount %v）、期待 %d（子 1 件）", got, again[0]["childCount"], plains[0])
 	}
-	_ = kid
 }
 
 // SR15：途中で、読み終えた分のレシピの子が削除された。500 にならず、先頭から読み直せば正しい

@@ -1,6 +1,6 @@
 package main
 
-// 一覧の並び「アレンジが多い順」（2-7）のうち、件数が多い DB を使う 2 つの落ちるテスト。
+// 一覧の並び「アレンジが多い順」（2-7）のうち、件数が多い DB を使う 2 つのテスト（先に落ちるテストとして書き、実装して緑にした）。
 //   SR18：件ごとの問い合わせが増えない（データを読む SELECT が 1 回。小さい DB でも大きい DB でも同じ）
 //   SR21：速さのために形を変えても並びがずれない（約 20,000 件。遅い相関サブクエリ版と全ページの並びが同じ）
 // 決まりは docs/scenarios-arrange.md 4.7 節・docs/api-design-arrange.md 9・9.1 節。
@@ -464,9 +464,11 @@ func TestSR21_SameOrderAsSlowQuery(t *testing.T) {
 			break
 		}
 	}
-	// ⑧ 子がいるレシピの最後の件の次が、子 0 件のレシピから始まる（1 ページの最後が子ありの最後）
-	if len(slow) > withChildren {
-		if counts[slow[withChildren-1]] == 0 || counts[slow[withChildren]] != 0 {
+	// ⑧ 子がいるレシピの最後の件の次が、子 0 件のレシピから始まる（1 ページの最後が子ありの最後）。
+	// slow は遅い書き方の結果なので、実装の返事（got）の側で確かめる。
+	// （withChildren は 20 の倍数なので、そのページの nextBefore は「子の数 1 以上」の最後の件の目印になる）
+	if len(got) > withChildren {
+		if counts[got[withChildren-1]] == 0 || counts[got[withChildren]] != 0 {
 			t.Errorf("子ありの最後（%d 番目）の次が、子 0 件から始まっていない", withChildren)
 		}
 	}
