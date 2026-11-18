@@ -126,7 +126,7 @@ func TestE04_BadUTF8Query(t *testing.T) {
 	})
 }
 
-// E4（fields の有無と、sort を先に見る順）。scenarios-minimum.md E4・api-design-minimum.md 36 行
+// E4（fields の有無と、sort を先に見る順）。scenarios-minimum.md E4・api-design-minimum.md の「`?before` の箇条」
 func TestE04_BrokenQueryHasNoFields_SortFirst(t *testing.T) {
 	e := newTestEnv(t)
 	s := e.signup(t, 1)
