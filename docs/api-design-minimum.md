@@ -25,7 +25,7 @@
 | POST | `/api/auth/logout` | あってもなくてもよい | ログアウト。送る `{"refreshToken"}`。204（中身なし）。知らない・期限切れ・すでに使えない札・空白だけの札でも 204。欄がない・空の文字は 400。有効なアクセストークンがついていれば、その札の `jti` も使えなくする |
 | GET | `/api/auth/me` | 必要 | 自分の情報。200 `{"user": ユーザー}` |
 | POST | `/api/recipes` | 必要 | レシピの投稿。ヘッダー `Idempotency-Key`（任意。画面は必ずつける）。最初は 201 `{"recipe": 詳細}`。同じ人が同じキーで送り直したときは、作り直さず、最初のレシピを 200 で返す（**返す内容は「いまの内容」**。最初のあとに編集されていれば、編集後の内容）。消されていれば 404 |
-| GET | `/api/recipes` | 不要 | 一覧。`?sort=created`（既定）か `?sort=updated`、`?before=<目印>`（任意）。200 `{"items": [一覧の 1 件], "nextBefore": <目印か null>}`。`sort` が上の 2 つ以外（空・大文字を含む）は 400（`fields.sort`） |
+| GET | `/api/recipes` | 不要 | 一覧。`?sort=created`（既定）・`?sort=updated`・`?sort=arranged`（アレンジが多い順。api-design-arrange.md 9 節）、`?before=<目印>`（任意）。200 `{"items": [一覧の 1 件], "nextBefore": <目印か null>}`。`sort` が上の 3 つ以外（空・大文字を含む）は 400（`fields.sort`） |
 | GET | `/api/recipes/{id}` | 不要 | 詳細。200 `{"recipe": 詳細}`。ない・数字でない・桁あふれの id は 404（`not_found`） |
 | PUT | `/api/recipes/{id}` | 必要 | 編集（全項目を置きかえる）。本人だけ（他人は 403）。200 `{"recipe": 詳細}`。読んだ `version` が古ければ 409（下の「編集と削除」） |
 | DELETE | `/api/recipes/{id}` | 必要 | 削除。本人だけ（他人は 403）。204。すでにない・消えている id は 404 |
@@ -70,13 +70,14 @@
 
 **レシピの詳細（`recipe`）**：`{"id", "title", "description", "ingredients": [{"name", "amount"}], "steps": [文字], "cookingMinutes", "servings", "author": {"id", "username", "displayName"}, "createdAt", "updatedAt", "version"}`。`ingredients`・`steps` は**入れた順**。`version` は整数（作ったとき 1、編集が成功するたびに +1）。`updatedAt` は作ったとき `createdAt` と同じ、編集のたびに「いま」になる。
 
-**一覧の 1 件**：`{"id", "title", "authorDisplayName", "ingredientCount", "createdAt", "updatedAt"}`。手順の全文・`version` は入れない。1 回に **20 件**まで。**続きがなければ `nextBefore` は `null`**（最後のページがちょうど 20 件のときも `null`。サーバーは 21 件読んで、21 件目があるかで決める）。続きは `?before=<nextBefore>`。
+**一覧の 1 件**：`{"id", "title", "authorDisplayName", "ingredientCount", "createdAt", "updatedAt", "childCount", "isArrangement"}`（`childCount`＝直接の子の数・`isArrangement`＝アレンジ版か。2-7 で足した。api-design-arrange.md 9 節）。手順の全文・`version` は入れない。1 回に **20 件**まで。**続きがなければ `nextBefore` は `null`**（最後のページがちょうど 20 件のときも `null`。サーバーは 21 件読んで、21 件目があるかで決める）。続きは `?before=<nextBefore>`。
 
 - **`sort=created`（既定）**：新しい順（`id` の大きい順）。`nextBefore` は、その回の最後の `id`（数字）。`before` も数字（今までどおり。数字でない・0 以下は 400）。
 - **`sort=updated`**：更新順（`updatedAt` の新しい順。同じ秒のときは `id` の大きい順）。`nextBefore` と `before` は「`<更新時刻の秒（UTC のエポック秒）>-<id>`」の文字（例：`1794209590-42`）。この形でないもの・id が 0 以下・桁あふれ・**9999 年を超える秒（253402300800 以上）は 400**（`fields.before`）。続きの読み込みで、飛ばし・重複が出ない（同じ秒のレシピが何件あっても）。
 - 読み進める途中で編集が入ると、そのレシピが先頭に動く（2026-11-09 に決定：**飛ばしを認める**）。500 にはならない。
   - まだ読んでいない続きのレシピが編集されると、そのレシピは続きに**出ない**（先頭へ動いたため）。読み終えた分が編集されて先頭へ動いたときは、続きに同じレシピが**もう一度出ることがある**ので、画面が `id` で 1 つにまとめる。
   - 飛ばされたレシピは、先頭から読み直せば 1 番上にある。画面（1-2）は、更新順で読み進めている間に「更新があります。先頭から読み直す」を出せるようにする。
+- **`sort=arranged`**（2-7）：アレンジが多い順。`nextBefore` と `before` は「`<子の数>-<id>`」の文字（例：`3-42`）。この形でないものは 400（`fields.before`）。数え方・続きの決まりは [api-design-arrange.md](api-design-arrange.md) の 9 節。
 - `sort` と `before` の形が合わない（`sort=created` に `1794209590-42` など）は 400。
 
 ## 3.1 編集と削除
