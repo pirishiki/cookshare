@@ -61,6 +61,7 @@ a {
 .header {
   position: relative;
   display: flex;
+  flex-wrap: wrap; /* 文字を大きくした人（200%）で、「＋ 投稿」「☰」が 360px からはみ出さないよう、入りきらないときは下の段へ折り返す */
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -203,6 +204,13 @@ a {
 }
 .arrange-prev {
   margin-top: 16px;
+}
+/* 折りたたみの見出し（押す所）：ボタンと同じ 44px 以上 */
+.arrange-prev summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
 }
 /* アレンジに関わる知らせ（橙。色だけに頼らず、文言でも伝える） */
 .banner-arrange {
