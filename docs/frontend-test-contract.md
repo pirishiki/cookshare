@@ -73,3 +73,15 @@ export function createCookShare(deps: Deps): { app: App; router: Router }
 - **預かり**：結果が分からない失敗のあと、預かりに `parentRecipeId`・`parentVersion`・`parentCopy`・`parentTitle`・番号札・入力を入れる。再読み込みのあと、**親の詳細を読まず**（偽のサーバーの親の詳細への呼び出しが 0 回）、預かりの値で画面を開く。親がもう削除されていても、開けて、同じ番号札で送れる。預かりに親の写しがない・読めない・形が古いときは、入力は消さず親を読む（読めなければ 404 の画面）。**捨てるときは必ず一言**。「新しいレシピとして投稿する」のあとの預かりは、親の欄を入れず `arrangeOf`（URL の親の番号）と `detached: true` を入れ、同じ URL のアレンジ画面と親なしの `/recipes/new` で、親を読まずに親なしの投稿として戻す（2026-11-18 に足した。scenarios-arrange.md の FA8d・screen-design-arrange.md 8.2 節の組み合わせ表）。テストは `arrange-form-review.test.ts`・`arrange-form-review2.test.ts`・`draft-displace.test.ts`（FA8d〜FA8f）。
 - **jsdom では確かめない**：色（橙・赤）・360px で横スクロールが出ない・44px・折りたたみの見た目・暗い色。ブラウザで確かめ、PR の説明文の「実機の確認」に書く。文字の印（「🌱」）・role・ラベル・`aria-disabled`・`document.activeElement` は jsdom で確かめる。
 - **待つ間に変わる場面**（[checklist-details.md](checklist-details.md) の「待っている間に変わる（画面）」の行）：親の読み込み中に別の親へ変える・別の人がログインする・画面を離れる、親の読み込みの返事が遅れて 2 つ届く、投稿の返事が離れたあとに届く、「元を読み込み直す」の返事が遅れる。どれも、**古い返事で入力・`parentVersion`・`parentCopy` を書きかえない・移動しない・帯を出さない**。
+
+## 9. 第 2 段階・一覧の「アレンジが多い順」と印（2-7。2026-11-19）
+
+テストは [screen-design-arrange.md](screen-design-arrange.md)（9 節。LS1〜LS12）と [screen-design.md](screen-design.md)（3 節の一覧）だけから書く。API の形は [api-design-arrange.md](api-design-arrange.md)（9 節）。決まりの本体は設計書の 1 か所で、ここには**偽のサーバーが守る約束**だけを書く（決まりを写さない）。
+
+- **偽のサーバー（`src/testing/fakeApi.ts`）に足す**：
+  - 一覧（`GET /api/recipes`）の 1 件に `childCount`（整数。仕込まなければ 0）と `isArrangement`（真偽。仕込まなければ偽）を入れる。**仕込める**：レシピを作るときに値を渡す。今ある第 1・第 2 段階のテストは、2 欄を持たない仕込みのまま通ること（2 欄がなければ 0・偽の返事を返す）。
+  - `sort=arranged`：`created`・`updated` 以外の値は今までどおり 400（`fields.sort`）。並びは「`childCount` の多い順・同数は `id` の大きい順」、続きの目印は `<childCount>-<id>`（`nextBefore` もこの形）。目印の形が合わなければ 400（`fields.before`）。**偽のサーバーが並べるのは、仕込んだ `childCount` の値だけから**（レシピや親子の関係から数え直さない。画面が数えていないことを確かめるため）。
+  - **読むたびに返事を変えられる**：同じ道の 2 回目以降の返事を差しかえられる（LS6・LS7・LS12 の「続きを読む間に、先頭の並びや `childCount` が変わった」を作る）。先頭の取り直しだけを失敗（通信切れ・500・読めない返事〈HTML〉）にもできる（LS9）。遅延も仕込める（LS5 の古い返事が後から届く）。呼び出しの記録から、**送った `sort` と `before` を取り出せる**（LS3・LS4・LS6）。
+- **確かめること**：画面が `childCount` を**自分で数え直していない**こと（仕込んだ値をそのまま出す。仕込みが事実とずれた数でも、そのとおり出る）。同じ `id` が続きにも出たとき、画面が 1 つにまとめる（残す値と位置は設計書の決まりのとおり）。並びを変えたら、古い返事（「さらに読み込む」の返事も）を使わない。
+- **jsdom では確かめない**：色（橙・暗い色での文字のコントラスト 4.5）・360px で横スクロールが出ない・チップの行の中だけの横スクロール・文字 200% で折り返して読める。ブラウザ（`cd e2e && npm run e2e`）で確かめ、PR の説明文の「実機の確認」に書く。印の**文字**（「アレンジ 3 件」「アレンジ版」）・`aria-pressed`・`role="status"`・絵文字の `aria-hidden`・URL の `?sort=` は jsdom で確かめる。
+- **待つ間に変わる場面**（[checklist-details.md](checklist-details.md) の「待っている間に変わる（画面）」の行）：チップを続けて切りかえる、「さらに読み込む」を 2 回押す、続きの返事が並びを変えたあとに届く、先頭の取り直しの返事が遅れて届く。どれも、**古い返事で一覧・目印・帯を書きかえない**。
