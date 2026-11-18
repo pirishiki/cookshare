@@ -126,6 +126,36 @@ func TestE04_BadUTF8Query(t *testing.T) {
 	})
 }
 
+// E4（fields の有無と、sort を先に見る順）。scenarios-minimum.md E4・api-design-minimum.md 36 行
+func TestE04_BrokenQueryHasNoFields_SortFirst(t *testing.T) {
+	e := newTestEnv(t)
+	s := e.signup(t, 1)
+	e.mustRecipe(t, s.access, validRecipe())
+	// 読めない値（before でも sort でも・どの並びでも）は fields なしの 400
+	for _, target := range []string{
+		"/api/recipes?before=%FF",
+		"/api/recipes?sort=%FF",
+		"/api/recipes?sort=updated&before=%zz",
+		"/api/recipes?sort=arranged&before=%ED%A0%80",
+	} {
+		t.Run(target, func(t *testing.T) {
+			if f := assertErr(t, e.call("GET", target, nil, s.access), 400, "invalid"); len(f) != 0 {
+				t.Errorf("fields が付いている: %v（読めない値は fields なし）", f)
+			}
+		})
+	}
+	// 対：形のまちがい（読める値）は fields つき。sort を先に見るので、sort が知らない値なら before が壊れていても fields.sort
+	t.Run("対：sort の知らない値", func(t *testing.T) {
+		assertFieldErr(t, e.call("GET", "/api/recipes?sort=foo", nil, s.access), "sort", "")
+	})
+	t.Run("sort が知らない値で before が壊れている", func(t *testing.T) {
+		assertFieldErr(t, e.call("GET", "/api/recipes?sort=foo&before=%FF", nil, s.access), "sort", "")
+	})
+	t.Run("対：before の形のまちがい", func(t *testing.T) {
+		assertFieldErr(t, e.call("GET", "/api/recipes?before=abc", nil, s.access), "before", "")
+	})
+}
+
 // errorTrigger は、エラーの返事が出る場面 1 つ。
 type errorTrigger struct {
 	name   string
