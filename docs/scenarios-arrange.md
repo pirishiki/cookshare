@@ -179,6 +179,8 @@
 
 ### 4.7 一覧の並び「アレンジが多い順」（SR。2-7。`GET /api/recipes?sort=arranged`）
 
+**2026-11-19 にバックエンドを実装し、SR1〜SR21 が通った**（`backend/arrange_sort_test.go`・`arrange_sort_big_test.go`。`-race` は手元の Windows に C コンパイラがないので CI で確かめる）。
+
 決まり（api-design-arrange.md 9 節）：直接の子の数の多い順・同数は新しい順・0 件は最後にまとめて・続きの目印は `<子の数>-<id>`・そのつど数える・飛ばし・重複を認める。一覧の 1 件に `childCount`・`isArrangement` を足す（どの並びでも）。
 
 | 番号 | 場面 | 期待 |

@@ -87,6 +87,10 @@ type recipeListItem struct {
 	IngredientCount   int    `json:"ingredientCount"`
 	CreatedAt         string `json:"createdAt"`
 	UpdatedAt         string `json:"updatedAt"`
+	// 直接の子の数（そのつど数える。自分を親にした輪の行は数えない）と、アレンジ版か。
+	// どの並びでも入れる（docs/api-design-arrange.md 9 節）
+	ChildCount    int64 `json:"childCount"`
+	IsArrangement bool  `json:"isArrangement"`
 }
 
 // queryer は、問い合わせができるもの（*sql.DB と *sql.Tx の両方が当てはまる）。
@@ -825,19 +829,37 @@ func (a *App) removeRecipe(id, userID int64) (changeResult, error) {
 // これより先の秒は、年が 5 けたになり、文字のままでは正しく比べられない
 const maxCursorSec = 253402300799
 
-// parseUpdatedCursor は、更新順の続きの目印「<更新時刻の秒>-<id>」を読む。
-// 数字（0〜9）だけの 2 つを「-」1 つでつないだ形だけを通す（符号・空・3 つ目・桁あふれ・id 0 は ok=false）
-func parseUpdatedCursor(s string) (sec, id int64, ok bool) {
-	secPart, idPart, found := strings.Cut(s, "-")
-	if !found || !allDigits(secPart) || !allDigits(idPart) {
+// parseDashCursor は、続きの目印「<数>-<id>」の形だけを読む（更新順とアレンジが多い順で共通）。
+// 数字（0〜9）だけの 2 つを「-」1 つでつないだ形だけを通す（符号・空・空白・3 つ目・桁あふれ・id 0 は ok=false）。
+// 前の数は 0 でもよい。前の数の上限は、呼ぶ側の並びごとに決める（ここでは見ない）
+func parseDashCursor(s string) (num, id int64, ok bool) {
+	numPart, idPart, found := strings.Cut(s, "-")
+	// 「3-4-5」は idPart が「4-5」になり、数字だけでないので落ちる
+	if !found || !allDigits(numPart) || !allDigits(idPart) {
 		return 0, 0, false
 	}
-	sec, err1 := strconv.ParseInt(secPart, 10, 64)
+	num, err1 := strconv.ParseInt(numPart, 10, 64)
 	id, err2 := strconv.ParseInt(idPart, 10, 64)
 	if err1 != nil || err2 != nil || id <= 0 {
 		return 0, 0, false
 	}
+	return num, id, true
+}
+
+// parseUpdatedCursor は、更新順の続きの目印「<更新時刻の秒>-<id>」を読む。
+// 形は parseDashCursor と同じ。表せる最後の秒（maxCursorSec）より先も、桁あふれと同じく形がまちがい（ok=false）
+func parseUpdatedCursor(s string) (sec, id int64, ok bool) {
+	sec, id, ok = parseDashCursor(s)
+	if !ok || sec > maxCursorSec {
+		return 0, 0, false
+	}
 	return sec, id, true
+}
+
+// parseArrangedCursor は、アレンジが多い順の続きの目印「<子の数>-<id>」を読む。
+// 子の数には上限がないので、更新順の maxCursorSec の比べは付けない（64 ビットまで通す。api-design-arrange.md 9 節）
+func parseArrangedCursor(s string) (count, id int64, ok bool) {
+	return parseDashCursor(s)
 }
 
 // allDigits は、空でなく、半角の数字だけでできているか
@@ -853,19 +875,73 @@ func allDigits(s string) bool {
 	return true
 }
 
+// arrangedListQuery は、アレンジが多い順（子の数の多い順・同数は id の大きい順）の 1 ページ（21 件）を読む。
+// 全レシピを数えて並べると件数に比例して遅くなる（10 万件で 0.1 秒超。SQLite は接続 1 本なので、その間ほかが待つ）ので、
+// 2 つの枝に分けて、それぞれ必要な 21 件だけを取り、UNION ALL で合わせて並べ直す（api-design-arrange.md 9・9.1 節の C）。
+// 全体で 1 つの SELECT 文なので、読む途中で別の人が書いても、この 1 回の中では食いちがわない。
+//
+//	①子がいるレシピの枝：parent_recipe_id ごとに 1 回だけ集計し（自分を親にした輪の行は除く）、
+//	  親の行が実在するものだけを（子の数, id）の多い順に 21 件。目印があれば（子の数, id）が目印より前のものだけ。
+//	  （親が削除された子の parent_recipe_id も集計に出るが、親の行との JOIN で落とす。LIMIT の前に落とすので 21 件が減らない）
+//	②子が 0 件のレシピの枝：子がいない（NOT EXISTS。輪の行自身は子に数えない）レシピを id の大きい順に 21 件。
+//	  目印の子の数が 1 以上なら、子 0 件はすべて目印より後ろなので絞らない。目印の子の数が 0 なら id が目印より小さいものだけ。
+//	③2 つの枝は重ならない（子がいる行は①だけ・いない行は②だけ）。合わせて、もう一度（子の数, id）の多い順に 21 件。
+//
+// 枝の中でも作者（users）と結ぶのは、外側の JOIN で行が落ちて、LIMIT で数えた 21 件が黙って減らないようにするため
+// （外部キーがあるので、ふつうは落ちない。今までの並びも作者と結んだ行だけを出している）。
+//
+// SQLite では、ORDER BY … LIMIT のついた枝は SELECT * FROM (…) で包まないと UNION ALL の中に置けない。
+// 引数は番号つき（?1 目印あり〈0/1〉・?2 目印の子の数・?3 目印の id・?4 読む件数）。2 つの枝と全体で同じ値を使う。
+// 番号なしの ? にすると、文の中の出てくる順（①の LIMIT が②の WHERE より前）で値が入り、取りちがえやすいため
+const arrangedListQuery = `SELECT r.id, r.title, u.display_name,
+       (SELECT COUNT(*) FROM recipe_ingredients i WHERE i.recipe_id = r.id), r.created_at, r.updated_at,
+       s.cnt,
+       (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id)
+  FROM (
+    SELECT * FROM (
+      SELECT p.id AS id, c.cnt AS cnt
+        FROM (SELECT k.parent_recipe_id AS pid, COUNT(*) AS cnt
+                FROM recipes k
+               WHERE k.parent_recipe_id IS NOT NULL AND k.parent_recipe_id <> k.id
+               GROUP BY k.parent_recipe_id) c
+        JOIN recipes p ON p.id = c.pid
+        JOIN users pu ON pu.id = p.user_id
+       WHERE (?1 = 0 OR (c.cnt, p.id) < (?2, ?3))
+       ORDER BY c.cnt DESC, p.id DESC
+       LIMIT ?4
+    )
+    UNION ALL
+    SELECT * FROM (
+      SELECT z.id AS id, 0 AS cnt
+        FROM recipes z
+        JOIN users zu ON zu.id = z.user_id
+       WHERE NOT EXISTS (SELECT 1 FROM recipes k WHERE k.parent_recipe_id = z.id AND k.id <> z.id)
+         AND (?1 = 0 OR ?2 > 0 OR z.id < ?3)
+       ORDER BY z.id DESC
+       LIMIT ?4
+    )
+  ) s
+  JOIN recipes r ON r.id = s.id
+  JOIN users u ON u.id = r.user_id
+ ORDER BY s.cnt DESC, s.id DESC
+ LIMIT ?4`
+
 func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
-	// 並び：created（新しい順・既定）か updated（更新順）。ほかの値・空・大文字は 400
+	// 並び：created（新しい順・既定）・updated（更新順）・arranged（アレンジが多い順）。ほかの値・空・大文字は 400。
+	// sort が 2 つ付いたときは、最初の値だけを見る（queryValue の決まり）
 	sortVal, sortFound, ok := queryValue(r.URL.RawQuery, "sort")
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid", textReadFail, nil)
 		return
 	}
-	byUpdated := false
+	byUpdated, byArranged := false, false
 	if sortFound {
 		switch sortVal {
 		case "created":
 		case "updated":
 			byUpdated = true
+		case "arranged":
+			byArranged = true
 		default:
 			writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"sort": "並び順の指定が正しくありません"})
 			return
@@ -882,19 +958,37 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 21 件読む。21 件目があれば、続きがある（ちょうど 20 件で終わるときは、続きなし）。
-	// 材料の数も同じ 1 回の問い合わせで数える（1 件ずつ引き直さない）
+	// 材料の数・直接の子の数・アレンジ版かも同じ 1 回の問い合わせで出す（1 件ずつ引き直さない）。
+	// 子の数：自分を親にした行（輪。2.5 節で元のレシピ扱い）は数えない（k.id <> r.id）。索引 recipes_parent_id を使う。
+	// アレンジ版か：親の番号があり、かつ自分の番号でない（輪は偽。IS NOT NULL だけにしない）。
+	// 親が NULL のとき「偽 AND NULL」は偽になるので、値は 0 か 1 で NULL にならない
 	const cols = `SELECT r.id, r.title, u.display_name,
-	                     (SELECT COUNT(*) FROM recipe_ingredients i WHERE i.recipe_id = r.id), r.created_at, r.updated_at
+	                     (SELECT COUNT(*) FROM recipe_ingredients i WHERE i.recipe_id = r.id), r.created_at, r.updated_at,
+	                     (SELECT COUNT(*) FROM recipes k WHERE k.parent_recipe_id = r.id AND k.id <> r.id),
+	                     (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id)
 	                FROM recipes r JOIN users u ON u.id = r.user_id`
 	var rows *sql.Rows
 	var err error
-	if byUpdated {
-		// 更新順の目印は「秒-id」。数字だけの目印（作成順の形）は、形が合わないので 400
+	switch {
+	case byArranged:
+		// アレンジが多い順の目印は「子の数-id」。数字だけの目印（作成順の形）は、形が合わないので 400
+		hasBefore, beforeCount, beforeID := 0, int64(0), int64(0)
+		if found {
+			c, id, ok := parseArrangedCursor(val)
+			if !ok {
+				badBefore()
+				return
+			}
+			hasBefore, beforeCount, beforeID = 1, c, id
+		}
+		// ?1〜?4（arrangedListQuery の説明）。①は（子の数, id）が目印より前、②は目印の子の数が 0 のときだけ id で絞る
+		rows, err = a.store.db.Query(arrangedListQuery, hasBefore, beforeCount, beforeID, pageSize+1)
+	case byUpdated:
+		// 更新順の目印は「秒-id」。数字だけの目印（作成順の形）・表せる最後の秒より先は、形が合わないので 400
 		hasBefore, beforeTS, beforeID := 0, "", int64(0)
 		if found {
 			sec, id, ok := parseUpdatedCursor(val)
-			// 表せる最後の秒より先も、桁あふれと同じく形がまちがい（400）にそろえる
-			if !ok || sec > maxCursorSec {
+			if !ok {
 				badBefore()
 				return
 			}
@@ -906,7 +1000,7 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 		  WHERE (? = 0 OR (r.updated_at, r.id) < (?, ?))
 		  ORDER BY r.updated_at DESC, r.id DESC
 		  LIMIT ?`, hasBefore, beforeTS, beforeID, pageSize+1)
-	} else {
+	default:
 		var before int64
 		if found {
 			n, err := strconv.ParseInt(val, 10, 64)
@@ -930,7 +1024,8 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 	items := []recipeListItem{} // nil ではなく空の配列にして、JSON で null でなく [] にする
 	for rows.Next() {
 		var it recipeListItem
-		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt); err != nil {
+		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
+			&it.ChildCount, &it.IsArrangement); err != nil {
 			serverError(w, "一覧の行の読み出しに失敗", err)
 			return
 		}
@@ -941,12 +1036,16 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var next any // null か、その回の最後の件の目印（作成順は id の数、更新順は「秒-id」の文字）
+	// null か、その回の最後の件の目印（作成順は id の数、更新順は「秒-id」、アレンジが多い順は「子の数-id」の文字）
+	var next any
 	if len(items) > pageSize {
 		items = items[:pageSize]
 		last := items[len(items)-1]
 		next = last.ID
-		if byUpdated {
+		if byArranged {
+			// 子の数は、並べたのと同じ 1 回の問い合わせで数えた値（並びと目印が食いちがわない）
+			next = fmt.Sprintf("%d-%d", last.ChildCount, last.ID)
+		} else if byUpdated {
 			t, err := parseTS(last.UpdatedAt)
 			if err != nil {
 				serverError(w, "更新日時の読み取りに失敗", err)
