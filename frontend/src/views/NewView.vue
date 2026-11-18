@@ -1,10 +1,22 @@
 <script setup lang="ts">
-// 投稿（画面設計書 2.4 節・5 節）：番号札（Idempotency-Key）で 2 回押しを防ぎ、書きかけで離れるときは確認する
-import { onBeforeUnmount, reactive, ref, watch } from 'vue'
+// 投稿（画面設計書 2.4 節・5 節）：番号札（Idempotency-Key）で 2 回押しを防ぎ、書きかけで離れるときは確認する。
+// アレンジして作る（screen-design-arrange.md 3 節・8.2 節）：同じ画面の別の開き方。arrange が真のとき、
+// URL の ?parent= の親を読んで入力欄に入れ、親の番号・読んだ version・材料と手順の写し（parentCopy）を一緒に送る。
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterLink, isNavigationFailure, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
-import { DRAFT_MISMATCH, DRAFT_UNREADABLE, PENDING_DROPPED, PENDING_EXPIRED, PENDING_NOT_STORED, PENDING_RESTORED, isPendingExpired } from '../draft'
+import {
+  DRAFT_MISMATCH,
+  DRAFT_UNREADABLE,
+  PENDING_DROPPED,
+  PENDING_EXPIRED,
+  PENDING_NOT_STORED,
+  PENDING_RESTORED,
+  arrangeTargetOf,
+  isPendingExpired,
+} from '../draft'
+import type { PendingPost } from '../draft'
 import { checkRecipe, formFingerprint, sameRecipe } from '../validate'
 import type { RecipeForm } from '../validate'
 import { emptyForm, fromPlain, plainForm, readDraftForm } from '../recipeForm'
@@ -12,9 +24,20 @@ import type { RecipeDetail } from '../recipeForm'
 import { DELETED_NOTICE, DIFFERENT_BLOCKED, DIFFERENT_LEFT, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
 import type { FormBanner } from '../saveError'
 import { useLeaveGuard } from '../leaveGuard'
-import { moveFocusToSubmit } from '../focus'
+import { focusAfter, moveFocusToSubmit, takeFocusTicket } from '../focus'
+import type { FocusTicket } from '../focus'
+import { parseRecipeId } from '../recipeId'
+import { ARRANGE_MSG as M, GEN_LIMIT, PARENT_BODY_FIELDS, bodyParentFields, parentFieldsOf, readParentDetail, readParentFields } from '../arrangeForm'
+import type { ParentInfo } from '../arrangeForm'
 import RecipeFields from '../components/RecipeFields.vue'
 import LeaveConfirm from '../components/LeaveConfirm.vue'
+
+const props = defineProps<{
+  /** アレンジして作る画面として開く（URL に ?parent= がある）。親が変わったら、NewEntry がこの画面を作り直す */
+  arrange?: boolean
+  /** URL の ?parent= の値そのまま（文字・配列・空のこともある。番号として読めなければ「見つかりませんでした」） */
+  parentParam?: unknown
+}>()
 
 const cs = useCookShare()
 const router = useRouter()
@@ -22,6 +45,46 @@ const router = useRouter()
 // この画面を開いた人（入力の持ち主）。ログインの期限切れで預けるとき、この人の id を一緒に預ける
 // （ログインが要る画面なので、開いた時点では必ずログインしている）
 const ownerId = cs.session.state.user?.id ?? null
+
+// ---------------------------------------------------------------- アレンジの開き方
+const arrangeOpen = props.arrange === true
+/** 親の番号（番号として読めなければ null＝見つからない画面） */
+const parentId = arrangeOpen ? parseRecipeId(props.parentParam) : null
+/**
+ * 画面の段階。ふつうの投稿は最初から ready。アレンジは、親を読めるまで loading、
+ * 読めない番号・親がない（404）は notfound、通信切れ・500・読めない返事は error
+ */
+const phase = ref<'loading' | 'error' | 'notfound' | 'ready'>(arrangeOpen ? (parentId === null ? 'notfound' : 'loading') : 'ready')
+/** アレンジとして送る画面か（「新しいレシピとして投稿する」で false になり、ふつうの投稿画面になる。URL は変えない＝決めたこと 8） */
+const arranging = ref(arrangeOpen && parentId !== null)
+/** 持っている親の情報（番号・読んだ version・写し・タイトル）。4 つはいつもそろって入れかえる（FA5b） */
+const parent = ref<ParentInfo | null>(null)
+/** 赤の帯の種類：409（親が先に更新）・404（投稿で親が見つからない）・400（親の情報の形のまちがい） */
+const arrangeBand = ref<'conflict' | 'notfound' | 'badinfo' | null>(null)
+/** 409 の返事の parent（親のいまの詳細）。「最新の元に合わせて書き直す」で使う */
+let conflictParent: unknown = null
+/** 世代の上限の 400 の文言（「投稿する」のすぐ上に出す。決めたこと 2） */
+const genLimit = ref<string | null>(null)
+/** 「元を読み込み直す」・書き直すための親の読み込みが失敗した一言（赤の帯はそのまま。決めたこと 5・6） */
+const reloadFail = ref(false)
+/** 置きかえる前の入力（新しいものが先頭）。画面の下の折りたたみに文字で残す（黙って消さない） */
+const previous = ref<RecipeForm[]>([])
+/** 親を読んでいるか（開く・もう一度読み込む）。「元を読み込み直す」「書き直す」の読み込み中も、それぞれ止める */
+const opening = ref(false)
+const reloading = ref(false)
+const rewriting = ref(false)
+/**
+ * 預かり（投稿の預かり・ログイン画面へ移るときの預かり）から入力を戻した画面か。
+ * 戻した画面では「書いている間に…削除されていました」の帯をどの場合も出さない（決めたこと 12）。
+ * また、離れるときはいつも確認を出す（入力は利用者のもの。親のままではない）
+ */
+let restoredScreen = false
+/** 親を読むとき、入力欄を親の中身で上書きしない（預かりの入力を戻したが、親の欄が読めなかった。FA8c） */
+let keepInput = false
+/** ログイン画面へ移るときの預かり（cs.draft）を、親を読めるまで空にしない（読めずに終わったとき、入力が黙って消えないように） */
+let draftPending = false
+/** 親が見つからず画面を開けなかったが、預かりの入力を「ふつうの投稿」の預かりに移した（一言を出す） */
+const handedOver = ref(false)
 
 const form = reactive(emptyForm())
 const errors = ref(noErrors())
@@ -37,46 +100,78 @@ let key = ''
  */
 let heldSince: number | null = null
 
+/** この画面が戻してよい預かりか：アレンジ画面は同じ親の預かりだけ、ふつうの投稿画面は親のない預かりだけ（決めたこと 9） */
+const myTarget = arranging.value ? parentId : null
+const isMine = (x: unknown) => arrangeTargetOf(x) === myTarget
+// 番号として読めない ?parent= は、預かりにも触らない（どの親のものとも言えない。見つからない画面だけを出す）
+const canRestore = !(arrangeOpen && parentId === null)
+
 // ① ログイン画面へ移る前に預けた入力を戻す（画面設計書 2.4 節）。
 // 預けた人とログイン中の人を、ここでも比べる（別のアカウントの入力を、別の人の画面に戻さない）
 let restored = false
-const d = cs.draft.peek()
+/** 預かりから読めた親の欄（そろって正しいときだけ。これがあれば親を読まずに開く。FA8） */
+let restoredParent: ParentInfo | null = null
+const d = canRestore ? cs.draft.peek() : null
 if (d && d.kind === 'new' && ownerId !== null) {
   const saved = readDraftForm(d.form)
   if (d.userId !== ownerId) {
     cs.flash.show(DRAFT_MISMATCH, 'notice')
+    cs.draft.clear()
+  } else if (!isMine(d)) {
+    // 別の親（またはふつうの投稿）の画面で預けたもの：使わず、消さない（その画面を開いたときに戻る）
   } else if (saved) {
     Object.assign(form, fromPlain(saved))
     restored = true
     if (typeof d.idempotencyKey === 'string' && d.idempotencyKey !== '') key = d.idempotencyKey
+    if (parentId !== null) {
+      restoredParent = readParentFields(d, parentId)
+      // 親の欄が読めず、親を読み直すときは、読めるまで預かりを空にしない
+      draftPending = restoredParent === null
+    }
+    if (!draftPending) cs.draft.clear()
   } else {
     // 同じ人の預かりなのに読めない（形がちがう）：黙って捨てず、戻せなかったと伝える
     cs.flash.show(DRAFT_UNREADABLE, 'notice')
+    cs.draft.clear()
   }
-  cs.draft.clear()
 }
 
 // ② 結果が分からない失敗のあとの投稿の預かり（U1〜U10・U14・U16）を戻す。預かりは番号札ごとの一覧。
 // 再読み込み・開き直しのあとも、入力と同じ番号札で送れるように。起こりうる組み合わせ：
-// - ① で何も戻していない → その人のいちばん新しい預かりを戻し、「前に書いていた内容を戻しました」を出す（残りは次に開いたとき）
+// - ① で何も戻していない → その人のいちばん新しい預かり（この画面のもの）を戻し、「前に書いていた内容を戻しました」を出す
 // - ① で同じ番号札の入力を戻した（預けたあと札が切れてログインし直した）→ 入力は ① のもの（新しいほう）で、札の期限だけ預かりで決める
 // - ① で別の入力（「新しいレシピとして投稿し直す」の引き継ぎ＝札なし など）を戻した → 預かりには触らない（U16）
 //   （いま開いた入力を優先する。預かりは消さずに残し、次に投稿画面を開いたときに一言つきで戻る＝黙って消さない）
+// アレンジ画面では、預かりに親の欄がそろっていれば、親を読まずにその値で開く（親が削除されていても開ける。FA8・FA8b）
 let pendingNotice: FormBanner = null
-if (ownerId !== null) {
+/** 戻した投稿の預かり（親を読めなかったとき「ふつうの投稿」の預かりに移すため） */
+let restoredPending: PendingPost | null = null
+/** 期限切れで使わない番号札の預かり。親を読めたら外す（それまでは、入力の置き場として残す） */
+let expiredKey: string | null = null
+if (ownerId !== null && canRestore) {
   // 別の人の預かり：戻さずに捨てる（ログインしたときにも捨てているが、すり抜けた場合のため）
   if (cs.pendingPost.discardIfOtherUser(ownerId)) cs.flash.show(DRAFT_MISMATCH, 'notice')
   const sameKey = restored && key !== '' && cs.pendingPost.has(key)
-  // ① で同じ番号札を戻したときは、その札の預かりを見る。何も戻していないときは、いちばん新しい預かりを見る
-  const p = sameKey ? cs.pendingPost.find(key) : restored ? null : cs.pendingPost.newestFor(ownerId, readDraftForm)
+  // ① で同じ番号札を戻したときは、その札の預かりを見る。何も戻していないときは、この画面のいちばん新しい預かりを見る
+  const p = sameKey ? cs.pendingPost.find(key) : restored ? null : cs.pendingPost.newestFor(ownerId, readDraftForm, isMine)
   if (p) {
     const saved = restored ? plainForm(form) : readDraftForm(p.form)
     if (saved) {
       if (!restored) Object.assign(form, fromPlain(saved))
+      restoredPending = p
+      // 親の欄は ① のものを先に使い、なければ預かりのもの（期限切れでも、親の欄は預かりのまま使う。決めたこと 10）
+      if (parentId !== null && !restoredParent) restoredParent = readParentFields(p, parentId)
       if (isPendingExpired(p.savedAt, cs.now())) {
         // 6 日を過ぎた・時計が戻った：サーバーで番号札が切れているかもしれないので使わない（入力は戻したまま）。
-        // 番号札は新しく作り、前の投稿が保存されたかを一覧で確かめてもらう（古い札は置き場からも外す。ほかの札の預かりは残す）
-        cs.pendingPost.remove(p.idempotencyKey)
+        // 番号札は新しく作り、前の投稿が保存されたかを一覧で確かめてもらう（古い札は置き場からも外す。ほかの札の預かりは残す）。
+        // ただし、アレンジ画面で親の欄が読めず親を読み直すときは、親を読めるまで外さない
+        // （親が見つからずに画面を開けないと、入力がこの画面のメモリにしか残らず、閉じると黙って消えるため）
+        if (parentId !== null && !restoredParent) {
+          expiredKey = p.idempotencyKey
+        } else {
+          cs.pendingPost.remove(p.idempotencyKey)
+          restoredPending = null
+        }
         key = ''
         pendingNotice = { kind: 'notice', lines: [PENDING_EXPIRED] }
       } else {
@@ -85,6 +180,7 @@ if (ownerId !== null) {
         // 預かりから戻した（① の引き継ぎではない）：黙って出さず、一言を付ける（U16）
         if (!restored) cs.flash.show(PENDING_RESTORED, 'notice')
       }
+      restored = true
     }
   }
   // 預かりの中身が壊れていた（全体・1 件）：黙って捨てず、戻せなかったと伝える
@@ -92,16 +188,35 @@ if (ownerId !== null) {
 }
 if (!key) key = cs.randomId()
 if (pendingNotice) banner.value = pendingNotice
+if (arrangeOpen && restored) restoredScreen = true
 
-/** いまの入力と番号札を、投稿の預かりに書く（結果が分からない失敗の「その場」と、そのあと入力を直したとき） */
-function writePending(k: string) {
+/** いまの画面の親の欄（アレンジでなければ null） */
+const currentParent = () => (arranging.value ? parent.value : null)
+/** 預かりに入れる親の欄（アレンジ画面のときだけ。親をまだ読めていなくても、どの親の画面の預かりかの印は入れる） */
+const arrangeFieldsFor = (of: number | null, p: ParentInfo | null) => (of === null ? {} : parentFieldsOf(of, p))
+
+/**
+ * いまの入力と番号札を、投稿の預かりに書く（結果が分からない失敗の「その場」と、そのあと入力を直したとき）。
+ * of・p：送った時点の「どの親の画面か」と親の情報（送っている間に離れたあとの後始末でも、送った中身のまま預ける）
+ */
+function writePending(k: string, of: number | null = arranging.value ? parentId : null, p: ParentInfo | null = currentParent()) {
   if (ownerId === null) return
   if (heldSince === null) heldSince = cs.now()
-  const { dropped, stored } = cs.pendingPost.upsert({ userId: ownerId, idempotencyKey: k, savedAt: heldSince, form: plainForm(form) })
+  const { dropped, stored } = cs.pendingPost.upsert({
+    userId: ownerId,
+    idempotencyKey: k,
+    savedAt: heldSince,
+    form: plainForm(form),
+    ...arrangeFieldsFor(of, p),
+  })
   // 上限（5 件）を超えて、最も古い書きかけを捨てた：黙って捨てない（U14）
   if (dropped > 0) cs.flash.show(PENDING_DROPPED, 'notice')
   // sessionStorage に書けず、この画面のメモリにしか預けられなかった：「預かってあります」と黙って思わせない
   if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
+}
+/** 親の情報が変わったとき（読み直し・書き直し）：預けていれば、預かりの親の欄も新しくする（再読み込みのあと古い親の欄で開かない） */
+function syncPending() {
+  if (heldSince !== null && !sending.value) writePending(key)
 }
 /** 番号札を捨てるとき（成功・404）：その札の預かりだけを外す。別の札の預かり（② で残したもの）は消さない */
 function dropPending(k: string) {
@@ -156,9 +271,15 @@ watch(
   { deep: true },
 )
 
-// 何も入れていない形と比べて「入力があるか」を決める（空の行を足しただけは数えない）
+// 「入力があるか」を決める基準。ふつうの投稿は何も入れていない形、アレンジは読んだ親の中身（変えていなければ確認しない。決めたこと 7）
 const EMPTY = formFingerprint(plainForm(emptyForm()))
-const dirty = () => formFingerprint(plainForm(form)) !== EMPTY
+let baseline = EMPTY
+const dirty = () => {
+  if (phase.value !== 'ready') return false
+  // 預かりから戻した入力・置きかえる前の入力（折りたたみ）があるときは、いつも確認する（離れると見られなくなる）
+  if (restoredScreen || previous.value.length > 0) return true
+  return formFingerprint(plainForm(form)) !== baseline
+}
 const leave = useLeaveGuard(dirty)
 
 let alive = true
@@ -169,22 +290,256 @@ onBeforeUnmount(() => {
 // 送っている間も、印（フォーカス）が行き場を失わないように使う（focus.ts）
 const formEl = ref<HTMLFormElement | null>(null)
 const submitBtn = ref<HTMLButtonElement | null>(null)
+const errorBox = ref<HTMLElement | null>(null)
+const notFoundBox = ref<HTMLElement | null>(null)
+const bandEl = ref<HTMLElement | null>(null)
+/** 印の行き先：入力欄の最初（タイトル）。RecipeFields の id は「new-title」 */
+const titleInput = () => formEl.value?.querySelector<HTMLElement>('#new-title') ?? null
 
+/** 「← 戻る」「やめる」の行き先：アレンジ画面は親の詳細（親の番号が読めないときは一覧） */
+const backTo = computed(() => (parentId === null ? '/' : `/recipes/${parentId}`))
+/** 投稿を押せない（送っている・親が決まっていない・親を読み直している）。押せない形は aria-disabled（disabled にしない） */
+const blocked = computed(() => sending.value || (arranging.value && (parent.value === null || reloading.value || rewriting.value)))
+
+// ---------------------------------------------------------------- 親を読む
+/**
+ * 親の詳細を読む頼みごとの番号札。頼むたびに増やし、返事が届いた時点で「最後に頼んだもの」のときだけ使う
+ * （別の親へ移った・「新しいレシピとして投稿する」を押した・画面を離れたあとに届いた古い返事で、入力・親の欄を書きかえない）
+ */
+let reqSeq = 0
+type ParentResult = { kind: 'ok'; info: ParentInfo; form: RecipeForm } | { kind: 'notfound' } | { kind: 'failed' } | { kind: 'stale' }
+async function fetchParent(): Promise<ParentResult> {
+  const my = ++reqSeq
+  const who = cs.session.state.user?.id ?? null
+  // 返事が届いた時点で、まだ同じ頼みごと・同じ画面・同じ人・まだアレンジとして送る画面か
+  const current = () => alive && my === reqSeq && arranging.value && who === ownerId && (cs.session.state.user?.id ?? null) === who
+  try {
+    // 親の詳細はログインなしでも読める（札を付けない：札の取り直しを待たず、取り直しの失敗で画面を止めない）
+    const { data } = await cs.session.call<{ recipe?: unknown }>('GET', `/api/recipes/${parentId}`)
+    if (!current()) return { kind: 'stale' }
+    const got = readParentDetail(data?.recipe, parentId as number)
+    // 2xx でも中身が読めない（番号がちがう・version がない）：使わず、読み込めなかった扱い
+    return got ? { kind: 'ok', ...got } : { kind: 'failed' }
+  } catch (e) {
+    if (!current()) return { kind: 'stale' }
+    // 404 は本物のサーバーの断り（code あり）のときだけ。code のない 4xx（途中の機械の HTML）は NetworkError になって「読み込めませんでした」
+    if (e instanceof ApiError && e.status === 404) return { kind: 'notfound' }
+    return { kind: 'failed' }
+  }
+}
+
+/** 親が見つからず画面を開けなかったが、預かりの入力がある：「ふつうの投稿」の預かりに移す（黙って使われないままにしない） */
+function handOverKeptInput() {
+  if (!keepInput || ownerId === null) return
+  const f = plainForm(form)
+  if (restoredPending) {
+    // 番号札・預けた時刻・入力はそのまま。親の欄だけ外す（ふつうの投稿画面が戻せる形にする）
+    const { arrangeOf: _a, parentRecipeId: _r, parentVersion: _v, parentCopy: _c, parentTitle: _t, ...plain } = restoredPending
+    const { stored } = cs.pendingPost.upsert({ ...plain, form: f })
+    if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
+    handedOver.value = true
+  }
+  if (draftPending) {
+    if (!cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: f })) cs.flash.show(PENDING_NOT_STORED, 'error')
+    draftPending = false
+    handedOver.value = true
+  }
+}
+
+/** 画面を開くとき・「もう一度読み込む」：親を読んで、入力欄・親の欄・帯を作る。ticket があれば、終わったあと印を移す */
+async function openParent(ticket: FocusTicket | null) {
+  phase.value = 'loading'
+  opening.value = true
+  const r = await fetchParent()
+  if (r.kind === 'stale') return
+  opening.value = false
+  if (r.kind === 'ok') {
+    parent.value = r.info
+    if (!keepInput) {
+      Object.assign(form, fromPlain(r.form))
+      baseline = formFingerprint(plainForm(form))
+    }
+    phase.value = 'ready'
+    // 親を読めたので、ログイン画面へ移るときの預かりは入力欄に移し終えた
+    if (draftPending) {
+      cs.draft.clear()
+      draftPending = false
+    }
+    // 期限切れの番号札の預かりも、ここで外す（入力は画面に戻っていて、番号札は新しくした）
+    if (expiredKey !== null) {
+      cs.pendingPost.remove(expiredKey)
+      expiredKey = null
+      restoredPending = null
+    }
+    syncPending()
+    await nextTick()
+    if (ticket) focusAfter(ticket, titleInput())
+  } else if (r.kind === 'notfound') {
+    phase.value = 'notfound'
+    handOverKeptInput()
+    await nextTick()
+    if (ticket) focusAfter(ticket, notFoundBox.value?.querySelector<HTMLElement>('a.btn') ?? null)
+  } else {
+    phase.value = 'error'
+    await nextTick()
+    // また失敗したときは、出し直した「もう一度読み込む」へ
+    if (ticket) focusAfter(ticket, errorBox.value?.querySelector<HTMLElement>('button') ?? null)
+  }
+}
+function retry() {
+  if (opening.value) return // 続けて 2 回押しても、読み込みは 1 回
+  void openParent(takeFocusTicket())
+}
+
+if (arranging.value) {
+  if (restoredParent) {
+    // 預かりの親の欄で開く（親を読まない。読み込みの前に親が削除されても、開けて同じ番号札で送れる。FA8b）
+    parent.value = restoredParent
+    phase.value = 'ready'
+    // ① の預かりに親の欄がなく、② の同じ番号札の預かりから親の欄が読めたとき：① の預かりはもう画面に移し終えた
+    if (draftPending) {
+      cs.draft.clear()
+      draftPending = false
+    }
+    syncPending()
+  } else {
+    // 預かりの入力を戻したが親の欄が読めない（FA8c）：入力は残して、親の欄と帯だけを親から作る
+    keepInput = restored
+    void openParent(null)
+  }
+}
+
+// ---------------------------------------------------------------- 帯のボタン
+/** 「最新の元に合わせて書き直す」（409）：入力欄と親の欄を、返事の parent（使えなければ親を読み直したもの）にそろって置きかえる */
+async function rewrite() {
+  // 帯が 409 のときだけ（続けて 2 回押すと、描画の前の 2 回目で、置きかえ済みの入力を「直前の入力」にもう一度積んでしまう）
+  if (arrangeBand.value !== 'conflict' || rewriting.value || sending.value || parentId === null) return
+  const ticket = takeFocusTicket()
+  let got = readParentDetail(conflictParent, parentId)
+  if (!got) {
+    // 409 の返事に parent がない・使えない：親の詳細を読む（決めたこと 6）
+    rewriting.value = true
+    reloadFail.value = false
+    const r = await fetchParent()
+    if (r.kind === 'stale') return
+    rewriting.value = false
+    if (r.kind === 'notfound') {
+      // 親がもう無い：「新しいレシピとして投稿する」だけにする（入力・親の欄はそのまま。決めたこと 5 と同じ）
+      arrangeBand.value = 'notfound'
+      await nextTick()
+      focusAfter(ticket, bandEl.value?.querySelector<HTMLElement>('button') ?? null)
+      return
+    }
+    if (r.kind === 'failed') {
+      reloadFail.value = true
+      return
+    }
+    got = { info: r.info, form: r.form }
+  }
+  // 置きかえる前の入力は、折りたたみに残す（コピーして使える。黙って消さない）
+  previous.value = [plainForm(form), ...previous.value]
+  parent.value = got.info
+  Object.assign(form, fromPlain(got.form))
+  baseline = formFingerprint(plainForm(form))
+  conflictParent = null
+  arrangeBand.value = null
+  reloadFail.value = false
+  genLimit.value = null
+  errors.value = noErrors()
+  banner.value = null
+  syncPending()
+  await nextTick()
+  // 赤の帯とボタンが消えるので、印はタイトル欄へ（決めたこと 4）
+  focusAfter(ticket, titleInput())
+}
+
+/** 「元を読み込み直す」（400）：親をもう一度読み、親の欄（version・写し・タイトル）だけ新しくする。入力は書き換えない */
+async function reloadParent() {
+  if (arrangeBand.value !== 'badinfo' || reloading.value || sending.value) return
+  const ticket = takeFocusTicket()
+  reloading.value = true
+  reloadFail.value = false
+  const r = await fetchParent()
+  if (r.kind === 'stale') return
+  reloading.value = false
+  if (r.kind === 'ok') {
+    parent.value = r.info
+    arrangeBand.value = null
+    syncPending()
+    await nextTick()
+    // 帯が消えるので、印はタイトル欄へ
+    focusAfter(ticket, titleInput())
+  } else if (r.kind === 'notfound') {
+    // 親がもう無い：帯を「見つかりませんでした」に切りかえ、ボタンは「新しいレシピとして投稿する」だけ（決めたこと 5）
+    arrangeBand.value = 'notfound'
+    await nextTick()
+    focusAfter(ticket, bandEl.value?.querySelector<HTMLElement>('button') ?? null)
+  } else {
+    // 失敗：赤の帯とボタンはそのまま、「読み込めませんでした」を一言（もう一度押せる）
+    reloadFail.value = true
+  }
+}
+
+/**
+ * 「新しいレシピとして投稿する」：親の欄を外して、ふつうの投稿画面にする。入力は残す。押しただけでは送らない。
+ * 番号札は新しくする（親の欄を外した本文は、前の本文と中身がちがうため。frontend-test-contract.md 8 節）
+ */
+async function postAsNew() {
+  // もうふつうの投稿画面なら何もしない（続けて 2 回押したとき、番号札を余分に作り直さない）
+  if (sending.value || !arranging.value) return
+  const ticket = takeFocusTicket()
+  // 読み込み途中の親の返事は、このあと届いても使わない（親の欄・帯を作り直さない）
+  reqSeq++
+  reloading.value = false
+  rewriting.value = false
+  // 前の番号札は 400・404 で断られた（サーバーは使い切っていない）ので、その札の預かりは外してよい。入力は画面に残っている
+  if (heldSince !== null) dropPending(key)
+  arranging.value = false
+  parent.value = null
+  conflictParent = null
+  arrangeBand.value = null
+  reloadFail.value = false
+  genLimit.value = null
+  banner.value = null
+  key = cs.randomId()
+  heldSince = null
+  baseline = EMPTY
+  await nextTick()
+  // 帯が消えるので、印はタイトル欄へ（決めたこと 4）
+  focusAfter(ticket, titleInput())
+}
+
+/** 409 の帯の「やめる」・下の「やめる」：アレンジ画面は親の詳細へ（離れる確認の決まりに従う） */
+function quit() {
+  void router.push(backTo.value)
+}
+
+// ---------------------------------------------------------------- 送る
 async function submit() {
   if (sending.value) return // 2 回押し
+  // 親が決まっていない・親を読み直している間は送らない（送る中身の親の欄が、あとで届く返事で変わるため。ボタンは aria-disabled）
+  if (blocked.value) return
   const { body, errors: found, ok } = checkRecipe(plainForm(form))
   errors.value = found
   banner.value = null
   if (!ok) return
   moveFocusToSubmit(formEl.value, submitBtn.value)
+  // 送った時点の親（送っている間は帯のボタンが出ないので変わらないが、離れたあとの後始末でも送った値を使う）
+  const sentParent = currentParent()
+  const sentOf = arranging.value ? parentId : null
+  arrangeBand.value = null
+  genLimit.value = null
+  reloadFail.value = false
   sending.value = true
   const sentKey = key
   // 送った時点の入力（送っている間は入力欄を押せないので、画面の入力と同じ。離れたあとの後始末で比べるのに使う）
   const sentForm = plainForm(form)
+  // アレンジは、親の番号・読んだ version・写しを、いつも一緒に送る（親が生きていても。写しは入力欄の写しではない）
+  const sendBody = sentParent ? { ...body, ...bodyParentFields(sentParent) } : body
   try {
-    const res = await cs.session.call<{ recipe: RecipeDetail }>('POST', '/api/recipes', {
+    const res = await cs.session.call<{ recipe: RecipeDetail & { arrange?: { parentDeleted?: unknown } } }>('POST', '/api/recipes', {
       auth: true,
-      body,
+      body: sendBody,
       headers: { 'Idempotency-Key': sentKey },
     })
     const saved = res.data?.recipe
@@ -192,14 +547,17 @@ async function submit() {
     if (!saved || typeof saved.id !== 'number') throw new NetworkError('サーバーの返事を読めませんでした')
     cs.listVersion.n++ // 一覧が開いていても古くならないよう、読み直させる
     const differs = res.status === 200 && !sameRecipe(body, saved)
+    // 書いている間に親が削除されていた：201（この送信で作られた）で parentDeleted が真のときだけ。
+    // 200（同じ番号札の再送）・預かりを戻した画面では出さない（親が生きているうちに保存されたかもしれず、「書いている間に」が嘘になる）
+    const deletedWhileWriting = sentParent !== null && res.status === 201 && saved.arrange?.parentDeleted === true && !restoredScreen
     if (!alive) {
-      // 送っている間に別の画面へ移った：引き戻さず、いまの画面の上に知らせだけ出す。
+      // 送っている間に別の画面へ移った：引き戻さず、いまの画面の上に知らせだけ出す（橙の帯は、離れた画面には出さない）。
       if (differs) {
         // 前の送信がすでに保存されていて、中身が送った入力とちがう（U3）：「投稿しました」とは言わない（送った内容は保存されていない）。
         // 直した入力は、そのレシピの編集の預かりに引き継ぎ、開いて直してもらう（黙って捨てない）
         if (!handOffAlreadySaved(saved, sentForm)) {
           // そのレシピに前の編集の預かりがあって引き継げない：投稿の預かりに残す（同じ札の預かりがもうあれば書きかえない）
-          if (!cs.pendingPost.has(sentKey)) writePending(sentKey)
+          if (!cs.pendingPost.has(sentKey)) writePending(sentKey, sentOf, sentParent)
           cs.flash.show(`「${saved.title}」は、${DIFFERENT_BLOCKED}`, 'notice')
           return
         }
@@ -214,7 +572,7 @@ async function submit() {
     if (differs && !handOffAlreadySaved(saved, sentForm)) {
       // 中身がちがう（U3）が、そのレシピに前の編集の預かりがあって引き継げない：どちらの入力も失わないよう、
       // 編集の預かりは上書きせず、この入力は画面と投稿の預かり（同じ番号札）に残す。編集の書きかけを先に片づけてもらう
-      writePending(sentKey)
+      writePending(sentKey, sentOf, sentParent)
       banner.value = { kind: 'notice', lines: [DIFFERENT_BLOCKED] }
       return
     }
@@ -226,6 +584,8 @@ async function submit() {
       cs.flash.show(DIFFERENT_NOTICE, 'notice', { navigating: true })
       nav = await router.replace(`/recipes/${saved.id}/edit`)
     } else {
+      // できた子の詳細の上に、橙の帯を出す（移った先に出すので navigating）
+      if (deletedWhileWriting) cs.flash.show(M.deletedWhileWriting, 'arrange', { navigating: true })
       nav = await router.replace(`/recipes/${saved.id}`)
     }
     // 成功した分は、移れたかどうかに関わらず預かりから外す（U14「成功した分だけ外す」）。
@@ -245,22 +605,28 @@ async function submit() {
       // （「一覧で確かめて」と言ったとき、開いている一覧が古いままにならないように）
       if (isUncertain(e)) {
         cs.rereadListAfter(e)
-        // 入力と番号札も預ける（このあと投稿画面を開き直して書き直しても、同じ札で送れて 2 件にならない）。
+        // 入力と番号札（アレンジなら親の欄も）を預ける（このあと投稿画面を開き直して書き直しても、同じ札で送れて 2 件にならない）。
         // ただし、同じ札の預かりがもうあれば書きかえない（新しく開いた画面がそれを戻して直していたら、古い中身で上書きしない）
-        if (!cs.pendingPost.has(sentKey)) writePending(sentKey)
+        if (!cs.pendingPost.has(sentKey)) writePending(sentKey, sentOf, sentParent)
       }
       // 404（番号札のレシピが削除されていた）：預かりは外さない。この画面の入力は、もう預かりにしか残っていない
       // （次に投稿画面を開くと戻り、送ると 404 で新しい番号札に変わる＝黙って消さない）
-      cs.flash.show(leftSaveMessage(e, body.title, 'new'), 'error')
+      // アレンジの画面から離れたあとの返事（409・通信切れなど）は、いまの別の画面に赤の帯を出さず、知らせ（黄）にする
+      // （frontend-test-contract.md 8 節「待つ間に変わる場面」：古い返事で帯を出さない。結果そのものは黙らずに伝える）
+      cs.flash.show(leftSaveMessage(e, body.title, 'new'), sentOf !== null ? 'notice' : 'error')
       return
     }
-    // 結果が分からない失敗：その場で、入力・番号札・預けた時刻を預ける（再読み込み・開き直しのあとも同じ札で送れる）。
+    // 結果が分からない失敗：その場で、入力・番号札・預けた時刻（アレンジなら親の欄も）を預ける（再読み込み・開き直しのあとも同じ札で送れる）。
     // 400 などサーバーが断ったと確かな失敗では預けない（札は使い切られず、入力も画面に残っている）
-    if (isUncertain(e)) writePending(sentKey)
+    if (isUncertain(e)) writePending(sentKey, sentOf, sentParent)
+    const fields: Record<string, string> = e instanceof ApiError ? { ...(e.fields ?? {}) } : {}
     if (e instanceof SessionExpiredError) {
-      // 取り直しもだめ：入力と番号札を預けて、ログイン画面へ（この強制的な移動では確認を出さない）
+      // 取り直しもだめ：入力と番号札（アレンジなら親の欄も）を預けて、ログイン画面へ（この強制的な移動では確認を出さない）
       // sessionStorage に書けなかったら（メモリだけ）、画面を閉じると消えることを伝える（ログイン画面と戻った画面まで出す）
-      if (ownerId !== null && !cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form) })) {
+      if (
+        ownerId !== null &&
+        !cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form), ...arrangeFieldsFor(sentOf, sentParent) })
+      ) {
         cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: 2 })
       }
       leave.release()
@@ -270,11 +636,33 @@ async function submit() {
         leave.hold()
         cs.draft.clear()
       }
+    } else if (sentParent !== null && e instanceof ApiError && e.status === 409) {
+      // 親が先に更新された：入力は消さない。黙って最新の親で送り直さない（差分が事実とずれるため）。2 つのボタンで選んでもらう
+      conflictParent = e.body && typeof e.body === 'object' ? (e.body as { parent?: unknown }).parent : null
+      arrangeBand.value = 'conflict'
+    } else if (sentParent !== null && e instanceof ApiError && e.status === 404 && 'parentRecipeId' in fields) {
+      // 親が見つからない（番号が使われたことがない・削除済みで写しなし）：入力は消さず、「新しいレシピとして投稿する」を出す
+      arrangeBand.value = 'notfound'
     } else if (e instanceof ApiError && e.status === 404) {
       // 同じ番号札のレシピが削除されていた：新しい番号札に変え、自動では送らない（古い札の預かりも捨てる）
       dropPending(sentKey)
       key = cs.randomId()
       banner.value = { kind: 'notice', lines: [DELETED_NOTICE] }
+    } else if (sentParent !== null && e instanceof ApiError && e.status === 400 && PARENT_BODY_FIELDS.some((k) => k in fields)) {
+      // 親の欄の 400。世代の上限と形のまちがいは、どちらも fields.parentRecipeId に載るので、文言で見分ける（決めたこと 1）
+      if (fields.parentRecipeId === GEN_LIMIT) {
+        genLimit.value = GEN_LIMIT
+        delete fields.parentRecipeId
+      }
+      const badParent = PARENT_BODY_FIELDS.some((k) => k in fields)
+      for (const k of PARENT_BODY_FIELDS) delete fields[k]
+      if (badParent) arrangeBand.value = 'badinfo'
+      // 親の欄でない理由（タイトルなど）が一緒に来たときは、今までどおり欄の下・帯に出す（黙って捨てない）
+      if (Object.keys(fields).length > 0) {
+        const r = describeFailure(new ApiError(e.status, e.code, e.detail, fields, e.body), 'new')
+        errors.value = r.errors
+        banner.value = r.banner
+      }
     } else {
       const r = describeFailure(e, 'new')
       errors.value = r.errors
@@ -284,21 +672,90 @@ async function submit() {
     if (alive) sending.value = false
   }
 }
+
+/** 赤の帯の文言 */
+const bandText = computed(() =>
+  arrangeBand.value === 'conflict' ? M.conflict : arrangeBand.value === 'notfound' ? M.notFound : arrangeBand.value === 'badinfo' ? M.badInfo : '',
+)
 </script>
 
 <template>
-  <RouterLink to="/">← 戻る</RouterLink>
-  <h1>レシピを投稿する</h1>
-  <form ref="formEl" class="form recipe-form" novalidate @submit.prevent="submit">
-    <div v-if="banner" class="banner" :class="`banner-${banner.kind}`" :role="banner.kind === 'error' ? 'alert' : 'status'">
-      <p v-for="(line, i) in banner.lines" :key="i" class="banner-line">{{ line }}</p>
+  <!-- 親が見つからない（番号が読めない・存在しない・削除済み）：入力欄は出さない（親なしの投稿に化けさせない） -->
+  <div v-if="phase === 'notfound'" ref="notFoundBox">
+    <RouterLink :to="backTo">← 戻る</RouterLink>
+    <p class="banner banner-notice" role="status">{{ M.notFound }}</p>
+    <p v-if="handedOver" class="banner banner-notice" role="status">{{ M.handedOver }}</p>
+    <RouterLink to="/recipes/new" class="btn btn-block">{{ M.newLink }}</RouterLink>
+  </div>
+
+  <!-- 親の読み込みの失敗（500・通信切れ・読めない返事）：やり直せば直るかもしれないので「見つかりません」とは言わない -->
+  <div v-else-if="phase === 'error'" ref="errorBox">
+    <RouterLink :to="backTo">← 戻る</RouterLink>
+    <p class="banner banner-error" role="alert">{{ M.loadFail }}</p>
+    <button type="button" class="btn btn-block" @click="retry">{{ M.retry }}</button>
+  </div>
+
+  <!-- 親を読み込んでいる間：入力欄は出さない（読み込めたら親の中身で上書きするため）。「投稿する」は押せない形 -->
+  <div v-else-if="phase === 'loading'">
+    <RouterLink :to="backTo">← 戻る</RouterLink>
+    <h1>レシピを投稿する</h1>
+    <p class="muted" role="status">{{ M.loading }}</p>
+    <button type="button" class="btn btn-primary btn-block" aria-disabled="true">投稿する</button>
+  </div>
+
+  <template v-else>
+    <RouterLink :to="backTo">← 戻る</RouterLink>
+    <h1>レシピを投稿する</h1>
+    <!-- 橙の帯（アレンジのあいだ常に出す）。色だけに頼らず「🌱」と文言で伝える -->
+    <p v-if="arranging && parent" class="arrange-band" role="status">🌱「{{ parent.title }}」をアレンジして作ります</p>
+    <!-- 409・404・400（親の情報）の赤の帯。ボタンは帯の中（押す場所の近く） -->
+    <div v-if="arrangeBand" ref="bandEl" class="banner banner-error arrange-fail" role="alert">
+      <p class="banner-line">{{ bandText }}</p>
+      <div class="arrange-fail-actions">
+        <template v-if="arrangeBand === 'conflict'">
+          <button type="button" class="btn btn-block" :aria-disabled="rewriting ? 'true' : undefined" @click="rewrite">{{ M.rewrite }}</button>
+          <button type="button" class="btn btn-block" @click="quit">{{ M.quit }}</button>
+        </template>
+        <template v-else-if="arrangeBand === 'badinfo'">
+          <button type="button" class="btn btn-block" :aria-disabled="reloading ? 'true' : undefined" @click="reloadParent">{{ M.reloadParent }}</button>
+          <button type="button" class="btn btn-block" @click="postAsNew">{{ M.postAsNew }}</button>
+        </template>
+        <button v-else type="button" class="btn btn-block" @click="postAsNew">{{ M.postAsNew }}</button>
+      </div>
     </div>
-    <RecipeFields :form="form" :errors="errors" :disabled="sending" id-prefix="new" />
-    <div class="form-actions">
-      <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは submit() の sending で止める -->
-      <button ref="submitBtn" type="submit" class="btn btn-primary btn-block" :aria-disabled="sending ? 'true' : undefined">{{ sending ? '送っています…' : '投稿する' }}</button>
-      <button type="button" class="btn btn-block" @click="router.push('/')">やめる</button>
-    </div>
-  </form>
+    <!-- 親の読み直しの失敗（赤の帯はそのまま） -->
+    <p v-if="reloadFail" class="banner banner-error" role="alert">{{ M.loadFail }}</p>
+    <form ref="formEl" class="form recipe-form" novalidate @submit.prevent="submit">
+      <div v-if="banner" class="banner" :class="`banner-${banner.kind}`" :role="banner.kind === 'error' ? 'alert' : 'status'">
+        <p v-for="(line, i) in banner.lines" :key="i" class="banner-line">{{ line }}</p>
+      </div>
+      <RecipeFields :form="form" :errors="errors" :disabled="sending" id-prefix="new" />
+      <!-- 世代の上限：対応する欄がないので、「投稿する」のすぐ上にサーバーの文言のまま出す（決めたこと 2） -->
+      <p v-if="genLimit" class="field-error" role="alert">{{ genLimit }}</p>
+      <div class="form-actions">
+        <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは submit() の sending で止める -->
+        <button ref="submitBtn" type="submit" class="btn btn-primary btn-block" :aria-disabled="blocked ? 'true' : undefined">{{ sending ? '送っています…' : '投稿する' }}</button>
+        <button type="button" class="btn btn-block" @click="quit">やめる</button>
+      </div>
+    </form>
+    <!-- 置きかえる前の入力（「最新の元に合わせて書き直す」）。コピーして使えるよう、文字で残す（新しいものが先） -->
+    <details v-if="previous.length" class="arrange-prev">
+      <summary>{{ M.previous }}</summary>
+      <div v-for="(p, i) in previous" :key="i" class="arrange-prev-item">
+        <p>タイトル：{{ p.title }}</p>
+        <p v-if="p.description">説明：{{ p.description }}</p>
+        <p v-if="p.minutes">調理時間：{{ p.minutes }}</p>
+        <p v-if="p.servings">人数分：{{ p.servings }}</p>
+        <p>材料：</p>
+        <ul>
+          <li v-for="(r, j) in p.ingredients" :key="j">{{ r.name }} {{ r.amount }}</li>
+        </ul>
+        <p>手順：</p>
+        <ol>
+          <li v-for="(s, j) in p.steps" :key="j">{{ s }}</li>
+        </ol>
+      </div>
+    </details>
+  </template>
   <LeaveConfirm v-if="leave.asking.value" :kept="isHeld()" @leave="leave.leave" @stay="leave.stay" />
 </template>

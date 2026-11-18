@@ -64,7 +64,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router }
 
 テストは [screen-design-arrange.md](screen-design-arrange.md)（1・3・8・8.2 節）と [scenarios-arrange.md](scenarios-arrange.md) の FA1〜FA9・FA5b・FA6b・FA6c・FA7b・FA8b・FA8c、預かりの決まり（[screen-design.md](screen-design.md) 2.4 節・[scenarios-uncertain-failure.md](scenarios-uncertain-failure.md)）だけから書く。API の形は [api-design-arrange.md](api-design-arrange.md)（3 節。3.2 の表・3.4 節）。
 
-- **URL**：`/recipes/new?parent=<番号>`（ログイン必要）。`/recipes/new`（`parent` なし）は今までの投稿画面のまま。`createCookShare` の引数（`deps`）は変えない。今ある「準備中です」のテスト（`arrange-entry.test.ts` の「つなぎ」の分）は、本物の画面に置きかえるので**書きかえる**（消さない。同じ場面を本物の動きで確かめる）。
+- **URL**：`/recipes/new?parent=<番号>`（ログイン必要）。`/recipes/new`（`parent` なし）は今までの投稿画面のまま。`createCookShare` の引数（`deps`）は変えない。今ある「準備中です」のテスト（`review-fixes.test.ts` の「指摘 1」の「つなぎ」の分。2026-11-18 に、前に書いていたファイル名 `arrange-entry.test.ts` を直した）は、本物の画面に置きかえるので**書きかえる**（消さない。同じ場面を本物の動きで確かめる）。
 - **偽のサーバー（`src/testing/fakeApi.ts`）に足す**：
   - `POST /api/recipes` に、`parentRecipeId`・`parentVersion`・`parentCopy` を受ける。呼び出しの記録から**送った本文を取り出せる**（`Idempotency-Key` も）。**返事は、テストごとに仕込める**：201（`recipe.arrange` つき。`parentDeleted` の真偽も）・200（同じ番号札の再送）・409（`parent`＝親のいまの詳細）・404（`fields.parentRecipeId`）・400（`fields.parentCopy`／`fields.parentVersion`／`fields.parentRecipeId`）・400（世代の上限。サーバーの文言）・通信切れ・500・読めない返事（HTML）・遅延。**サーバーの計算（世代・版の比べ・親の有無）は偽のサーバーにしない**。仕込んだとおりに返し、画面が自分で計算していないことを確かめる。
   - 親の詳細（`GET /api/recipes/:id`）を、遅延・404・500・通信切れ・版（`version`）の違いを仕込んで返せる（第 1 段階の編集の `version` と同じ形）。

@@ -179,6 +179,12 @@ a {
 .banner-done {
   background: var(--green-bg);
 }
+/* アレンジに関わる知らせ（橙。色だけに頼らず、文言でも伝える） */
+.banner-arrange {
+  background: var(--orange-bg);
+  color: var(--orange);
+  overflow-wrap: anywhere;
+}
 
 /* 一覧 */
 .chips {

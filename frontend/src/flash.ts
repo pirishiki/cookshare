@@ -4,7 +4,8 @@
 import { reactive } from 'vue'
 import type { Router } from 'vue-router'
 
-export type FlashKind = 'notice' | 'error' | 'done'
+// arrange：アレンジに関わる知らせ（橙。「書いている間に、元のレシピが削除されていました…」。screen-design-arrange.md 1 節の色の決まり）
+export type FlashKind = 'notice' | 'error' | 'done' | 'arrange'
 export type FlashItem = { text: string; kind: FlashKind }
 
 /** 同時に持つ知らせの上限。これを超えたら、古いものから捨てる */
