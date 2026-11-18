@@ -353,7 +353,8 @@ describe('LS31: 続きが全部すでに出ているレシピだった（件数�
     await settle(8)
     expect(titles(ctx)).toEqual(firstHead)
     await ctx.press(MORE)
-    expect(contCalls(api, 'arranged').pop()!.query.before, '先頭の返事の目印（2-26 の形）に戻らない').toBe(contNext)
+    expect(contCalls(api, 'arranged').pop()!.query.before, '先頭の返事の目印 0-29 に戻らない').toBe(contNext)
+    expect(contNext, 'ア広 45 の続き 1 回目の最後は id 6').toBe('0-6')
   })
 })
 

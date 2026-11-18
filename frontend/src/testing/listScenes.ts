@@ -174,7 +174,7 @@ export async function inFlightDelete(api: FakeApi, me: FakeUser, id: number, lis
   return { ctx, gate: gates[0] }
 }
 /** parent のアレンジを投稿して送っている間に、一覧 listUrl へ移った状態にする。返事は gate が止めている（届くと一覧に、番号 [parent] つきの合図が来る） */
-export async function inFlightArrangePost(api: FakeApi, me: FakeUser, parentId: number, listUrl: string, opts: { timeout?: boolean } = {}) {
+export async function inFlightArrangePost(api: FakeApi, me: FakeUser, parentId: number, listUrl: string, opts: { timeout?: boolean; beforeLeave?: () => void } = {}) {
   asParent(api, parentId)
   const ctx = await mountAt(`/recipes/new?parent=${parentId}`, { api, user: me })
   await settle(4)
@@ -187,6 +187,8 @@ export async function inFlightArrangePost(api: FakeApi, me: FakeUser, parentId: 
   if (gate) expect(gate.pending, 'アレンジの投稿を送っている').toBe(1)
   else expect(api.createCalls(), 'アレンジの投稿を送っている').toHaveLength(1)
   expect(api.createCalls()[0].body.parentRecipeId, '送った親の番号').toBe(parentId)
+  // 一覧を開く直前に呼ぶ（一覧の最初の読み込みを止めたいとき。ログインのあとの一覧の読み込みを巻き込まないため、mountAt より後に仕込む）
+  opts.beforeLeave?.()
   await goTo(ctx, listUrl)
   return { ctx, gate }
 }

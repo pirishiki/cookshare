@@ -236,6 +236,8 @@ export type Gate = {
   respond(status: number, body?: unknown): void
   /** 止めていた先頭の要求を、ふつうに処理し、返事の JSON を fn で差しかえて返す（待たせた返事の中身を、届ける前に差しかえる）。fn が undefined を返せば、そのまま */
   releaseMapped(fn: (body: any) => any): void
+  /** 止めていた要求のうち、いちばん最後に来たものを、ふつうに処理して返事を返す（いちばん新しい送り直しの返事を、先に届ける） */
+  releaseLast(): void
   /** 止めていた先頭の要求を、通信切れで失敗させる */
   fail(): void
   remove(): void
@@ -718,6 +720,7 @@ export function createFakeApi() {
       },
       respond: (status, body) => pending.shift()?.respond(json(status, body)),
       releaseMapped: (fn) => pending.shift()?.runMapped(fn),
+      releaseLast: () => pending.pop()?.run(),
       fail: () => pending.shift()?.fail(),
       remove: () => ic.remove(),
     }

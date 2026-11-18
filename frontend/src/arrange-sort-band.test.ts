@@ -12,7 +12,7 @@
 // 待つのは時間でなく合図（hold・settle・偽の時計）。
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { mountAt, settle, squash, isDisabled } from './testing/harness'
-import { json } from './testing/fakeApi'
+import { json, type Gate } from './testing/fakeApi'
 import {
   SORTS, ALL_SORTS, NEW_AND_UPDATED, MORE, RETRY, LOAD_FAIL,
   isHeadOf, isContOf, headCount, contCalls,
@@ -288,6 +288,7 @@ describe('LS20: 読み進めた（25 件）ときに listVersion（id 1 の子�
       await settle(8)
       expect(headCount(api, 'arranged')).toBe(h + 1)
       expect(bandButtons(ctx, 'arranged')).toHaveLength(1)
+      expect(titles(ctx), '消えた id 3 だけ外れる').toHaveLength(24)
     })
     it.each([
       ['500', '500'],
@@ -334,7 +335,7 @@ describe('LS21: 時間切れ（30 秒）のあとの listCheck（偽の時計で
     await settle(8)
     expect(headCount(api, 'arranged'), '5 秒後の listCheck').toBe(h + 2)
     expect(titles(ctx).slice(0, 5), '変わっていれば先頭を差しかえ').toEqual([name(24), name(22), name(20), name(21), name(99)])
-    await vi.advanceTimersByTimeAsync(15_000)
+    await vi.advanceTimersByTimeAsync(10_000) // 時間切れから 15 秒（1 回目の 10 秒後）
     await settle(8)
     expect(headCount(api, 'arranged'), '15 秒後の listCheck').toBe(h + 3)
     await vi.advanceTimersByTimeAsync(120_000)
@@ -352,7 +353,7 @@ describe('LS21: 時間切れ（30 秒）のあとの listCheck（偽の時計で
     api.failHeadRefetch('network', { sort: 'arranged', times: 5 })
     await vi.advanceTimersByTimeAsync(5_000)
     await settle(8)
-    await vi.advanceTimersByTimeAsync(15_000)
+    await vi.advanceTimersByTimeAsync(10_000)
     await settle(8)
     expect(headCount(api, 'arranged'), '5 秒後・15 秒後に送った').toBe(h + 2)
     expect(hasBand(ctx, 'arranged')).toBe(false)
@@ -369,7 +370,7 @@ describe('LS21: 時間切れ（30 秒）のあとの listCheck（偽の時計で
     expect(bandButtons(ctx, 'arranged'), '番号つきの合図で帯').toHaveLength(1)
     await vi.advanceTimersByTimeAsync(5_000)
     await settle(8)
-    await vi.advanceTimersByTimeAsync(15_000)
+    await vi.advanceTimersByTimeAsync(10_000)
     await settle(8)
     await vi.advanceTimersByTimeAsync(120_000)
     await settle(8)
@@ -383,7 +384,7 @@ describe('LS21: 時間切れ（30 秒）のあとの listCheck（偽の時計で
     await settle(8)
     const h = headCount(api, 'arranged')
     api.failHeadRefetch('500', { sort: 'arranged', times: 5 })
-    await vi.advanceTimersByTimeAsync(20_000)
+    await vi.advanceTimersByTimeAsync(15_000)
     await settle(8)
     expect(headCount(api, 'arranged'), '取り直しを送った').toBeGreaterThan(h)
     expect(alertBoxes(ctx, RED)).toHaveLength(0)
@@ -423,32 +424,37 @@ describe('LS22: 読み直し中・読み込み中に合図が来る（K3。ア�
     expect(titles(ctx)).toHaveLength(20)
     expect(titles(ctx)[1], '新しい読みの並び（id 1 が子 4 件で 2 番目）').toBe(name(1))
   })
-  it('LS22 ②: 最初の読み込みを待っている間に listCheck → 読み込みが送り直される（+1）。一覧は送り直した返事の中身', async () => {
+  it('LS22 ②: 最初の読み込みを待っている間に listCheck → 読み込みが送り直される（5 秒進める直前の本数から、ちょうど +1）。一覧は送り直した返事の中身', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const { api, me } = seedPattern(25)
-    // 最初の読み込みと、送り直しを順に止める（g1：最初、g2：listVersion のあと、g3：listCheck のあと）
-    const g1 = api.hold(isHeadOf('arranged'))
-    const g2 = api.hold(isHeadOf('arranged'))
-    const g3 = api.hold(isHeadOf('arranged'))
-    // 投稿は一覧ができる前に始める。一覧へ移った時点で、最初の読み込みが止まる
-    const { ctx } = await inFlightArrangePost(api, me, 21, ARR.url, { timeout: true })
-    expect(g1.pending, '最初の読み込みを待っている').toBe(1)
+    // 一覧を開く直前に仕込む（mountAt のログインのあとの一覧の読み込みを巻き込まないため）。先頭の要求を、来た順に止める
+    let g!: Gate
+    const { ctx } = await inFlightArrangePost(api, me, 21, ARR.url, {
+      timeout: true,
+      beforeLeave: () => {
+        g = api.hold(isHeadOf('arranged'), { times: 20 })
+      },
+    })
+    expect(headCount(api, 'arranged'), '一覧を開いた時点の先頭の要求').toBe(1)
+    expect(g.pending, '最初の読み込みを待っている').toBe(1)
     expect(titles(ctx)).toHaveLength(0)
-    await vi.advanceTimersByTimeAsync(30_001) // 時間切れ → listVersion
+    await vi.advanceTimersByTimeAsync(30_001) // 時間切れ → listVersion（K3：送り直す）
     await settle(8)
-    expect(g2.pending, 'listVersion で読み込みが送り直される').toBe(1)
-    await vi.advanceTimersByTimeAsync(5_000) // 5 秒後 → listCheck
+    expect(headCount(api, 'arranged'), 'listVersion の送り直し（K3）').toBe(2)
+    // 数え方：listCheck を起こす直前（5 秒進める直前）の本数から、ちょうど 1 本増える（何本目を待たせたかでは数えない）
+    const before = headCount(api, 'arranged')
+    await vi.advanceTimersByTimeAsync(5_000) // 時間切れから 5 秒 → listCheck
     await settle(8)
-    expect(g3.pending, 'listCheck で読み込みがもう一度送り直される（+1）').toBe(1)
-    g3.release() // いちばん新しい送り直しが先に届く
+    expect(headCount(api, 'arranged') - before, 'listCheck で読み込みがもう一度送り直される（ちょうど +1）').toBe(1)
+    expect(g.pending).toBe(3)
+    g.releaseLast() // いちばん新しい送り直しが先に届く
     await settle(8)
     expect(titles(ctx).slice(0, 5)).toEqual([name(24), name(22), name(20), name(99), name(25)])
-    const stale = (b: any) => {
-      b.items[0].childCount = 77
-      return b
-    }
-    g1.releaseMapped(stale)
-    g2.releaseMapped(stale)
+    while (g.pending > 0)
+      g.releaseMapped((b: any) => {
+        b.items[0].childCount = 77 // 前の送り直しの古い返事
+        return b
+      })
     await settle(8)
     expect(cardText(ctx, name(24)), '前の返事は捨てる').toContain('アレンジ5件')
     expect(titles(ctx)).toHaveLength(20)
@@ -484,7 +490,8 @@ describe('LS23: 読み直し中の「さらに読み込む」（K4。アレン�
     const lastShown = api.recipes.find((r) => r.title === titles(ctx)[19])!
     await ctx.press(again)
     const cont = contCalls(api, 'arranged').pop()!
-    expect(cont.query.before, 'その返事の nextBefore で続きを読む').toBe(api.cursorFor('arranged', lastShown))
+    expect(cont.query.before, 'その返事の nextBefore（0-29）で続きを読む').toBe(api.cursorFor('arranged', lastShown))
+    expect(cont.query.before).toBe('0-29')
   })
 })
 
@@ -669,33 +676,34 @@ describe('LS36: 読み直し中・読み込み中に合図（K3。新しい順�
     expect(hasBand(ctx, 'updated'), '古い先頭と比べた帯を残さない').toBe(false)
     expect(titles(ctx)).toHaveLength(20)
   })
-  it('LS36 ②（新しい順）: 最初の読み込みを待っている間に listCheck（時間切れの投稿の 5 秒あと）→ 読み込みが送り直される（+1）', async () => {
+  it('LS36 ②（新しい順）: 最初の読み込みを待っている間に listCheck（時間切れの投稿の 5 秒あと）→ 読み込みが送り直される（5 秒進める直前の本数から、ちょうど +1）', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const { api, me } = seedNew(25)
-    const g1 = api.hold(isHeadOf('created'))
-    const g2 = api.hold(isHeadOf('created'))
-    const g3 = api.hold(isHeadOf('created'))
     const ctx = await mountAt('/recipes/new', { api, user: me })
     await ctx.fill({ title: 'レシピ99', ingredients: [['鶏肉', '300g']], steps: ['煮る'] })
     api.hangUntilTimeout(isCreateCall, { processAfterMs: 1000 })
     await ctx.press('投稿する')
+    // 一覧を開く直前に仕込む（ログインのあとの一覧の読み込みを巻き込まない）
+    const g = api.hold(isHeadOf('created'), { times: 20 })
     await goTo(ctx, '/')
-    expect(g1.pending, '最初の読み込みを待っている').toBe(1)
+    expect(headCount(api, 'created'), '一覧を開いた時点の先頭の要求').toBe(1)
+    expect(g.pending, '最初の読み込みを待っている').toBe(1)
     await vi.advanceTimersByTimeAsync(30_001)
     await settle(8)
-    expect(g2.pending, 'listVersion で送り直される').toBe(1)
+    expect(headCount(api, 'created'), 'listVersion の送り直し（K3）').toBe(2)
+    const before = headCount(api, 'created') // 5 秒進める直前の本数
     await vi.advanceTimersByTimeAsync(5_000)
     await settle(8)
-    expect(g3.pending, 'listCheck でもう一度送り直される（+1）').toBe(1)
-    g3.release()
+    expect(headCount(api, 'created') - before, 'listCheck でちょうど +1').toBe(1)
+    expect(g.pending).toBe(3)
+    g.releaseLast()
     await settle(8)
     expect(titles(ctx)[0], '送り直した返事の中身（サーバーが済ませたレシピ 99）').toBe(name(99))
-    const stale = (b: any) => {
-      b.items[0].title = '古い写し'
-      return b
-    }
-    g1.releaseMapped(stale)
-    g2.releaseMapped(stale)
+    while (g.pending > 0)
+      g.releaseMapped((b: any) => {
+        b.items[0].title = '古い写し'
+        return b
+      })
     await settle(8)
     expect(ctx.has('古い写し')).toBe(false)
     expect(titles(ctx)[0]).toBe(name(99))

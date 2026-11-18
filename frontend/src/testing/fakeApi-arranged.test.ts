@@ -104,6 +104,19 @@ describe('偽のサーバー：sort=arranged', () => {
     expect((await p2).body.items[0]).toMatchObject({ id: 3, childCount: 5 })
     expect(api.recipes.find((r) => r.id === 3)!.childCount).toBe(5) // サーバーの仕込みは変わらない
   })
+  it('releaseLast：いちばん最後に止めた要求だけを先に処理する（残りは、あとで releaseMapped などで届けられる）', async () => {
+    const api = seed()
+    const gate = api.hold((r) => r.path === '/api/recipes', { times: 3 })
+    const ps = [get(api, '?sort=arranged'), get(api, '?sort=arranged'), get(api, '?sort=arranged')]
+    expect(gate.pending).toBe(3)
+    gate.releaseLast()
+    expect((await ps[2]).status).toBe(200)
+    expect(gate.pending).toBe(2)
+    gate.releaseMapped((b) => ({ ...b, marker: 1 }))
+    expect((await ps[0]).body.marker).toBe(1)
+    gate.release()
+    expect((await ps[1]).body.marker).toBeUndefined()
+  })
   it('listItemOf：いまの仕込みから一覧の 1 件を作る（呼び出しの記録には残らない）', () => {
     const api = seed()
     api.setListRaw(3, { childCount: '5' })
