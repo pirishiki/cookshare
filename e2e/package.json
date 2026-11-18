@@ -1,0 +1,12 @@
+{
+  "name": "cookshare-e2e",
+  "private": true,
+  "type": "module",
+  "description": "手元の本物の Chrome で通しの確認をする（CI には載せない）。npm run e2e",
+  "scripts": {
+    "e2e": "node run.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.65.1"
+  }
+}
