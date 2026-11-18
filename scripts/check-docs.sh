@@ -4,6 +4,8 @@
 #   1. docs/ の下の *.md が、すべて README.md の「ドキュメントの一覧」の表（行頭が「| [」の行）に載っている
 #   2. README.md と docs/ の下の *.md の中の相対リンク（[文字](ファイル.md)）が、実在するファイルを指している
 #      （コードの枠・`…` の中の例、http・メール、リポジトリの外（../../）、.md 以外は見ない。`#見出し` の有無は見ない）
+#      見る書き方は `[文字](ファイル.md)` と `[文字](ファイル.md "タイトル")` だけ（空白入りのファイル名・参照式 `[ref]: x.md`・HTML の <a href> は見ない。使わない決まり）
+#   3. コードの枠（```）が、どの文書でも閉じている（閉じていないと、以降のリンクを全部「コード」として読み飛ばしてしまう）
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -20,8 +22,18 @@ mapfile -t docs < <(find docs -name '*.md' | LC_ALL=C sort)
 # 1. README の表に載っていない文書。表の行（行頭が「| [」）だけを見る（本文のリンクだけで OK にしない）
 readme_table=$(tr -d '\r' <README.md | grep -a '^| \[' || true)
 for f in "${docs[@]}"; do
-  if ! grep -qaF "(${f})" <<<"$readme_table"; then
+  # 表のリンクに #見出し が付いていても（`(docs/a.md#sec)`）載っているとみなす
+  if ! grep -qaF -e "(${f})" -e "(${f}#" <<<"$readme_table"; then
     echo "NG: ${f} が README.md の「ドキュメントの一覧」の表にありません"
+    status=1
+  fi
+done
+
+# 3. コードの枠（```）が閉じていない文書（行数が奇数）
+for src in README.md "${docs[@]}"; do
+  fences=$(tr -d '' <"$src" | grep -ac '^```' || true)
+  if [ $((fences % 2)) -ne 0 ]; then
+    echo "NG: ${src} のコードの枠が閉じていません（枠の行が ${fences} 行＝奇数）"
     status=1
   fi
 done
