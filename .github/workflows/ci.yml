@@ -184,3 +184,16 @@ jobs:
       # ~/.sqliterc（root の home）を置いてよい、という印（docs/scenarios-restore.md の 8.1 の N-3）
       - name: bash scripts/test/run.sh（root・SKIP なし）
         run: sudo env COOKSHARE_TEST_REQUIRE_NO_SKIP=1 GITHUB_ACTIONS=true bash scripts/test/run.sh
+
+  # 文書の機械的な食いちがい（scripts/check-docs.sh）：docs/*.md が README の一覧表に載っているか、相対リンクの先があるか。
+  # 数の入った例・同じ決まりの書き残しは、機械では確かめられないので、docs/checklist-before-writing.md の「A 文書」で人が確かめる
+  docs:
+    name: docs（文書の一覧・リンク）
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false  # push しないので、認証情報を残さない
+      - name: bash scripts/check-docs.sh
+        run: bash scripts/check-docs.sh

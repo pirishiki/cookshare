@@ -1,6 +1,6 @@
 # 場面の一覧：Terraform（PR⑩）
 
-[infrastructure.md](infrastructure.md) の 3 節・4 節・5.4 節を、確かめられる形にした一覧。**ここで決めた場面ごとに、落ちるテストを先に作る**（設計書と checklist-before-writing.md だけを見た別の担当が `.tftest.hcl` を書く）。この表は、ユーザーと合わせてから確定する。
+[infrastructure.md](infrastructure.md) の 3 節・4 節・5.4 節を、確かめられる形にした一覧。**ここで決めた場面ごとに、落ちるテストを先に作る**（設計書と checklist-before-writing.md（D 節。あわせて checklist-details.md の「インフラ設計」「本物の AWS」「Terraform の lifecycle」の行）だけを見た別の担当が `.tftest.hcl` を書く）。この表は、ユーザーと合わせてから確定する。
 
 **テストの方法**：`terraform test`（Terraform の標準のテスト）。`mock_provider "aws"` で AWS の代わりの偽物を使い、`command = apply`（偽の provider なので何も作られない。plan だと arn などが「あとで決まる」になり中身が読めないため）で「作る設計図の中身」だけを確かめる。AWS には何もしない。確かめられないもの（`lifecycle` の `prevent_destroy`・`ignore_changes`・`depends_on`）は、設計図のファイルを読む検査（`grep` の script）で補う（表の「方法」の列）。本物の AWS での動きは 1-5。
 
