@@ -47,6 +47,11 @@ export type FakeRecipe = {
   childCount?: number
   /** 一覧の 1 件の isArrangement（2-7）。仕込まなければ偽 */
   isArrangement?: boolean
+  /**
+   * 一覧の 1 件の返事に、そのまま重ねる欄（LS25：childCount・isArrangement に、整数・真偽以外のどんな JSON の値も入れる）。
+   * 値が undefined の欄は、返事から欠ける（JSON にすると消える）。並びには使わない（並びは childCount の仕込みだけ）
+   */
+  listRaw?: Record<string, unknown>
 }
 export type FakeRequest = {
   method: string
@@ -56,6 +61,8 @@ export type FakeRequest = {
   headers: Record<string, string> // 名前は小文字
   body: any // JSON として読めたときだけ
   rawBody: string | undefined
+  /** 画面が付けた時間切れ用の AbortSignal（なければ undefined）。hangUntilTimeout が使う */
+  signal?: AbortSignal
 }
 export type Matcher = string | ((req: FakeRequest) => boolean)
 type InterceptFn = (
@@ -227,6 +234,8 @@ export type Gate = {
   releaseAll(): void
   /** 止めていた先頭の要求に、決めた返事を返す（サーバーの状態は変えない） */
   respond(status: number, body?: unknown): void
+  /** 止めていた先頭の要求を、ふつうに処理し、返事の JSON を fn で差しかえて返す（待たせた返事の中身を、届ける前に差しかえる）。fn が undefined を返せば、そのまま */
+  releaseMapped(fn: (body: any) => any): void
   /** 止めていた先頭の要求を、通信切れで失敗させる */
   fail(): void
   remove(): void
@@ -301,6 +310,7 @@ export function createFakeApi() {
     // 2-7：仕込んだ値をそのまま返す（数え直さない）。仕込まなければ 0・偽
     childCount: r.childCount ?? 0,
     isArrangement: r.isArrangement ?? false,
+    ...(r.listRaw ?? {}),
   })
   const cursorFor = (sort: 'created' | 'updated' | 'arranged', r: FakeRecipe) =>
     sort === 'created' ? String(r.id) : sort === 'updated' ? `${epochSec(r.updatedAt)}-${r.id}` : `${r.childCount ?? 0}-${r.id}`
@@ -645,6 +655,7 @@ export function createFakeApi() {
       headers,
       body,
       rawBody,
+      signal: init?.signal ?? undefined,
     }
     calls.push(req)
     let memo: Promise<Response> | undefined
@@ -674,7 +685,7 @@ export function createFakeApi() {
   }
 
   function hold(match: Matcher, opts: { times?: number } = {}): Gate {
-    type P = { req: FakeRequest; run: () => void; respond: (r: Response) => void; fail: () => void }
+    type P = { req: FakeRequest; run: () => void; runMapped: (fn: (body: any) => any) => void; respond: (r: Response) => void; fail: () => void }
     const pending: P[] = []
     const ic = intercept(
       match,
@@ -683,6 +694,11 @@ export function createFakeApi() {
           pending.push({
             req,
             run: () => next().then(resolve, reject),
+            runMapped: (fn) =>
+              next().then(async (res) => {
+                const body = await res.clone().json()
+                resolve(json(res.status, fn(body) ?? body))
+              }, reject),
             respond: (r) => resolve(r),
             fail: () => reject(new TypeError('Failed to fetch')),
           })
@@ -701,6 +717,7 @@ export function createFakeApi() {
         while (pending.length) pending.shift()!.run()
       },
       respond: (status, body) => pending.shift()?.respond(json(status, body)),
+      releaseMapped: (fn) => pending.shift()?.runMapped(fn),
       fail: () => pending.shift()?.fail(),
       remove: () => ic.remove(),
     }
@@ -738,6 +755,28 @@ export function createFakeApi() {
   /** 通信切れ（処理されないまま失敗する） */
   function networkDown(match: Matcher, opts: { times?: number } = {}) {
     return intercept(match, () => networkError(), { times: opts.times ?? 1 })
+  }
+  /**
+   * 画面の時間切れ（30 秒。偽の時計で進める）まで返事を返さない。画面が付けた AbortSignal が中止されると、通信が中止されたように失敗する
+   * （画面が signal を付けていないと、ここは止まったまま＝時間切れが起きない）。
+   * processAfterMs を渡すと、中止されてからその時間（偽の時計）あとに、サーバーだけが処理を済ませる（返事は誰にも届かない。⑥-4 の slowServer と同じ作り）
+   */
+  function hangUntilTimeout(match: Matcher, opts: { times?: number; processAfterMs?: number } = {}) {
+    return intercept(
+      match,
+      (req, next) =>
+        new Promise<Response | undefined>((_resolve, reject) => {
+          const onAbort = () => {
+            reject(new DOMException('The operation was aborted.', 'AbortError'))
+            if (opts.processAfterMs !== undefined) setTimeout(() => void next(), opts.processAfterMs)
+          }
+          const sig = req.signal
+          if (!sig) return
+          if (sig.aborted) onAbort()
+          else sig.addEventListener('abort', onAbort, { once: true })
+        }),
+      { times: opts.times ?? 1 },
+    )
   }
   /** サーバーは処理を終えたが、返事が届かない（結果が分からない失敗） */
   function lostReply(match: Matcher, opts: { times?: number } = {}) {
@@ -851,6 +890,19 @@ export function createFakeApi() {
     r.childCount = n
   }
 
+  /** 一覧の 1 件の返事に重ねる欄を、あとから変える（置きかえ。undefined の欄は返事から欠ける）。仕込みの childCount・並びは変えない */
+  function setListRaw(id: number, raw: Record<string, unknown> | undefined) {
+    const r = recipes.find((x) => x.id === id)
+    if (!r) throw new Error(`recipe ${id} がない`)
+    r.listRaw = raw
+  }
+  /** いまの仕込みから作った、一覧の 1 件の JSON（続きの返事に、すでに出ているレシピを混ぜるときに使う。呼び出しの記録には残らない） */
+  function listItemOf(id: number) {
+    const r = recipes.find((x) => x.id === id)
+    if (!r) throw new Error(`recipe ${id} がない`)
+    return listItem(r)
+  }
+
   // ---------- 一覧の呼び出し（2-7。frontend-test-contract.md 9 節） ----------
   const isListCall = (r: FakeRequest) => r.method === 'GET' && r.path === '/api/recipes'
   /** 一覧（GET /api/recipes）の呼び出しの記録から、送った sort と before を取り出す */
@@ -944,6 +996,9 @@ export function createFakeApi() {
     seedRecipe,
     seedMany,
     setChildCount,
+    setListRaw,
+    listItemOf,
+    hangUntilTimeout,
     listParams,
     failHeadRefetch,
     interceptNthList,
