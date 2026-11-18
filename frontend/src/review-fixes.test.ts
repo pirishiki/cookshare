@@ -20,37 +20,43 @@ function world() {
 }
 
 // ---------------------------------------------------------------- 1. アレンジして作る画面のつなぎ
-describe('指摘 1: /recipes/new?parent= は、準備中の帯だけ（親なしの投稿にしない）', () => {
-  it('parent あり：入力欄も「投稿する」もなく、role="status" の帯と「← 戻る」（親の詳細へ）が出る', async () => {
+// PR⑬：つなぎ（準備中の帯）を本物のアレンジ画面（screen-design-arrange.md 3 節・8.2 節）に置きかえた。
+// 同じ場面（親なしの投稿に化けさせない・?parent= が読めない・ログイン後）を、本物の動きで確かめる。
+describe('指摘 1（PR⑬で本物に）: /recipes/new?parent= は、親を読んだアレンジ画面（準備中の帯は出さない。親なしの投稿にしない）', () => {
+  it('parent あり：準備中の帯は出ない。親の中身が入った入力欄と橙の帯（role="status"）・「投稿する」・「← 戻る」（親の詳細へ）が出る', async () => {
     const { api, me, root } = world()
     const ctx = await mountAt(`/recipes/new?parent=${root.id}`, { api, user: me })
-    expect(status(ctx, READY)).toBeTruthy()
-    expect(ctx.container.querySelector('form')).toBeNull()
-    expect(ctx.container.querySelector('input, textarea')).toBeNull()
-    expect(ctx.has('投稿する')).toBe(false)
+    expect(ctx.has(READY)).toBe(false)
+    expect(status(ctx, '🌱「肉じゃが」をアレンジして作ります')).toBeTruthy()
+    expect(ctx.container.querySelector('form')).not.toBeNull()
+    expect(ctx.read().title).toBe('肉じゃが')
+    expect(ctx.find('投稿する')).not.toBeNull()
     expect(ctx.hrefOf(ctx.get('← 戻る'))).toBe(`/recipes/${root.id}`)
   })
 
-  it('parent が正の整数でない：「← 戻る」は一覧へ。それでも投稿の入力欄は出さない', async () => {
+  it('parent が正の整数でない：準備中の帯ではなく「元のレシピが見つかりませんでした」＋「新しいレシピを書く」。「← 戻る」は一覧へ。投稿の入力欄は出さない', async () => {
     const { api, me } = world()
     for (const p of ['abc', '0', '1.5', '']) {
       const ctx = await mountAt(`/recipes/new?parent=${p}`, { api, user: me })
-      expect(status(ctx, READY), p).toBeTruthy()
+      expect(ctx.has(READY), p).toBe(false)
+      expect(ctx.has('元のレシピが見つかりませんでした'), p).toBe(true)
+      expect(ctx.hrefOf(ctx.get('新しいレシピを書く')), p).toBe('/recipes/new')
       expect(ctx.container.querySelector('form'), p).toBeNull()
       expect(ctx.hrefOf(ctx.get('← 戻る')), p).toBe('/')
       ctx.dispose()
     }
   })
 
-  it('ログインなしで「🌱 アレンジして作る」を押す：ログイン後も同じ帯（投稿画面にならない）', async () => {
+  it('ログインなしで「🌱 アレンジして作る」を押す：ログイン後は、親の中身が入ったアレンジ画面になる（準備中の帯ではない・親なしの投稿画面でもない）', async () => {
     const { api, me, root } = world()
     const ctx = await mountAt(`/recipes/${root.id}`, { api })
     await ctx.press('🌱 アレンジして作る')
     expect(ctx.pathname()).toBe('/login')
     await ctx.logIn(me)
     expect(ctx.pathname()).toBe('/recipes/new')
-    expect(status(ctx, READY)).toBeTruthy()
-    expect(ctx.container.querySelector('form')).toBeNull()
+    expect(ctx.has(READY)).toBe(false)
+    expect(ctx.read().title).toBe('肉じゃが')
+    expect(status(ctx, '🌱「肉じゃが」をアレンジして作ります')).toBeTruthy()
   })
 
   it('parent なし：今までの投稿画面（入力欄がある・帯は出ない）', async () => {
