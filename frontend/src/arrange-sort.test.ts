@@ -89,7 +89,7 @@ describe('LS1: 印（どの並びでも）', () => {
     ['更新順', '/?sort=updated'],
     ['アレンジが多い順', '/?sort=arranged'],
   ])('LS1: %s で開く。childCount が 1 以上の件に「アレンジ N 件」、isArrangement が真の件に「アレンジ版」。0 件・元のレシピには出ない。日付は「投稿」', async (_n, url) => {
-    const { api } = setup()
+    const { api, byId } = setup()
     const ctx = await mountAt(url, { api })
     // 子 5 件・アレンジ版（印が 2 つ）
     expect(cardText(ctx, name(24))).toContain('アレンジ5件')
@@ -104,6 +104,9 @@ describe('LS1: 印（どの並びでも）', () => {
     expect(cardText(ctx, name(21))).not.toContain('アレンジ')
     // 画面が数え直さない：子のいないレシピに仕込んだ 5 は、そのまま出る（上の 24 がその例。親子の関係は 1 つも作っていない）
     expect(ctx.has('アレンジ 0 件')).toBe(false)
+    // 日付の見出し：更新順のときだけ「更新 年-月-日」、それ以外（新しい順・アレンジが多い順）は「投稿 年-月-日」
+    if (url.includes('updated')) expect(ctx.has(`更新 ${localDate(byId(24).updatedAt)}`)).toBe(true)
+    else expect(ctx.has(`投稿 ${localDate(byId(24).createdAt)}`)).toBe(true)
     if (url.includes('arranged')) expectArrangedRead(api)
   })
 
@@ -124,10 +127,15 @@ describe('LS1: 印（どの並びでも）', () => {
     const emoji = Array.from(card.querySelectorAll('*')).filter((e) => e.children.length === 0 && (e.textContent ?? '').includes('🌱'))
     expect(emoji.length, '印が 2 つなので、絵文字は 2 つ').toBe(2)
     for (const e of emoji) expect(e.closest('[aria-hidden="true"]'), '絵文字は aria-hidden').not.toBeNull()
-    const readable = (text: string) =>
-      Array.from(card.querySelectorAll('*')).some((e) => squash(e.textContent ?? '').includes(squash(text)) && e.closest('[aria-hidden="true"]') === null)
-    expect(readable('アレンジ 5 件')).toBe(true)
-    expect(readable('アレンジ版')).toBe(true)
+    // 絵文字の要素には、文字を入れない（文字ごと隠すと、読み上げから「アレンジ N 件」が消える）
+    for (const e of emoji) expect(squash(e.textContent ?? ''), '隠してよいのは絵文字だけ').toBe('🌱')
+    // aria-hidden の中を取りのぞいた写しで見る（外側の要素の textContent は、隠れた文字も含むため）
+    const copy = card.cloneNode(true) as HTMLElement
+    copy.querySelectorAll('[aria-hidden="true"]').forEach((e) => e.remove())
+    const spoken = squash(copy.textContent ?? '')
+    expect(spoken).toContain(squash('アレンジ 5 件'))
+    expect(spoken).toContain(squash('アレンジ版'))
+    expect(spoken).not.toContain('🌱')
   })
 })
 
@@ -366,7 +374,7 @@ describe('LS7・LS8: 続きを読む間の、先頭の変化', () => {
     expect(hasBand(ctx, REORDER_BAND)).toBe(false)
   })
 
-  it('LS7: 続きの返事の中身を差しかえても（同じ道の 2 回目の返事）、先頭の取り直しが変わっていれば帯が出る', async () => {
+  it('LS7: 続きを押すと先頭の取り直し（これから数えて 1 番目の before なし）が実際に 1 回走り、そこで childCount の変わりが見つかって帯が出る', async () => {
     const { api } = setup()
     const ctx = await mountAt('/?sort=arranged', { api })
     expectArrangedRead(api)

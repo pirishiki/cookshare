@@ -40,7 +40,7 @@ describe('偽のサーバー：sort=arranged', () => {
   })
   it('目印の形がまちがいなら 400（fields.before）。ほかの sort は 400（fields.sort）', async () => {
     const api = seed()
-    for (const b of ['42', '', '3-', '-4', '3-0', '3-4-5', '+3-4']) {
+    for (const b of ['42', '', '3-', '-4', '3-0', '3-4-5', '+3-4', '9223372036854775808-1', '1-9223372036854775808']) {
       const r = await get(api, `?sort=arranged&before=${encodeURIComponent(b)}`)
       expect(r.status, b).toBe(400)
       expect(r.body.fields.before, b).toBeTruthy()

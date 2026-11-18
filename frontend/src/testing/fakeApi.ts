@@ -519,7 +519,9 @@ export function createFakeApi() {
       rows.sort((a, b) => cc(b) - cc(a) || b.id - a.id)
       if (before !== undefined) {
         const m = /^(\d+)-([1-9]\d*)$/.exec(before) // 目印は <子の数>-<id>
-        if (!m) return errorResponse(400, 'invalid', MSG.invalid, { before: '形が正しくありません' })
+        // 桁あふれ（64 ビット整数を超える）も、本物のサーバーと同じく 400（api-design-arrange.md 9 節）
+        const MAX64 = 2n ** 63n - 1n
+        if (!m || BigInt(m[1]) > MAX64 || BigInt(m[2]) > MAX64) return errorResponse(400, 'invalid', MSG.invalid, { before: '形が正しくありません' })
         const [c, id] = [Number(m[1]), Number(m[2])]
         rows = rows.filter((r) => cc(r) < c || (cc(r) === c && r.id < id))
       }
@@ -871,6 +873,7 @@ export function createFakeApi() {
   /**
    * 一覧（filter に合うもの）の「これから数えて n 番目（1 から）」の呼び出しだけ、fn で扱う。
    * 同じ道の 2 回目以降の返事を差しかえるのに使う（fn が undefined を返せばふつうに処理）
+   * 注意：ほかの intercept・hold が先に取った呼び出しは、ここでは数えない（n 番目がずれるので、同じ一覧に重ねて使わない）
    */
   function interceptNthList(n: number, fn: InterceptFn, filter: (r: FakeRequest) => boolean = () => true) {
     const seen: FakeRequest[] = []
