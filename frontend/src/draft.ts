@@ -136,8 +136,12 @@ function parseJson(text: string): unknown {
 export function createDraftStore(storage: Storage, slot: string = DRAFT_KEY) {
   const box = createSlot(storage, slot)
 
-  /** 預ける。sessionStorage に書けなかったら、この画面のメモリに預けて false（再読み込みすると消える） */
-  function save(d: Draft): boolean {
+  /**
+   * 預ける。sessionStorage に書けなかったら、この画面のメモリに預けて false（再読み込みすると消える）。
+   * opts.navs：別の画面の預かりを上書きするときの一言を、このあとの移動の何回目まで残すか（createCookShare の keepDisplaced が使う。
+   * ログイン画面へ移る道は 2、「投稿し直す」で投稿画面へ移る道は 1。ここでは使わない）
+   */
+  function save(d: Draft, _opts?: { navs?: number }): boolean {
     return box.write(JSON.stringify(d))
   }
   /** 預かっているものを読む（消さない）。形がおかしければ捨てて null（捨てたことは takeBroken で分かる） */

@@ -3,50 +3,87 @@
 // 知らせは複数持てる（別の画面から出した知らせが、移動先に出したい知らせを上書きして消さないため）。
 import { reactive } from 'vue'
 import type { Router } from 'vue-router'
+import { DRAFT_MISMATCH, DRAFT_UNREADABLE, PENDING_DROPPED, PENDING_NOT_STORED } from './draft'
 
 // arrange：アレンジに関わる知らせ（橙。「書いている間に、元のレシピが削除されていました…」。screen-design-arrange.md 1 節の色の決まり）
 export type FlashKind = 'notice' | 'error' | 'done' | 'arrange'
 export type FlashItem = { text: string; kind: FlashKind }
 
-/** 同時に持つ知らせの上限。これを超えたら、古いものから捨てる */
+/**
+ * 同時に持つ知らせの上限（下の「入力を失った・預かれなかった知らせ」は数えない）。これを超えたら、残す必要が低いものから捨てる。
+ * 3 件にしている理由：スマホ（360px）で、知らせだけで画面が埋まって入力欄が見えなくならないように
+ */
 const MAX_ITEMS = 3
+/**
+ * 入力を失った・預かれなかったことを伝える知らせ。上限で捨てない（捨てると、入力が黙って消えたことになる）。
+ * 文言で数えるので同じものは 1 件にまとまり、多くても 4 件（ほかの知らせの上限 3 件と合わせて、最大 7 件）
+ */
+const LOSS_TEXTS: ReadonlySet<string> = new Set([PENDING_DROPPED, DRAFT_UNREADABLE, PENDING_NOT_STORED, DRAFT_MISMATCH])
 
 export function createFlash(router: Router) {
   const state = reactive({ items: [] as FlashItem[] })
   // 知らせごとの「あと何回の画面移動まで出し続けるか」。0 なら、次の移動で消える
   const remaining = new Map<string, number>()
+  /**
+   * 知らせごとの「出したのはだれか」（owner）。同じ文言の知らせは 1 件にまとめるが、別々の出来事が同じ文言を出すことがある
+   * （例：前の預かりを移せなかった「入力を預かれませんでした」と、自分の預かりを書けなかった同じ一言）。
+   * hide は、自分の分だけを外し、ほかの出来事の分が残っていれば知らせは消さない
+   */
+  const owners = new Map<string, Set<string>>()
   const keyOf = (i: FlashItem) => i.text
+  const forget = (text: string) => {
+    remaining.delete(text)
+    owners.delete(text)
+  }
 
   /**
    * 一言を出す。
    * navigating: true … このあとすぐ画面を移る（移った先の画面に出す）。navs は、その先でさらに移っても出し続ける回数
    * navigating: false … いまの画面にそのまま出す（次に画面を移ったら消える）
    * 同じ文がすでにあれば、1 つにまとめる（あとから出したほうの種類・回数にする）
+   * owner … あとで hide で外すかもしれない出し手の名前（外さない知らせは付けなくてよい＝「だれか」として残る）
    */
-  function show(text: string, kind: FlashKind = 'notice', opts: { navigating?: boolean; navs?: number } = {}) {
+  function show(text: string, kind: FlashKind = 'notice', opts: { navigating?: boolean; navs?: number; owner?: string } = {}) {
     // 同じ文を出し直すときは、残り回数の大きいほうを残す（移動先に出したい知らせを、いまの画面用の出し直しで短くして消さない）
     const left = Math.max(remaining.get(text) ?? 0, opts.navigating ? (opts.navs ?? 1) : 0)
     state.items = state.items.filter((i) => i.text !== text)
     state.items.push({ text, kind })
     remaining.set(text, left)
+    const who = owners.get(text) ?? new Set<string>()
+    who.add(opts.owner ?? '*')
+    owners.set(text, who)
     // 上限を超えたら、残す必要が低いものから捨てる：①いまの画面だけの注意・完了（残り 0）→②移動先に出す注意・完了
-    // →③最後まで赤（失敗）。同じ順位の中では古いものから。別アカウントの知らせ（残り 2）や失敗を、先に捨てない
+    // →③最後まで赤（失敗）。同じ順位の中では古いものから。別アカウントの知らせ（残り 2）や失敗を、先に捨てない。
+    // 入力を失った・預かれなかった知らせ（LOSS_TEXTS）は、上限に数えず、捨てる相手にもしない
     const rank = (i: FlashItem) => (i.kind === 'error' ? 2 : (remaining.get(keyOf(i)) ?? 0) > 0 ? 1 : 0)
-    while (state.items.length > MAX_ITEMS) {
-      let victim = 0
-      for (let k = 1; k < state.items.length; k++) if (rank(state.items[k]) < rank(state.items[victim])) victim = k
+    const countable = () => state.items.filter((i) => !LOSS_TEXTS.has(i.text))
+    while (countable().length > MAX_ITEMS) {
+      let victim = -1
+      for (let k = 0; k < state.items.length; k++) {
+        if (LOSS_TEXTS.has(state.items[k].text)) continue
+        if (victim < 0 || rank(state.items[k]) < rank(state.items[victim])) victim = k
+      }
       const [dropped] = state.items.splice(victim, 1)
-      remaining.delete(keyOf(dropped))
+      forget(keyOf(dropped))
     }
   }
-  /** その文の一言だけを外す（移動先に出すつもりだった知らせを、移れなかったときに持ちこさない） */
-  function hide(text: string) {
+  /**
+   * 一言を外す（移動先に出すつもりだった知らせを、移れなかったときに持ちこさない）。
+   * owner を渡したときは、その出し手の分だけを外す。ほかの出来事が同じ文言を出していれば、知らせは残す
+   */
+  function hide(text: string, owner?: string) {
+    const who = owners.get(text)
+    if (owner !== undefined && who) {
+      who.delete(owner)
+      if (who.size > 0) return
+    }
     state.items = state.items.filter((i) => i.text !== text)
-    remaining.delete(text)
+    forget(text)
   }
   function clear() {
     state.items = []
     remaining.clear()
+    owners.clear()
   }
   router.afterEach((_to, _from, failure) => {
     // 失敗した移動（同じ場所への重複・取り消し・中止）は、画面が変わっていないので数えない
@@ -57,7 +94,7 @@ export function createFlash(router: Router) {
         remaining.set(keyOf(i), left - 1)
         return true
       }
-      remaining.delete(keyOf(i))
+      forget(keyOf(i))
       return false
     })
   })

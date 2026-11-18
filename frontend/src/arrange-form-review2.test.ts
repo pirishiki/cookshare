@@ -22,6 +22,7 @@ const SWITCHED = 'ログインが切りかわったため、読み込んだ内�
 const BLOCKED = 'ログインが切りかわっているため、この画面ではいまの操作はできません。画面を開き直してください'
 const NOT_STORED = '入力を預かれませんでした。この画面を閉じると消えます'
 const UNREADABLE = '前に書いていた内容を読み取れなかったので、戻せませんでした'
+const DROPPED = '古い書きかけを 1 件、保存できませんでした'
 const PARENT_FIELDS = ['parentRecipeId', 'parentVersion', 'parentCopy'] as const
 const active = () => document.activeElement as HTMLElement | null
 
@@ -181,7 +182,7 @@ describe('B：別の人がログインしている間に「もう一度読み込
     expect(ctx.pathname()).toBe('/recipes/new')
     expect(ctx.has(BLOCKED)).toBe(true)
     expect(ctx.has(SWITCHED)).toBe(false) // 押した時点では何も読んでいないので「読み込んだ内容は使いませんでした」とは言わない
-    expect(touched.filter((t) => t.includes('cookshare.draft') || t.includes('cookshare.pendingPost'))).toEqual([])
+    expect(touched.filter((t) => ['cookshare.draft', 'cookshare.pendingPost', 'cookshare.pendingEdit'].some((k) => t.includes(k)))).toEqual([])
     expect(ctx.sessionStorage.holds('カレー粉を炒める')).toBe(true)
   })
 })
@@ -231,6 +232,84 @@ describe('推奨 2：ログアウトしたまま押してログイン画面へ�
     await settle(6)
     expect(ctx.pathname()).toBe('/recipes/new')
     expect(ctx.has(NOT_STORED)).toBe(false)
+  })
+})
+
+// ================================================================ 3 回目の再レビューの必須 1：外す一言が、別の出来事の同じ文言まで外さない
+/** 別の画面（ふつうの投稿）のログイン画面用の預かりを、sessionStorage に置いておく（これが上書きで「移される」側） */
+function putOtherDraft(ctx: Ctx, userId: number) {
+  const form = { title: '別の画面の書きかけ', description: '', minutes: '', servings: '', ingredients: [{ name: '卵', amount: '2 個' }], steps: ['焼く'] }
+  ctx.sessionStorage.setItem('cookshare.draft', JSON.stringify({ userId, kind: 'new', idempotencyKey: 'other-key', form }))
+}
+/** sessionStorage がいっぱい：預かりの置き場はどれも書けない */
+function fillUp(ctx: Ctx) {
+  const realSet = ctx.sessionStorage.setItem.bind(ctx.sessionStorage)
+  ctx.sessionStorage.setItem = (k: string, v: string) => {
+    if (k.startsWith('cookshare.draft') || k.startsWith('cookshare.pending')) throw new Error('いっぱい')
+    realSet(k, v)
+  }
+}
+
+describe('3 回目の必須 1：前の預かり（別の画面）も移せず、自分の預かりも書けず、移れなかった', () => {
+  it('アレンジ画面（ログアウト後の「もう一度読み込む」）：自分の分を外しても、前の預かりについての「入力を預かれませんでした…」は残す', async () => {
+    const w = world()
+    const ctx = await keptErrorScreen(w, 'pending')
+    putOtherDraft(ctx, w.me.id)
+    blockList(ctx)
+    await logout(ctx)
+    ctx.router.beforeEach((to: { path: string }) => to.path !== '/login')
+    fillUp(ctx)
+    await ctx.press(RETRY)
+    await settle(6)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.has(NOT_STORED)).toBe(true)
+  })
+
+  it('編集画面（「新しいレシピとして投稿し直す」）：自分の分を外しても、前の預かりについての一言は残す', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '直している途中' })
+    api.removeBehindTheScenes(r.id)
+    await ctx.press('保存する')
+    await settle(4)
+    putOtherDraft(ctx, me.id)
+    fillUp(ctx)
+    ctx.router.beforeEach((to: { path: string }) => to.path !== '/recipes/new')
+    await ctx.press('新しいレシピとして投稿し直す')
+    await settle(6)
+    expect(ctx.pathname()).toBe(`/recipes/${r.id}/edit`)
+    expect(ctx.has(NOT_STORED)).toBe(true)
+  })
+})
+
+// ================================================================ 推奨 3・好み 4：投稿し直しの道の一言
+describe('推奨 3・好み 4：「新しいレシピとして投稿し直す」で前の預かりを移せなかった一言', () => {
+  it('移った投稿画面に出て、そこからもう 1 回移ると消える（残すのは 1 回）', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me })
+    await ctx.fill({ title: '直している途中' })
+    api.removeBehindTheScenes(r.id)
+    await ctx.press('保存する')
+    await settle(4)
+    // 別のレシピ（999）の編集の預かりが、ログイン画面用の置き場と、編集の預かりの両方にある（移す先がふさがっている）
+    const form = { title: '999 の直しかけ', description: '', minutes: '', servings: '', ingredients: [{ name: '卵', amount: '2 個' }], steps: ['焼く'] }
+    ctx.sessionStorage.setItem('cookshare.draft', JSON.stringify({ userId: me.id, kind: 'edit', recipeId: 999, version: 1, form }))
+    ctx.sessionStorage.setItem('cookshare.pendingEdit', JSON.stringify({ '999': { userId: me.id, recipeId: 999, version: 1, savedAt: 1, form } }))
+    await ctx.press('新しいレシピとして投稿し直す')
+    await settle(6)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.has(DROPPED)).toBe(true)
+    const nav = ctx.router.push('/')
+    await settle()
+    if (ctx.has('入力が消えます。移りますか？') || ctx.has('入力は預かってあります。移りますか？')) await ctx.press('移る')
+    await nav
+    await settle(4)
+    expect(ctx.pathname()).toBe('/')
+    expect(ctx.has(DROPPED)).toBe(false)
   })
 })
 

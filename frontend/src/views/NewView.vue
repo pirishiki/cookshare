@@ -463,7 +463,8 @@ async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = 
   const saving = keepForm && ownerId !== null
   let notStored = false
   if (saving && ownerId !== null && !cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form), ...fields })) {
-    cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: 2 })
+    // owner：あとで外すときに、別の出来事（前の預かりを移せなかった）の同じ一言まで外さないため
+    cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: 2, owner: 'arrange-login' })
     notStored = true
   }
   leave.release()
@@ -473,7 +474,8 @@ async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = 
     if (saving && !draftPending) {
       cs.draft.clear()
       // 預けたものを外したので、「預かれませんでした…閉じると消えます」はもう当てはまらない（入力は画面に残っている。持ちこさない）
-      if (notStored) cs.flash.hide(PENDING_NOT_STORED)
+      // 外すのは自分が出した分だけ（前の預かりの「預かれませんでした」は、別の事実なので残す）
+      if (notStored) cs.flash.hide(PENDING_NOT_STORED, 'arrange-login')
     }
   }
 }
@@ -687,7 +689,7 @@ async function submit() {
       nav = await router.replace(`/recipes/${saved.id}/edit`)
     } else {
       // できた子の詳細の上に、橙の帯を出す（移った先に出すので navigating）
-      if (deletedWhileWriting) cs.flash.show(M.deletedWhileWriting, 'arrange', { navigating: true })
+      if (deletedWhileWriting) cs.flash.show(M.deletedWhileWriting, 'arrange', { navigating: true, owner: 'arrange-deleted' })
       nav = await router.replace(`/recipes/${saved.id}`)
     }
     // 成功した分は、移れたかどうかに関わらず預かりから外す（U14「成功した分だけ外す」）。
@@ -698,7 +700,7 @@ async function submit() {
       // 移れなかった（別の移動が先に入った、など）：入力が残っているのに、確認なしで離れられる状態にしない
       if (alive) leave.hold()
       // 子の詳細に出すはずだった橙の知らせは外す（このあと別の画面へ移ったとき、その画面に持ちこさない。推奨 2）
-      if (deletedWhileWriting) cs.flash.hide(M.deletedWhileWriting)
+      if (deletedWhileWriting) cs.flash.hide(M.deletedWhileWriting, 'arrange-deleted')
       // 何も出ずに終わらせない：保存できたことを伝える（中身がちがうときは、上の「前の送信がすでに保存されていました…」が出ている）
       if (!differs) cs.flash.show(`「${body.title}」を投稿しました`, 'done')
     }

@@ -7,7 +7,7 @@ import { COOKSHARE } from './context'
 import type { CookShare } from './context'
 import { MemoryStorage } from './testing/harness'
 import { createFakeApi } from './testing/fakeApi'
-import { PENDING_DROPPED, PENDING_NOT_STORED, DRAFT_UNREADABLE } from './draft'
+import { PENDING_DROPPED, PENDING_NOT_STORED, DRAFT_UNREADABLE, DRAFT_MISMATCH } from './draft'
 import { readDraftForm } from './recipeForm'
 
 const FORM = (title: string) => ({ title, description: '', minutes: '', servings: '', ingredients: [{ name: '卵', amount: '2 個' }], steps: ['焼く'] })
@@ -124,6 +124,38 @@ describe('決めたこと 21：別の画面の預かりで上書きするとき'
     cs.draft.save({ userId: 1, kind: 'edit', recipeId: 9, version: 2, form: FORM('編集') })
     await cs.goLogin()
     expect(said()).toContain(PENDING_NOT_STORED)
+  })
+
+  // 3 回目の再レビューの必須 2：知らせの上限（3 件）で、入力を失った知らせが定型の注意に負けて捨てられない
+  it('赤の知らせが 2 件出ている画面で札が切れる：「古い書きかけを 1 件、保存できませんでした」が、ログイン画面の「もう一度ログインしてください」と並んで残る', async () => {
+    const { cs, said } = make()
+    cs.flash.show('赤の知らせ 1', 'error')
+    cs.flash.show('赤の知らせ 2', 'error')
+    cs.pendingEdit.save({ userId: 1, recipeId: 9, version: 1, savedAt: 1, form: FORM('先の預かり') })
+    cs.draft.save({ userId: 1, kind: 'edit', recipeId: 9, version: 2, form: FORM('ログインの預かり') })
+    cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k9', form: FORM('別の画面') })
+    await cs.goLogin()
+    expect(said()).toContain(PENDING_DROPPED)
+    expect(said()).toContain('もう一度ログインしてください')
+  })
+
+  it('入力を失った・預かれなかった知らせ（4 種類）は、ほかの知らせがいくつ出ても、上限で捨てない', () => {
+    const { cs, said } = make()
+    for (const t of [PENDING_DROPPED, DRAFT_UNREADABLE, PENDING_NOT_STORED, DRAFT_MISMATCH]) cs.flash.show(t, 'notice')
+    for (let i = 0; i < 5; i++) cs.flash.show(`ほかの知らせ ${i}`, i % 2 ? 'error' : 'notice', { navigating: true })
+    for (const t of [PENDING_DROPPED, DRAFT_UNREADABLE, PENDING_NOT_STORED, DRAFT_MISMATCH]) expect(said()).toContain(t)
+  })
+
+  // 好み 4：投稿し直しの道は、移った先の 1 回だけ残す（ログインの道は 2 回）
+  it('残す回数を渡せる：navs 1 なら、移った先には出て、もう 1 回移ると消える', async () => {
+    const { cs, said } = make()
+    cs.pendingEdit.save({ userId: 1, recipeId: 9, version: 1, savedAt: 1, form: FORM('先の預かり') })
+    cs.draft.save({ userId: 1, kind: 'edit', recipeId: 9, version: 2, form: FORM('ログインの預かり') })
+    cs.draft.save({ userId: 1, kind: 'new', form: FORM('投稿し直し') }, { navs: 1 })
+    await cs.router.replace('/register')
+    expect(said()).toContain(PENDING_DROPPED)
+    await cs.router.replace('/')
+    expect(said()).not.toContain(PENDING_DROPPED)
   })
 
   // 推奨 3

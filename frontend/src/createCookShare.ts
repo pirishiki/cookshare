@@ -48,11 +48,12 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
    */
   /**
    * keepDisplaced の一言の出し方。上書きのすぐあとに、ログイン画面（札切れ）か投稿画面（「投稿し直す」）へ移るので、
-   * 移ったあとも出し続ける（flash.ts：navs＝あと何回の移動まで残すか）。2 にして、移った先と、そこからもう 1 回移った先まで残す
-   * （ログインしたあとは finishLogin が知らせを消し直すので、ログイン画面で読める）
+   * 移ったあとも出し続ける（flash.ts：navs＝あと何回の移動まで残すか）。
+   * ログイン画面への道は 2（移った先と、そこからもう 1 回移った先まで。ログインしたあとは finishLogin が知らせを消し直すので、ログイン画面で読める）、
+   * 「投稿し直す」の道は 1（移った投稿画面で入力を受け取るので、その先へは持ちこさない）。呼ぶ側が draft.save の opts.navs で決める
    */
-  const MOVING = { navigating: true, navs: 2 } as const
-  function keepDisplaced(next: Draft) {
+  function keepDisplaced(next: Draft, navs: number) {
+    const MOVING = { navigating: true, navs } as const
     const old = rawDraft.peek()
     if (!old) return
     const sameScreen =
@@ -96,8 +97,8 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   }
   const draft: DraftStore = {
     ...rawDraft,
-    save(d: Draft) {
-      keepDisplaced(d)
+    save(d: Draft, opts?: { navs?: number }) {
+      keepDisplaced(d, opts?.navs ?? 2)
       return rawDraft.save(d)
     },
   }
