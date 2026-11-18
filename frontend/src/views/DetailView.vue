@@ -119,16 +119,18 @@ async function retry() {
   if (retryToken !== null) return
   const mine = {}
   retryToken = mine
+  let stolen = false // 読み直しの間に札を外された（別のレシピへ移った・別の読み直しに取られた）なら、終わっても印を動かさない
   const startedFor = idParam.value // 読み直しの間に別のレシピへ移っていたら、新しい画面の見出しに印を移さない
   // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない）
   const ticket = takeFocusTicket()
   try {
     await load()
   } finally {
-    if (retryToken === mine) retryToken = null
+    stolen = retryToken !== mine
+    if (!stolen) retryToken = null
   }
   await nextTick()
-  if (startedFor !== idParam.value) return
+  if (stolen || startedFor !== idParam.value) return
   focusAfter(ticket, heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
 }
 // 確認の枠を開いたら枠の中の最初のボタンへ、閉じたら元の「削除する」へ印を移す（押したボタンが消えると、印がページの先頭へ飛ぶため）
@@ -309,6 +311,8 @@ const arrangeAuthors = computed(() => {
  *   （上に足すと、ボタンが動いて誤タップになるため）
  */
 const KEPT_TAIL = '（家系図には「削除されたレシピ」と出ます）'
+// 件数の行の高さを決めるための、いちばん長い版の文言（見えない。桁が増えても行数が変わらないよう、5 桁にしておく）
+const KEPT_GHOST = `99999 件のアレンジが残ります${KEPT_TAIL}`
 const currentChildCount = computed(() => freshChildCount.value ?? openedChildCount.value)
 const keptTopText = computed(() => {
   if (!topRowKept.value) return null
@@ -380,7 +384,7 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
         <p><strong>このレシピを削除しますか？</strong></p>
         <p>削除すると元に戻せません。</p>
         <!-- 件数の行（ボタンの上）：開いた時点で 1 以上のときだけ。読み込み直しで数が変わっても、行は作り直さず文字だけ変える -->
-        <p v-if="keptTopText !== null" class="arrange-kept arrange-kept-top" role="status">{{ keptTopText }}</p>
+        <p v-if="keptTopText !== null" class="arrange-kept arrange-kept-top" role="status" :data-ghost="KEPT_GHOST"><span>{{ keptTopText }}</span></p>
         <button type="button" class="btn btn-danger btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="remove">{{ deleting ? '削除しています…' : '削除する' }}</button>
         <button type="button" class="btn btn-block" :aria-disabled="deleting ? 'true' : undefined" @click="closeConfirm">やめる</button>
         <!-- ボタンの下の入れ物：いつも置く。開いた時点で 0 件だったのが読み直しで増えたときだけ、ここに出す（上に足すとボタンが動く） -->

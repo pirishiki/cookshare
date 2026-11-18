@@ -791,10 +791,18 @@ fieldset.plain > .drag-hint + .rows {
 .fam-removed {
   color: var(--red);
 }
-/* 件数の行（ボタンの上）：スマホ幅では文言が 2 行に折り返すので、2 行ぶんの高さを先に確保する
-   （数の読み直しで文言の長さが変わって、折り返しの行数が変わっても、ボタンが動かない）。広い画面は 1 行で、1 行ぶんの余白が残るのは許す */
-@media (max-width: 480px) {
-  .arrange-kept-top {
-    min-height: 3.2em;
-  }
+/* 件数の行（ボタンの上）：高さを「いちばん長い文言」で決める。
+   見える文言と、見えない長い文言（::after。data-ghost）を同じ升に重ねるので、文字の大きさ・画面の幅・桁の数が変わっても、
+   読み直しで文言が変わって折り返しの行数が変わっても、行の高さは変わらずボタンが動かない。
+   ::after の文字は DOM にはなく、visibility: hidden なので、読み上げにも出ない */
+.arrange-kept-top {
+  display: grid;
+}
+.arrange-kept-top > span,
+.arrange-kept-top::after {
+  grid-area: 1 / 1;
+}
+.arrange-kept-top::after {
+  content: attr(data-ghost);
+  visibility: hidden;
 }

@@ -176,16 +176,18 @@ async function retry() {
   if (retryToken !== null) return
   const mine = {}
   retryToken = mine
+  let stolen = false // 読み直しの間に札を外された（別のレシピへ移った・別の読み直しに取られた）なら、終わっても印を動かさない
   const startedFor = idParam.value // 読み直しの間に別のレシピへ移っていたら、新しい画面の見出しに印を移さない
   // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない。focus.ts）
   const ticket = takeFocusTicket()
   try {
     await load()
   } finally {
-    if (retryToken === mine) retryToken = null
+    stolen = retryToken !== mine
+    if (!stolen) retryToken = null
   }
   await nextTick()
-  if (startedFor !== idParam.value) return
+  if (stolen || startedFor !== idParam.value) return
   // また失敗したときは、出し直した「もう一度読み込む」へ
   focusAfter(ticket,heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
 }
