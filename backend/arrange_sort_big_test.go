@@ -466,7 +466,7 @@ func TestSR21_SameOrderAsSlowQuery(t *testing.T) {
 	}
 	// ⑧ 子がいるレシピの最後の件の次が、子 0 件のレシピから始まる（1 ページの最後が子ありの最後）。
 	// slow は遅い書き方の結果なので、実装の返事（got）の側で確かめる。
-	// （withChildren は 20 の倍数なので、そのページの nextBefore は「子の数 1 以上」の最後の件の目印になる）
+	// 境目の前後の子の数は、DB の実数（counts）で確かめる（nextBefore の中身は SR10b で確かめる）。
 	if len(got) > withChildren {
 		if counts[got[withChildren-1]] == 0 || counts[got[withChildren]] != 0 {
 			t.Errorf("子ありの最後（%d 番目）の次が、子 0 件から始まっていない", withChildren)
