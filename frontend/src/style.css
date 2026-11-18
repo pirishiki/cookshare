@@ -3,6 +3,7 @@
   --green: #2f7d4f;
   --red: #b3362b;
   --red-bg: #fbe9e7;
+  --on-red: #fff; /* 赤の地（--red）の上の字の色 */
   --yellow-bg: #fff6d6;
   --green-bg: #e3f4e8;
   /* アレンジに関わるものは橙（桃色の薄い地に、赤みのある橙の文字。screen-design-arrange.md 1 節）。緑は「足した」と成功だけ */
@@ -25,6 +26,7 @@
     --yellow-bg: #4a4220;
     --green-bg: #1f3f2b;
     --red: #ff8a7d;
+    --on-red: #1b1b1b;
     --orange: #ff9a5c;
     --orange-bg: #4d2813;
     --green-text: #6fcf97;
@@ -61,6 +63,7 @@ a {
 .header {
   position: relative;
   display: flex;
+  flex-wrap: wrap; /* 文字を大きくした人（200%）で、「＋ 投稿」「☰」が 360px からはみ出さないよう、入りきらないときは下の段へ折り返す */
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -179,6 +182,44 @@ a {
 .banner-done {
   background: var(--green-bg);
 }
+/* アレンジ画面の赤の帯の中のボタン（2 つ並ぶので、間を空ける） */
+.arrange-fail-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+/* 世代の上限の文言と「新しいレシピとして投稿する」 */
+.arrange-gen-limit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+/* 直前の入力の折りたたみ：改行を保ち、長い字は折り返す（360px で横にはみ出さない） */
+.arrange-prev,
+.arrange-prev-item,
+.arrange-prev p,
+.arrange-prev li {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.arrange-prev {
+  margin-top: 16px;
+}
+/* 折りたたみの見出し（押す所）：ボタンと同じ 44px 以上 */
+.arrange-prev summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+/* アレンジに関わる知らせ（橙。色だけに頼らず、文言でも伝える） */
+.banner-arrange {
+  background: var(--orange-bg);
+  color: var(--orange);
+  overflow-wrap: anywhere;
+}
 
 /* 一覧 */
 .chips {
@@ -264,7 +305,7 @@ article {
 .btn-danger {
   background: var(--red);
   border-color: var(--red);
-  color: #fff;
+  color: var(--on-red); /* 暗い設定では --red が明るい赤になるので、白でなく暗い字（白だと 2.29:1 で読めなかった） */
 }
 
 /* スマホ幅：詳細の「編集する」「削除する」も横いっぱい（画面設計書 2.3 節）。横に並べて 2 つで幅を分ける */
@@ -791,10 +832,18 @@ fieldset.plain > .drag-hint + .rows {
 .fam-removed {
   color: var(--red);
 }
-/* 件数の行（ボタンの上）：スマホ幅では文言が 2 行に折り返すので、2 行ぶんの高さを先に確保する
-   （数の読み直しで文言の長さが変わって、折り返しの行数が変わっても、ボタンが動かない）。広い画面は 1 行で、1 行ぶんの余白が残るのは許す */
-@media (max-width: 480px) {
-  .arrange-kept-top {
-    min-height: 3.2em;
-  }
+/* 件数の行（ボタンの上）：高さを「いちばん長い文言」で決める。
+   見える文言と、見えない長い文言（::after。data-ghost）を同じ升に重ねるので、文字の大きさ・画面の幅・桁の数が変わっても、
+   読み直しで文言が変わって折り返しの行数が変わっても、行の高さは変わらずボタンが動かない。
+   ::after の文字は DOM にはなく、visibility: hidden なので、読み上げにも出ない */
+.arrange-kept-top {
+  display: grid;
+}
+.arrange-kept-top > span,
+.arrange-kept-top::after {
+  grid-area: 1 / 1;
+}
+.arrange-kept-top::after {
+  content: attr(data-ghost);
+  visibility: hidden;
 }

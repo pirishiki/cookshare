@@ -301,6 +301,10 @@ const ORIGINAL_SCROLL = Object.getOwnPropertyDescriptor(Element.prototype, 'scro
 
 const live: Ctx[] = []
 
+// 番号札の数え方は、偽のサーバー（api）ごとに 1 つ。同じサーバーを 2 つの画面（別のタブ）で開いても、札が重ならない
+// （本物の crypto.randomUUID は、別のタブでも重ならないため。重なると、偽のサーバーが 2 件目を「同じ札の再送」として 200 で返してしまう）
+const keyCounts = new WeakMap<object, number>()
+
 afterEach(() => {
   for (const c of live.splice(0).reverse()) c.dispose()
 })
@@ -315,7 +319,6 @@ function buildCtx(opts: MountOptions) {
     watchers: [] as { mql: any; cb: (e: { matches: boolean; media: string }) => void }[],
   }
   const randomIds: string[] = []
-  let keyCount = 0
 
   const savedMatchMedia = Object.getOwnPropertyDescriptor(window, 'matchMedia')
   Object.defineProperty(window, 'matchMedia', {
@@ -362,7 +365,9 @@ function buildCtx(opts: MountOptions) {
     sessionStorage,
     history,
     randomId: () => {
-      const id = `key-${++keyCount}`
+      const n = (keyCounts.get(api) ?? 0) + 1
+      keyCounts.set(api, n)
+      const id = `key-${n}`
       randomIds.push(id)
       return id
     },

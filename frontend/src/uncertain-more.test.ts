@@ -349,7 +349,7 @@ describe('U14: 投稿の預かりは番号札ごとの一覧（先の預かり�
     const shared = new MemoryStorage()
     const c1 = await mountAt('/recipes/new', { api, user: me, sessionStorage: shared })
     const c2 = await mountAt('/recipes/new', { api, user: me, sessionStorage: shared })
-    // c2 の番号札を c1 と別にする（テストの番号札は画面ごとに key-1 から数えるため、開き直して key-2 にする）
+    // c2 を開き直す（番号札は同じ偽のサーバーの中で通し番号になった：c1=key-1、最初の c2=key-2、開き直した c2=key-3。送られるのは key-1 と key-3）
     await goTo(c2, '/')
     await goTo(c2, '/recipes/new')
     // 2 つの画面を同時に出すと、入力欄の id が同じになる（テストの道具は id で欄を探すので、先に置いた c1 の欄に当たる）。
@@ -360,7 +360,7 @@ describe('U14: 投稿の預かりは番号札ごとの一覧（先の預かり�
     clock.t += 1000
     await c2.fill({ title: titleOf(2), ingredients: [['卵', '2 個']], steps: ['煮る'] })
     await postAndCut(api, c2)
-    expect(posts(api).map((p) => p.headers['idempotency-key'])).toEqual(['key-1', 'key-2'])
+    expect(posts(api).map((p) => p.headers['idempotency-key'])).toEqual(['key-1', 'key-3'])
     expect(shared.holds(titleOf(1))).toBe(true)
     expect(shared.holds(titleOf(2))).toBe(true)
     // c1 で開き直すと新しいほう（その 2）が戻る。それを直しても、その 1 の預かりを消さない

@@ -18,6 +18,25 @@ export type Draft = {
   alreadySaved?: boolean
   /** 入力の中身（形は書いた画面だけが知っている） */
   form: unknown
+} & ArrangeFields
+
+/**
+ * アレンジして作る画面（screen-design-arrange.md 3 節・8.2 節の決めたこと 11）の預かりに足す欄。
+ * 親の欄（parentRecipeId・parentVersion・parentCopy・parentTitle）は、再読み込みのあと親を読まずに画面を開くために入れる。
+ * arrangeOf は「どの親のアレンジ画面の預かりか」の印（親の欄が壊れて読めなくても、別の画面の預かりと取りちがえないため）。
+ * 親の欄の形は、使う画面（arrangeForm.ts の readParentFields）が確かめる。ここでは中身を問わない
+ */
+export type ArrangeFields = {
+  arrangeOf?: number
+  /**
+   * 「新しいレシピとして投稿する」でふつうの投稿に切りかえた画面の預かり（2026-11-18 決定・必須 1）。
+   * URL は ?parent= のまま（決めたこと 8）なので、arrangeOf はその親の番号。同じ URL で開き直すと「親なしの投稿」として戻す
+   */
+  detached?: boolean
+  parentRecipeId?: unknown
+  parentVersion?: unknown
+  parentCopy?: unknown
+  parentTitle?: unknown
 }
 
 export const DRAFT_KEY = 'cookshare.draft'
@@ -117,8 +136,12 @@ function parseJson(text: string): unknown {
 export function createDraftStore(storage: Storage, slot: string = DRAFT_KEY) {
   const box = createSlot(storage, slot)
 
-  /** 預ける。sessionStorage に書けなかったら、この画面のメモリに預けて false（再読み込みすると消える） */
-  function save(d: Draft): boolean {
+  /**
+   * 預ける。sessionStorage に書けなかったら、この画面のメモリに預けて false（再読み込みすると消える）。
+   * opts.navs：別の画面の預かりを上書きするときの一言を、このあとの移動の何回目まで残すか（createCookShare の keepDisplaced が使う。
+   * ログイン画面へ移る道は 2、「投稿し直す」で投稿画面へ移る道は 1。ここでは使わない）
+   */
+  function save(d: Draft, _opts?: { navs?: number }): boolean {
     return box.write(JSON.stringify(d))
   }
   /** 預かっているものを読む（消さない）。形がおかしければ捨てて null（捨てたことは takeBroken で分かる） */
@@ -149,7 +172,7 @@ export type DraftStore = ReturnType<typeof createDraftStore>
 // ---------------------------------------------------------------- 結果が分からない失敗のあとの預かり（U1〜U16）
 
 /** 投稿の預かりの 1 件（番号札ごと） */
-export type PendingPost = { userId: number; idempotencyKey: string; savedAt: number; form: unknown }
+export type PendingPost = { userId: number; idempotencyKey: string; savedAt: number; form: unknown } & ArrangeFields
 /** 投稿の預かりの上限（U14）。超えたら最も古いものを捨て、一言を出す */
 export const PENDING_POST_LIMIT = 5
 export const PENDING_DROPPED = '古い書きかけを 1 件、保存できませんでした'
@@ -198,9 +221,11 @@ export function createPendingPostStore(storage: Storage, slot: string = PENDING_
     /**
      * その人の、いちばん新しい「読める」預かりを返す（消さない）。
      * その人の読めない預かり（形がちがう・入力が読めない）は、ここで捨てて印をつける（黙って捨てない）。
-     * readForm は入力の形を確かめる関数（recipeForm.ts の readDraftForm）
+     * readForm は入力の形を確かめる関数（recipeForm.ts の readDraftForm）。
+     * accept を渡したときは、それが真の預かりの中からだけ選ぶ（アレンジ画面は同じ親のもの、ふつうの投稿画面は親のないもの）。
+     * 選ばなかった預かりは、消さずにそのまま残す（別の画面で戻すため）
      */
-    newestFor(userId: number, readForm: (f: unknown) => unknown): PendingPost | null {
+    newestFor(userId: number, readForm: (f: unknown) => unknown, accept: (x: PendingPost) => boolean = () => true): PendingPost | null {
       const list = readAll()
       const kept: unknown[] = []
       let removed = false
@@ -224,7 +249,7 @@ export function createPendingPostStore(storage: Storage, slot: string = PENDING_
       }
       for (let i = kept.length - 1; i >= 0; i--) {
         const x = kept[i] as PendingPost
-        if (x.userId === userId) return x
+        if (x.userId === userId && accept(x)) return x
       }
       return null
     },

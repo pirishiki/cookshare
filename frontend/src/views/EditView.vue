@@ -176,16 +176,18 @@ async function retry() {
   if (retryToken !== null) return
   const mine = {}
   retryToken = mine
+  let stolen = false // 読み直しの間に札を外された（別のレシピへ移った・別の読み直しに取られた）なら、終わっても印を動かさない
   const startedFor = idParam.value // 読み直しの間に別のレシピへ移っていたら、新しい画面の見出しに印を移さない
   // 押した時点の控え（待っている間に別の場所をクリックしていたら、終わっても印を奪わない。focus.ts）
   const ticket = takeFocusTicket()
   try {
     await load()
   } finally {
-    if (retryToken === mine) retryToken = null
+    stolen = retryToken !== mine
+    if (!stolen) retryToken = null
   }
   await nextTick()
-  if (startedFor !== idParam.value) return
+  if (stolen || startedFor !== idParam.value) return
   // また失敗したときは、出し直した「もう一度読み込む」へ
   focusAfter(ticket,heading.value ?? notFoundBox.value?.querySelector('a') ?? errorBox.value?.querySelector('button') ?? null)
 }
@@ -632,7 +634,11 @@ async function repost() {
   reposting.value = true
   // 開くまでの間は入力欄も押せない（預けたあとに打った字が、引き継がれずに消えないように）。
   // 入力を引き継ぐので、投稿画面へ移るときだけ書きかけの確認を出さない（leave の skip）
-  cs.draft.save({ userId: ownerId, kind: 'new', form: plainForm(form) })
+  // sessionStorage に書けず、メモリにしか預けられなかった：移った投稿画面までは届くが、閉じると消えることを伝える（黙らない）
+  // 前の預かり（別の画面）を移せなかった一言は、移った投稿画面の 1 回だけ残す（navs 1。そこで入力を受け取るので、その先は要らない）
+  const notStored = !cs.draft.save({ userId: ownerId, kind: 'new', form: plainForm(form) }, { navs: 1 })
+  // owner：あとで外すときに、前の預かりを移せなかった同じ一言まで外さないため
+  if (notStored) cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, owner: 'repost' })
   const my = loadId
   let failed = false
   try {
@@ -644,6 +650,8 @@ async function repost() {
     // 移れなかった（別の移動が先に入った、など）：入力はここに残っているので、預かりを捨てて、また押せるようにする
     cs.draft.clear()
     reposting.value = false
+    // 預かりを捨てたので、「閉じると消えます」の一言も外す（入力はこの画面に残っている。次の画面へ持ちこさない）
+    if (notStored) cs.flash.hide(PENDING_NOT_STORED, 'repost')
   }
 }
 

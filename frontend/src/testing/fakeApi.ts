@@ -121,6 +121,10 @@ export function errorResponse(
   if (fields) body.fields = fields
   return json(status, { ...body, ...(extra ?? {}) })
 }
+/** POST /api/recipes（新しいレシピの投稿。アレンジも同じ道） */
+export const isCreateCall = (r: FakeRequest) => r.method === 'POST' && r.path === '/api/recipes'
+/** GET /api/recipes/<id>（レシピの詳細。親の読み込みも同じ道） */
+export const isDetailGet = (id: number) => (r: FakeRequest) => r.method === 'GET' && r.path === `/api/recipes/${id}`
 export function networkError(): never {
   throw new TypeError('Failed to fetch')
 }
@@ -474,7 +478,18 @@ export function createFakeApi() {
     if (bad415) return bad415
     const v = validateRecipe(req.body)
     if (!v.ok) return errorResponse(400, 'invalid', MSG.invalid, v.fields)
-    const r: FakeRecipe = { id: nextRecipeId++, authorId: u.id, createdAt: now(), updatedAt: now(), version: 1, ...v.value }
+    // アレンジの本文（parentRecipeId）は、送られた番号をそのまま arrange に写すだけ。
+    // 世代・元の番号・版の比べ・親の有無の確認は、サーバーの計算なので、ここではしない（返事はテストが仕込む。frontend-test-contract.md 8 節）
+    const pid = req.body?.parentRecipeId
+    const r: FakeRecipe = {
+      id: nextRecipeId++,
+      authorId: u.id,
+      createdAt: now(),
+      updatedAt: now(),
+      version: 1,
+      ...v.value,
+      ...(typeof pid === 'number' ? { arrange: { parentRecipeId: pid } } : {}),
+    }
     recipes.push(r)
     tick()
     if (key) idempotency.set(`${u.id}:${key}`, r.id)
@@ -714,6 +729,59 @@ export function createFakeApi() {
     )
   }
 
+  // ---------- アレンジして作る画面（PR⑬）の仕込み（frontend-test-contract.md 8 節） ----------
+  /** POST /api/recipes の呼び出し。送った本文（body）と Idempotency-Key（headers）を取り出せる */
+  function createCalls() {
+    return calls.filter(isCreateCall)
+  }
+  /** 親（または任意のレシピ）の詳細 GET の呼び出し。「親を読まない（0 回）」の確かめに使う */
+  function detailGets(id: number) {
+    return calls.filter(isDetailGet(id))
+  }
+  /** レシピのいまの詳細（409 の返事の parent に入れる。編集の裏工作のあとの最新の形） */
+  function detailOf(id: number) {
+    const r = recipes.find((x) => x.id === id)
+    if (!r) throw new Error(`recipe ${id} がない`)
+    return detail(r)
+  }
+  /**
+   * 次の POST /api/recipes の返事を「できた」にする（status は 201 か 200。times の既定は 1 回）。
+   * 子はふつうに作られる（偽のサーバーの作り方のまま）。返事の recipe.arrange と、あとの詳細 GET の arrange には
+   * 仕込んだ値（parentDeleted など）を重ねる。サーバーの計算（世代・版の比べ・親の有無）はしない
+   */
+  function armCreated(p: { status?: 200 | 201; arrange?: Partial<ArrangeInfo>; times?: number } = {}) {
+    return intercept(
+      isCreateCall,
+      async (_req, next) => {
+        const res = await next()
+        if (res.status !== 201 && res.status !== 200) return res
+        const body = (await res.clone().json()) as { recipe: { id: number; arrange?: ArrangeInfo } }
+        if (p.arrange) {
+          const r = recipes.find((x) => x.id === body.recipe.id)
+          if (r) r.arrange = { ...(r.arrange ?? {}), ...p.arrange }
+          body.recipe.arrange = { ...(body.recipe.arrange ?? ({} as ArrangeInfo)), ...p.arrange }
+        }
+        return json(p.status ?? 201, body)
+      },
+      { times: p.times ?? 1 },
+    )
+  }
+  /** 次の POST /api/recipes に、決めたエラーの返事（本物のサーバーの形：code・detail・fields・parent など）を返す。サーバーの状態は変えない */
+  function replyCreate(
+    status: number,
+    code: string,
+    detailText: string,
+    fields?: Record<string, string>,
+    extra?: Record<string, unknown>,
+    opts: { times?: number } = {},
+  ) {
+    return intercept(isCreateCall, () => errorResponse(status, code, detailText, fields, extra), { times: opts.times ?? 1 })
+  }
+  /** 409（親が先に更新）。parent には親のいまの詳細（detailOf(親の番号)）を入れる */
+  function replyCreateConflict(parent: unknown, opts: { times?: number } = {}) {
+    return replyCreate(409, 'conflict', '元のレシピが先に更新されました。元のレシピを読み込み直してください', undefined, { parent }, opts)
+  }
+
   // ---------- 仕込み ----------
   let userSeq = 0
   function seedUser(p: Partial<Omit<FakeUser, 'id' | 'createdAt'>> = {}): FakeUser {
@@ -834,6 +902,12 @@ export function createFakeApi() {
     replyHtml,
     networkDown,
     lostReply,
+    createCalls,
+    detailGets,
+    detailOf,
+    armCreated,
+    replyCreate,
+    replyCreateConflict,
   }
 }
 
