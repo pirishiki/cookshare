@@ -124,7 +124,7 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 | [docs/api-design-arrange.md](docs/api-design-arrange.md) | API・データ設計：アレンジ（フォーク）・差分・家系図（第 2 段階）。親の写し（`base_snapshot`）・元の番号と世代・投稿の `parentVersion`・`parentCopy`（親が消えたときの写し）、削除の記録（`deleted_recipes`）、詳細の `arrange` 欄、差分と家系図の道、材料の比べ方（名前・量のキー）、移行 |
 | [docs/scenarios-arrange.md](docs/scenarios-arrange.md) | 場面の一覧：アレンジ・差分・家系図（第 2 段階）。投稿・詳細・差分・家系図・親の編集と削除・移行・画面、投稿の状態の組み合わせ表 |
 | [docs/screen-design-arrange.md](docs/screen-design-arrange.md) | 画面設計書（第 2 段階）：アレンジして作る・差分・家系図・詳細の入口。パソコンとスマホ（360px）の図、409 のときの動き・書いている間に親が削除されたときの動き |
-| [docs/checklist-before-writing.md](docs/checklist-before-writing.md) | 書く前のチェックリスト：過去のレビュー指摘から作った、テスト・実装・レビューの共通の観点 |
+| [docs/checklist-before-writing.md](docs/checklist-before-writing.md) | 書く前のチェックリスト：作業の種類（A 文書・B サーバー・C 画面・D インフラ・運用）ごとの短い版。書く前に、その種類の節を読む。レビュー・テストを頼む担当にもそのまま渡す |
 | [docs/checklist-details.md](docs/checklist-details.md) | チェックリストの詳しい版（引く用）：過去の指摘の形と、確かめる問い。短い版（書く前に読む）の各項目から引く |
 | [docs/frontend-test-contract.md](docs/frontend-test-contract.md) | 画面のテストの約束：実装の入口（createCookShare）・偽のサーバーと道具の置き方・jsdom で確かめられないこと |
 | [docs/screen-design.md](docs/screen-design.md) | 画面設計書（第 1 段階）：画面の一覧・URL、パソコンとスマホ（360px）の図、並べかえ・409・登録後のログインなど、ユーザーと合わせて決めた動き。場面は F12〜F40 |

@@ -1,47 +1,54 @@
 #!/usr/bin/env bash
 # 文書の機械的な食いちがいを確かめる（リポジトリの直下で動かす：bash scripts/check-docs.sh）。
-# 確かめること：
-#   1. docs/*.md が、すべて README.md の「ドキュメントの一覧」の表に載っている（文書を足したら表に足す決まり）
-#   2. README.md と docs/*.md の中の相対リンク（[文字](ファイル.md)）が、実在するファイルを指している
-# 直接には確かめられないもの（数の例・同じ決まりの書き残し）は、docs/checklist-before-writing.md の「A 文書」で人が確かめる。
+# 確かめること（これだけ。数・言い回し・見出しの食いちがいは、docs/checklist-before-writing.md の「A 文書」で人が確かめる）：
+#   1. docs/ の下の *.md が、すべて README.md の「ドキュメントの一覧」の表（行頭が「| [」の行）に載っている
+#   2. README.md と docs/ の下の *.md の中の相対リンク（[文字](ファイル.md)）が、実在するファイルを指している
+#      （コードの枠・`…` の中の例、http・メール、リポジトリの外（../../）、.md 以外は見ない。`#見出し` の有無は見ない）
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 status=0
 
-# CRLF の行末が混ざっていても同じに読めるよう、CR を取って読む
-strip_cr() { tr -d '\r' <"$1"; }
+# CR を取り、コードの枠（```）の中を捨て、`…` の中の例を消して読む（例として書いたリンクを本物と見まちがえない）
+# shellcheck disable=SC2016  # awk・sed の式は、シェルに展開させず、そのまま渡すため単引用符にしている
+prose() {
+  tr -d '\r' <"$1" | awk '/^```/ { skip = !skip; next } !skip' | sed -E 's/`[^`]*`//g'
+}
 
-# 1. README の表に載っていない文書
-readme_table=$(strip_cr README.md)
-for f in docs/*.md; do
-  if ! grep -qF "(${f})" <<<"$readme_table"; then
+mapfile -t docs < <(find docs -name '*.md' | LC_ALL=C sort)
+
+# 1. README の表に載っていない文書。表の行（行頭が「| [」）だけを見る（本文のリンクだけで OK にしない）
+readme_table=$(tr -d '\r' <README.md | grep -a '^| \[' || true)
+for f in "${docs[@]}"; do
+  if ! grep -qaF "(${f})" <<<"$readme_table"; then
     echo "NG: ${f} が README.md の「ドキュメントの一覧」の表にありません"
     status=1
   fi
 done
 
-# 2. 壊れた相対リンク（http・https・メール・ページ内の #見出しだけのリンクは見ない）
-for src in README.md docs/*.md; do
+# 2. 壊れた相対リンク
+for src in README.md "${docs[@]}"; do
   dir=$(dirname "$src")
-  # [文字](リンク先) の「リンク先」だけを取り出す
+  # [文字](リンク先) か [文字](リンク先 "タイトル") の、リンク先だけを取り出す
   while IFS= read -r link; do
     target=${link%%#*}   # ページ内の見出し（#…）は外す
     [ -z "$target" ] && continue
     case "$target" in
       http://* | https://* | mailto:*) continue ;;
       ../../*) continue ;; # リポジトリの外（cursor/review-findings。GitHub にはない）
-    esac
-    # 絵や図で ( ) を含むものは対象外（拡張子 .md のものだけ見る）
-    case "$target" in
       *.md) ;;
-      *) continue ;;
+      *) continue ;;       # .md 以外（図・ソース・ディレクトリ）は見ない
     esac
-    if [ ! -f "${dir}/${target}" ]; then
+    # 先頭が / のリンクは、リポジトリの直下から数える（GitHub の決まり）
+    case "$target" in
+      /*) path=".${target}" ;;
+      *) path="${dir}/${target}" ;;
+    esac
+    if [ ! -f "$path" ]; then
       echo "NG: ${src} のリンク先 ${target} がありません"
       status=1
     fi
-  done < <(strip_cr "$src" | grep -oE '\]\([^) ]+\)' | sed -E 's/^\]\(//; s/\)$//' || true)
+  done < <(prose "$src" | grep -aoE '\]\([^) ]+( "[^"]*")?\)' | sed -E 's/^\]\(//; s/( "[^"]*")?\)$//' || true)
 done
 
 if [ "$status" -eq 0 ]; then
