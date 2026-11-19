@@ -19,7 +19,7 @@ STORE_GO="$REPO_ROOT/backend/store.go"
 BASH_BIN="$(command -v bash)"
 ORIG_PATH="$PATH"
 
-# アプリの表 14 こ（C2）。backend/store.go と backend/cooks.go の CREATE TABLE と同じ（deleted_recipes・post_log・cooks・cook_keys・tips・write_log は migrate が作る）。
+# アプリの表 14 こ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes・post_log・cooks・cook_keys・tips・write_log は migrate が作る）。
 # 増えたら ここ・APP_SCHEMA・script の ADDED_LATER_TABLES を直す（infrastructure.md 4.5）
 # （S3 のテストが store.go と照らして、足し忘れを見つける）
 APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log)

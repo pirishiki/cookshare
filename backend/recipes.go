@@ -1102,9 +1102,8 @@ func (a *App) getRecipe(w http.ResponseWriter, r *http.Request) {
 	}
 	logBrokenArrange(w, recipe)
 	// 作ってみたの欄（cookers・failReasons・myLast）。見ている人は札から読む（札がなくても読める）
-	viewer, err := a.viewerID(r)
-	if err != nil {
-		serverError(w, "札の確認に失敗", err)
+	viewer, ok := a.detailViewer(w, r)
+	if !ok {
 		return
 	}
 	extras, err := a.cookDetailExtras(recipe, viewer)

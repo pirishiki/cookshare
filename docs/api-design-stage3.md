@@ -20,7 +20,7 @@
 | 表 | 列（主キーは太字） | 意味 |
 | --- | --- | --- |
 | `cooks` | **id**・user_id・recipe_id・recipe_title・result（`good`／`fail`）・reasons（`fail` のとき。コードをカンマ区切り）・note（`fail` のときの本人だけのメモ）・dismissed_at（リベンジ待ちを外した日時）・created_at | 作ってみた 1 回の記録。**recipe_id には外部キーを付けない**（レシピを消しても本人の記録は残す。9 節）。recipe_title は記録した時点の題名の写し（消えたあとも、マイ記録に出せる） |
-| `cook_keys` | **(user_id, key)**・cook_id | 番号札。投稿の `idempotency_keys` と同じ作り |
+| `cook_keys` | **(user_id, key)**・cook_id | 番号札。投稿の `idempotency_keys` と同じ作り。ただし**掃除しない**（消した記録を、同じ番号札で生き返らせないため。9 節） |
 | `tips` | **id**・cook_id（一意）・recipe_id・user_id・body・created_at | コツ（公開）。**1 つの成功の記録に 1 つまで**。レシピを消すと消える |
 | `tip_thanks` | **(tip_id, user_id)** | 「なるほど」。1 人 1 回 |
 | `favorites` | **(user_id, recipe_id)**・created_at | お気に入り |
@@ -47,8 +47,8 @@
 | `tip` | `good` のときだけ。公開のコツ、200 字まで。付けると同じトランザクションで `tips` に 1 行。`fail` に付けたら 400。空・空白だけ・見えない字だけは「空」（付けない） |
 
 - 返事は 201（同じ番号札の 2 回目は 200 で最初の記録）：`{cook: {id, recipeId, result, reasons, createdAt, note?}, cookers: <そのつど数えた作った人の数>, firstTime: <この人の初めての成功か>}`。`note` は本人にだけ返す（記録した本人の返事なので返ってよい）。
-- **「作った人の数」**（`cookers`）＝そのレシピに `good` の記録がある**人の数**（同じ人は何回作っても 1 人）。同じ人が 2 回目に成功したとき、数は変わらず、`firstTime` が `false`（画面は「また作ってくれました」と出す。数の変化〔12 → 13〕は出さない）。
-- **詳細の返事の形**（`GET /api/recipes/{id}`）：既存の `recipe` はそのまま、**最上段**（`recipe` と並べて）に足す。`cookers`＝作った人の数（誰が見ても。ログインなしでも）、`failReasons`＝次の箇条（作者本人だけ）、`myLast`＝ログイン中の本人の、このレシピの直近の記録（`id`・`result`・`reasons`・`note`・`createdAt`。記録がなければ付けない）。詳細は今までどおり札なしでも読めるので、見ている人は札があれば読み、札が正しくなければ未ログインとして扱う（札の確認中の DB の失敗は 500。作者の画面から `failReasons` が黙って消えないようにする）。
+- **「作った人の数」**（`cookers`）＝そのレシピに `good` の記録がある**人の数**（同じ人は何回作っても 1 人）。同じ人が 2 回目に成功したとき、数は変わらず、`firstTime` が `false`（画面は「また作ってくれました」と出す。数の変化〔12 → 13〕は出さない）。`firstTime` は、**いまある記録の中で、この記録より前にこの人の `good` がないこと**（保存せず、そのつど見る。同じ番号札の送り直しも同じ見方なので、前の `good` を消したあとの送り直しは `true` になりうる）。
+- **詳細の返事の形**（`GET /api/recipes/{id}`）：既存の `recipe` はそのまま、**最上段**（`recipe` と並べて）に足す。`cookers`＝作った人の数（誰が見ても。ログインなしでも）、`failReasons`＝次の箇条（作者本人だけ）、`myLast`＝ログイン中の本人の、このレシピの直近の記録（`id`・`result`・`reasons`・`note`・`createdAt`。記録がなければ付けない）。詳細は今までどおり札なしでも読めるので、**札がない（`Authorization` を付けない）ときだけ**未ログインとして扱う。**札が付いているのに正しくない（期限切れ・ログアウト済み）ときは 401**（未ログインと同じ 200 にすると、作者の `failReasons`・本人の `myLast` が、理由の知らせなしに消える。札は 15 分で切れる。画面は 401 で札を取り直して 1 回やり直す）。札の確認中の DB の失敗は 500。札の確認は、`requireUser` と同じ 1 つの関数を通す。
 - **失敗の理由のまとめ**（元の投稿者向け）：`failReasons: {taste: n, moisture: n, heat: n, other: n}`。**n は、その理由を選んだ人の数**（同じ人は 1 人）。レシピの詳細の返事に、**作者本人のときだけ**付ける。人の名前・一言は返さない。統計の割合（「約 4 割が直した」）は出さない（データが貯まるまで。要件定義書 5 節）。
 - **記録を読む（本人だけ）**：`GET /api/recipes/{id}/cooks/mine`＝自分のこのレシピの記録（新しい順・50 件まで）。`note` もここ。**ほかの人の記録の `note` を返す道はない**。詳細の返事の `myLast`（自分の直近の記録。`result`・`reasons`・`note`）は、「前回は水っぽかった」の 1 行用。
 - **記録を直す・消す**：`DELETE /api/cooks/{id}`（本人だけ。ほかの人は 404）。直す（PUT）道は作らない（やり直したいときは消して記録し直す）。消すと、同じ記録に付いた `tips` も消え、`tip_thanks` も消える。
@@ -166,5 +166,5 @@
 
 ## 14. 実装の区切り（PR の切り方）
 
-- **3-1 サーバー（このあと最初の PR）**：`cooks`・`cook_keys`・`tips`（コツは記録と同時に付けるものだけ）・`write_log` の表、3 節の記録する道・読む道（`cooks/mine`）・消す道、詳細の返事の `cookers`・`failReasons`・`myLast`、8 節の `cook`・`tip` の速さと満杯の上限、12 節の戻し・バックアップの表と番号（`cooks`・`tips`）。場面は scenarios-stage3.md の CK1〜CK19・GL1・GL4・GL6〜GL8（戻しの番号は scripts/test の R43d）。
+- **3-1 サーバー（このあと最初の PR）**：`cooks`・`cook_keys`・`tips`（コツは記録と同時に付けるものだけ）・`write_log` の表、3 節の記録する道・読む道（`cooks/mine`）・消す道、詳細の返事の `cookers`・`failReasons`・`myLast`、8 節の `cook`・`tip` の速さと満杯の上限、12 節の戻し・バックアップの表と番号（`cooks`・`tips`）。場面は scenarios-stage3.md の CK1〜CK19・GL1・GL2・GL4・GL6〜GL10（GL9 の戻しの番号は scripts/test の R43d。GL3・GL5 は `comment` などを作る PR で）。
 - 3-1 の画面、3-2（コツの一覧・なるほど・リベンジ版・届いたこと）、3-3 以降は、あとの PR。`tip_thanks`・`revenge_links`・`comments` などの表は、作る PR で足す。

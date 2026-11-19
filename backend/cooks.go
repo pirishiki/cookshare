@@ -364,8 +364,8 @@ func countCookers(q queryer, recipeID int64) (int64, error) {
 	return n, err
 }
 
-// isFirstGood は、この記録が、この人の初めての成功か（good で、それより前の good の記録がない）。
-// 保存せず、そのつど読むので、同じ番号札の送り直し（200）でも同じ答えになる
+// isFirstGood は、この記録が、この人の初めての成功か（good で、いまある記録の中に、それより前の good がない）。
+// 保存せず、そのつど読む（設計書 3 節）。同じ番号札の送り直し（200）も同じ見方で、前の good を消したあとなら true になりうる
 func isFirstGood(q queryer, userID int64, c cookJSON) (bool, error) {
 	if c.Result != cookGood {
 		return false, nil
@@ -543,30 +543,26 @@ func (a *App) deleteCook(w http.ResponseWriter, r *http.Request) {
 // 詳細の返事に足すもの
 // ---------------------------------------------------------------------------
 
-// viewerID は、詳細を見ている人の番号。札がない・正しくない（期限切れ・ログアウト済み）なら 0（未ログインとして扱う。
-// 詳細は今までも札なしで読める）。札の確認中の DB の失敗は err（0 にすると、作者の画面から failReasons が黙って消える）
-func (a *App) viewerID(r *http.Request) (int64, error) {
-	tok, ok := bearerToken(r)
-	if !ok || tok == "" {
-		return 0, nil
+// detailViewer は、詳細を見ている人の番号（未ログインなら 0）。ok=false は、返事を書いたあと。
+//   - Authorization が付いていない：未ログイン（0）。詳細は今までどおり札なしで読める
+//   - 札が付いているのに正しくない（期限切れ・ログアウト済み）：401。未ログインと同じ 200 にすると、作者の画面から failReasons・
+//     本人の myLast が、理由の知らせなしに消える（札は 15 分で切れる）。画面は 401 で札を取り直して 1 回やり直す
+//   - 札の確認中の DB の失敗：500
+func (a *App) detailViewer(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+		return 0, true
 	}
-	id, jti, _, ok := a.verifyAccess(tok)
+	user, ok, err := a.authenticate(r)
+	if err != nil {
+		serverError(w, "札の確認に失敗", err)
+		return 0, false
+	}
 	if !ok {
-		return 0, nil
+		writeError(w, http.StatusUnauthorized, "unauthorized", textRelogin, nil)
+		return 0, false
 	}
-	var one int
-	err := a.store.db.QueryRow("SELECT 1 FROM revoked_tokens WHERE jti = ?", jti).Scan(&one)
-	if err == nil {
-		return 0, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
-	}
-	_, found, err := a.loadUser(id)
-	if err != nil || !found {
-		return 0, err
-	}
-	return id, nil
+	setLogUser(r, user.ID)
+	return user.ID, true
 }
 
 // cookDetailExtras は、詳細の返事の最上段に足す欄：cookers（全員）・failReasons（作者本人だけ。理由ごとの人の数）・

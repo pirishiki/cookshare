@@ -1,7 +1,7 @@
 package main
 
 // 第 3 段階 3-1「作ってみた」（サーバー）の落ちるテスト。
-// 場面は docs/scenarios-stage3.md の CK1〜CK15、決まりの本体は docs/api-design-stage3.md（1・2・3・8・9 節）。
+// 場面は docs/scenarios-stage3.md の CK1〜CK19・GL1〜GL8、決まりの本体は docs/api-design-stage3.md（1・2・3・8・9 節）。
 // 本番のコードは使わず、HTTP 越し（NewHandler）と SQL だけで確かめる。
 // 実装が作る名前：表 cooks・cook_keys・tips・write_log、package 変数 maxCooksPerHour・maxTipsPerHour。
 // 書く道：POST /api/recipes/{id}/cooks・GET /api/recipes/{id}/cooks/mine・DELETE /api/cooks/{id}。
@@ -301,11 +301,12 @@ func TestCooks_CK10_TextLimits(t *testing.T) {
 	okMap(t, post(map[string]any{"result": "good", "tip": rep("あ", 200)}), 201)
 	// 見えない字だけ・空白だけは「空」。付けずに記録できる（note・tip の行は作らない）
 	before := e.tipsN(t)
-	m := okMap(t, post(map[string]any{"result": "fail", "note": " ​ "}), 201)
+	zw := string(rune(0x200B)) // 幅のない空白（ソースに生の字を書かない）
+	m := okMap(t, post(map[string]any{"result": "fail", "note": " " + zw + " "}), 201)
 	if _, has := dig(m, "cook").(map[string]any)["note"]; has {
 		t.Errorf("見えない字だけの note が保存された: %v", m)
 	}
-	okMap(t, post(map[string]any{"result": "good", "tip": "​"}), 201)
+	okMap(t, post(map[string]any{"result": "good", "tip": zw}), 201)
 	if e.tipsN(t) != before {
 		t.Errorf("見えない字だけの tip で tips が増えた")
 	}

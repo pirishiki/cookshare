@@ -1582,6 +1582,27 @@ INSERT INTO tips (id, cook_id, recipe_id, user_id, body, created_at) VALUES (3, 
   assert_eq "$(seq_of "$FAKE_DB" recipes)" "1000000002" "recipes の番号（今までどおり）"
   assert_eq "$(seq_of "$FAKE_OBJECT" cooks)" "5" "S3 の版の cooks の番号が変わった"
 
+  CTX="2 回戻す（cooks の番号が元から 10 億以上）"
+  reset_restore_state
+  reset_fake_logs
+  prep_object
+  db_sql "$FAKE_OBJECT" "INSERT INTO cooks (id, user_id, recipe_id, recipe_title, result, created_at) VALUES (5, 1, 1, 't', 'good', '2026-11-19T00:00:00Z');
+UPDATE sqlite_sequence SET seq = 1000000005 WHERE name = 'cooks';"
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_eq "$(seq_of "$FAKE_DB" cooks)" "2000000005" "2 回目の cooks の番号"
+
+  CTX="cooks に行があるのに sqlite_sequence に行がない（最大の番号 7 から進める）"
+  reset_restore_state
+  reset_fake_logs
+  prep_object
+  db_sql "$FAKE_OBJECT" "INSERT INTO cooks (id, user_id, recipe_id, recipe_title, result, created_at) VALUES (7, 1, 1, 't', 'good', '2026-11-19T00:00:00Z');
+DELETE FROM sqlite_sequence WHERE name = 'cooks';"
+  assert_eq "$(seq_of "$FAKE_OBJECT" cooks)" "なし" "（準備）cooks の行が消えていない"
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000007" "行がなかった cooks の番号"
+
   CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log の表がない）"
   reset_restore_state
   reset_fake_logs
@@ -1629,7 +1650,10 @@ test_R43c_sequence_not_advanced_with_big_seq() {
   install_fake_sqlite3
   export FAKE_SQLITE_MODE=seq_noop
   prep_object
-  db_sql "$FAKE_OBJECT" "UPDATE sqlite_sequence SET seq = 1000000002 WHERE name IN ('recipes', 'users');"
+  # cooks・tips も 10 億以上にそろえる（行がない表は 0 のままだと、確かめが「10 億以上」に戻っても、その表の行で止まって緑のままになる）
+  db_sql "$FAKE_OBJECT" "UPDATE sqlite_sequence SET seq = 1000000002 WHERE name IN ('recipes', 'users');
+DELETE FROM sqlite_sequence WHERE name IN ('cooks', 'tips');
+INSERT INTO sqlite_sequence (name, seq) VALUES ('cooks', 1000000002), ('tips', 1000000002);"
   run_script restore
   assert_file_has "$FAKE_DIR/sqlite3.log" "UPDATE sqlite_sequence" "（準備）script が番号の更新を呼んでいない"
   assert_restore_stopped
