@@ -537,6 +537,65 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
         } catch (e) { log(`${T} E5 実行`, false, String(e).slice(0, 300)) }
         await ctx.close()
       }
+
+    // ---- L：上限（429）の帯の見た目（docs/scenarios-limits.md の 6 節）。サーバーの 429 の動きは Go のテストで確かめ済みなので、
+    //      ここは返事を差しかえて、画面の見た目（暗い色・360px・文字 100%／200%・44px・入力が残る）だけを測る
+    {
+      const DETAIL_RECIPE = '1 人が持てるレシピは 200 件までです。いらないレシピを削除してから、もう一度投稿してください'
+      const DETAIL_SIGNUP = 'いま、登録が混み合っています。しばらくしてから、もう一度登録してください'
+      const reply429 = (page, urlPart, code, detail) => page.route(`**${urlPart}`, (route) => {
+        if (route.request().method() !== 'POST') return route.continue()
+        return route.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ code, detail }) })
+      })
+
+      // L1：アレンジの投稿で 429（橙の帯と赤の帯が重なる形）
+      for (const scale of ['100%', '200%']) {
+        const { ctx, page } = await newCtx(SCHEME)
+        try {
+          await loginUi(page, maker.email)
+          await page.goto(`${WEB}/recipes/new?parent=${parent.id}`)
+          await page.getByLabel('タイトル').waitFor({ timeout: 8000 })
+          if (scale === '200%') await page.addStyleTag({ content: 'html{font-size:200% !important}' })
+          await reply429(page, '/api/recipes', 'recipe_limit', DETAIL_RECIPE)
+          const before = await page.getByLabel('タイトル').inputValue()
+          await page.getByRole('button', { name: '投稿する' }).click()
+          await page.getByText(DETAIL_RECIPE).first().waitFor({ timeout: 8000 })
+          log(`${T} L1 文字 ${scale}：429 の理由（サーバーの文）が帯に出る・「保存できませんでした」と言い、「分かりません」とは言わない`,
+            (await page.getByText('保存できませんでした').count()) > 0 && (await page.getByText('保存できたか分かりません').count()) === 0)
+          log(`${T} L1 文字 ${scale}：入力が残る・「投稿する」がまた押せる`,
+            (await page.getByLabel('タイトル').inputValue()) === before && (await page.getByRole('button', { name: '投稿する' }).getAttribute('aria-disabled')) !== 'true')
+          log(`${T} L1 文字 ${scale}：360px で横スクロールなし`, await noHScroll(page))
+          { const lc = await lowContrast(page); log(`${T} L1 文字 ${scale}：文字のコントラスト 4.5 未満なし（帯が出ているとき）`, lc.length === 0, lc.join(' / ')) }
+          { const bs = (await boxes(page)).filter((b) => b.tag === 'BUTTON' && b.text.includes('投稿する')); log(`${T} L1 文字 ${scale}：「投稿する」の高さ 44px 以上`, bs.length > 0 && bs.every((b) => b.h >= 44), JSON.stringify(bs)) }
+          await shot(page, `s10-l1-recipe-limit-${scale === '100%' ? '100' : '200'}`)
+        } catch (e) { log(`${T} L1 文字 ${scale} 実行`, false, String(e).slice(0, 300)) }
+        await ctx.close()
+      }
+
+      // L2：登録で 429（パスワードも残る・「ログインを試してください」は出ない）
+      for (const scale of ['100%', '200%']) {
+        const { ctx, page } = await newCtx(SCHEME)
+        try {
+          await page.goto(`${WEB}/register`)
+          await page.getByLabel('メールアドレス').waitFor({ timeout: 8000 })
+          if (scale === '200%') await page.addStyleTag({ content: 'html{font-size:200% !important}' })
+          await reply429(page, '/api/auth/register', 'signup_rate', DETAIL_SIGNUP)
+          await page.getByLabel('メールアドレス').fill(`lim-${rand}@example.com`)
+          await page.getByLabel('ユーザー名（半角英数字と _）').fill(`lim${rand}`)
+          await page.getByLabel('表示名').fill('上限さん')
+          await page.getByLabel('パスワード', { exact: true }).fill(PASS)
+          await page.getByRole('button', { name: /登録/ }).last().click()
+          await page.getByText(DETAIL_SIGNUP).first().waitFor({ timeout: 8000 })
+          log(`${T} L2 文字 ${scale}：登録の 429 の理由が出る・「ログインを試してください」は出ない`, (await page.getByText('ログインを試してください').count()) === 0)
+          log(`${T} L2 文字 ${scale}：入力（パスワードも）が残る`,
+            (await page.getByLabel('メールアドレス').inputValue()) === `lim-${rand}@example.com` && (await page.getByLabel('パスワード', { exact: true }).inputValue()) === PASS)
+          log(`${T} L2 文字 ${scale}：360px で横スクロールなし`, await noHScroll(page))
+          { const lc = await lowContrast(page); log(`${T} L2 文字 ${scale}：文字のコントラスト 4.5 未満なし（帯が出ているとき）`, lc.length === 0, lc.join(' / ')) }
+          await shot(page, `s10-l2-signup-rate-${scale === '100%' ? '100' : '200'}`)
+        } catch (e) { log(`${T} L2 文字 ${scale} 実行`, false, String(e).slice(0, 300)) }
+        await ctx.close()
+      }
+    }
     }
   } catch (e) {
     log(`${T} 準備`, false, String(e).slice(0, 300))
