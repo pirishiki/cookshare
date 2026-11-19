@@ -131,6 +131,55 @@ const postLogTable = `CREATE TABLE IF NOT EXISTS post_log (
 	created_at TEXT NOT NULL
 )`
 
+// 第 3 段階 3-1「作ってみた」の表（docs/api-design-stage3.md の 2 節。使う側は cooks.go）。migrate の 1 つのトランザクションの中で作る。
+// 表の一覧は scripts の ADDED_LATER_TABLES・scripts/test/lib.sh にも書く。
+// scripts/test の S3 が store.go の「CREATE TABLE IF NOT EXISTS <名前>」から表の一覧を取るので、表の定義はこのファイルに置き、この書き方を変えない。
+// cooks・cook_keys の recipe_id・cook_id には外部キーを付けない（レシピを消しても本人の記録を残す・消した記録を番号札で生き返らせない。9 節）
+const (
+	cooksTable = `CREATE TABLE IF NOT EXISTS cooks (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id    INTEGER NOT NULL,
+	recipe_title TEXT NOT NULL,
+	result       TEXT NOT NULL CHECK (result IN ('good', 'fail')),
+	reasons      TEXT NOT NULL DEFAULT '',
+	note         TEXT NOT NULL DEFAULT '',
+	dismissed_at TEXT,
+	created_at   TEXT NOT NULL
+)`
+	cookKeysTable = `CREATE TABLE IF NOT EXISTS cook_keys (
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	key     TEXT NOT NULL,
+	cook_id INTEGER NOT NULL,
+	PRIMARY KEY (user_id, key)
+)`
+	tipsTable = `CREATE TABLE IF NOT EXISTS tips (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	cook_id    INTEGER NOT NULL UNIQUE REFERENCES cooks(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	body       TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`
+	writeLogTable = `CREATE TABLE IF NOT EXISTS write_log (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id    INTEGER NOT NULL,
+	kind       TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`
+)
+
+// cookTableSteps は、migrate が作る表と索引（数える問い合わせを、表を全部読まずに答えるための索引つき）
+var cookTableSteps = []string{
+	cooksTable,
+	"CREATE INDEX IF NOT EXISTS cooks_recipe_result ON cooks (recipe_id, result, user_id)",
+	"CREATE INDEX IF NOT EXISTS cooks_user_recipe ON cooks (user_id, recipe_id, id)",
+	cookKeysTable,
+	tipsTable,
+	writeLogTable,
+	"CREATE INDEX IF NOT EXISTS write_log_user_kind_created ON write_log (user_id, kind, created_at)",
+}
+
 // 番号札の表の列。recipe_id は、レシピとつながりを持たせない（REFERENCES をつけない）。
 // レシピを消しても番号札の行は残し、同じ番号札の送り直しを 404 にするため（消したものを黙って作り直さない）。
 // recipes の id は AUTOINCREMENT で使い回さないので、残った recipe_id が別のレシピを指すことはない
@@ -293,6 +342,13 @@ func migrate(db *sql.DB) (err error) {
 		"CREATE INDEX IF NOT EXISTS users_created_at ON users (created_at)",
 	}
 	for _, q := range limitSteps {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+
+	// 第 3 段階 3-1「作ってみた」の表（cooks・cook_keys・tips・write_log。docs/api-design-stage3.md の 2 節）。同じトランザクションの中で作る
+	for _, q := range cookTableSteps {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			return err
 		}

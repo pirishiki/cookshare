@@ -1,0 +1,632 @@
+package main
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// 第 3 段階 3-1「作ってみた」（サーバー）。決まりの本体は docs/api-design-stage3.md（1・2・3・8・9 節）。
+// ここには数と文言だけを置く（数と文言の本体は 8 節。backend/limits_docs_test.go が設計書と突き合わせる）。
+//   - 記録する POST /api/recipes/{id}/cooks（番号札つき）・読む GET /api/recipes/{id}/cooks/mine・消す DELETE /api/cooks/{id}
+//   - 詳細（GET /api/recipes/{id}）の返事の最上段に cookers・failReasons（作者だけ）・myLast（本人だけ）
+
+var (
+	maxCooksPerHour = 30 // 「作ってみた」を 1 人が 1 時間に記録できる数（write_log で数える。削除しても減らない）
+	maxTipsPerHour  = 20 // コツを 1 人が 1 時間に書ける数
+)
+
+const (
+	limitWriteRate = "write_rate"
+
+	textCookRate = "短い間に、たくさん記録されました。1 時間に「作ってみた」を記録できるのは 30 件までです。しばらくしてから、もう一度記録してください"
+	textTipRate  = "短い間に、たくさんのコツが書かれました。1 時間に書けるコツは 20 件までです。しばらくしてから、もう一度書いてください"
+
+	maxCookNoteRunes = 500
+	maxTipRunes      = 200
+	maxCooksMine     = 50
+
+	cookGood = "good"
+	cookFail = "fail"
+
+	writeKindCook = "cook"
+	writeKindTip  = "tip"
+)
+
+// 失敗の理由のコード（この順で返す）
+var cookReasonCodes = []string{"taste", "moisture", "heat", "other"}
+
+// writeLogQuery は、post_log の postRateQuery と同じ形で、kind ごとに数える（?3 利用者・?4 kind）
+const writeLogQuery = `WITH w AS (
+	SELECT created_at, ROW_NUMBER() OVER (ORDER BY created_at) AS rn, COUNT(*) OVER () AS n
+	  FROM write_log WHERE user_id = ?3 AND kind = ?4 AND created_at > ?1)
+	SELECT n, created_at FROM w WHERE rn = max(n - ?2 + 1, 1)`
+
+// cookJSON は、記録 1 件の返事。note は本人にだけ返す（本人の道でしか note 付きにしない）
+type cookJSON struct {
+	ID        int64    `json:"id"`
+	RecipeID  int64    `json:"recipeId"`
+	Result    string   `json:"result"`
+	Reasons   []string `json:"reasons"`
+	CreatedAt string   `json:"createdAt"`
+	Note      string   `json:"note,omitempty"`
+}
+
+// cookRequest は、読んで整えた本文
+type cookRequest struct {
+	result  string
+	reasons []string
+	note    string
+	tip     string
+}
+
+// splitReasons は、保存した理由（カンマ区切り）を、配列（空なら [] ）にする
+func splitReasons(s string) []string {
+	if s == "" {
+		return []string{}
+	}
+	return strings.Split(s, ",")
+}
+
+// readCookRequest は、本文を読んで確かめる。まちがいは fields で返す（本文がオブジェクトでなければ ok=false）
+func readCookRequest(body []byte) (req cookRequest, fields map[string]string, ok bool) {
+	trimmed := bytes.TrimSpace(body)
+	var obj map[string]json.RawMessage
+	if len(trimmed) == 0 || trimmed[0] != '{' || !decodeStrict(body, &obj) {
+		return req, nil, false
+	}
+	fields = map[string]string{}
+
+	var result string
+	if raw, has := obj["result"]; !has || json.Unmarshal(raw, &result) != nil || (result != cookGood && result != cookFail) {
+		fields["result"] = "結果は「おいしかった」か「ちょっと失敗」から選んでください"
+	}
+	req.result = result
+
+	if raw, has := obj["reasons"]; has && string(bytes.TrimSpace(raw)) != "null" {
+		var list []string
+		seen := map[string]bool{}
+		switch {
+		case json.Unmarshal(raw, &list) != nil:
+			fields["reasons"] = "理由の形がちがいます"
+		case result == cookGood && len(list) > 0:
+			fields["reasons"] = "うまくいった記録には、失敗の理由を付けられません"
+		default:
+			for _, c := range list {
+				if !containsString(cookReasonCodes, c) || seen[c] {
+					fields["reasons"] = "理由は、味・水分・火加減・その他から、重ならないように選んでください"
+					break
+				}
+				seen[c] = true
+			}
+		}
+		if _, bad := fields["reasons"]; !bad {
+			// 並びは決まった順にそろえる（同じ理由の組が、送った順で別の文字にならない）
+			for _, c := range cookReasonCodes {
+				if seen[c] {
+					req.reasons = append(req.reasons, c)
+				}
+			}
+		}
+	}
+
+	req.note = readOptionalText(obj, "note", "メモ", maxCookNoteRunes, result == cookGood, "うまくいった記録には、メモを付けられません", fields)
+	req.tip = readOptionalText(obj, "tip", "コツ", maxTipRunes, result == cookFail, "失敗の記録には、コツを付けられません", fields)
+	return req, fields, true
+}
+
+// readOptionalText は、省略できる文字の欄を読む。空・空白・見えない字だけは「付けない」。
+// notAllowed のとき（good にメモ、fail にコツ）は、中身があれば断る
+func readOptionalText(obj map[string]json.RawMessage, name, label string, max int, notAllowed bool, notAllowedMsg string, fields map[string]string) string {
+	raw, has := obj[name]
+	if !has || string(bytes.TrimSpace(raw)) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		fields[name] = label + "の形がちがいます"
+		return ""
+	}
+	t := cleanText(s)
+	switch {
+	case hasBadText(s):
+		fields[name] = textBadChars
+	case t == "":
+		return ""
+	case notAllowed:
+		fields[name] = notAllowedMsg
+	case utf8.RuneCountInString(t) > max:
+		fields[name] = label + "は" + strconv.Itoa(max) + "文字以内で入力してください"
+	default:
+		return t
+	}
+	return ""
+}
+
+func containsString(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// cookRoute は、/api/recipes/{id}/cooks・/api/recipes/{id}/cooks/mine の道か調べる。
+// どちらの形でもなければ ok=false。形は合うが番号として読めないときは id=0
+func cookRoute(path string) (id int64, mine bool, ok bool) {
+	rest, found := strings.CutPrefix(path, "/api/recipes/")
+	if !found {
+		return 0, false, false
+	}
+	for _, s := range []struct {
+		suffix string
+		mine   bool
+	}{{"/cooks/mine", true}, {"/cooks", false}} {
+		if idPart, hit := strings.CutSuffix(rest, s.suffix); hit {
+			n, valid := parseRecipeID(idPart)
+			if !valid {
+				return 0, s.mine, true
+			}
+			return n, s.mine, true
+		}
+	}
+	return 0, false, false
+}
+
+// cookItemID は、/api/cooks/{id} の番号を読む。形がちがう・番号として読めないときは ok=false
+func cookItemID(path string) (int64, bool) {
+	rest, found := strings.CutPrefix(path, "/api/cooks/")
+	if !found {
+		return 0, false
+	}
+	return parseRecipeID(rest)
+}
+
+// handleCookRoute は、/api/recipes/{id}/cooks(/mine) を振り分ける。番号として読めないものは、メソッドによらず 404
+func (a *App) handleCookRoute(w http.ResponseWriter, r *http.Request, id int64, mine bool) {
+	if id == 0 {
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+		return
+	}
+	want := http.MethodPost
+	if mine {
+		want = http.MethodGet
+	}
+	if r.Method != want {
+		w.Header().Set("Allow", want)
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
+		return
+	}
+	if mine {
+		a.listMyCooks(w, r, id)
+	} else {
+		a.createCook(w, r, id)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 記録する
+// ---------------------------------------------------------------------------
+
+// cookOutcome は、記録の保存の結果
+type cookOutcome struct {
+	cook      cookJSON
+	cookers   int64
+	firstTime bool
+	existing  bool      // 同じ番号札の記録が先に済んでいた
+	gone      bool      // existing で、その記録が消されていた（生き返らせない＝404）
+	noRecipe  bool      // レシピがない（404）
+	limit     *limitHit // 上限で断った（何も保存していない）
+}
+
+func (a *App) createCook(w http.ResponseWriter, r *http.Request, recipeID int64) {
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	// 番号札の扱いは、投稿（createRecipe）と同じ順：鍵なしで確かめる → 本文を読む → 鍵を取る → 鍵の中でもう一度 → 本文のまちがいを返す
+	key, keyMsg := readIdempotencyKey(r)
+	if keyMsg != "" {
+		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"idempotencyKey": keyMsg})
+		return
+	}
+	if key != "" {
+		if !a.replayCookIfDone(w, user.ID, key) {
+			return
+		}
+	}
+	body, bodyErr := readBodyPending(w, r)
+	if key != "" {
+		slot := a.idemSlot(user.ID, key)
+		if !a.acquireSlot(r, slot) {
+			return // 待っている間に相手が切断した。何も保存しない
+		}
+		defer func() { <-slot }()
+		if !a.replayCookIfDone(w, user.ID, key) {
+			return
+		}
+	}
+	if bodyErr != nil {
+		writeError(w, bodyErr.status, bodyErr.code, bodyErr.detail, nil)
+		return
+	}
+	req, fields, ok := readCookRequest(body)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid", textReadFail, nil)
+		return
+	}
+	if len(fields) > 0 {
+		// 400 のときは番号札を記録しない（直して同じ番号札で送れる）
+		writeError(w, http.StatusBadRequest, "invalid", textInvalid, fields)
+		return
+	}
+
+	out, err := a.insertCook(user.ID, key, recipeID, req)
+	if err != nil {
+		serverError(w, "記録の保存に失敗", err)
+		return
+	}
+	switch {
+	case out.noRecipe:
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+	case out.limit != nil:
+		writeLimit(w, "POST /api/recipes/{id}/cooks", user.ID, out.limit)
+	case out.existing && out.gone:
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil) // 消した記録を番号札で生き返らせない
+	case out.existing:
+		writeCook(w, http.StatusOK, out)
+	default:
+		writeCook(w, http.StatusCreated, out)
+	}
+}
+
+func writeCook(w http.ResponseWriter, status int, out cookOutcome) {
+	writeJSON(w, status, map[string]any{"cook": out.cook, "cookers": out.cookers, "firstTime": out.firstTime})
+}
+
+// replayCookIfDone は、番号札が済んでいれば、最初の記録を 200 で返す（false＝返事を書いた）。消されていれば 404
+func (a *App) replayCookIfDone(w http.ResponseWriter, userID int64, key string) (notDone bool) {
+	var cookID int64
+	err := a.store.db.QueryRow("SELECT cook_id FROM cook_keys WHERE user_id = ? AND key = ?", userID, key).Scan(&cookID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true
+	}
+	if err != nil {
+		serverError(w, "番号札の確認に失敗", err)
+		return false
+	}
+	out, err := a.loadExistingCook(userID, cookID)
+	if err != nil {
+		serverError(w, "記録の読み出しに失敗", err)
+		return false
+	}
+	if out.gone {
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+		return false
+	}
+	writeCook(w, http.StatusOK, out)
+	return false
+}
+
+func (a *App) loadExistingCook(userID, cookID int64) (cookOutcome, error) {
+	return loadExistingCookFrom(a.store.db, userID, cookID)
+}
+
+func loadExistingCookFrom(q queryer, userID, cookID int64) (cookOutcome, error) {
+	c, found, err := loadCook(q, cookID, userID, true)
+	if err != nil {
+		return cookOutcome{}, err
+	}
+	if !found {
+		return cookOutcome{existing: true, gone: true}, nil
+	}
+	cookers, err := countCookers(q, c.RecipeID)
+	if err != nil {
+		return cookOutcome{}, err
+	}
+	first, err := isFirstGood(q, userID, c)
+	if err != nil {
+		return cookOutcome{}, err
+	}
+	return cookOutcome{cook: c, cookers: cookers, firstTime: first, existing: true}, nil
+}
+
+// loadCook は、本人（userID）の記録 1 件を読む。withNote なら note も付ける
+func loadCook(q queryer, id, userID int64, withNote bool) (cookJSON, bool, error) {
+	var c cookJSON
+	var reasons, note string
+	err := q.QueryRow(`SELECT id, recipe_id, result, reasons, note, created_at FROM cooks WHERE id = ? AND user_id = ?`,
+		id, userID).Scan(&c.ID, &c.RecipeID, &c.Result, &reasons, &note, &c.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return cookJSON{}, false, nil
+	}
+	if err != nil {
+		return cookJSON{}, false, err
+	}
+	c.Reasons = splitReasons(reasons)
+	if withNote {
+		c.Note = note
+	}
+	return c, true, nil
+}
+
+// countCookers は、そのレシピに good の記録がある人の数（同じ人は何回作っても 1 人。そのつど数える）
+func countCookers(q queryer, recipeID int64) (int64, error) {
+	var n int64
+	err := q.QueryRow("SELECT COUNT(DISTINCT user_id) FROM cooks WHERE recipe_id = ? AND result = 'good'", recipeID).Scan(&n)
+	return n, err
+}
+
+// isFirstGood は、この記録が、この人の初めての成功か（good で、それより前の good の記録がない）。
+// 保存せず、そのつど読むので、同じ番号札の送り直し（200）でも同じ答えになる
+func isFirstGood(q queryer, userID int64, c cookJSON) (bool, error) {
+	if c.Result != cookGood {
+		return false, nil
+	}
+	var n int64
+	err := q.QueryRow("SELECT COUNT(*) FROM cooks WHERE user_id = ? AND recipe_id = ? AND result = 'good' AND id < ?",
+		userID, c.RecipeID, c.ID).Scan(&n)
+	return n == 0, err
+}
+
+// checkWriteRate は、write_log の kind ごとの速さの上限（8 節）。超えていれば Retry-After つきで断る
+func checkWriteRate(q queryer, userID int64, kind string, max int, now time.Time, detail string) (*limitHit, error) {
+	return checkWindow(q, writeLogQuery, []any{userID, kind}, max, now, limitWriteRate, detail)
+}
+
+// insertCook は、記録（と、付いていればコツ・番号札・write_log）を 1 つのトランザクションで保存する。途中で失敗したら全部なかったことになる。
+// 判定の順（8 節）：番号札が済み → レシピがあるか → L1 → 速さ。数えるのは保存と同じトランザクションの中
+func (a *App) insertCook(userID int64, key string, recipeID int64, req cookRequest) (cookOutcome, error) {
+	a.runBeforeTxHook("cook")
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return cookOutcome{}, err
+	}
+	defer tx.Rollback()
+
+	if key != "" {
+		var prev int64
+		err := tx.QueryRow("SELECT cook_id FROM cook_keys WHERE user_id = ? AND key = ?", userID, key).Scan(&prev)
+		if err == nil {
+			return loadExistingCookFrom(tx, userID, prev)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return cookOutcome{}, err
+		}
+	}
+
+	var title string
+	err = tx.QueryRow("SELECT title FROM recipes WHERE id = ?", recipeID).Scan(&title)
+	if errors.Is(err, sql.ErrNoRows) {
+		return cookOutcome{noRecipe: true}, nil
+	}
+	if err != nil {
+		return cookOutcome{}, err
+	}
+
+	nowT := a.clock.Now()
+	now := formatTS(nowT)
+	if hit, err := checkStorage(tx); err != nil || hit != nil {
+		return cookOutcome{limit: hit}, err
+	}
+	if hit, err := checkWriteRate(tx, userID, writeKindCook, maxCooksPerHour, nowT, textCookRate); err != nil || hit != nil {
+		return cookOutcome{limit: hit}, err
+	}
+	if req.tip != "" {
+		if hit, err := checkWriteRate(tx, userID, writeKindTip, maxTipsPerHour, nowT, textTipRate); err != nil || hit != nil {
+			return cookOutcome{limit: hit}, err
+		}
+	}
+
+	res, err := tx.Exec(`INSERT INTO cooks (user_id, recipe_id, recipe_title, result, reasons, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		userID, recipeID, title, req.result, strings.Join(req.reasons, ","), req.note, now)
+	if err != nil {
+		return cookOutcome{}, err
+	}
+	cookID, err := res.LastInsertId()
+	if err != nil {
+		return cookOutcome{}, err
+	}
+	if key != "" {
+		if _, err := tx.Exec("INSERT INTO cook_keys (user_id, key, cook_id) VALUES (?, ?, ?)", userID, key, cookID); err != nil {
+			return cookOutcome{}, err
+		}
+	}
+	if req.tip != "" {
+		if _, err := tx.Exec("INSERT INTO tips (cook_id, recipe_id, user_id, body, created_at) VALUES (?, ?, ?, ?, ?)",
+			cookID, recipeID, userID, req.tip, now); err != nil {
+			return cookOutcome{}, err
+		}
+		if _, err := tx.Exec("INSERT INTO write_log (user_id, kind, created_at) VALUES (?, ?, ?)", userID, writeKindTip, now); err != nil {
+			return cookOutcome{}, err
+		}
+	}
+	if _, err := tx.Exec("INSERT INTO write_log (user_id, kind, created_at) VALUES (?, ?, ?)", userID, writeKindCook, now); err != nil {
+		return cookOutcome{}, err
+	}
+
+	// 返す中身は、コミットの前に、同じトランザクションの中で読む
+	out, err := loadExistingCookFrom(tx, userID, cookID)
+	if err != nil {
+		return cookOutcome{}, err
+	}
+	out.existing = false
+	if err := tx.Commit(); err != nil {
+		return cookOutcome{}, err
+	}
+	return out, nil
+}
+
+// ---------------------------------------------------------------------------
+// 読む・消す
+// ---------------------------------------------------------------------------
+
+// listMyCooks は、自分のこのレシピの記録（新しい順・50 件まで。note つき）。ほかの人の記録を返す道はない
+func (a *App) listMyCooks(w http.ResponseWriter, r *http.Request, recipeID int64) {
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	var one int
+	err := a.store.db.QueryRow("SELECT 1 FROM recipes WHERE id = ?", recipeID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+		return
+	}
+	if err != nil {
+		serverError(w, "レシピの確認に失敗", err)
+		return
+	}
+	rows, err := a.store.db.Query(`SELECT id, recipe_id, result, reasons, note, created_at FROM cooks
+		WHERE user_id = ? AND recipe_id = ? ORDER BY id DESC LIMIT ?`, user.ID, recipeID, maxCooksMine)
+	if err != nil {
+		serverError(w, "記録の読み出しに失敗", err)
+		return
+	}
+	defer rows.Close()
+	list := []cookJSON{}
+	for rows.Next() {
+		var c cookJSON
+		var reasons string
+		if err := rows.Scan(&c.ID, &c.RecipeID, &c.Result, &reasons, &c.Note, &c.CreatedAt); err != nil {
+			serverError(w, "記録の読み出しに失敗", err)
+			return
+		}
+		c.Reasons = splitReasons(reasons)
+		list = append(list, c)
+	}
+	if err := rows.Err(); err != nil {
+		serverError(w, "記録の読み出しに失敗", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cooks": list})
+}
+
+// deleteCook は、本人の記録を消す。ほかの人の記録・ない記録は 404（あるかを教えない）。
+// コツは ON DELETE CASCADE で消える。番号札（cook_keys）と write_log は消さない（9 節）
+func (a *App) deleteCook(w http.ResponseWriter, r *http.Request) {
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	id, ok := cookItemID(r.URL.Path)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+		return
+	}
+	a.runBeforeTxHook("cook-delete")
+	res, err := a.store.db.Exec("DELETE FROM cooks WHERE id = ? AND user_id = ?", id, user.ID)
+	if err != nil {
+		serverError(w, "記録の削除に失敗", err)
+		return
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		serverError(w, "記録の削除に失敗", err)
+		return
+	}
+	if n == 0 {
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---------------------------------------------------------------------------
+// 詳細の返事に足すもの
+// ---------------------------------------------------------------------------
+
+// viewerID は、詳細を見ている人の番号。札がない・正しくない（期限切れ・ログアウト済み）なら 0（未ログインとして扱う。
+// 詳細は今までも札なしで読める）。札の確認中の DB の失敗は err（0 にすると、作者の画面から failReasons が黙って消える）
+func (a *App) viewerID(r *http.Request) (int64, error) {
+	tok, ok := bearerToken(r)
+	if !ok || tok == "" {
+		return 0, nil
+	}
+	id, jti, _, ok := a.verifyAccess(tok)
+	if !ok {
+		return 0, nil
+	}
+	var one int
+	err := a.store.db.QueryRow("SELECT 1 FROM revoked_tokens WHERE jti = ?", jti).Scan(&one)
+	if err == nil {
+		return 0, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	_, found, err := a.loadUser(id)
+	if err != nil || !found {
+		return 0, err
+	}
+	return id, nil
+}
+
+// cookDetailExtras は、詳細の返事の最上段に足す欄：cookers（全員）・failReasons（作者本人だけ。理由ごとの人の数）・
+// myLast（ログイン中の本人の直近の記録。note も含む）。人の名前・ほかの人の一言は返さない
+func (a *App) cookDetailExtras(recipe recipeJSON, viewer int64) (map[string]any, error) {
+	extras := map[string]any{}
+	cookers, err := countCookers(a.store.db, recipe.ID)
+	if err != nil {
+		return nil, err
+	}
+	extras["cookers"] = cookers
+	if viewer == 0 {
+		return extras, nil
+	}
+	if viewer == recipe.Author.ID {
+		fr, err := failReasonCounts(a.store.db, recipe.ID)
+		if err != nil {
+			return nil, err
+		}
+		extras["failReasons"] = fr
+	}
+	var id int64
+	err = a.store.db.QueryRow("SELECT id FROM cooks WHERE user_id = ? AND recipe_id = ? ORDER BY id DESC LIMIT 1", viewer, recipe.ID).Scan(&id)
+	if err == nil {
+		if c, found, err := loadCook(a.store.db, id, viewer, true); err != nil {
+			return nil, err
+		} else if found {
+			extras["myLast"] = c
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	return extras, nil
+}
+
+// failReasonCounts は、fail の記録で、その理由を選んだ人の数（同じ人は 1 人）。4 つのキーを必ず返す
+func failReasonCounts(q queryer, recipeID int64) (map[string]int64, error) {
+	out := map[string]int64{}
+	for _, c := range cookReasonCodes {
+		out[c] = 0
+	}
+	rows, err := q.Query("SELECT DISTINCT user_id, reasons FROM cooks WHERE recipe_id = ? AND result = 'fail' AND reasons <> ''", recipeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen := map[string]bool{} // 「人 × 理由」の重ね数えを防ぐ
+	for rows.Next() {
+		var uid int64
+		var reasons string
+		if err := rows.Scan(&uid, &reasons); err != nil {
+			return nil, err
+		}
+		for _, c := range splitReasons(reasons) {
+			k := strconv.FormatInt(uid, 10) + "/" + c
+			if _, known := out[c]; known && !seen[k] {
+				seen[k] = true
+				out[c]++
+			}
+		}
+	}
+	return out, rows.Err()
+}

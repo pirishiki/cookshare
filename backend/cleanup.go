@@ -19,6 +19,7 @@ const (
 //   - login_attempts: ロックが明けたもの（次の失敗は 0 から数え直すので、消しても結果は同じ）と、
 //     ロックされないまま最後の失敗から failureMemoryTTL たったもの
 //   - idempotency_keys: idempotencyKeyTTL たったもの（レシピは消さない）
+//   - write_log: 作ってみた・コツ・コメントの速さ（8 節。api-design-stage3.md）の数に入らなくなったもの（post_log と同じ境目）
 //   - post_log: 投稿の速さ（L3）の数に入らなくなったもの（created_at <= 今 − 1 時間。数える側の「より後」と同じ境目）。
 //     数に入る行は消さないので、投稿のトランザクションと順番が前後しても、数える結果は同じ
 //
@@ -36,6 +37,7 @@ func (s *Store) Cleanup(now time.Time) error {
 		     OR (locked_until IS NULL AND updated_at <= ?)`, []any{nowTS, formatTS(now.Add(-failureMemoryTTL))}},
 		{"DELETE FROM idempotency_keys WHERE created_at <= ?", []any{formatTS(now.Add(-idempotencyKeyTTL))}},
 		{"DELETE FROM post_log WHERE created_at <= ?", []any{formatTS(now.Add(-limitWindow))}},
+		{"DELETE FROM write_log WHERE created_at <= ?", []any{formatTS(now.Add(-limitWindow))}},
 	}
 	for _, st := range stmts {
 		if _, err := s.db.Exec(st.sql, st.args...); err != nil {

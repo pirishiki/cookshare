@@ -1567,6 +1567,35 @@ test_R43_sequences_jumped() {
   assert_eq "$(seq_of "$FAKE_DB" users)" "2000000002" "2 回目の users の番号"
 }
 
+test_R43d_cooks_tips_sequences_jumped() {
+  describe "R43d（第 3 段階 3-1。api-design-stage3.md の 12 節）: 戻す DB の cooks・tips の番号も 10 億進める。行がある版は最大の番号から、足す前に取った古いバックアップ（表がない）でも 10 億から始める（戻す前に付いた記録の番号を使い回さない）"
+  new_ws
+  need_script restore || return 0
+  CTX="cooks・tips に行がある（最大の番号 5・3）"
+  prep_object
+  db_sql "$FAKE_OBJECT" "INSERT INTO cooks (id, user_id, recipe_id, recipe_title, result, created_at) VALUES (5, 1, 1, 't', 'good', '2026-11-19T00:00:00Z');
+INSERT INTO tips (id, cook_id, recipe_id, user_id, body, created_at) VALUES (3, 5, 1, 1, 'コツ', '2026-11-19T00:00:00Z');"
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000005" "cooks の番号"
+  assert_eq "$(seq_of "$FAKE_DB" tips)" "1000000003" "tips の番号"
+  assert_eq "$(seq_of "$FAKE_DB" recipes)" "1000000002" "recipes の番号（今までどおり）"
+  assert_eq "$(seq_of "$FAKE_OBJECT" cooks)" "5" "S3 の版の cooks の番号が変わった"
+
+  CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log の表がない）"
+  reset_restore_state
+  reset_fake_logs
+  prep_object
+  db_sql "$FAKE_OBJECT" "DROP TABLE tips; DROP TABLE cook_keys; DROP TABLE cooks; DROP TABLE write_log;"
+  assert_eq "$(seq_of "$FAKE_OBJECT" cooks)" "なし" "（準備）cooks の行が消えていない"
+  run_script restore
+  assert_rc 0
+  assert_exists "$FAKE_DB" "DB が本物の場所に置かれている"
+  assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000000" "表がなかった cooks の番号"
+  assert_eq "$(seq_of "$FAKE_DB" tips)" "1000000000" "表がなかった tips の番号"
+  assert_eq "$(seq_of "$FAKE_DB" recipes)" "1000000002" "recipes の番号（今までどおり）"
+}
+
 test_R43b_sequence_jump_failures() {
   describe "R43b: 番号を進めると 64 ビットの上限を超える・進める更新が失敗する、のどちらでも、本物に置かず止まる（印も DB も作らない・鍵も作り直さない）"
   new_ws

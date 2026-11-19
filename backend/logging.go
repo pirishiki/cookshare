@@ -275,7 +275,16 @@ func routeOf(path string) string {
 	case "/api/auth/register", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout", "/api/auth/me", "/api/recipes":
 		return path
 	}
+	if id, ok := cookItemID(path); ok && id != 0 {
+		return "/api/cooks/{id}"
+	}
 	if rest, ok := strings.CutPrefix(path, "/api/recipes/"); ok {
+		if id, mine, ok := cookRoute(path); ok && id != 0 {
+			if mine {
+				return "/api/recipes/{id}/cooks/mine"
+			}
+			return "/api/recipes/{id}/cooks"
+		}
 		if _, ok := parseRecipeID(rest); ok {
 			return "/api/recipes/{id}"
 		}

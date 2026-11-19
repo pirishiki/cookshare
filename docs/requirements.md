@@ -129,6 +129,7 @@
 | 「人気」の並び（お気に入り・おいしかった数順）・フォロー中の人のレシピのフィード | 第 3 段階の設計では作らない（並びを足すとカーソルと索引が増える）。必要なら第 3 段階の最後に足す（[api-design-stage3.md](api-design-stage3.md) の 10 節） |
 | 作者が、ほかの人のコメントを消す機能・通報・コメントやコツの編集 | 作らない（自分のコメントだけ消せる。直したいときは消して書き直す）。荒れたら考える |
 | 第 3 段階の写真（3-5）の細部：リサイズ・EXIF（位置情報）の削除・S3 の掃除・Terraform | 方針だけ決めた（[api-design-stage3.md](api-design-stage3.md) の 11 節）。EC2 で SQLite を確かめたあと、実装の前に決め直す |
+| 第 3 段階の残り（3-1 の画面・3-2 コツ／なるほど／リベンジ版／届いたこと・3-3 マイ記録・3-4 お気に入り／コメント・3-6 フォロー） | 3-1 のサーバー（作ってみたの記録・読む・消す・詳細の `cookers`・`failReasons`・`myLast`・速さと満杯の上限・戻しの番号）だけを先に作った（[api-design-stage3.md](api-design-stage3.md) の 14 節「実装の区切り」）。残りは順番表（kakeibo-notes）で 1 つずつ。`tip_thanks`・`revenge_links`・`favorites`・`wants`・`staples`・`comments`・`comment_keys`・`follows` の表は、作る PR で足す |
 | 一覧の子の数を列に持つ（アレンジの追加・削除のトリガーで、同じトランザクションの中で足し引きする） | 今は「そのつど数える」（api-design-arrange.md 9・9.1 節）。**見直す合図**：本物の環境（EC2）で `GET /api/recipes?sort=arranged` の 1 回が 100 ms を超えたら（ログの `duration_ms` で見る）。列に持つと、ずれの心配が増える（削除の記録 `deleted_recipes` と同じ作りで防ぐ） |
 | 写真（レシピ・作った一皿） | EC2 で SQLite を確かめたあと（第 3 段階 3-5。recipe-design.md D4）。投稿画面に写真の欄は作らない |
 | リフレッシュトークンを HttpOnly の Cookie に置く | 今は localStorage（画面設計書 2.4 節）。XSS で盗まれにくくなるが、API の変更（本文→Cookie）と CSRF 対策が要る。公開前の見直しで考える |

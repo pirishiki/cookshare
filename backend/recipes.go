@@ -1101,7 +1101,19 @@ func (a *App) getRecipe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logBrokenArrange(w, recipe)
-	writeJSON(w, http.StatusOK, map[string]any{"recipe": recipe})
+	// 作ってみたの欄（cookers・failReasons・myLast）。見ている人は札から読む（札がなくても読める）
+	viewer, err := a.viewerID(r)
+	if err != nil {
+		serverError(w, "札の確認に失敗", err)
+		return
+	}
+	extras, err := a.cookDetailExtras(recipe, viewer)
+	if err != nil {
+		serverError(w, "作ってみたの読み出しに失敗", err)
+		return
+	}
+	extras["recipe"] = recipe
+	writeJSON(w, http.StatusOK, extras)
 }
 
 // loadRecipe は、レシピ 1 件を読む（トランザクションの外で使う）
