@@ -561,39 +561,47 @@ func bearerToken(r *http.Request) (string, bool) {
 	return strings.TrimSpace(h[len(prefix):]), true
 }
 
-// requireUser は、札が正しいログイン中のユーザーを返す。だめなら、返事を書いて ok=false。
-// 札を確かめている途中で DB が失敗したときは、401 でなく 500（画面が札を捨てないように）
-func (a *App) requireUser(w http.ResponseWriter, r *http.Request) (userJSON, bool) {
-	unauthorized := func() (userJSON, bool) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", textRelogin, nil)
-		return userJSON{}, false
-	}
+// authenticate は、札が正しいログイン中のユーザーを返す。札の確認の本体はここ 1 か所
+// （requireUser と、詳細の「見ている人」の確認〔cooks.go の detailViewer〕が、同じ決まりを通る。確かめを足すときの足し忘れを防ぐ）。
+//   - ok=false：札がない・正しくない（期限切れ・ログアウト済み・持ち主がいない）
+//   - err：札を確かめている途中の DB の失敗（401 にすると、画面が札を捨てて黙ってログアウトするので、呼ぶ側は 500 にする）
+func (a *App) authenticate(r *http.Request) (userJSON, bool, error) {
 	tok, ok := bearerToken(r)
 	if !ok || tok == "" {
-		return unauthorized()
+		return userJSON{}, false, nil
 	}
 	id, jti, _, ok := a.verifyAccess(tok)
 	if !ok {
-		return unauthorized()
+		return userJSON{}, false, nil
 	}
 	// ログアウト済みの札か
 	var one int
 	err := a.store.db.QueryRow("SELECT 1 FROM revoked_tokens WHERE jti = ?", jti).Scan(&one)
 	if err == nil {
-		return unauthorized()
+		return userJSON{}, false, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		serverError(w, "札の確認に失敗", err)
-		return userJSON{}, false
+		return userJSON{}, false, err
 	}
 	// 札の持ち主がいなくなっていないか
 	user, found, err := a.loadUser(id)
+	if err != nil || !found {
+		return userJSON{}, false, err
+	}
+	return user, true, nil
+}
+
+// requireUser は、札が正しいログイン中のユーザーを返す。だめなら、返事を書いて ok=false。
+// 札を確かめている途中で DB が失敗したときは、401 でなく 500（画面が札を捨てないように）
+func (a *App) requireUser(w http.ResponseWriter, r *http.Request) (userJSON, bool) {
+	user, ok, err := a.authenticate(r)
 	if err != nil {
-		serverError(w, "札の持ち主の確認に失敗", err)
+		serverError(w, "札の確認に失敗", err)
 		return userJSON{}, false
 	}
-	if !found {
-		return unauthorized()
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", textRelogin, nil)
+		return userJSON{}, false
 	}
 	// 札の確認が通ったここでだけ、アクセスログの user_id を書く（ログの層で札を読み直さない。メールは書かない）
 	setLogUser(r, user.ID)

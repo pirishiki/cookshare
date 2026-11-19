@@ -65,7 +65,7 @@ TMP_DIR="$STATE_DIR/restore-tmp"
 # 一致は scripts/test の S3 と backend の TestScriptTableListsMatchStore が確かめる（backup.sh も同じ一覧）
 REQUIRED_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
 # shellcheck disable=SC2034  # 確かめには使わない。表の分け方の一覧として、テストが読む
-ADDED_LATER_TABLES=(deleted_recipes post_log)
+ADDED_LATER_TABLES=(deleted_recipes post_log cooks cook_keys tips write_log)
 
 # ---------------------------------------------------------------------------
 # ログ
@@ -248,7 +248,7 @@ revoke_all_tokens() { # ファイル 呼び名
   verify_all_revoked "$1" "$2"
 }
 
-# 番号の飛ばし（docs/infrastructure.md 4.2。2026-11-16 に決定）：戻す DB の sqlite_sequence の recipes と users を、
+# 番号の飛ばし（docs/infrastructure.md 4.2。2026-11-16 に決定）：戻す DB の sqlite_sequence の SEQ_TABLES の表（下）を、
 # SEQ_JUMP（10 億）進める。戻すと、戻した時点のあとに付いた番号が「使われたことがない」に戻り、新しいレシピ・利用者が
 # 同じ番号になりうる。そのままだと、戻す前の画面の預かり（アレンジの親・編集の版 1）が、別の人の無関係なレシピを指してしまう。
 # 進めておけば、戻した時点のあとに付いた番号は二度と付かない（10 億にしたのは、作る数の上限（L3・L4）が決まっていて、14 日で作られる最大が約 6,800 万件で
@@ -257,39 +257,52 @@ revoke_all_tokens() { # ファイル 呼び名
 # 64 ビットの上限（9223372036854775807）を超えるなら、置かずに止まる（何回戻しても、黙って桁あふれしない）
 SEQ_JUMP=1000000000
 SEQ_LIMIT=9223372036854775807
+# 進める表（recipes・users のほか、第 3 段階 3-1 で足した cooks・tips。docs/api-design-stage3.md の 12 節）。
+# cooks・tips は、足す前に取った古いバックアップには表がない。表がなければ「今の最大の番号」は 0 として、同じように 10 億進めた行を書く
+# （サーバーが起動のときに表を作ると、番号はこの行の値から始まる。戻す前に付いていた番号を使い回さない）
+SEQ_TABLES=(recipes users cooks tips)
 bump_sequences() { # ファイル 呼び名
-  local f=$1 t cur after want_recipes want_users
-  for t in recipes users; do
+  local f=$1 t cur after exists max_id want_cond="" want_n=0 seq_sql=""
+  for t in "${SEQ_TABLES[@]}"; do
+    # 表があるか（なければ、最大の番号は 0）。確かめられなければ置かずに止まる
+    exists="$(sq "$f" ".timeout 5000" "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '$t';")" \
+      || die "$2 の表（$t）があるかを確かめられませんでした"
+    case "$exists" in
+      0) max_id="0" ;;
+      1) max_id="coalesce((SELECT max(id) FROM $t), 0)" ;;
+      *) die "$2 の表（$t）があるかの結果が読めません（$(printf '%s' "$exists" | head -n 1 | cut -c 1-50)）" ;;
+    esac
     # 上限との比べは SQLite の中で行う（値は 19 桁になりうるので、15 桁までしか扱わない is_number・bash の計算では比べない）。
     # 足す前に比べる（足してから比べると桁あふれする）
     cur="$(sq "$f" ".timeout 5000" "SELECT CASE WHEN v > $SEQ_LIMIT - $SEQ_JUMP THEN 'over' ELSE 'ok' END
-      FROM (SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = '$t'), 0), coalesce((SELECT max(id) FROM $t), 0)) AS v);")" \
+      FROM (SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = '$t'), 0), $max_id) AS v);")" \
       || die "$2 の番号（sqlite_sequence の $t）を読めませんでした"
     case "$cur" in
       ok)
         # 進めたあとの「あるべき値」＝（今の値と表の最大の番号の大きいほう）＋10 億。更新の前に決めておく。
         # 更新のあとに「10 億以上」だけを見ると、元から 10 億以上の版（一度戻したあとに取ったバックアップ）では、
         # 進んでいなくても通ってしまう。ちょうどこの値かを比べる（上の比べで 64 ビットに収まると分かっている）
-        cur="$(sq "$f" ".timeout 5000" "SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = '$t'), 0), coalesce((SELECT max(id) FROM $t), 0)) + $SEQ_JUMP;")" \
+        cur="$(sq "$f" ".timeout 5000" "SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = '$t'), 0), $max_id) + $SEQ_JUMP;")" \
           || die "$2 の番号（sqlite_sequence の $t）を読めませんでした"
         [[ "$cur" =~ ^[0-9]{1,19}$ ]] || die "$2 の番号（sqlite_sequence の $t）の進め先が読めません（$(printf '%s' "$cur" | head -n 1 | cut -c 1-50)）"
-        if [ "$t" = recipes ]; then want_recipes=$cur; else want_users=$cur; fi
+        want_cond="$want_cond${want_cond:+ OR }(name = '$t' AND seq = $cur)"
+        want_n=$((want_n + 1))
+        # 行がなければ作り、あれば「今の値と表の最大の番号の大きいほう」から 10 億進める（UPDATE だけでは、行がないとき何も起きない）
+        seq_sql="$seq_sql
+INSERT INTO sqlite_sequence (name, seq) SELECT '$t', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = '$t');
+UPDATE sqlite_sequence SET seq = max(seq, $max_id) + $SEQ_JUMP WHERE name = '$t';"
         ;;
       over) die "$2 の番号（sqlite_sequence の $t）を $SEQ_JUMP 進めると 64 ビットの上限を超えます。置かずに止まります" ;;
       *) die "$2 の番号（sqlite_sequence の $t）を確かめた結果が読めません（$(printf '%s' "$cur" | head -n 1 | cut -c 1-50)）" ;;
     esac
   done
   # -bail：途中の 1 文が失敗したら、あとの文（COMMIT を含む）を動かさず止まる（一部だけ書かれて確定しない）
-  sq -bail "$f" ".timeout 5000" "BEGIN IMMEDIATE;
-INSERT INTO sqlite_sequence (name, seq) SELECT 'recipes', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'recipes');
-INSERT INTO sqlite_sequence (name, seq) SELECT 'users', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'users');
-UPDATE sqlite_sequence SET seq = max(seq, coalesce((SELECT max(id) FROM recipes), 0)) + $SEQ_JUMP WHERE name = 'recipes';
-UPDATE sqlite_sequence SET seq = max(seq, coalesce((SELECT max(id) FROM users), 0)) + $SEQ_JUMP WHERE name = 'users';
+  sq -bail "$f" ".timeout 5000" "BEGIN IMMEDIATE;$seq_sql
 COMMIT;" || die "$2 の番号（sqlite_sequence）を進められませんでした"
-  # 進んだかを確かめる（どちらの行も 1 つだけ・あるべき値とちょうど同じ）。確かめられなければ置かずに止まる
-  after="$(sq "$f" ".timeout 5000" "SELECT count(*) FROM sqlite_sequence WHERE (name = 'recipes' AND seq = $want_recipes) OR (name = 'users' AND seq = $want_users);")" \
+  # 進んだかを確かめる（どの表の行も 1 つだけ・あるべき値とちょうど同じ）。確かめられなければ置かずに止まる
+  after="$(sq "$f" ".timeout 5000" "SELECT count(*) FROM sqlite_sequence WHERE $want_cond;")" \
     || die "$2 の番号（sqlite_sequence）を確かめられませんでした"
-  [ "$after" = "2" ] || die "$2 の番号（sqlite_sequence）が進んでいません（進んだ行の数: $after）"
+  [ "$after" = "$want_n" ] || die "$2 の番号（sqlite_sequence）が進んでいません（進んだ行の数: $after）"
 }
 
 # 持ち主をサーバーのユーザーに、権限を 0600 にする（サーバーが書けないと、起動を繰り返して失敗する）。

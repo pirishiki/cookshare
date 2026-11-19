@@ -19,12 +19,12 @@ STORE_GO="$REPO_ROOT/backend/store.go"
 BASH_BIN="$(command -v bash)"
 ORIG_PATH="$PATH"
 
-# アプリの表 10 こ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes・post_log は store.go の migrate が作る）。
+# アプリの表 14 こ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes・post_log・cooks・cook_keys・tips・write_log は migrate が作る）。
 # 増えたら ここ・APP_SCHEMA・script の ADDED_LATER_TABLES を直す（infrastructure.md 4.5）
 # （S3 のテストが store.go と照らして、足し忘れを見つける）
-APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log)
+APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log)
 # 中身を比べる表（refresh_tokens は revoked が変わるので別に比べる）
-PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log)
+PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log)
 
 # 戻した DB の持ち主（C4）。root（Docker）で動くときは nobody にして、持ち主を変える処理が本当に効いたかを見る
 if [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
@@ -105,6 +105,37 @@ CREATE TABLE IF NOT EXISTS deleted_recipes (
 );
 CREATE TABLE IF NOT EXISTS post_log (
 	user_id    INTEGER NOT NULL,
+	created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cooks (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id    INTEGER NOT NULL,
+	recipe_title TEXT NOT NULL,
+	result       TEXT NOT NULL CHECK (result IN ('good', 'fail')),
+	reasons      TEXT NOT NULL DEFAULT '',
+	note         TEXT NOT NULL DEFAULT '',
+	dismissed_at TEXT,
+	created_at   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cook_keys (
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	key     TEXT NOT NULL,
+	cook_id INTEGER NOT NULL,
+	PRIMARY KEY (user_id, key)
+);
+CREATE TABLE IF NOT EXISTS tips (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	cook_id    INTEGER NOT NULL UNIQUE REFERENCES cooks(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	body       TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS write_log (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id    INTEGER NOT NULL,
+	kind       TEXT NOT NULL,
 	created_at TEXT NOT NULL
 );
 "

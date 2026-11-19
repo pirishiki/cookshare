@@ -196,7 +196,19 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Allow", "GET, POST")
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
 		}
+	case strings.HasPrefix(path, "/api/cooks/"):
+		// 記録の削除（本人だけ）。番号として読めなければ、メソッドによらず 404
+		if _, ok := cookItemID(path); !ok {
+			writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+			return
+		}
+		a.only(w, r, http.MethodDelete, a.deleteCook)
 	case strings.HasPrefix(path, "/api/recipes/"):
+		// 作ってみた：/api/recipes/{id}/cooks（POST）・/cooks/mine（GET）
+		if id, mine, ok := cookRoute(path); ok {
+			a.handleCookRoute(w, r, id, mine)
+			return
+		}
 		// 差分 /api/recipes/{id}/diff・家系図 /api/recipes/{id}/family（GET だけ。札は不要）。
 		// 番号として読めなければ、ほかの道と同じく 404。diff・family 以外の下の道（5/extra など）は、このあとの番号の確認で 404 になる
 		if id, sub, ok := recipeSubPath(path); ok {
