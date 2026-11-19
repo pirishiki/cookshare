@@ -37,6 +37,15 @@ export function isUncertain(e: unknown): boolean {
   return true
 }
 
+/**
+ * 上限（429。docs/api-design-limits.md 3 節）で断られたか。サーバーが断ったのは確か（保存も登録もしていない）。
+ * code のない 429（途中の機械の返事）は session.ts が NetworkError にするので、ここには来ない。detail が空のときは対象にしない
+ * （理由を足せないので、今までの文言のまま）
+ */
+export function isLimitError(e: unknown): e is ApiError {
+  return e instanceof ApiError && e.status === 429 && e.detail !== ''
+}
+
 /** 時間切れ（30 秒）か。サーバーはまだ処理の途中のことがある */
 export function isTimeout(e: unknown): boolean {
   return e instanceof NetworkError && e.timedOut
@@ -47,6 +56,8 @@ export function isTimeout(e: unknown): boolean {
  * 結果が分からない失敗に「保存できませんでした」と言うと、もう一度投稿して 2 件になるので、言い分ける
  */
 export function leftSaveMessage(e: unknown, title: string, kind: 'new' | 'edit'): string {
+  // 上限（429）で断られた：離れた画面の上でも、理由（サーバーの detail）を出す。理由がないと、直し方（削除する・待つ）が分からない
+  if (isLimitError(e)) return `「${title}」は保存できませんでした。${e.detail}`
   if (!isUncertain(e)) return `「${title}」は保存できませんでした`
   return kind === 'new'
     ? `「${title}」は保存できたか確かめられませんでした。一覧で確かめてください`

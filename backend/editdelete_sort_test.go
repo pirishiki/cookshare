@@ -224,6 +224,7 @@ func TestS03_Sort_SameSecondIsStable(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestS04_Sort_UpdatedPaging(t *testing.T) {
+	noPostRateLimit(t) // 最大 45 件で続きを確かめる（投稿の速さの上限の話ではない）
 	for _, total := range []int{20, 21, 40, 41, 45} {
 		t.Run(fmt.Sprintf("全部で %d 件", total), func(t *testing.T) {
 			e := newTestEnv(t)

@@ -65,7 +65,7 @@ TMP_DIR="$STATE_DIR/restore-tmp"
 # 一致は scripts/test の S3 と backend の TestScriptTableListsMatchStore が確かめる（backup.sh も同じ一覧）
 REQUIRED_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
 # shellcheck disable=SC2034  # 確かめには使わない。表の分け方の一覧として、テストが読む
-ADDED_LATER_TABLES=(deleted_recipes)
+ADDED_LATER_TABLES=(deleted_recipes post_log)
 
 # ---------------------------------------------------------------------------
 # ログ
@@ -251,8 +251,8 @@ revoke_all_tokens() { # ファイル 呼び名
 # 番号の飛ばし（docs/infrastructure.md 4.2。2026-11-16 に決定）：戻す DB の sqlite_sequence の recipes と users を、
 # SEQ_JUMP（10 億）進める。戻すと、戻した時点のあとに付いた番号が「使われたことがない」に戻り、新しいレシピ・利用者が
 # 同じ番号になりうる。そのままだと、戻す前の画面の預かり（アレンジの親・編集の版 1）が、別の人の無関係なレシピを指してしまう。
-# 進めておけば、戻した時点のあとに付いた番号は二度と付かない（10 億にしたのは、作る数の上限〔1 時間・14 日の窓〕が設計に
-# 決まっていないため。どれだけ作られても、戻すまでに 10 億件は超えない）。
+# 進めておけば、戻した時点のあとに付いた番号は二度と付かない（10 億にしたのは、作る数の上限（L3・L4）が決まっていて、14 日で作られる最大が約 6,800 万件で
+# 10 億より小さいため。根拠は docs/api-design-limits.md の 7 節）。
 # 行がない（まだ 1 件もない）ときは作る（UPDATE だけでは何も起きないため）。今の値より、表の最大の番号が大きければ、そちらから進める。
 # 64 ビットの上限（9223372036854775807）を超えるなら、置かずに止まる（何回戻しても、黙って桁あふれしない）
 SEQ_JUMP=1000000000

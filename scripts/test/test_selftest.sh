@@ -83,7 +83,7 @@ test_T0b_fake_aws_cp_and_put() {
 }
 
 test_T0c_make_db_and_corrupt() {
-  describe "T0c: DB を作る関数が表 9 つと中身を作り、壊した DB・切れた DB・表欠けの DB が意図どおりの状態になる"
+  describe "T0c: DB を作る関数がアプリの表（APP_TABLES の 10）と中身を作り、壊した DB・切れた DB・表欠けの DB が意図どおりの状態になる"
   new_ws
   make_db "$T/a.db"
   assert_has_all_tables "$T/a.db" "make_db の DB"

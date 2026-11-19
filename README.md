@@ -10,7 +10,7 @@
 
 ## いまの状態
 
-Go ＋ Vue ＋ SQLite で作っています。**第 1 段階（レシピの投稿・編集・削除と、AWS への 1 回目のデプロイ）は済み、第 2 段階（アレンジ・差分・家系図・一覧の「アレンジが多い順」）は、サーバー・画面とも作り終え、手元の通しの確認（e2e）も済んでいます。次は、作成数の上限の PR と、第 3 段階（「作ってみた」など）の設計書です。**
+Go ＋ Vue ＋ SQLite で作っています。**第 1 段階（レシピの投稿・編集・削除と、AWS への 1 回目のデプロイ）は済み、第 2 段階（アレンジ・差分・家系図・一覧の「アレンジが多い順」）は、サーバー・画面とも作り終え、手元の通しの確認（e2e）も済んでいます。作成数・DB の大きさの上限（429）は、サーバーも画面（帯に理由を出す・入力を残す）も入りました（手元の Chrome での見た目の確かめは未）。次は、2 回目のデプロイと、第 3 段階（「作ってみた」など）の設計書です。**
 
 | 部分 | できていること | まだのこと |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ Go ＋ Vue ＋ SQLite で作っています。**第 1 段階（レシピの投�
 | 画面（`frontend/`） | 登録・ログイン・一覧・詳細・削除・投稿・編集／同時編集（409）の画面・「新しいレシピとして投稿し直す」／PWA（ホーム画面に追加できる）／詳細の「アレンジ元」・差分・家系図／「アレンジして作る」画面（親の中身を入れて書き換え、投稿できる）／一覧の「アレンジが多い順」のチップと「🌱 アレンジ N 件」「🌱 アレンジ版」の印・読み進める間の帯（2-7。通しの確認〈e2e の E1〜E6〉も済み：199 OK） | 「作ってみた」の記録などの第 3 段階 |
 | バックアップ | SQLite を S3 へ取る・戻す script（`scripts/backup.sh`・`scripts/restore.sh`）。本物の AWS でも動かして確かめた | - |
 | AWS（`infra/`） | Terraform の設計図。1 回目のデプロイは本物の AWS（シドニー）で動かして確かめ、確認のあと片づけた（**いまは作っていない**） | 2 回目のデプロイ（提出の前） |
-| テスト | サーバー 1682 件・画面 1232 件・バックアップ script 109 件・Terraform 128 件（偽の provider 55 件＋読んで確かめる検査 73 件）。件数はサブテスト込み | - |
+| テスト | サーバー（Go）・画面（vitest）・バックアップ script・Terraform の各テスト。**件数は書かない**（書くと、テストを足すたびに文書が古くなる。件数は CI の結果と、手元の `go test`・`npm test` の出力で見る。2026-11-19 の上限の PR で、件数の食いちがいが再レビューで出たため） | - |
 
 ## 技術スタック
 
@@ -59,7 +59,7 @@ Go ＋ Vue ＋ SQLite で作っています。**第 1 段階（レシピの投�
 | --- | --- | --- |
 | バージョン管理 | Git・GitHub（今は private。提出前に public にする） | Git 2.56.0 |
 | コンテナー | Docker（PostgreSQL に切りかえる場合などに使う） | 29.9.2 |
-| 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。PR のたび・main に入るたびに、サーバーの `go test` と `go test -race`、画面の `npm ci`・ビルド・`npm test`、`scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている）を動かす。ほかに、`infra`（シェルの台本を ShellCheck で検査。Terraform の設計図 `infra/` に fmt・validate・`terraform test`（偽の provider）・`scripts/test/infra-static.sh`・TFLint・Trivy）と、`scripts-test`（バックアップを取る・戻す script のテスト。偽の `aws` を使い、AWS には何もしない。root で動かし、SKIP が 1 つでもあれば失敗）、`docs`（`scripts/check-docs.sh`：`docs/*.md` が README の一覧表に載っているか・相対リンクの先があるか） | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
+| 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。PR のたび・main に入るたびに、サーバーの `go test` と `go test -race`、画面の `npm ci`・ビルド・`npm test`、`scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている）を動かす。ほかに、`infra`（シェルの台本を ShellCheck で検査。Terraform の設計図 `infra/` に fmt・validate・`terraform test`（偽の provider）・`scripts/test/infra-static.sh`・TFLint・Trivy）と、`scripts-test`（バックアップを取る・戻す script のテスト。偽の `aws` を使い、AWS には何もしない。root で動かし、SKIP が 1 つでもあれば失敗）、`docs`（`scripts/check-docs.sh`：文書〔`docs/*.md` と `CLAUDE.md`〕が README の一覧表に載っているか・相対リンクの先があるか・コードの枠が閉じているか・行番号で文書の中を指す参照がないか・「X.md の N 節」の題が参照先にあるか・場面の番号の範囲が表と合うか・本体の言い切りが同じ行に 2 つないか。検査の中身の本体は、script の冒頭の説明） | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
 
 ## 起動方法
 
@@ -123,6 +123,8 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 | [docs/scenarios-terraform.md](docs/scenarios-terraform.md) | 場面の一覧：Terraform。秘密を Git に入れない・バックアップ用 S3・CloudFront と VPC オリジン・EC2 と IAM・起動のしくみ・アラーム・apply／destroy／作り直し |
 | [docs/api-design-minimum.md](docs/api-design-minimum.md) | API・データ設計：動く最小の形（道・送るもの返すもの・札の決まり・表の名前・テストの入口）。編集・削除・並びかえの約束（3.1 節）も含む |
 | [docs/api-design-arrange.md](docs/api-design-arrange.md) | API・データ設計：アレンジ（フォーク）・差分・家系図（第 2 段階）。親の写し（`base_snapshot`）・元の番号と世代・投稿の `parentVersion`・`parentCopy`（親が消えたときの写し）、削除の記録（`deleted_recipes`）、詳細の `arrange` 欄、差分と家系図の道、材料の比べ方（名前・量のキー）、移行 |
+| [docs/api-design-limits.md](docs/api-design-limits.md) | API・データ設計：作成数・DB の大きさの上限（登録・投稿）。1 人 200 件・1 人 1 時間 30 件・登録 全体 1 時間 20 人・DB 1 GiB。返事（429 と 4 つの `code`）・判定の順番・数え方（`post_log`）・戻しで進める番号の幅の根拠。上限の決まりの本体 |
+| [docs/scenarios-limits.md](docs/scenarios-limits.md) | 場面の一覧：上限（LM1〜LM42、画面の LF1〜LF13）。状態の組み合わせ表・1 人 200 件・投稿の速さ・登録の速さ・DB の大きさ・二重と同時・移行と戻し・画面の場面・手元の Chrome で確かめる一覧 |
 | [docs/scenarios-arrange.md](docs/scenarios-arrange.md) | 場面の一覧：アレンジ・差分・家系図（第 2 段階）。投稿・詳細・差分・家系図・親の編集と削除・移行・画面、投稿の状態の組み合わせ表 |
 | [docs/screen-design-arrange.md](docs/screen-design-arrange.md) | 画面設計書（第 2 段階）：アレンジして作る・差分・家系図・詳細の入口。パソコンとスマホ（360px）の図、409 のときの動き・書いている間に親が削除されたときの動き |
 | [docs/checklist-before-writing.md](docs/checklist-before-writing.md) | 書く前のチェックリスト：作業の種類（A 文書・B サーバー・C 画面・D インフラ・運用）ごとの短い版。書く前に、その種類の節を読む。レビュー・テストを頼む担当にもそのまま渡す |

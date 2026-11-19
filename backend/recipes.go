@@ -347,6 +347,11 @@ func (a *App) createRecipe(w http.ResponseWriter, r *http.Request) {
 		serverError(w, "レシピの保存に失敗", err)
 		return
 	}
+	if res.limit != nil {
+		// 上限で断った（何も保存していない。番号札も記録していないので、直したあと同じ番号札で送り直せる）
+		writeLimit(w, "POST /api/recipes", user.ID, res.limit)
+		return
+	}
 	switch res.outcome {
 	case parentNotFound:
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, map[string]string{"parentRecipeId": textParentNotFound})
@@ -449,6 +454,7 @@ type insertResult struct {
 	id       int64
 	recipe   recipeJSON // 保存したレシピ（outcome が parentOK で existing でないとき）
 	existing bool       // 同じ番号札の投稿が先に済んでいた（id はそのレシピ）
+	limit    *limitHit  // 上限（L1〜L3）で断った（nil でなければ、何も保存していない）
 	outcome  parentOutcome
 	parent   recipeJSON // outcome が parentConflict のとき、親のいまの詳細
 
@@ -482,6 +488,18 @@ func (a *App) insertRecipe(userID int64, key string, c cleanRecipe, arr *arrange
 		}
 	}
 
+	// 時刻は 1 回だけ読み、上限の確認・作成日時・post_log の記録に同じ値を使う（途中で時計が動いても食いちがわない）
+	nowT := a.clock.Now()
+
+	// 上限（docs/api-design-limits.md の「順番（本体）」）：番号札の確認のあと・親の確認の前に、L1 → L2 → L3。
+	// 同じトランザクションの中で数えてから入れるので、同時の投稿が 2 本とも「あと 1 件」を見て 2 件入ることはない（接続 1 本で順番になる）。
+	// 断るときは何も書いていないので、このまま Rollback で終わる（番号札の行も post_log も作らない）
+	if hit, err := checkPostLimits(tx, userID, nowT); err != nil {
+		return insertResult{}, err
+	} else if hit != nil {
+		return insertResult{limit: hit}, nil
+	}
+
 	// アレンジなら、親を読んで、子の 親・元・世代・写し を決める（親がなければ NULL のまま＝元のレシピ）
 	var link childLink
 	var result insertResult
@@ -499,7 +517,7 @@ func (a *App) insertRecipe(userID int64, key string, c cleanRecipe, arr *arrange
 	}
 
 	// 作ったときは、更新日時＝作成日時、version＝1
-	now := formatTS(a.clock.Now())
+	now := formatTS(nowT)
 	res, err := tx.Exec(
 		`INSERT INTO recipes (user_id, title, description, cooking_minutes, servings, created_at, updated_at, version,
 		                      parent_recipe_id, root_recipe_id, generation, base_snapshot)
@@ -522,6 +540,10 @@ func (a *App) insertRecipe(userID int64, key string, c cleanRecipe, arr *arrange
 			userID, key, id, now); err != nil {
 			return insertResult{}, err
 		}
+	}
+	// L3 の記録。保存したときだけ、同じトランザクションの中で 1 行（コミットに失敗すれば、レシピといっしょに消える）
+	if err := recordPost(tx, userID, nowT); err != nil {
+		return insertResult{}, err
 	}
 	// 返す内容は、コミットの前に、同じトランザクションの中で読む（saveEdit と同じ）。
 	// コミットのあとに外で読み直すと、その間に別のタブで消されたとき !found で 500 になる

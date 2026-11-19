@@ -100,7 +100,19 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 	}
 	email = strings.ToLower(email) // メールは、大文字・小文字を同じとみなす
 
+	// 上限の前確認（docs/api-design-limits.md の「順番（本体）」）：L1 → L4。bcrypt は遅く CPU を使うので、
+	// 上限を超えているときは、パスワードの処理をさせずに断る。重なり（409）より先なので、満杯・混雑のときは 429 が出る。
+	// これは目安。正しい判定は、下のトランザクションの中でもう一度行う（同時の登録が 2 本とも、ここを通ることがある）
+	if hit, err := checkSignupLimits(a.store.db, a.clock.Now()); err != nil {
+		serverError(w, "上限の確認に失敗", err)
+		return
+	} else if hit != nil {
+		writeLimit(w, "POST /api/auth/register", 0, hit)
+		return
+	}
+
 	// パスワードをハッシュ（元に戻せない形）にする。遅い処理なので、DB の外で先にやる
+	bcryptCalls.Add(1)
 	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcryptCost)
 	if err != nil {
 		serverError(w, "パスワードのハッシュに失敗", err)
@@ -118,13 +130,16 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := a.clock.Now()
-	res, err := a.store.db.Exec(
-		`INSERT INTO users (email, password_hash, username, username_lower, display_name, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		email, string(hash), username, strings.ToLower(username), displayName, formatTS(now))
+	a.runBeforeTxHook("register")
+	id, now, hit, err := a.insertUser(email, string(hash), username, displayName)
+	if err == nil && hit != nil {
+		// 前確認のあとに、同時の登録が先に入って上限に達した（トランザクションの中で数えて分かった）
+		writeLimit(w, "POST /api/auth/register", 0, hit)
+		return
+	}
 	if err != nil {
-		// 調べたあとに、同時に先に入れられた場合。DB のユニーク制約が断る（500 にしない）
+		// 調べたあとに、同時に先に入れられた場合。DB のユニーク制約が断る（500 にしない）。
+		// insertUser はトランザクションを閉じて戻るので、ここで db を使っても止まらない
 		if isUniqueViolation(err, "users.") {
 			// どの欄が重なったかは、DB のエラーの文が教えてくれる。ただし SQLite は最初に断った 1 つしか言わないので、
 			// メールとユーザー名が両方重なっているときのために、もう一度調べて足す。
@@ -141,14 +156,42 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 		serverError(w, "ユーザーの保存に失敗", err)
 		return
 	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		serverError(w, "ユーザーの番号を取得できません", err)
-		return
-	}
 	writeJSON(w, http.StatusCreated, map[string]any{"user": userJSON{
 		ID: id, Username: username, DisplayName: displayName, Email: email, CreatedAt: formatTS(now),
 	}})
+}
+
+// insertUser は、上限の確認（L1 → L4）と users への INSERT を、1 つのトランザクションで行う。
+// 数えてから入れるまでの間に、別の登録が入らない（接続が 1 本なので、同時の登録はここで順番になる）。
+// 中では tx だけを使う（db を使うと、接続の順番待ちで止まる）。
+// 上限で断るときは hit を返し、何も書かない。INSERT の失敗（ユニーク制約など）は err でそのまま返す
+// （戻るときにトランザクションは閉じるので、呼ぶ側は db で重なりを調べ直せる）。
+// 作成日時は、上限の確認と同じ時刻（トランザクションの中で 1 回だけ読む）
+func (a *App) insertUser(email, hash, username, displayName string) (id int64, now time.Time, hit *limitHit, err error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return 0, time.Time{}, nil, err
+	}
+	defer tx.Rollback() // コミットしたあとは何も起きない。途中で失敗したら、全部なかったことになる
+
+	now = a.clock.Now()
+	if hit, err := checkSignupLimits(tx, now); err != nil || hit != nil {
+		return 0, now, hit, err
+	}
+	res, err := tx.Exec(
+		`INSERT INTO users (email, password_hash, username, username_lower, display_name, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		email, hash, username, strings.ToLower(username), displayName, formatTS(now))
+	if err != nil {
+		return 0, now, nil, err
+	}
+	if id, err = res.LastInsertId(); err != nil {
+		return 0, now, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, now, nil, err
+	}
+	return id, now, nil, nil
 }
 
 // uniqueFieldsFromError は、users 表のユニーク制約に断られたエラーから、重なった欄の理由を作る。

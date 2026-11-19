@@ -3,7 +3,7 @@ import { onBeforeUnmount, reactive, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError } from '../session'
-import { isUncertain } from '../saveError'
+import { isLimitError, isUncertain } from '../saveError'
 import { checkRegister } from '../validate'
 import { finishLogin, settleDraftsAfterLogin } from '../afterLogin'
 import TextField from '../components/TextField.vue'
@@ -71,9 +71,11 @@ async function submit() {
       return
     }
     // サーバーが断ったと確かな失敗（400・409 など）：続くログインは呼ばない。パスワード以外の入力は残す
-    form.password = ''
+    // 上限（429）は、入力のまちがいではなく待てば通るので、パスワードも残す（打ち直させない。画面設計書 6 節）
+    if (!isLimitError(e)) form.password = ''
     if (alive) showError(e)
-    else cs.flash.show('登録できませんでした。もう一度お試しください', 'error') // 送っている間に離れた：黙って終わらせない
+    // 送っている間に離れた：黙って終わらせない。上限（429）は理由（detail）をそのまま出す
+    else cs.flash.show(isLimitError(e) ? e.detail : '登録できませんでした。もう一度お試しください', 'error')
     sending.value = false
     return
   }
