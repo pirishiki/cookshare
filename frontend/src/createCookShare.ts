@@ -22,6 +22,7 @@ import DiffView from './views/DiffView.vue'
 import FamilyView from './views/FamilyView.vue'
 import { parseRecipeId } from './recipeId'
 import { isTimeout } from './saveError'
+import { emptySignal, raiseSignal } from './listSignal'
 
 export type Deps = {
   fetch: typeof fetch // API の呼び出し。テストでは偽のサーバーに差しかえる
@@ -146,8 +147,9 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   let loginMove: Promise<void> | null = null
 
   // 時間切れのあとの「少しあとの読み直し」のタイマー。アプリを外すときに全部止める（外したあとに古い読み直しをしない）
-  const listVersion = reactive({ n: 0 })
-  const listCheck = reactive({ n: 0 })
+  // 合図には「子の数が変わったかもしれないレシピの番号」を付ける（listSignal.ts。screen-design-arrange.md 9 節の「合図の番号」）
+  const listVersion = reactive(emptySignal())
+  const listCheck = reactive(emptySignal())
   const rereadTimers = new Set<ReturnType<typeof setTimeout>>()
   let unmounted = false
   const REREAD_LATER_MS = [5_000, 15_000]
@@ -165,15 +167,21 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     listVersion,
     listCheck,
     gone: reactive({ ids: [] as number[], n: 0 }),
-    rereadListAfter(e) {
+    notifyList(ids = []) {
+      raiseSignal(listVersion, ids)
+    },
+    rereadListAfter(e, ids = []) {
       if (unmounted) return
-      listVersion.n++
+      raiseSignal(listVersion, ids)
       if (!isTimeout(e)) return
+      // 時間切れ（画面が返事をあきらめた時点）から 5 秒後と 15 秒後に 1 回ずつ。タイマーは今、同時に 2 つ置く
+      // （2 回目は 1 回目の 10 秒後になる）。番号は、もとの合図と同じものを付ける（サーバーの処理が合図のあとに済むことがあるため）
+      const sameIds = [...ids]
       for (const ms of REREAD_LATER_MS) {
         const t = setTimeout(() => {
           rereadTimers.delete(t)
           // 遅れた分は、そっと確かめるだけ（読み進めた分を置きかえない・失敗しても帯を出さない）
-          if (!unmounted) listCheck.n++
+          if (!unmounted) raiseSignal(listCheck, sameIds)
         }, ms)
         rereadTimers.add(t)
       }

@@ -216,10 +216,14 @@ async function remove() {
   // 返事が来たとき「まだこの画面か」を確かめ、ちがえば、移動・赤の帯など画面を動かすことはしない
   const myLoad = loadId
   const same = () => alive && myLoad === loadId
+  // 一覧への合図に付ける番号（子の数が変わったかもしれないレシピ＝消したレシピの親）。押した時点の詳細で決める。
+  // 親が削除済みなら付けない（一覧に出ないため。screen-design-arrange.md 9 節の「合図の番号」）
+  const a = arrange.value
+  const changedIds = a && a.parentRecipeId !== null && !a.parentDeleted ? [a.parentRecipeId] : []
   try {
     await cs.session.call('DELETE', `/api/recipes/${r.id}`, { auth: true })
     // 消えたので、一覧が開いていても古くならないよう、読み直させる
-    cs.listVersion.n++
+    cs.notifyList(changedIds)
     announceGone(r.id)
     if (same()) {
       cs.flash.show('削除しました', 'done', { navigating: true })
@@ -234,7 +238,7 @@ async function remove() {
       else cs.flash.show('もう一度ログインしてください', 'notice')
     } else if (e instanceof ApiError && e.status === 404) {
       // 別のタブで先に削除されていた：削除が成功したときと同じ扱い
-      cs.listVersion.n++
+      cs.notifyList(changedIds)
       announceGone(r.id)
       if (same()) {
         cs.flash.show('すでに削除されています', 'notice', { navigating: true })
@@ -248,7 +252,7 @@ async function remove() {
       else if (isUncertain(e)) {
         // 通信切れ・時間切れ・5xx・読めない返事（サーバーが断ったと確かでないもの全部）：サーバーでは削除が済んでいて、返事だけが消えたことがある。「失敗しました」とは言わず、
         // いまの一覧を読み直させて（済んでいたなら一覧から消える）、一覧で確かめてもらう。時間切れなら少しあとにも読み直す
-        cs.rereadListAfter(e)
+        cs.rereadListAfter(e, changedIds)
         cs.flash.show(`「${r.title}」は削除できたか確かめられませんでした。一覧で確かめてください`, 'error')
       } else cs.flash.show(`「${r.title}」の削除に失敗しました。もう一度お試しください`, 'error')
     } else if (e instanceof ApiError && e.status === 403) {
@@ -259,7 +263,7 @@ async function remove() {
       // 「できませんでした」と言い切らない。レシピは詳細に残し、もう一度「削除する」を押せる（済んでいれば 404 で「すでに削除されています」）
       banner.value = DELETE_UNSURE
       // 済んでいたなら一覧から消えるよう、一覧にも読み直させる（時間切れなら少しあとにも）
-      cs.rereadListAfter(e)
+      cs.rereadListAfter(e, changedIds)
     } else {
       // サーバーが断ったと確かな失敗（403 以外の 4xx）：レシピは詳細に残し、もう一度「削除する」を押せる
       banner.value = '削除できませんでした。もう一度お試しください'

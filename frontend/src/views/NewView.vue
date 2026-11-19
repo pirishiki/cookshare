@@ -649,7 +649,8 @@ async function submit() {
     const saved = res.data?.recipe
     // 2xx でも、返事にできたレシピがない（途中の機械が別の JSON を返した、など）：保存できたか分からない失敗として扱う
     if (!saved || typeof saved.id !== 'number') throw new NetworkError('サーバーの返事を読めませんでした')
-    cs.listVersion.n++ // 一覧が開いていても古くならないよう、読み直させる
+    // 一覧が開いていても古くならないよう、読み直させる。アレンジなら、送った親の番号を付ける（親の子の数が変わる。200 の再送でも付ける）
+    cs.notifyList(sentParent ? [sentParent.id] : [])
     const differs = res.status === 200 && !sameRecipe(body, saved)
     // 書いている間に親が削除されていた：201（この送信で作られた）で parentDeleted が真のときだけ。
     // 200（同じ番号札の再送）・預かりを戻した画面では出さない（親が生きているうちに保存されたかもしれず、「書いている間に」が嘘になる）
@@ -710,7 +711,8 @@ async function submit() {
       // 通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い、いまの一覧も読み直させる
       // （「一覧で確かめて」と言ったとき、開いている一覧が古いままにならないように）
       if (isUncertain(e)) {
-        cs.rereadListAfter(e)
+        // アレンジなら親の番号を付ける（作られたかもしれず、親の子の数が変わったかもしれないため）
+        cs.rereadListAfter(e, sentParent ? [sentParent.id] : [])
         // 入力と番号札（アレンジなら親の欄も）を預ける（このあと投稿画面を開き直して書き直しても、同じ札で送れて 2 件にならない）。
         // ただし、同じ札の預かりがもうあれば書きかえない（新しく開いた画面がそれを戻して直していたら、古い中身で上書きしない）
         if (!cs.pendingPost.has(sentKey)) writePending(sentKey, sentFields)

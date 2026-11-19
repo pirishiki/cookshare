@@ -5,6 +5,7 @@ import type { Router } from 'vue-router'
 import type { createSession } from './session'
 import type { Flash } from './flash'
 import type { DraftStore, PendingEditStore, PendingPostStore } from './draft'
+import type { ListSignal } from './listSignal'
 
 export type CookShare = {
   session: ReturnType<typeof createSession>
@@ -20,20 +21,26 @@ export type CookShare = {
   now: () => number
   /** 登録のあと続くログインに失敗したとき、ログイン画面のメール欄に入れておく値（URL に出さないため、ここに置く） */
   prefill: { email: string }
-  /** 削除などで一覧の中身が古くなったとき、一覧を読み直させる合図（n が増える） */
-  listVersion: { n: number }
+  /**
+   * 削除などで一覧の中身が古くなったとき、一覧を読み直させる合図（n が増える）。
+   * ids：子の数が変わったかもしれないレシピの番号（screen-design-arrange.md 9 節の「合図の番号」。新しいものが後ろ、最大 50）。
+   * 合図は notifyList で出す（n を直接増やさない。番号を積みそこねないため）
+   */
+  listVersion: ListSignal
   /** 削除されたレシピの番号の一覧（新しいものが後ろ、最大 50）。同じレシピを開いている別の詳細の画面が、読み直して「見つかりませんでした」にするための合図（n が増える） */
   gone: { ids: number[]; n: number }
   /**
    * 一覧に「先頭が変わっていないか、そっと確かめて」と頼む合図（n が増える）。listVersion とちがい、
    * 出ている分（読み進めた分）を置きかえず、失敗しても赤の帯を出さない。時間切れのあとの遅れた読み直しで使う
    */
-  listCheck: { n: number }
+  listCheck: ListSignal
+  /** 一覧が古くなったと知らせる（listVersion）。ids は子の数が変わったかもしれないレシピの番号（アレンジの投稿は親、削除は消したレシピの親。なければ空） */
+  notifyList: (ids?: readonly number[]) => void
   /**
    * 結果が分からない失敗のあと：いまの一覧を読み直させる（listVersion）。時間切れ（timedOut）なら、サーバーがまだ処理の途中の
-   * ことがあるので、少しあと（5 秒・15 秒）にもそっと確かめさせる（listCheck）。アプリを外したら、残っている確かめはしない
+   * ことがあるので、少しあと（5 秒・15 秒）にもそっと確かめさせる（listCheck。もとの合図と同じ番号を付ける）。アプリを外したら、残っている確かめはしない
    */
-  rereadListAfter: (e: unknown) => void
+  rereadListAfter: (e: unknown, ids?: readonly number[]) => void
   /** 札が使えなくなったとき：「もう一度ログインしてください」を出して、いまの画面を戻り先にしてログイン画面へ移る */
   goLogin: () => Promise<void>
 }
