@@ -298,6 +298,67 @@ a {
 article {
   overflow-wrap: anywhere;
 }
+/* ユーザーが書いた文（components/UserText.vue）：改行は改行のまま、長い英数字は折り返す（C7） */
+.user-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 作ってみた（第 3 段階 3-1。screen-design-stage3.md 2 節の 4・3 節） */
+.cook-section {
+  margin-top: 24px;
+}
+.cook-buttons {
+  display: flex;
+  flex-wrap: wrap; /* 文字 200% でも 360px から横にはみ出さない */
+  gap: 8px;
+}
+.cook-buttons .btn {
+  flex: 1 1 140px;
+}
+.cook-box {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.cook-box > * + * {
+  margin-top: 8px;
+}
+.cook-box p {
+  margin-bottom: 0;
+}
+.cook-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+/* 押した理由は、色だけでなく ✓ の字と太字でも分かるようにする（aria-pressed） */
+.cook-reason[aria-pressed='true'] {
+  border-color: var(--green);
+  border-width: 2px;
+  font-weight: bold;
+}
+.cook-note-box summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+.cook-tip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+}
+.cook-tip-row .field {
+  flex: 1 1 200px;
+  min-width: 0;
+}
 .ingredients {
   padding-left: 1.2em;
 }

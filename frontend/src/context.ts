@@ -6,6 +6,7 @@ import type { createSession } from './session'
 import type { Flash } from './flash'
 import type { DraftStore, PendingEditStore, PendingPostStore } from './draft'
 import type { ListSignal } from './listSignal'
+import type { CookStore } from './cookStore'
 
 export type CookShare = {
   session: ReturnType<typeof createSession>
@@ -15,6 +16,11 @@ export type CookShare = {
   pendingPost: PendingPostStore
   /** 結果が分からない失敗のあとの編集の預かり（レシピごとに 1 つ。入力・読んだ version・savedAt。U13）。draft とは別の置き場 */
   pendingEdit: PendingEditStore
+  /**
+   * 作ってみた（3-1）の、画面の部品の外で持つもの：送信中の旗・番号札（「人 × レシピ」ごと）・預かり（cookStore.ts）。
+   * 詳細の画面を離れて戻っても、送っている間は押せず、結果が分からない失敗のあとは同じ札で送り直す
+   */
+  cooks: CookStore
   router: Router
   randomId: () => string
   /** いまの時刻（ミリ秒）。預かりの期限の判定に使う（Deps の now。省略時は Date.now） */

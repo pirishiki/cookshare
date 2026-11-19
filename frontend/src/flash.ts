@@ -8,6 +8,18 @@ import { DRAFT_MISMATCH, DRAFT_UNREADABLE, PENDING_DROPPED, PENDING_NOT_STORED }
 // arrange：アレンジに関わる知らせ（橙。「書いている間に、元のレシピが削除されていました…」。screen-design-arrange.md 1 節の色の決まり）
 export type FlashKind = 'notice' | 'error' | 'done' | 'arrange'
 export type FlashItem = { text: string; kind: FlashKind }
+/**
+ * あとで hide で外すかもしれない知らせの「出し手」の名前の一覧（チェックリスト C6）。新しい出し手は、ここに足す。
+ * 6 個を超えたら、文言で数える作りを、出来事の ID で持つ作りに変える（flash.test.ts が数を確かめる）。
+ * - repost：編集画面の「新しいレシピとして投稿し直す」で、入力を預かれなかった一言
+ * - arrange-login：アレンジ画面の札切れで、入力を預かれなかった一言
+ * - arrange-deleted：書いている間に親が削除されていた橙の一言
+ * - cook-login：作ってみた（3-1）の札切れで、入力（理由・メモ・コツ）を預かれなかった一言
+ */
+export const FLASH_OWNERS = ['repost', 'arrange-login', 'arrange-deleted', 'cook-login'] as const
+export type FlashOwner = (typeof FLASH_OWNERS)[number]
+/** 出し手の数の上限（C6） */
+export const MAX_FLASH_OWNERS = 6
 
 /**
  * 同時に持つ知らせの上限（下の「入力を失った・預かれなかった知らせ」は数えない）。これを超えたら、残す必要が低いものから捨てる。
@@ -43,7 +55,7 @@ export function createFlash(router: Router) {
    * 同じ文がすでにあれば、1 つにまとめる（あとから出したほうの種類・回数にする）
    * owner … あとで hide で外すかもしれない出し手の名前（外さない知らせは付けなくてよい＝「だれか」として残る）
    */
-  function show(text: string, kind: FlashKind = 'notice', opts: { navigating?: boolean; navs?: number; owner?: string } = {}) {
+  function show(text: string, kind: FlashKind = 'notice', opts: { navigating?: boolean; navs?: number; owner?: FlashOwner } = {}) {
     // 同じ文を出し直すときは、残り回数の大きいほうを残す（移動先に出したい知らせを、いまの画面用の出し直しで短くして消さない）
     const left = Math.max(remaining.get(text) ?? 0, opts.navigating ? (opts.navs ?? 1) : 0)
     state.items = state.items.filter((i) => i.text !== text)
@@ -71,7 +83,7 @@ export function createFlash(router: Router) {
    * 一言を外す（移動先に出すつもりだった知らせを、移れなかったときに持ちこさない）。
    * owner を渡したときは、その出し手の分だけを外す。ほかの出来事が同じ文言を出していれば、知らせは残す
    */
-  function hide(text: string, owner?: string) {
+  function hide(text: string, owner?: FlashOwner) {
     const who = owners.get(text)
     if (owner !== undefined && who) {
       who.delete(owner)

@@ -28,6 +28,12 @@ export class NetworkError extends Error {
     super(message)
   }
 }
+/**
+ * 札の取り直し（refresh）が、通信切れ・時間切れ・500 で確かめられなかった（札は捨てていない）。NetworkError の一種なので、
+ * 保存の失敗の扱い（結果が分からない失敗）は今までと同じ。詳細の画面だけが、これを見て「札なしで読み直す」を選ぶ
+ * （詳細の GET そのものの通信切れとは分けるため。3-1 の画面のレビュー指摘 10）
+ */
+export class RefreshUnavailableError extends NetworkError {}
 /** 取り直しもだめだった（7 日たった・ログアウト済み・別のタブで別の人がログインした）。ログインし直しが要る */
 export class SessionExpiredError extends Error {
   constructor() {
@@ -173,12 +179,17 @@ export function createSession(deps: SessionDeps) {
       accessToken = token
       return token
     })()
-    refreshing = p
+    // 通信切れ・500（札を捨てない失敗）は、取り直しの失敗だと分かる形にして渡す（メッセージ・時間切れの印はそのまま）
+    const tagged = p.catch((e) => {
+      if (e instanceof NetworkError && !(e instanceof RefreshUnavailableError)) throw new RefreshUnavailableError(e.message, e.timedOut)
+      throw e
+    })
+    refreshing = tagged
     const clear = () => {
-      if (refreshing === p) refreshing = null
+      if (refreshing === tagged) refreshing = null
     }
-    p.then(clear, clear)
-    return p
+    tagged.then(clear, clear)
+    return tagged
   }
 
   /**

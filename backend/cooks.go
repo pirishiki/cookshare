@@ -15,6 +15,7 @@ import (
 // 第 3 段階 3-1「作ってみた」（サーバー）。決まりの本体は docs/api-design-stage3.md（1・2・3・8・9 節）。
 // ここには数と文言だけを置く（数と文言の本体は 8 節。backend/limits_docs_test.go が設計書と突き合わせる）。
 //   - 記録する POST /api/recipes/{id}/cooks（番号札つき）・読む GET /api/recipes/{id}/cooks/mine・消す DELETE /api/cooks/{id}
+//   - あとからコツを付ける・置きかえる PUT /api/cooks/{id}/tip（3-1 の画面の PR で足した。成功は 204）
 //   - 詳細（GET /api/recipes/{id}）の返事の最上段に cookers・failReasons（作者だけ）・myLast（本人だけ）
 
 var (
@@ -27,6 +28,10 @@ const (
 
 	textCookRate = "短い間に、たくさん記録されました。1 時間に「作ってみた」を記録できるのは 30 件までです。しばらくしてから、もう一度記録してください"
 	textTipRate  = "短い間に、たくさんのコツが書かれました。1 時間に書けるコツは 20 件までです。しばらくしてから、もう一度書いてください"
+	textTipEmpty = "コツを入れてください" // PUT /api/cooks/{id}/tip の空（画面の cooksScenes.ts の TIP_EMPTY・fakeApi.ts の MSG.cookTipEmpty と同じ）
+	textTipShape = "コツの形がちがいます" // PUT /api/cooks/{id}/tip の body が文字でない・ない（fakeApi.ts の MSG.cookTipShape と同じ）
+	// 記録の 404（レシピがない・番号札の記録が消された。画面にはどちらか分からないので両方を言う。画面の cookText.ts の COOK_GONE と同じ）
+	textCookGone = "このレシピか、前の記録は削除されています"
 
 	maxCookNoteRunes = 500
 	maxTipRunes      = 200
@@ -189,6 +194,24 @@ func cookItemID(path string) (int64, bool) {
 	return parseRecipeID(rest)
 }
 
+// cookTipID は、/api/cooks/{id}/tip の道か調べる。この形でなければ ok=false。形は合うが番号として読めないときは id=0
+// （/api/cooks/abc/tip・/api/cooks/0/tip。メソッドによらず 404 にするため、ok=true で返す）
+func cookTipID(path string) (id int64, ok bool) {
+	rest, found := strings.CutPrefix(path, "/api/cooks/")
+	if !found {
+		return 0, false
+	}
+	idPart, hit := strings.CutSuffix(rest, "/tip")
+	if !hit {
+		return 0, false
+	}
+	n, valid := parseRecipeID(idPart)
+	if !valid {
+		return 0, true
+	}
+	return n, true
+}
+
 // handleCookRoute は、/api/recipes/{id}/cooks(/mine) を振り分ける。番号として読めないものは、メソッドによらず 404
 func (a *App) handleCookRoute(w http.ResponseWriter, r *http.Request, id int64, mine bool) {
 	if id == 0 {
@@ -275,11 +298,11 @@ func (a *App) createCook(w http.ResponseWriter, r *http.Request, recipeID int64)
 	}
 	switch {
 	case out.noRecipe:
-		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+		writeError(w, http.StatusNotFound, "not_found", textCookGone, nil)
 	case out.limit != nil:
 		writeLimit(w, "POST /api/recipes/{id}/cooks", user.ID, out.limit)
 	case out.existing && out.gone:
-		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil) // 消した記録を番号札で生き返らせない
+		writeError(w, http.StatusNotFound, "not_found", textCookGone, nil) // 消した記録を番号札で生き返らせない
 	case out.existing:
 		writeCook(w, http.StatusOK, out)
 	default:
@@ -308,7 +331,7 @@ func (a *App) replayCookIfDone(w http.ResponseWriter, userID int64, key string) 
 		return false
 	}
 	if out.gone {
-		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+		writeError(w, http.StatusNotFound, "not_found", textCookGone, nil)
 		return false
 	}
 	writeCook(w, http.StatusOK, out)
@@ -537,6 +560,133 @@ func (a *App) deleteCook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---------------------------------------------------------------------------
+// あとからコツを付ける・置きかえる：PUT /api/cooks/{id}/tip {body}（api-design-stage3.md の 4 節・8 節）
+// ---------------------------------------------------------------------------
+
+// tipPutOutcome は、コツの置きかえの結果（どれも立っていなければ保存した）
+type tipPutOutcome struct {
+	notFound bool              // 本人の記録がない・記録のレシピが消えた（404。他人の記録があるかは教えない）
+	fields   map[string]string // 400（fail の記録・本文の欄のまちがい）
+	limit    *limitHit         // 上限で断った（何も保存していない）
+}
+
+// readTipBody は、本文 {body} を読む。本文が JSON のオブジェクトでなければ ok=false。
+// 欄のまちがいは fields で返す（長さ・使えない字・「空」の判定は、記録と一緒に付けるコツ〔readOptionalText〕と同じ。
+// 長さはコードポイントで数える＝画面の validate.ts の cpLen と同じ）
+func readTipBody(body []byte) (tip string, fields map[string]string, ok bool) {
+	trimmed := bytes.TrimSpace(body)
+	var obj map[string]json.RawMessage
+	if len(trimmed) == 0 || trimmed[0] != '{' || !decodeStrict(body, &obj) {
+		return "", nil, false
+	}
+	fields = map[string]string{}
+	var s string
+	raw, has := obj["body"]
+	if !has || string(bytes.TrimSpace(raw)) == "null" || json.Unmarshal(raw, &s) != nil {
+		fields["body"] = textTipShape
+		return "", fields, true
+	}
+	t := cleanText(s)
+	switch {
+	case hasBadText(s):
+		fields["body"] = textBadChars
+	case t == "":
+		// 置きかえで空にはしない（消すのは DELETE。3-2 で作る）。画面も空では送らない
+		fields["body"] = textTipEmpty
+	case utf8.RuneCountInString(t) > maxTipRunes:
+		fields["body"] = "コツは" + strconv.Itoa(maxTipRunes) + "文字以内で入力してください"
+	}
+	return t, fields, true
+}
+
+func (a *App) putCookTip(w http.ResponseWriter, r *http.Request, cookID int64) {
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	body, ok := readBody(w, r) // 形式ちがいは 415、大きすぎる・読めないは 400
+	if !ok {
+		return
+	}
+	tip, fields, ok := readTipBody(body)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid", textReadFail, nil)
+		return
+	}
+	out, err := a.replaceTip(user.ID, cookID, tip, fields)
+	if err != nil {
+		serverError(w, "コツの保存に失敗", err)
+		return
+	}
+	switch {
+	case out.notFound:
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+	case len(out.fields) > 0:
+		writeError(w, http.StatusBadRequest, "invalid", textInvalid, out.fields)
+	case out.limit != nil:
+		writeLimit(w, "PUT /api/cooks/{id}/tip", user.ID, out.limit)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// replaceTip は、本人の good の記録のコツを、1 つのトランザクションで置きかえる（なければ足す）。
+// 判定の順：記録がない・他人の記録（404）→ fail の記録（400 fields.tip）→ 本文の欄（400 fields.body）→
+// 記録のレシピが消えた（404。tips の外部キーで 500 にしない）→ L1（storage_full）→ tip の速さ（write_rate）。
+// 数えるのは保存と同じトランザクションの中（接続は 1 本なので、2 つのタブの同時の PUT も順番になる。行は cook_id の UNIQUE で 1 つ）。
+// 置きかえは同じ行の本文だけを変える（コツの番号・作った日時は変えない＝3-2 の「なるほど」が付く先が変わらない）。
+// 保存したときだけ write_log に tip を 1 行足す（記録と一緒に付けたコツと同じ kind で数える）
+func (a *App) replaceTip(userID, cookID int64, tip string, fields map[string]string) (tipPutOutcome, error) {
+	a.runBeforeTxHook("tip")
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return tipPutOutcome{}, err
+	}
+	defer tx.Rollback()
+
+	var recipeID int64
+	var result string
+	err = tx.QueryRow("SELECT recipe_id, result FROM cooks WHERE id = ? AND user_id = ?", cookID, userID).Scan(&recipeID, &result)
+	if errors.Is(err, sql.ErrNoRows) {
+		return tipPutOutcome{notFound: true}, nil
+	}
+	if err != nil {
+		return tipPutOutcome{}, err
+	}
+	if result != cookGood {
+		return tipPutOutcome{fields: map[string]string{"tip": "失敗の記録には、コツを付けられません"}}, nil
+	}
+	if len(fields) > 0 {
+		return tipPutOutcome{fields: fields}, nil
+	}
+	var one int
+	err = tx.QueryRow("SELECT 1 FROM recipes WHERE id = ?", recipeID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return tipPutOutcome{notFound: true}, nil
+	}
+	if err != nil {
+		return tipPutOutcome{}, err
+	}
+
+	nowT := a.clock.Now()
+	now := formatTS(nowT)
+	if hit, err := checkStorage(tx); err != nil || hit != nil {
+		return tipPutOutcome{limit: hit}, err
+	}
+	if hit, err := checkWriteRate(tx, userID, writeKindTip, maxTipsPerHour, nowT, textTipRate); err != nil || hit != nil {
+		return tipPutOutcome{limit: hit}, err
+	}
+	if _, err := tx.Exec(`INSERT INTO tips (cook_id, recipe_id, user_id, body, created_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (cook_id) DO UPDATE SET body = excluded.body`, cookID, recipeID, userID, tip, now); err != nil {
+		return tipPutOutcome{}, err
+	}
+	if _, err := tx.Exec("INSERT INTO write_log (user_id, kind, created_at) VALUES (?, ?, ?)", userID, writeKindTip, now); err != nil {
+		return tipPutOutcome{}, err
+	}
+	return tipPutOutcome{}, tx.Commit()
 }
 
 // ---------------------------------------------------------------------------

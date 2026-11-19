@@ -5,10 +5,14 @@ import { focusAfter, focusQuietly, takeFocusTicket } from '../focus'
 import type { FocusTicket } from '../focus'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
-import { ApiError, SessionExpiredError } from '../session'
+import { ApiError, RefreshUnavailableError, SessionExpiredError } from '../session'
 import { localDate } from '../format'
 import { parseRecipeId } from '../recipeId'
 import { isUncertain } from '../saveError'
+import CookSection from '../components/CookSection.vue'
+import UserText from '../components/UserText.vue'
+import { COOK_REASONS } from '../cookStore'
+import { DETAIL_MINE_UNSURE, REASON_NAMES, lastLine } from '../cookText'
 
 type Recipe = {
   id: number
@@ -55,6 +59,16 @@ const knownChildCount = ref<number | null>(null)
 /** 件数の行をボタンの上に出す枠か（開いた時点で 1 以上だった。一度出したら、同じ画面の間は出し続ける＝行は増減しない） */
 const topRowKept = ref(false)
 const banner = ref('')
+/**
+ * 作ってみた（3-1）の、詳細の返事の最上段の欄（api-design-stage3.md の 3 節「詳細の返事の形」）。
+ * viewerId：札を付けて読んだ人（ログインなしなら null）。いまの人とちがえば、その人向けの欄（前回の一言・メモ・失敗の理由のまとめ）を出さない
+ */
+const cookExtras = ref<{ cookers: number | null; failReasons: unknown; myLast: unknown; viewerId: number | null }>({
+  cookers: null,
+  failReasons: undefined,
+  myLast: undefined,
+  viewerId: null,
+})
 
 // 返事が来たとき「いま開いているレシピの番号と同じか」を確かめるための番号。
 // 番号を変えて続けて開いたとき、前のレシピの内容を別のレシピの画面に入れない
@@ -90,8 +104,43 @@ async function load() {
   }
   phase.value = 'loading'
   try {
-    const { data } = await cs.session.call<{ recipe: Recipe }>('GET', `/api/recipes/${wanted}`)
+    // ログインの取り直し（開き直したあと）を待ってから、札を付けて読む（作者の failReasons・本人の myLast を受け取るため。
+    // 札がなければ Authorization は付かない＝今までどおり。札が切れていれば 401 → session が取り直して 1 回やり直す）
+    await cs.session.whenReady()
+    if (!alive || id !== loadId || wanted !== idParam.value) return
+    const viewerId = cs.session.state.user?.id ?? null
+    type DetailReply = { recipe: Recipe; cookers?: unknown; failReasons?: unknown; myLast?: unknown }
+    let res: { data: DetailReply }
+    let readAs = viewerId
+    try {
+      res = await cs.session.call<DetailReply>('GET', `/api/recipes/${wanted}`, { auth: true })
+    } catch (e) {
+      // 取り直しもだめだった（別のタブでログアウトした、など。session はログアウトの状態になっている）、
+      // または取り直しが通信切れ・500 で確かめられなかった（レビュー指摘 10。前は札なしで開けていた詳細が、開けなくならないように）：
+      // 詳細はログインなしでも読めるので、札なしで読み直す。サーバーが断った返事（404 など）は、そのまま扱う
+      // 詳細の GET そのものの通信切れは、今までどおり「読み込めませんでした」（取り直しの失敗だけを見分ける）
+      if (!(e instanceof SessionExpiredError) && !(e instanceof RefreshUnavailableError)) throw e
+      readAs = null
+      res = await cs.session.call<DetailReply>('GET', `/api/recipes/${wanted}`)
+      if (alive && id === loadId && wanted === idParam.value) {
+        // 自分向けの欄が出ない理由を黙らない：札が切れた＝ログインし直し、確かめられなかった＝通信を確かめて開き直す
+        if (e instanceof SessionExpiredError) {
+          if (viewerId !== null && cs.session.state.user === null) cs.flash.show('もう一度ログインしてください', 'notice')
+        } else cs.flash.show(DETAIL_MINE_UNSURE, 'notice')
+      }
+    }
+    const { data } = res
     if (!alive || id !== loadId || wanted !== idParam.value) return // 古い返事は捨てる
+    // 読んでいる間に人が変わった（ログアウト・別の人のログイン）：前の人向けの欄は使わない
+    if ((cs.session.state.user?.id ?? null) !== readAs) readAs = null
+    const c = data.cookers
+    cookExtras.value = {
+      // 形が外れた値（整数でない・負）は「なし」として扱い、画面を壊さない（arrange の validArrange と同じ考え方）
+      cookers: typeof c === 'number' && Number.isInteger(c) && c >= 0 ? c : null,
+      failReasons: readAs !== null ? data.failReasons : undefined,
+      myLast: readAs !== null ? data.myLast : undefined,
+      viewerId: readAs,
+    }
     recipe.value = data.recipe
     phase.value = 'ready'
   } catch (e) {
@@ -283,6 +332,25 @@ const meta = computed(() => {
 })
 const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recipe.value.createdAt)
 
+// ---- 作ってみた（3-1）：前回の一言・自分のメモ（本人にだけ。screen-design-stage3.md 2 節の 2） ----
+/** 詳細を読んだ人が、いまもログインしている人か（ログアウト・別の人のあとに、前の人の欄を出さない） */
+const isCookViewer = computed(() => cookExtras.value.viewerId !== null && cs.session.state.user?.id === cookExtras.value.viewerId)
+/** myLast の形を確かめる（外れた値は「なし」。理由は知っているコードだけ） */
+const myLast = computed(() => {
+  const m = cookExtras.value.myLast
+  if (!isCookViewer.value || !m || typeof m !== 'object' || Array.isArray(m)) return null
+  const x = m as Record<string, unknown>
+  if (x.result !== 'good' && x.result !== 'fail') return null
+  const reasons = Array.isArray(x.reasons) ? COOK_REASONS.filter((c) => (x.reasons as unknown[]).includes(c)) : []
+  return { result: x.result, reasons, note: typeof x.note === 'string' ? x.note : '' }
+})
+/** 「前回は水分・火加減が気になりました」：前回が失敗で、知っている理由が 1 つ以上あるときだけ（F5：理由の名前だけ） */
+const cookLast = computed(() => {
+  const m = myLast.value
+  return m && m.result === 'fail' && m.reasons.length > 0 ? lastLine(m.reasons.map((c) => REASON_NAMES[c])) : null
+})
+const cookNote = computed(() => (myLast.value && myLast.value.note !== '' ? myLast.value.note : null))
+
 // ---- アレンジの入口（screen-design-arrange.md 2 節・8.1 節）。値は API の arrange のまま出す（画面で数えない） ----
 // 形が外れた arrange（parentRecipeId・childCount などが想定外）は、arrange なし（今までの形）として扱う（リンク先に abc を入れない）
 const isCount = (x: unknown) => typeof x === 'number' && Number.isInteger(x) && x >= 0
@@ -353,6 +421,12 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
     </p>
     <!-- 元の作者本人にだけ。通知で急かさない（開いたとき静かに出るだけ）ので、赤の alert にはしない -->
     <p v-if="arrangeAuthors !== null" class="arrange-band" role="status">{{ arrangeAuthors }} 人がアレンジしました</p>
+    <!-- 前回の一言：静かに 1 行（強調・色の帯・role にしない）。メモは本人にだけ、閉じた折りたたみで -->
+    <p v-if="cookLast !== null" data-testid="cook-last" class="muted">{{ cookLast }}</p>
+    <details v-if="cookNote !== null" data-testid="cook-note" class="cook-note-box">
+      <summary>自分のメモ</summary>
+      <UserText :text="cookNote" />
+    </details>
     <p v-if="banner" class="banner banner-error" role="alert">{{ banner }}</p>
     <p v-if="isChild" class="arrange-from">
       <template v-if="parentGone">アレンジ元：削除されたレシピ</template>
@@ -360,7 +434,7 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
       <RouterLink :to="`/recipes/${recipe.id}/diff`" class="btn arrange-diff">🔍 差分を見る</RouterLink>
     </p>
     <!-- 入れた改行を、表示でも改行のまま見せる -->
-    <p v-if="recipe.description" style="white-space: pre-wrap">{{ recipe.description }}</p>
+    <UserText v-if="recipe.description" :text="recipe.description" />
 
     <h2>材料</h2>
     <ul class="ingredients">
@@ -372,7 +446,7 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
 
     <h2>手順</h2>
     <ol>
-      <li v-for="(s, i) in recipe.steps" :key="i" style="white-space: pre-wrap">{{ s }}</li>
+      <UserText v-for="(s, i) in recipe.steps" :key="i" tag="li" :text="s" />
     </ol>
 
     <!-- アレンジの入口：ログインなしでも出す（押すとログイン画面へ移り、ログイン後にここへ戻る） -->
@@ -381,6 +455,15 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
       <RouterLink v-if="isChild" :to="`/recipes/${recipe.id}/family`" class="btn btn-block">🌳 家系図を見る</RouterLink>
       <RouterLink v-else-if="familySize !== null" :to="`/recipes/${recipe.id}/family`" class="btn btn-block">🌳 家系図（{{ familySize }} 件）</RouterLink>
     </div>
+
+    <!-- 作ってみた（3-1）：本文の下。作る前のボタン（📌）とは混ぜない（要件定義書 3.5） -->
+    <CookSection
+      :key="recipe.id"
+      :recipe="recipe"
+      :cookers="cookExtras.cookers"
+      :fail-reasons="cookExtras.failReasons"
+      :viewer-id="cookExtras.viewerId"
+    />
 
     <template v-if="isOwner">
       <!-- 送っている間のボタンは disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。押しても何もしない -->
