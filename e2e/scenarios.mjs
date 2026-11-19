@@ -277,14 +277,55 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
       await ctx.close()
     }
 
+    // ---- E1：一覧の印（2-7）の仕込み。S7・S8 の「アレンジが多い順」の一覧にも印が出るよう、S7 より前に作る
+    // （screen-design-arrange.md 9 節の E1）。作る数の上限に当たらないよう、2 人（owner・maker）に分ける
+    const fx = { ok: false }
+    try {
+      const arr = (token, p, title) => createRecipe(token, title, { parentRecipeId: p.id, parentVersion: p.version, parentCopy: { ingredients: p.ingredients, steps: p.steps } })
+      // 子 0 件の元を先に作る（あとから作る印つきのレシピのほうが新しいので、一覧の先頭 20 件に入る）
+      for (let i = 0; i < 11; i++) { await createRecipe(owner.token, `EF${i}o${rand}`); await createRecipe(maker.token, `EF${i}m${rand}`) }
+      fx.p1 = await createRecipe(owner.token, `EP1${rand}`)
+      fx.p2 = await createRecipe(owner.token, `EP2${rand}`)
+      fx.p3 = await createRecipe(owner.token, `EP3${rand}`)
+      fx.p4Title = `EP4${rand}${'a'.repeat(60)}` // 英数字 60 字の切れ目なし
+      fx.p4 = await createRecipe(owner.token, fx.p4Title)
+      fx.c1a = await arr(maker.token, fx.p1, `EC1a${rand}`)
+      await arr(maker.token, fx.p1, `EC1b${rand}`)
+      await arr(maker.token, fx.p1, `EC1c${rand}`)
+      fx.c2 = await arr(maker.token, fx.p2, `EC2${rand}`) // 境目の 1 件
+      fx.c3 = await arr(maker.token, fx.p3, `EC3${rand}`)
+      await arr(maker.token, fx.p4, `EC4a${rand}`)
+      await arr(maker.token, fx.p4, `EC4b${rand}`)
+      await arr(owner.token, fx.c1a, `EG1${rand}`) // C1a は「アレンジ版」と「アレンジ 1 件」の両方
+      const del = await api('DELETE', `/api/recipes/${fx.p3.id}`, null, owner.token) // C3 は親が削除されたアレンジ版
+      if (del.status !== 204) throw new Error('P3 の削除 ' + del.status)
+      const lr = await api('GET', '/api/recipes?sort=arranged', null, owner.token)
+      const its = lr.json?.items ?? []
+      const mineIds = [fx.p1.id, fx.p4.id, fx.c1a.id, fx.p2.id]
+      const order = its.filter((i) => mineIds.includes(i.id)).map((i) => i.id)
+      const cnt = (id) => its.find((i) => i.id === id)?.childCount
+      const orderOk = JSON.stringify(order) === JSON.stringify(mineIds) // P1(3)→P4(2)→C1a(1)→P2(1)（同数は新しいほうが先）
+      const cntOk = cnt(fx.p1.id) === 3 && cnt(fx.p4.id) === 2 && cnt(fx.c1a.id) === 1 && cnt(fx.p2.id) === 1
+      const verOk = its.find((i) => i.id === fx.c1a.id)?.isArrangement === true && its.find((i) => i.id === fx.p1.id)?.isArrangement === false
+      log(`${T} E1 仕込み：アレンジが多い順で P1(3)→P4(2)→C1a(1)→P2(1) の並び・印の値`, orderOk && cntOk && verOk, `order=${order} want=${mineIds} cnt=${mineIds.map(cnt)}`)
+      log(`${T} E1 仕込み：先頭 1 ページのあとに続きがある（「さらに読み込む」が出る）`, typeof lr.json?.nextBefore === 'string' && lr.json.nextBefore !== '', 'nextBefore=' + lr.json?.nextBefore)
+      fx.ok = orderOk && cntOk && verOk
+    } catch (e) { log(`${T} E1 仕込み 実行`, false, String(e).slice(0, 300)) }
+
     // ---- S7：ほかの画面も 1 周（横スクロールと文字のコントラスト）
     const fam = await api('GET', `/api/recipes/${parent.id}/family`, null, owner.token)
     const nodes = fam.json.nodes ?? fam.json.family?.nodes ?? []
     const child = nodes.find((n) => n.parentId !== null && !n.deleted)
     const pages = [
-      ['list', '/'], ['detail-parent', `/recipes/${parent.id}`], ['family', `/recipes/${parent.id}/family`],
+      ['list', '/'], ['list-arranged', '/?sort=arranged'], // E6：アレンジが多い順の一覧（印・チップ）も S7・S8 で測る
+      ['detail-parent', `/recipes/${parent.id}`], ['family', `/recipes/${parent.id}/family`],
       ['login', '/login'], ['register', '/register'], ['new', '/recipes/new'],
     ]
+    // list-arranged は、印が実際に出てから測る（印のない空の一覧を測って通ってしまうのを防ぐ）
+    const waitMarks = async (page, name) => {
+      if (name !== 'list-arranged') return true
+      return page.locator('.card-mark').first().waitFor({ timeout: 8000 }).then(() => true, () => false)
+    }
     if (child) { pages.push(['detail-child', `/recipes/${child.id}`], ['diff', `/recipes/${child.id}/diff`]) }
     {
       const { ctx, page } = await newCtx(SCHEME)
@@ -292,10 +333,11 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
         await loginUi(page, maker.email)
         for (const [name, url] of pages) {
           await page.goto(WEB + url)
+          const marked = await waitMarks(page, name)
           await page.waitForTimeout(700)
           await shot(page, `s7-${name}`)
           const lc = await lowContrast(page)
-          log(`${T} S7 ${name}: 横スクロールなし・文字のコントラスト 4.5 以上`, (await noHScroll(page)) && lc.length === 0, lc.join(' / '))
+          log(`${T} S7 ${name}: 横スクロールなし・文字のコントラスト 4.5 以上`, marked && (await noHScroll(page)) && lc.length === 0, (marked ? '' : '印が出ていない ') + lc.join(' / '))
         }
       } catch (e) { log(`${T} S7 実行`, false, String(e).slice(0, 300)) }
       await ctx.close()
@@ -308,14 +350,193 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
         await loginUi(page, maker.email)
         for (const [name, url] of pages) {
           await page.goto(WEB + url)
+          const marked = await waitMarks(page, name)
           await page.addStyleTag({ content: `html{font-size:${scale} !important}` })
           await page.waitForTimeout(500)
           await shot(page, `s8-${scale.replace('%', '')}-${name}`)
           const lc = await lowContrast(page)
-          log(`${T} S8 文字 ${scale} ${name}: 横スクロールなし・コントラスト 4.5 以上`, (await noHScroll(page)) && lc.length === 0, lc.join(' / '))
+          log(`${T} S8 文字 ${scale} ${name}: 横スクロールなし・コントラスト 4.5 以上`, marked && (await noHScroll(page)) && lc.length === 0, (marked ? '' : '印が出ていない ') + lc.join(' / '))
         }
       } catch (e) { log(`${T} S8 ${scale} 実行`, false, String(e).slice(0, 300)) }
       await ctx.close()
+    }
+
+    // ---- S9（2-7。screen-design-arrange.md 9 節の E2〜E5）：一覧の「アレンジが多い順」・印・帯
+    if (!fx.ok) {
+      log(`${T} S9 E2〜E5`, false, 'E1 の仕込みができていないので測れません')
+    } else {
+      const cardOf = (page, title) => page.locator('ul.cards > li').filter({ hasText: title })
+      const markTexts = (card) => card.locator('.card-mark').evaluateAll((es) => es.filter((e) => e.getBoundingClientRect().height > 0).map((e) => e.innerText.replace(/\s+/g, ' ').trim())) // 見えているものだけ
+      const waitArranged = async (page) => { await page.locator('.chip[aria-pressed="true"]').waitFor({ timeout: 8000 }); await cardOf(page, `EP1${rand}`).first().waitFor({ timeout: 10000 }) }
+      // 文字の大きさを、画面を読み込む前から大きくしておく（ブラウザの文字サイズ設定を大きくした人と同じ。S8 の addStyleTag は読み込んだあと）
+      const bigFont = (page, pct) => page.addInitScript((p) => {
+        const apply = () => { const s = document.createElement('style'); s.textContent = `html{font-size:${p} !important}`; (document.head || document.documentElement).appendChild(s) }
+        if (document.documentElement) apply()
+        else new MutationObserver((_, o) => { if (document.documentElement) { o.disconnect(); apply() } }).observe(document, { childList: true })
+      }, pct)
+      // 印の 1 つ 1 つを、既存の contrastFn（S1 の帯と同じ測り方）で測る。要素に目印を付けて、1 つずつ測る
+      const contrastOfAll = async (page, sel) => {
+        const n = await page.evaluate((s) => { const es = [...document.querySelectorAll(s)]; es.forEach((e, i) => e.setAttribute('data-e2e-m', String(i))); return es.length }, sel)
+        const out = []
+        for (let i = 0; i < n; i++) out.push(await page.evaluate(`(${contrastFn})('[data-e2e-m="${i}"]')`))
+        return out
+      }
+
+      // ---- E2：360px・アレンジが多い順。印の中身・順番・コントラスト
+      {
+        const { ctx, page } = await newCtx(SCHEME)
+        try {
+          await loginUi(page, maker.email)
+          await page.goto(`${WEB}/?sort=arranged`)
+          await waitArranged(page)
+          await page.waitForTimeout(500)
+          await shot(page, 's9-e2-arranged')
+          const pressed = await page.getByRole('button', { name: 'アレンジが多い順' }).getAttribute('aria-pressed')
+          log(`${T} E2 URL に sort=arranged が残り、チップが押した状態`, page.url().includes('sort=arranged') && pressed === 'true', `${page.url()} pressed=${pressed}`)
+          const p1 = await markTexts(cardOf(page, `EP1${rand}`))
+          const p2 = await markTexts(cardOf(page, `EP2${rand}`))
+          const p4 = await markTexts(cardOf(page, `EP4${rand}`))
+          const c1a = await markTexts(cardOf(page, `EC1a${rand}`))
+          const c3 = await markTexts(cardOf(page, `EC3${rand}`))
+          log(`${T} E2 P1「アレンジ 3 件」だけ・P2「アレンジ 1 件」だけ・P4「アレンジ 2 件」だけ（元のレシピに版の印はない）`,
+            p1.length === 1 && /アレンジ 3 件/.test(p1[0]) && p2.length === 1 && /アレンジ 1 件/.test(p2[0]) && p4.length === 1 && /アレンジ 2 件/.test(p4[0]), JSON.stringify([p1, p2, p4]))
+          log(`${T} E2 C1a は「アレンジ版」「アレンジ 1 件」の 2 つ（この順）`, c1a.length === 2 && c1a[0].includes('アレンジ版') && /アレンジ 1 件/.test(c1a[1]), JSON.stringify(c1a))
+          log(`${T} E2 C3（親が削除された）は「アレンジ版」だけ`, c3.length === 1 && c3[0].includes('アレンジ版'), JSON.stringify(c3))
+          // 版の印が件数の印より先（同じ行なら左、折り返したなら上）
+          const mb = await cardOf(page, `EC1a${rand}`).locator('.card-mark').evaluateAll((es) => es.map((e) => { const r = e.getBoundingClientRect(); return { x: r.left, y: r.top } }))
+          log(`${T} E2 C1a の 2 つの印：版が件数より左、または上`, mb.length === 2 && (mb[0].y < mb[1].y - 1 || (Math.abs(mb[0].y - mb[1].y) <= 1 && mb[0].x < mb[1].x)), JSON.stringify(mb))
+          // 「ない」の対：印のないカード（子 0 件の元）が、同じ一覧にある
+          const plain = await page.locator('ul.cards > li').evaluateAll((es) => es.filter((e) => !e.querySelector('.card-marks')).length)
+          log(`${T} E2 子 0 件の元のカードには印がない（対）`, plain > 0, 'count=' + plain)
+          const rs = await contrastOfAll(page, '.card-mark')
+          log(`${T} E2 印の文字のコントラスト 4.5 以上（${rs.length} 個）`, rs.length >= 5 && rs.every((r) => r !== null && r >= 4.5), 'min=' + Math.min(...rs))
+          { const lc = await lowContrast(page); log(`${T} E2 文字のコントラスト 4.5 未満なし`, lc.length === 0, lc.join(' / ')) }
+          log(`${T} E2 360px で横スクロールなし`, await noHScroll(page))
+        } catch (e) { log(`${T} E2 実行`, false, String(e).slice(0, 300)) }
+        await ctx.close()
+      }
+
+      // ---- E3：チップの行（360px・文字 100%／200%）。行の中だけ横スクロールしてよい。選んだチップが見える範囲にある
+      for (const scale of ['100%', '200%']) {
+        const { ctx, page } = await newCtx(SCHEME)
+        try {
+          if (scale !== '100%') await bigFont(page, scale)
+          await loginUi(page, maker.email)
+          const chipState = () => page.evaluate(() => {
+            const row = document.querySelector('.chips')
+            const chip = [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === 'アレンジが多い順')
+            const rr = row.getBoundingClientRect(), cr = chip.getBoundingClientRect()
+            return { rowL: rr.left, rowR: rr.right, cL: cr.left, cR: cr.right, cH: cr.height, sw: row.scrollWidth, cw: row.clientWidth, sl: row.scrollLeft, pressed: chip.getAttribute('aria-pressed'), fs: getComputedStyle(document.documentElement).fontSize }
+          })
+          const inView = (s) => s.cL >= s.rowL - 1 && s.cR <= s.rowR + 1
+          // (a) アレンジが多い順の URL を直接開く
+          await page.goto(`${WEB}/?sort=arranged`)
+          await waitArranged(page)
+          await page.waitForTimeout(600)
+          await shot(page, `s9-e3-chips-${scale.replace('%', '')}`)
+          const a = await chipState()
+          if (scale === '200%') log(`${T} E3 文字 200% が効いている（html の文字が 32px）`, a.fs === '32px', a.fs)
+          log(`${T} E3 文字 ${scale}：開いた直後、選んだチップの左右の端が行の見える範囲の中`, inView(a), JSON.stringify(a))
+          log(`${T} E3 文字 ${scale}：選んだチップが押した状態・高さ 44px 以上`, a.pressed === 'true' && a.cH >= 44, `pressed=${a.pressed} h=${Math.round(a.cH)}`)
+          if (scale === '200%') log(`${T} E3 文字 200%：行の中だけ横にスクロールしている（行が scrollLeft>0・ページは横スクロールなし）`, a.sw > a.cw && a.sl > 0 && (await noHScroll(page)), `sw=${a.sw} cw=${a.cw} sl=${Math.round(a.sl)}`)
+          else log(`${T} E3 文字 ${scale}：ページ全体は横スクロールなし`, await noHScroll(page))
+          // (b) 新しい順から、チップを押して切りかえる
+          await page.goto(`${WEB}/`)
+          await page.locator('ul.cards > li').first().waitFor({ timeout: 10000 })
+          await page.getByRole('button', { name: 'アレンジが多い順' }).click()
+          await page.waitForURL((u) => u.search.includes('sort=arranged'), { timeout: 5000 })
+          await cardOf(page, `EP1${rand}`).first().waitFor({ timeout: 10000 })
+          await page.waitForTimeout(500)
+          const b = await chipState()
+          log(`${T} E3 文字 ${scale}：チップを押して切りかえても、押した状態・見える範囲の中・ページは横スクロールなし`, b.pressed === 'true' && inView(b) && (await noHScroll(page)), JSON.stringify(b))
+        } catch (e) { log(`${T} E3 ${scale} 実行`, false, String(e).slice(0, 300)) }
+        await ctx.close()
+      }
+
+      // ---- E4：文字 150%・200%。印が折り返して読める（カードの右端を越えない）・長いタイトルも
+      for (const scale of ['150%', '200%']) {
+        const { ctx, page } = await newCtx(SCHEME)
+        try {
+          await bigFont(page, scale)
+          await loginUi(page, maker.email)
+          await page.goto(`${WEB}/?sort=arranged`)
+          await waitArranged(page)
+          await page.waitForTimeout(500)
+          await shot(page, `s9-e4-${scale.replace('%', '')}`)
+          const fs = await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)
+          log(`${T} E4 文字 ${scale} が効いている`, fs === (scale === '150%' ? '24px' : '32px'), fs)
+          log(`${T} E4 文字 ${scale}：横スクロールなし`, await noHScroll(page))
+          // どのカードでも、題名・印・下の行がカードの右端を越えない
+          const over = await page.evaluate(() => [...document.querySelectorAll('ul.cards > li')].flatMap((li) => {
+            const card = li.querySelector('.card').getBoundingClientRect()
+            return [...li.querySelectorAll('.card-title, .card-mark, .card-meta')]
+              .filter((e) => { const r = e.getBoundingClientRect(); return r.right > card.right + 0.5 || r.left < card.left - 0.5 })
+              .map((e) => `${e.className}|${e.innerText.slice(0, 14)}`)
+          }))
+          log(`${T} E4 文字 ${scale}：題名・印がカードの左右の端を越えない`, over.length === 0, over.slice(0, 4).join(' / '))
+          const c1a = await cardOf(page, `EC1a${rand}`).locator('.card-mark').evaluateAll((es) => es.map((e) => Math.round(e.getBoundingClientRect().height)))
+          const lineH = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.card-mark')).lineHeight) || 0)
+          log(`${T} E4 文字 ${scale}：C1a の 2 つの印が両方とも出ている（折り返しても全文が読める高さ）`, c1a.length === 2 && c1a.every((h) => h > 0), JSON.stringify(c1a) + ' lineH=' + lineH)
+          const p4 = await cardOf(page, `EP4${rand}`).locator('.card-title').evaluate((e) => ({ sw: e.scrollWidth, cw: e.clientWidth, h: Math.round(e.getBoundingClientRect().height) }))
+          log(`${T} E4 文字 ${scale}：P4 の長いタイトルが折り返して全部入る（はみ出さない）`, p4.sw <= p4.cw + 1, JSON.stringify(p4))
+          { const lc = await lowContrast(page); log(`${T} E4 文字 ${scale}：コントラスト 4.5 未満なし`, lc.length === 0, lc.join(' / ')) }
+          const rs = await contrastOfAll(page, '.card-mark')
+          log(`${T} E4 文字 ${scale}：印の文字のコントラスト 4.5 以上`, rs.length >= 5 && rs.every((r) => r !== null && r >= 4.5), 'min=' + Math.min(...rs))
+        } catch (e) { log(`${T} E4 ${scale} 実行`, false, String(e).slice(0, 300)) }
+        await ctx.close()
+      }
+
+      // ---- E5：「さらに読み込む」で並びの帯が出ても、いま見ているカードの位置が動かない
+      {
+        const { ctx, page } = await newCtx(SCHEME)
+        try {
+          await loginUi(page, maker.email)
+          await page.goto(`${WEB}/?sort=arranged`)
+          await waitArranged(page)
+          await page.getByRole('button', { name: 'さらに読み込む' }).waitFor({ timeout: 8000 })
+          const before = await page.locator('ul.cards > li').count()
+          // 一覧を半分ほど下へスクロールし、いま画面の真ん中にあるカードを控える
+          await page.evaluate(() => window.scrollTo(0, Math.floor((document.documentElement.scrollHeight - window.innerHeight) / 2)))
+          await page.waitForTimeout(300)
+          const anchor = await page.evaluate(() => {
+            const mid = window.innerHeight / 2
+            let best = null
+            for (const a of document.querySelectorAll('ul.cards > li > a.card')) {
+              const r = a.getBoundingClientRect()
+              const d = Math.abs(r.top + r.height / 2 - mid)
+              if (!best || d < best.d) best = { d, href: a.getAttribute('href'), top: r.top }
+            }
+            return best
+          })
+          const sy0 = await page.evaluate(() => window.scrollY)
+          // 先頭の並びを変える：P2 にもう 1 件アレンジを足す（P2 の子が 1 → 2 件）
+          const extra = await createRecipe(maker.token, `EX${rand}`, { parentRecipeId: fx.p2.id, parentVersion: fx.p2.version, parentCopy: { ingredients: fx.p2.ingredients, steps: fx.p2.steps } })
+          log(`${T} E5 準備：P2 にアレンジを 1 件足した`, !!extra?.id && !!anchor, `anchor=${anchor && anchor.href} scrollY=${sy0}`)
+          // 押した所の位置が動かないよう、ボタンは画面の外のまま click() で押す（スクロールさせない）
+          await page.getByRole('button', { name: 'さらに読み込む' }).evaluate((b) => b.click())
+          const band = page.getByRole('button', { name: '並びが変わりました。先頭から読み直す' })
+          await band.waitFor({ timeout: 10000 })
+          await page.waitForTimeout(500)
+          // 位置は画像（fullPage の screenshot は画面の大きさ・スクロールを変える）より先に測る
+          const top1 = await page.locator(`a.card[href="${anchor.href}"]`).evaluate((a) => a.getBoundingClientRect().top)
+          const sy1 = await page.evaluate(() => window.scrollY)
+          const after = await page.locator('ul.cards > li').count()
+          const bb = await band.boundingBox()
+          const cr = await page.evaluate(`(${contrastFn})('[role="status"] .banner-button')`)
+          log(`${T} E5 「さらに読み込む」で続きが付き、並びの帯が出る`, after > before, `${before} → ${after}`)
+          log(`${T} E5 帯が出ても、いま見ているカードの画面の上での位置が 2px より動かない`, Math.abs(top1 - anchor.top) <= 2, `${anchor.top.toFixed(1)} → ${top1.toFixed(1)}（scrollY ${Math.round(sy0)} → ${Math.round(sy1)}）`)
+          log(`${T} E5 帯の高さ 44px 以上`, !!bb && bb.height >= 44, 'h=' + (bb && Math.round(bb.height)))
+          log(`${T} E5 帯の文字のコントラスト 4.5 以上`, cr !== null && cr >= 4.5, 'ratio=' + cr)
+          { const lc = await lowContrast(page); log(`${T} E5 帯が出ているとき、文字のコントラスト 4.5 未満なし・横スクロールなし`, lc.length === 0 && (await noHScroll(page)), lc.join(' / ')) }
+          await shot(page, 's9-e5-band')
+          await band.click()
+          await page.waitForFunction(() => document.querySelectorAll('ul.cards > li').length === 20, null, { timeout: 10000 })
+          await page.waitForTimeout(300)
+          const gone = await page.locator('[role="status"] button').count()
+          log(`${T} E5 帯を押すと先頭 20 件に戻り、帯が消える`, gone === 0 && (await page.locator('ul.cards > li').count()) === 20, `bands=${gone}`)
+        } catch (e) { log(`${T} E5 実行`, false, String(e).slice(0, 300)) }
+        await ctx.close()
+      }
     }
   } catch (e) {
     log(`${T} 準備`, false, String(e).slice(0, 300))
