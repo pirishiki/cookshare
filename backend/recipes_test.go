@@ -625,6 +625,7 @@ func TestC12_UnicodeRoundTrip(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestV01_List(t *testing.T) {
+	noPostRateLimit(t) // 一覧の件数を確かめるために多く作る（投稿の速さの上限の話ではない）
 	t.Run("1 件も無いときは [] （null にしない）", func(t *testing.T) {
 		e := newTestEnv(t)
 		rec := e.call("GET", "/api/recipes", nil, "")
@@ -707,6 +708,7 @@ func TestV01_List(t *testing.T) {
 }
 
 func TestV02_Paging(t *testing.T) {
+	noPostRateLimit(t) // 45 件で続きを確かめる（投稿の速さの上限の話ではない）
 	e := newTestEnv(t)
 	s := e.signup(t, 1)
 	ids := e.seedRecipes(t, s.access, 45, "古い")

@@ -59,6 +59,16 @@ type fakeClock struct {
 	now time.Time
 }
 
+// noPostRateLimit は、投稿の速さの上限（L3：1 人 1 時間 30 件。docs/api-design-limits.md）を、このテストの間だけ外す。
+// 一覧の続き・並び・家系図など、上限とは別の決まりを確かめるために、時計を止めたまま 1 人で 30 件を超えて作るテストで使う。
+// 上限そのもののテスト（limits_*_test.go）では使わない（既定の 30 件で確かめる）。終わったら元の値に戻す
+func noPostRateLimit(t *testing.T) {
+	t.Helper()
+	old := maxPostsPerHour
+	maxPostsPerHour = 1 << 30
+	t.Cleanup(func() { maxPostsPerHour = old })
+}
+
 func newFakeClock() *fakeClock {
 	return &fakeClock{now: time.Date(2026, 11, 6, 6, 7, 31, 0, time.UTC)}
 }

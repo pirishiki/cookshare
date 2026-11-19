@@ -584,6 +584,7 @@ func TestE12_Edit_FailureInTheMiddleKeepsEverything(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestE13_Edit_ConcurrentWithDelete(t *testing.T) {
+	noPostRateLimit(t) // 40 回作って消す（投稿の速さの上限の話ではない）
 	e := newTestEnv(t)
 	a := e.signup(t, 1)
 	for round := 0; round < 40; round++ {

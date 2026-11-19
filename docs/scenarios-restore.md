@@ -14,11 +14,11 @@
 | # | 決めること | 決定（おすすめ） | 理由 |
 | --- | --- | --- | --- |
 | C1 | 戻したあとの「全員ログアウト」の SQL | **script の中で、一時ファイルに対して `UPDATE refresh_tokens SET revoked = 1`**。Go の側は変えない。**JWT_SECRET の作り直し（4.2 の 6）が、手元に残っているアクセストークンを全部使えなくする**ので、2 つで全員がログアウトされる | `refresh_tokens` は `token_hash`・`revoked` の列を持つ表（`backend/store.go`）。アクセストークンは署名だけで確かめるので、鍵を変えるのが確実 |
-| C2 | 「アプリの表がそろっている」の中身 | 表 **8 つ**（`users`・`refresh_tokens`・`revoked_tokens`・`login_attempts`・`recipes`・`recipe_ingredients`・`recipe_steps`・`idempotency_keys`）が全部ある。**【8 節で変更】**script の「必須の表」（`REQUIRED_TABLES`）の名前が全部あるか、で見る（数の「ちょうど」では比べない）。あとから足す表は `ADDED_LATER_TABLES` に入れ、必須にしない（**2026-11-16 にアレンジの削除の記録 `deleted_recipes` を足した**。必須は上の 8 つのまま、アプリの表は 9 つ） | `backend/store.go` が作る表（`schema` と `migrate`）と同じ。増えたら script とテストも直す（テストで `store.go` の表の一覧と照らして、足し忘れを検知する。8.1 の C-2） |
+| C2 | 「アプリの表がそろっている」の中身 | 表 **8 つ**（`users`・`refresh_tokens`・`revoked_tokens`・`login_attempts`・`recipes`・`recipe_ingredients`・`recipe_steps`・`idempotency_keys`）が全部ある。**【8 節で変更】**script の「必須の表」（`REQUIRED_TABLES`）の名前が全部あるか、で見る（数の「ちょうど」では比べない）。あとから足す表は `ADDED_LATER_TABLES` に入れ、必須にしない（**2026-11-16 にアレンジの削除の記録 `deleted_recipes`、2026-11-19 に投稿の速さの上限の記録 `post_log` を足した**。必須は上の 8 つのまま、アプリの表は 10） | `backend/store.go` が作る表（`schema` と `migrate`）と同じ。増えたら script とテストも直す（テストで `store.go` の表の一覧と照らして、足し忘れを検知する。8.1 の C-2） |
 | C3 | 設計書 4.2 の 3 にある「`user_version` が期待どおり」 | **確かめない（設計書から外す）** | アプリは `PRAGMA user_version` を使っておらず、いつも 0 で、確かめても何も守れない |
 | C4 | テストの動かし方 | **偽の `aws` コマンド（PATH の先頭に置く）＋本物の `sqlite3`・`flock`** を、Linux（Docker か CI）で動かす。この PC には `sqlite3`・`flock` がないので、手元では Docker で動かす。見つからなければテストは「飛ばした」と出す（黙って通さない） | AWS には何も作らずに確かめられる。CI（ubuntu）でも同じものが動く |
 | C5 | 秘密の扱い | JWT_SECRET の値は、ログ・標準出力・`aws` コマンドの引数に出さない（`file://` で渡す）。偽の `aws` は引数と標準入力を記録するので、テストで「出ていない」を確かめられる | ログは CloudWatch に送られる。引数は `ps` で見える |
-| C6 | 止まったときの出し方 | 終了コードは 0 以外。`restore.log` には `restore failed: <理由>` を 1 行（アラームの数える行）。成功は `restore ok`（空の DB で始めるときは `restore ok (empty start)`）。バックアップの成功は `backup ok` | 3 節の「失敗の知らせ」 |
+| C6 | 止まったときの出し方 | 終了コードは 0 以外。`restore.log` には `restore failed: <理由>` を 1 行（アラームの数える行）。成功は `restore ok`（空の DB で始めるときは `restore ok (empty start)`）。バックアップの成功は `backup ok` | infrastructure.md の 3 節「失敗の知らせ」 |
 
 ## 1. 戻す（`restore.sh`）
 

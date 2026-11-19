@@ -477,7 +477,7 @@ LS51 からは、画面の PR の最初のレビューと直しの再レビュ�
 
 **画面のテストの約束（偽サーバーの返事に `childCount`・`isArrangement` を足す・`sort=arranged` の目印の形）は、frontend-test-contract.md の 9 節に足した**（2026-11-19。API の PR のあと、画面の PR の最初に）。
 
-**通しの確認（`cd e2e && npm run e2e`）に足した場面（2026-11-19 に書き、画面の PR で足した。E1〜E6 とも済み：`npm run e2e` で 199 OK / 0 NG）**
+**通しの確認に足した場面**（`cd e2e && npm run e2e` で動かす。2026-11-19 に書き、画面の PR で足した。E1〜E6 とも済み：`npm run e2e` で 199 OK / 0 NG）
 
 jsdom では測れない見た目（LS2・LS10 と、上の「帯の作り」）を、本物の Chrome で測る。今の `e2e/scenarios.mjs` の作り（暗い色 → 明るい色の 2 回通す・360px・`lowContrast`〈ページの全部の文字が 4.5 以上〉・`noHScroll`・`contrastFn`）に、S9 として足す。
 

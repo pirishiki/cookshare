@@ -476,6 +476,7 @@ func TestSR9_Paging_SameCountAcrossPages(t *testing.T) {
 
 // SR10：目印の件が、子 N 件のレシピの最後の件（子の数が切りかわる境目）
 func TestSR10_Paging_CountChangesAtPageBoundary(t *testing.T) {
+	noPostRateLimit(t) // ページの境目を作るために多く作る（投稿の速さの上限の話ではない）
 	e, a, b := srSetup(t)
 	u1 := e.srOrig(t, a.access)
 	u2 := e.srOrig(t, a.access)

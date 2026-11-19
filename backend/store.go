@@ -121,6 +121,16 @@ const deletedRecipesTrigger = `CREATE TRIGGER IF NOT EXISTS recipes_record_delet
 			OLD.generation);
 	END`
 
+// 投稿の速さ（L3）の記録（docs/api-design-limits.md の「数え方と記録」）。レシピを保存したトランザクションの中で 1 行足し、
+// レシピを削除しても消さない（作って消すを繰り返しても、1 時間の数が戻らない）。古い行は Cleanup が消す。
+// user_id に REFERENCES を付けない：記録は 1 時間で消える数えるための行で、利用者の行とつなぐ必要がない。
+// deleted_recipes と同じく、schema ではなく migrate の中（1 つのトランザクション）で作る（移行が途中で失敗したとき、表も残さない）。
+// scripts/test の S3 が「CREATE TABLE IF NOT EXISTS <名前>」から表の一覧を取るので、この書き方を変えない
+const postLogTable = `CREATE TABLE IF NOT EXISTS post_log (
+	user_id    INTEGER NOT NULL,
+	created_at TEXT NOT NULL
+)`
+
 // 番号札の表の列。recipe_id は、レシピとつながりを持たせない（REFERENCES をつけない）。
 // レシピを消しても番号札の行は残し、同じ番号札の送り直しを 404 にするため（消したものを黙って作り直さない）。
 // recipes の id は AUTOINCREMENT で使い回さないので、残った recipe_id が別のレシピを指すことはない
@@ -162,6 +172,7 @@ func OpenStore(dsn string) (*Store, error) {
 //   - 更新順の一覧のための索引を作る
 //   - アレンジの 4 列（parent_recipe_id・root_recipe_id・generation・base_snapshot）がなければ足し、
 //     その索引 2 つと、削除の記録の表 deleted_recipes と、記録を書くトリガー recipes_record_deletion を作る
+//   - 作成数の上限の記録の表 post_log と、上限を数えるための索引 3 つを作る
 //
 // 全部を 1 つのトランザクションで行う（途中で失敗したら、元の形のまま）。
 // 2 つのプロセスが同時に起動しても、片方が「列がない」と見たあとに、もう片方が先に足して失敗、とならないように、
@@ -269,6 +280,22 @@ func migrate(db *sql.DB) (err error) {
 	// 削除の記録は、DB のトリガーで書く（どの道で消しても残す。古い版のバイナリの削除・利用者の削除の CASCADE・手作業の DELETE も）
 	if _, err := conn.ExecContext(ctx, deletedRecipesTrigger); err != nil {
 		return err
+	}
+
+	// 作成数の上限（docs/api-design-limits.md）。前の版の DB では post_log が空から始まる（移行より前の投稿は数えない。最大 1 時間ぶんの甘さ）。
+	//   - post_log と、その人の 1 時間の数を表を全部読まずに数える索引 post_log_user_created
+	//   - L2（1 人のレシピ数）を数える索引 recipes_user_id、L4（1 時間の登録数）を数える索引 users_created_at
+	//     （どちらも、投稿・登録のたびにトランザクションの中で数えるので、行が増えても全部を読まないように）
+	limitSteps := []string{
+		postLogTable,
+		"CREATE INDEX IF NOT EXISTS post_log_user_created ON post_log (user_id, created_at)",
+		"CREATE INDEX IF NOT EXISTS recipes_user_id ON recipes (user_id)",
+		"CREATE INDEX IF NOT EXISTS users_created_at ON users (created_at)",
+	}
+	for _, q := range limitSteps {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return err
+		}
 	}
 
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {

@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # 文書の機械的な食いちがいを確かめる（リポジトリの直下で動かす：bash scripts/check-docs.sh）。
-# 確かめること（これだけ。数・言い回し・見出しの食いちがいは、docs/checklist-before-writing.md の「A 文書」で人が確かめる）：
+# 確かめること（これだけ。数の例・言い回し・見出しの食いちがいは、docs/checklist-before-writing.md の「A 文書」で人が確かめる）：
 #   1. docs/ の下の *.md と直下の CLAUDE.md が、すべて README.md の「ドキュメントの一覧」の表（行頭が「| [」の行）に載っている
 #   2. README.md・CLAUDE.md と docs/ の下の *.md の中の相対リンク（[文字](ファイル.md)）が、実在するファイルを指している
 #      （コードの枠・`…` の中の例、http・メール、リポジトリの外（../../）、.md 以外は見ない。`#見出し` の有無は見ない）
 #      見る書き方は `[文字](ファイル.md)` と `[文字](ファイル.md "タイトル")` だけ（空白入りのファイル名・参照式 `[ref]: x.md`・HTML の <a href> は見ない。使わない決まり）
 #   3. コードの枠（```）が、どの文書でも閉じている（閉じていないと、以降のリンクを全部「コード」として読み飛ばしてしまう）
 #   4. 行番号で文書の中を指す参照（「○○.md の N 行」「上の N 行」（N は 2 桁以上））がない（行が増えるとずれるので、名前で指す）
+#   5. 「X.md の N 節「題」」「[文字](X.md) の N 節の「題」」の題が、参照先の文書に実在する。ファイル名のない「N 節の「題」」は、同じ文書の中に、参照を除いた本文で題を含む行がある（参照だけが何行あっても通らない。題が記号だけで空なら NG）
+#   6. 「LM1〜LMn」「LF1〜LFn」の範囲の n が、docs/scenarios-limits.md の場面の表の最大の番号と同じ（場面を足したのに範囲が古い形。「LM1〜LM7・LM29〜…」のような一部の列挙は見ない）
+#   7. 同じ行に「本体はここだけ」と別の「本体は」が同居していない（決まりの本体が 2 か所になる形）
+#   （上限の数・返事の文言が設計書とコードで同じかは、backend/limits_docs_test.go が確かめる）
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -75,6 +79,89 @@ for src in README.md "${docs[@]}"; do
   if hits=$(prose "$src" | grep -anoE '\.md の ?[0-9]{2,}((・|〜|~|-)[0-9]+)* ?行|(^|[[:space:]]|（|\(|、|，|。|「|『|：|:|\|)(上|下|前|後)の ?[0-9]{2,}((・|〜|~|-)[0-9]+)* ?行'); then
     while IFS= read -r hit; do
       echo "NG: ${src} に行番号の参照があります（箇条・表の行の名前で指す）：${hit}"
+      status=1
+    done <<<"$hits"
+  fi
+done
+
+# 5. 「○○.md の N 節「題」」の題が、参照先の文書に実在するか。ファイル名のない「N 節の「題」」は、同じ文書の別の行にも題があるか
+#    （参照だけがあって、探しても着けない。2026-11-19 の上限の PR で「登録の 429」の箇条の頭の字が合わず、再レビューで出た）。
+#    見る書き方は「X.md の N 節「題」」「X.md の N 節の「題」」（『』も可）と「N 節の「題」」だけ。強調（**）とコード（`）の記号は外して比べる
+# 5 から先は、日本語の 1 字に ? を付ける・[^」』] で除く書き方を使うので、文字コードを UTF-8 にそろえる
+# （ロケールが C だとバイト単位に壊れて、何にも当たらない。検査が黙って素通りしないよう、下の確かめで当たることを見る）
+export LC_ALL=C.UTF-8
+if [ "$(printf 'の' | grep -aoE '^.$' || true)" != "の" ]; then
+  echo "NG: この環境では UTF-8 のロケール（C.UTF-8）が使えず、題の検査ができません"
+  status=1
+fi
+plain() { tr -d '\r`*' <"$1"; }
+# 参照のうち、ファイルが分かるもの：「X.md の N 節「題」」と「[文字](X.md) の N 節の「題」」。後者は先頭を「X.md 」に直して同じに扱う
+FILE_REF='[A-Za-z0-9_./-]+\.md( の)? ?[0-9.]+ 節の?[「『][^」』]+[」』]'
+LINK_REF='\]\([^) ]+\.md\)( ?の)? ?[0-9.]+ 節の?[「『][^」』]+[」』]'
+SAME_REF='[0-9.]+ 節の[「『][^」』]+[」』]'
+# 参照（上の 3 つ）の部分を消した本文のうち、題を含む行の数。grep -q は、見つけた時点で終わって前の tr を止める
+# （pipefail で「見つからない」と誤って数える）ので、最後まで読んで件数を数える
+body_count() {
+  plain "$1" | sed -E -e "s/${FILE_REF}//g" -e "s/${LINK_REF}//g" -e "s/${SAME_REF}//g" | grep -acF -- "$2" || true
+}
+for src in README.md "${docs[@]}"; do
+  dir=$(dirname "$src")
+  # 5-1. ファイルが分かる参照
+  while IFS= read -r hit; do
+    hit=$(sed -E 's/^\]\(([^) ]+)\) ?の/\1 の/' <<<"$hit")
+    file=${hit%% *}
+    title=$(sed -E 's/^.*節の?[「『]//; s/[」』]$//' <<<"$hit")
+    title=$(tr -d '`*' <<<"$title") # 題の中の強調・コードの記号は外す（参照先も plain で外して比べる）
+    target=""
+    for cand in "${dir}/${file}" "docs/${file}" "${file}"; do [ -f "$cand" ] && target=$cand && break; done
+    if [ -z "$target" ]; then continue; fi # ファイルがないのは 2 の検査の担当
+    # 参照そのものを消した本文で数える（参照だけが何行並んでも、題の本体があることにならない。自分の文書を指す参照も同じ）。
+    # 題が記号だけで空になったときも NG（空の文字は全部の行に合ってしまうため）
+    found=$(body_count "$target" "$title")
+    if [ -z "$title" ] || [ "${found:-0}" -lt 1 ]; then
+      echo "NG: ${src} の参照「${hit}」の題が、${target} に見つかりません"
+      status=1
+    fi
+  done < <(prose "$src" | grep -aoE -e "$FILE_REF" -e "$LINK_REF" || true)
+  # 5-2. ファイルが分からない参照（同じ文書の中）。上の参照を消してから探す
+  while IFS= read -r line; do
+    while IFS= read -r hit; do
+      [ -z "$hit" ] && continue
+      title=$(sed -E 's/^.*節の[「『]//; s/[」』]$//' <<<"$hit")
+      title=$(tr -d '`*' <<<"$title")
+      # 参照を消した本文に、題を含む行がなければ NG（空の題も NG）
+      n=$(body_count "$src" "$title")
+      if [ -z "$title" ] || [ "${n:-0}" -lt 1 ]; then
+        echo "NG: ${src} の参照「${hit}」の題が、同じ文書の中に見つかりません"
+        status=1
+      fi
+    done < <(sed -E -e "s/${FILE_REF}//g" -e "s/${LINK_REF}//g" <<<"$line" | grep -aoE '[0-9.]+ 節の[「『][^」』]+[」』]' || true)
+  done < <(prose "$src" | grep -aE '[0-9.]+ 節の[「『]' || true)
+done
+
+# 6. 場面の番号の範囲（「LM1〜LM42」「LF1〜LF13」）が、場面の表の実際の最大の番号と同じか（場面を足したのに範囲が古い）。
+#    対象は docs/scenarios-limits.md の LM・LF。ほかの場面の接頭辞（SR など）も、同じ形で足せる。
+#    範囲の始まりが 1 のものだけ見る（「LM39〜LM42」のような一部の範囲は見ない）
+for pfx in LM LF; do
+  # 場面の行が 1 つもないとき（grep が失敗するとき）も、無言で止まらず、次の接頭辞へ進む
+  max=$(tr -d '\r' <docs/scenarios-limits.md | grep -aoE "^\| ${pfx}[0-9]+ " | grep -aoE '[0-9]+' | sort -n | tail -1 || true)
+  [ -z "$max" ] && continue
+  while IFS= read -r hit; do
+    case "$hit" in *"・${pfx}") continue ;; esac # 「LM1〜LM7・LM29〜…」のように一部を並べた書き方は見ない
+    n=${hit##*"${pfx}"}
+    if [ "$n" != "$max" ]; then
+      echo "NG: 範囲「${hit}」が、場面の表の最大（${pfx}${max}）と食いちがいます"
+      status=1
+    fi
+  done < <(grep -rahoE "${pfx}1〜${pfx}[0-9]+(・${pfx})?" README.md docs backend/*_test.go frontend/src/*.ts e2e/*.mjs 2>/dev/null | sort -u || true)
+done
+
+# 7. 同じ行に「本体はここだけ」と「本体は（ほかの場所）」が同居していない（本体が 2 か所になる。2026-11-19 の上限の PR で、
+#    直しの 1 文を足したときに、同じ行の末尾の本体の指定を見落として出た）
+for src in README.md "${docs[@]}"; do
+  if hits=$(prose "$src" | grep -anE '本体はここだけ.*本体は|本体は.*本体はここだけ'); then
+    while IFS= read -r hit; do
+      echo "NG: ${src} の同じ行に「本体はここだけ」と別の「本体は」があります：${hit:0:60}"
       status=1
     done <<<"$hits"
   fi

@@ -271,6 +271,7 @@ func TestArrange_FM6_RootDeleted(t *testing.T) {
 
 // FM7：家族が 101 件以上。実在 100 件＋focus の先祖。total は本当の件数。truncated。切れた枝は childCount で分かる
 func TestArrange_FM7_Over100(t *testing.T) {
+	noPostRateLimit(t) // 1 人で 100 件を超えて作る（投稿の速さの上限の話ではない）
 	e := newTestEnv(t)
 	a := e.signup(t, 1)
 	root := asInt(e.mustRecipe(t, a.access, validRecipe())["id"])
@@ -372,6 +373,7 @@ func TestArrange_FM9_NotFoundAndMethods(t *testing.T) {
 
 // FM11：件数を 20 件・100 件にして、DB の問い合わせの回数を数える。回数が増えない
 func TestArrange_FM11_QueryCountDoesNotGrow(t *testing.T) {
+	noPostRateLimit(t) // 件数を増やして問い合わせの回数を比べる（投稿の速さの上限の話ではない）
 	measure := func(t *testing.T, n int) int64 {
 		t.Helper()
 		e, cnt := newCountingEnv(t)
@@ -458,6 +460,7 @@ func TestArrange_FM12_BrokenRowsDoNotHang(t *testing.T) {
 
 // FM13：家系図の読み込みと、アレンジの投稿・削除が同時。500 にならない。親のない子の節が、先祖なしで途切れない
 func TestArrange_FM13_ReadWhileWriting(t *testing.T) {
+	noPostRateLimit(t) // 書きながら読むために多く作る（投稿の速さの上限の話ではない）
 	e := newTestEnv(t)
 	a := e.signup(t, 1)
 	b := e.signup(t, 2)

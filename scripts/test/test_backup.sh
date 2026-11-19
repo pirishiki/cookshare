@@ -385,7 +385,7 @@ test_B12_user_count_drop() {
 }
 
 test_B13_empty_app_db_does_not_overwrite() {
-  describe "B13: 印があり、DB が表 9 つだけの空の SQLite で、前回 users=3 なら、B12 により止まる（空の DB が良い版を押し流さない）"
+  describe "B13: 印があり、DB がアプリの表（APP_TABLES の 10）だけの空の SQLite で、前回 users=3 なら、B12 により止まる（空の DB が良い版を押し流さない）"
   new_ws
   need_script backup || return 0
   : > "$FAKE_STATE_DIR/.restore-done"
