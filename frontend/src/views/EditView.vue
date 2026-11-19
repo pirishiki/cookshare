@@ -591,6 +591,9 @@ async function save(fromPanel = false) {
         unsureBody = body
         heldSentBody = body
         writePendingEdit(id, sentVersion)
+        // 画面にいたままでも、一覧に読み直しを頼む（離れたときと同じ。詳細の削除とそろえる）。時間切れなら 5 秒・15 秒あとにも確かめる
+        // （このあと 15 秒以内に一覧へ移ると、サーバーがあとで済ませた直しが一覧に出る。LS53）。編集は子の数を変えないので番号なし
+        cs.rereadListAfter(e)
       }
       const r = describeFailure(e, 'edit')
       errors.value = r.errors

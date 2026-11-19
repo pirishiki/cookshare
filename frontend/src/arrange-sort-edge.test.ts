@@ -3,7 +3,7 @@
 //
 // 【ブラウザ側（e2e）で確かめる。ここ（jsdom）では書かない】
 //  色・暗い色でのコントラスト・360px で横スクロールなし・文字 200%・スクロール位置の見た目
-//  → screen-design-arrange.md 9 節の「通しの確認に足す場面」E1〜E6（`cd e2e && npm run e2e`）。
+//  → screen-design-arrange.md 9 節の「通しの確認に足した場面」E1〜E6（`cd e2e && npm run e2e`）。
 // ここで確かめるのは：印の文字・並びの順・要求の本数と sort・before の値・帯と赤の文言と role・URL・aria-pressed・印（document.activeElement）。
 // 「ない」を確かめるテストは、先に「画面が動いたこと」（要求の本数・sort の値）を確かめ、対の「ある」を同じ場面に置く。待つのは時間でなく合図（hold・settle・偽の時計）。
 import { afterEach, describe, it, expect, vi } from 'vitest'

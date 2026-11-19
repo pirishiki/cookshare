@@ -6,7 +6,7 @@
 //
 // 【ブラウザ側（e2e）で確かめる。ここ（jsdom）では書かない】
 //  色・暗い色でのコントラスト・360px で横スクロールなし・帯の高さ 44px・スクロール位置の見た目（帯が出ても見ているカードが動かない）
-//  → screen-design-arrange.md 9 節の「通しの確認に足す場面」E1〜E6（`cd e2e && npm run e2e`）。
+//  → screen-design-arrange.md 9 節の「通しの確認に足した場面」E1〜E6（`cd e2e && npm run e2e`）。
 // ここで確かめるのは：要求の本数と sort・帯の有無と本数・一覧の件数と並び・印の文字。
 //
 // 「ない」を確かめるテスト（帯が出ない）は、先に「画面が動いたこと」（先頭の取り直しが送られた・一覧が読み進められている）を確かめ、
@@ -328,20 +328,23 @@ describe('LS48: 番号が続けて 2 回来ても取りこぼさない（3 つ�
     api.setChildCount(b[1], 0)
     return { api, ctx, gates }
   }
-  type Case = [string, SortKey, string, [number, number], [number, number]]
+  // テスト名の 2 つめの %s は「どちらの番号だけが出ているか」（並びの名前は 1 つめ）。並びの鍵は 3 つめ
+  type Case = [string, string, SortKey, [number, number], [number, number]]
   const cases: Case[] = ALL_SORTS.flatMap(([n, s]): Case[] => [
-    [n, s, '出ている親が 2 回目の番号だけ', [1, 2], [3, 10]],
-    [n, s, '出ている親が 1 回目の番号だけ', [3, 10], [1, 2]],
+    [n, '出ている親が 2 回目の番号だけ', s, [1, 2], [3, 10]],
+    [n, '出ている親が 1 回目の番号だけ', s, [3, 10], [1, 2]],
   ])
   it.each(cases)(
     'LS48: %s：2 つの削除の返事を続けて届ける（合図が 2 回）。%s（親 2 は出ていない・親 10 は出ている）でも帯が出る',
-    async (_n, s, _which, a, b) => {
+    async (_n, _which, s, a, b) => {
       const { api, ctx, gates } = await twoDeletes(s, a, b)
       const h = headCount(api, s)
       gates[0].release()
       gates[1].release()
       await settle(10)
-      expect(headCount(api, s), '合図ごとに先頭を取り直した').toBeGreaterThan(h)
+      // 2 回の合図が、一覧の 1 回の受け取りにまとまった（先頭の取り直しが 1 本だけ増える）ことを確かめる。
+      // まとまっていないと、「最後の 1 件しか見ない」作りでも、合図ごとに見て帯が出てしまい、取りこぼしを確かめられない（2026-11-19 に足した）
+      expect(headCount(api, s), '2 回の合図は 1 回の受け取りにまとまった（取り直しは 1 本）').toBe(h + 1)
       expect(bandButtons(ctx, s)).toHaveLength(1)
       expect(titles(ctx)).toHaveLength(40)
     },

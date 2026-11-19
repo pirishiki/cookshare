@@ -62,9 +62,10 @@ let headId = 0
 let alive = true
 /** 最後に先頭から読んだときの先頭 1 ページ（帯のために比べる相手。出ている一覧ではない） */
 let headPage: Item[] = []
-/** 続きの返事を 1 回でも一覧に使ったか（「読み進めたか」。件数では決めない＝今の作りから変える 4） */
+/** 続きの返事を 1 回でも一覧に使ったか（「読み進めたか」。件数では決めない＝2-7 で変えた所の 4） */
 let usedMore = false
 let checkSeq = 0 // 「さらに読み込む」ごとに増やす番号（古い押しの取り直しの失敗を捨てる）
+let checkHeadSeq = 0 // そっと取り直し（checkHead）ごとに増やす番号（先頭だけのとき、古い取り直しの返事で差しかえない。K13）
 /** 続きを待っている間に届いた合図の番号（K14c：その続きの返事に番号のレシピが入っていたら帯） */
 let idsWhileWaiting = new Set<number>()
 /** 合図の番号を、どこまで読んだか（listSignal.ts の total）。一覧を開いたときより前の合図は見ない */
@@ -125,11 +126,20 @@ function mergeById(s: Sort, current: Item[], incoming: Item[]): Item[] {
 
 /** 一覧の取得。どの呼び出しも session.call の 30 秒の時間切れ（AbortSignal）つき */
 const fetchList = (s: Sort, before?: string | null) => cs.session.call<ListRes>('GET', listUrl(s, before)).then((r) => r.data)
-/** 返事の形を確かめる（2xx でも items が配列でなければ、読めない返事＝失敗として扱う） */
+/** 1 件が、一覧に出せる形か（入れ物で、id が 1 以上の安全な整数・title が文字列）。childCount・isArrangement は見ない（壊れていても印を出さないだけ。LS25） */
+const usableItem = (x: unknown): x is Item =>
+  !!x && typeof x === 'object' && Number.isSafeInteger((x as Item).id) && (x as Item).id >= 1 && typeof (x as Item).title === 'string'
+/**
+ * 返事の形を確かめる。2xx でも、items が配列でない、または 1 件でも出せない形なら、返事全体を読めない返事＝失敗として扱う
+ * （screen-design-arrange.md 9 節の「失敗」の題の「読めない返事」。1 件だけ黙って捨てると、出ていたレシピが理由なく消え、目印ともずれる。
+ * そのまま使うと、mergeById・shownValues・カードの描画の r.id で TypeError になり画面が壊れる。LS54）
+ */
 function readable(d: unknown): ListRes | null {
-  if (!d || typeof d !== 'object' || !Array.isArray((d as ListRes).items)) return null
+  if (!d || typeof d !== 'object') return null
+  const items = (d as ListRes).items
+  if (!Array.isArray(items) || !items.every(usableItem)) return null
   const nb = (d as ListRes).nextBefore
-  return { items: (d as ListRes).items, nextBefore: typeof nb === 'string' && nb !== '' ? nb : null }
+  return { items, nextBefore: typeof nb === 'string' && nb !== '' ? nb : null }
 }
 
 // ---- 先頭の読み込みの終わりを待つ人（押したボタンの印の行き先を、送り直しのあとの結果で決めるため） ----
@@ -218,18 +228,21 @@ async function reloadFromButton(mode: 'reset' | 'keep') {
 async function loadMore() {
   // 2 回押し・読み直し中（K4・K10）・続きがないときは送らない（ボタンは押せない形）
   if (moreState.value === 'loading' || reloading.value || phase.value !== 'ready' || !nextBefore.value) return
-  const shownBefore = items.value.length
   const ticket = takeFocusTicket()
-  const ok = await loadMoreInner()
-  if (ok === 'stale') return
-  // 続きがなくなって「さらに読み込む」が消えたら、新しく出た最初のカードへ印を移す（なければチップへ）。失敗したら、出てきた「もう一度読み込む」へ
+  const r = await loadMoreInner()
+  if (r.result === 'stale') return
+  // 続きがなくなって「さらに読み込む」が消えたら、新しく出た最初のカードへ印を移す（なければチップへ）。失敗したら、出てきた「もう一度読み込む」へ。
+  // 「新しく出た最初」は、続きを付ける直前の件数で数える（押した時点で数えると、待つ間に削除の合図で 1 件外れたとき、2 枚目へ飛ぶ。LS55）
   await nextTick()
-  const first = cardList.value?.querySelectorAll('li')[shownBefore]?.querySelector('a') as HTMLElement | undefined
+  const first = cardList.value?.querySelectorAll('li')[r.shownBefore]?.querySelector('a') as HTMLElement | undefined
   focusAfter(ticket, moreError.value?.querySelector('button') ?? first ?? chips[sort.value].value)
 }
 
-/** 続きを読む。終わるのは続きの返事が届いたとき（先頭の取り直しは待たない＝今の作りから変える 1） */
-async function loadMoreInner(): Promise<'ok' | 'fail' | 'stale'> {
+/**
+ * 続きを読む。終わるのは続きの返事が届いたとき（先頭の取り直しは待たない＝2-7 で変えた所の 1）。
+ * shownBefore は、続きを付ける直前に出ていた件数（印の行き先に使う）
+ */
+async function loadMoreInner(): Promise<{ result: 'ok' | 'fail' | 'stale'; shownBefore: number }> {
   const ep = epoch
   const s = sort.value
   const before = nextBefore.value
@@ -250,10 +263,11 @@ async function loadMoreInner(): Promise<'ok' | 'fail' | 'stale'> {
   } catch {
     data = null
   }
-  if (!alive || ep !== epoch) return 'stale' // 並びを変えた・読み直したあとに届いた返事。別の並び・古い先頭の目印は使わない
+  if (!alive || ep !== epoch) return { result: 'stale', shownBefore: 0 } // 並びを変えた・読み直したあとに届いた返事。別の並び・古い先頭の目印は使わない
+  const shownBefore = items.value.length // 付ける直前に数え直す（待つ間に dropGone で減っていることがある）
   if (!data) {
     moreState.value = 'error' // 出ている分は消さない。この回の取り直しの結果は使わない（帯も赤も出さない）
-    return 'fail'
+    return { result: 'fail', shownBefore }
   }
   items.value = mergeById(s, items.value, data.items)
   nextBefore.value = data.nextBefore
@@ -274,7 +288,7 @@ async function loadMoreInner(): Promise<'ok' | 'fail' | 'stale'> {
       }
     })
   }
-  return 'ok'
+  return { result: 'ok', shownBefore }
 }
 
 function choose(s: Sort) {
@@ -318,6 +332,7 @@ function dropGone() {
  */
 async function checkHead() {
   const ep = epoch
+  const mine = ++checkHeadSeq
   const s = sort.value
   let data: ListRes | null = null
   try {
@@ -328,6 +343,9 @@ async function checkHead() {
   // 並びを変えた・読み直した・一覧を離れた：古い返事は捨てる
   if (!data || !alive || ep !== epoch || phase.value !== 'ready' || reloading.value) return
   if (!readDeep()) {
+    // K13：差しかえるのは、いちばん新しく送ったそっと取り直しの返事だけ。5 秒・15 秒の listCheck などで 2 本重なり、
+    // 1 本目が 2 本目より後に届くと、古い中身で items・headPage・nextBefore を戻してしまう（新しいレシピが消える・子の数が戻る。LS51）
+    if (mine !== checkHeadSeq) return
     if (shownValues(data.items) === shownValues(headPage)) return
     items.value = data.items
     nextBefore.value = data.nextBefore
@@ -339,12 +357,15 @@ async function checkHead() {
 
 /** 合図を受けたとき（状態の組み合わせ表の K3〜K14c。上の行が先に当たる） */
 function onSignal(kind: 'version' | 'check', ids: number[], lost: boolean) {
-  // K3：読み込み中・読み直し中は、送り直す（前の返事は捨てる。読み直す前の古い写しと比べた帯を残さない）
+  // K3：読み込み中・読み直し中は、送り直す（前の返事は捨てる。読み直す前の古い写しと比べた帯を残さない）。
+  // 先に消えたレシピを外す（送り直した読み直しが失敗すると出ている分が残るので、外さないと、消えたレシピを押して「見つかりませんでした」になる。LS52）
   if (phase.value === 'loading') {
+    dropGone()
     void loadHead('reset')
     return
   }
   if (reloading.value) {
+    dropGone()
     void loadHead('keep')
     return
   }
@@ -366,7 +387,7 @@ function onSignal(kind: 'version' | 'check', ids: number[], lost: boolean) {
   // 番号つき：取り直しの結果を待たずに帯を出す（取り直しが失敗しても出す。赤は出さない。「番号で出す帯と、取り直しの失敗の関係」）
   if (sort.value === 'arranged' || lost) {
     // K14a：アレンジが多い順は、番号のレシピが出ていなくても帯（子の数が変わると位置が動き、続きから黙って飛ばされるため）。
-    // 番号が押し出されて分からない（lost）ときも、安全側で帯
+    // 番号が押し出されて分からない（lost）ときは、どの並びでも安全側で帯（「合図の番号」の題の「番号が押し出されたとき」・決めたこと 15）
     notice.value = true
   } else if (items.value.some((x) => ids.includes(x.id))) {
     notice.value = true // K14b：新しい順・更新順は、番号のレシピが出ているときだけ（並びは子の数で動かない）

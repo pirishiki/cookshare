@@ -725,7 +725,12 @@ async function submit() {
     }
     // 結果が分からない失敗：その場で、入力・番号札・預けた時刻（アレンジなら親の欄も）を預ける（再読み込み・開き直しのあとも同じ札で送れる）。
     // 400 などサーバーが断ったと確かな失敗では預けない（札は使い切られず、入力も画面に残っている）
-    if (isUncertain(e)) writePending(sentKey, sentFields)
+    if (isUncertain(e)) {
+      writePending(sentKey, sentFields)
+      // 画面にいたままでも、一覧に読み直しを頼む（離れたときと同じ。詳細の削除とそろえる）。時間切れなら 5 秒・15 秒あとにも確かめる。
+      // このあと 15 秒以内に一覧へ移ると、サーバーがあとで済ませた投稿・親の「アレンジ N 件」が一覧に出る（LS53）。アレンジなら親の番号を付ける
+      cs.rereadListAfter(e, sentParent ? [sentParent.id] : [])
+    }
     const fields: Record<string, string> = e instanceof ApiError ? { ...(e.fields ?? {}) } : {}
     if (e instanceof SessionExpiredError) {
       // 取り直しもだめ：入力と番号札（アレンジなら親の欄も）を預けて、ログイン画面へ（この強制的な移動では確認を出さない）

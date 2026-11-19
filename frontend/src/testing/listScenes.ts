@@ -1,4 +1,4 @@
-// 一覧の帯・合図の場面（screen-design-arrange.md 9 節の LS13〜LS50）に共通の道具。テストそのものではない。
+// 一覧の帯・合図の場面（screen-design-arrange.md 9 節の LS13〜LS55）に共通の道具。テストそのものではない。
 // 画面の実装は見ずに、設計書だけから作ってある。
 import { expect } from 'vitest'
 import { mountAt, settle, squash, isHidden, leafTexts, type Ctx } from './harness'
