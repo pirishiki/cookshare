@@ -40,6 +40,18 @@ export type FakeRecipe = {
    * なし＝第 1 段階までの形（返事に arrange を入れない）。事実とずれた値も仕込める（画面が計算しないことを確かめるため）
    */
   arrange?: Partial<ArrangeInfo>
+  /**
+   * 一覧の 1 件の childCount（2-7。frontend-test-contract.md 9 節）。仕込まなければ 0。
+   * **偽のサーバーは、この仕込んだ値だけで並べる**（レシピや親子の関係から数え直さない。画面が数えていないことを確かめるため）
+   */
+  childCount?: number
+  /** 一覧の 1 件の isArrangement（2-7）。仕込まなければ偽 */
+  isArrangement?: boolean
+  /**
+   * 一覧の 1 件の返事に、そのまま重ねる欄（LS25：childCount・isArrangement に、整数・真偽以外のどんな JSON の値も入れる）。
+   * 値が undefined の欄は、返事から欠ける（JSON にすると消える）。並びには使わない（並びは childCount の仕込みだけ）
+   */
+  listRaw?: Record<string, unknown>
 }
 export type FakeRequest = {
   method: string
@@ -49,6 +61,8 @@ export type FakeRequest = {
   headers: Record<string, string> // 名前は小文字
   body: any // JSON として読めたときだけ
   rawBody: string | undefined
+  /** 画面が付けた時間切れ用の AbortSignal（なければ undefined）。hangUntilTimeout が使う */
+  signal?: AbortSignal
 }
 export type Matcher = string | ((req: FakeRequest) => boolean)
 type InterceptFn = (
@@ -220,6 +234,10 @@ export type Gate = {
   releaseAll(): void
   /** 止めていた先頭の要求に、決めた返事を返す（サーバーの状態は変えない） */
   respond(status: number, body?: unknown): void
+  /** 止めていた先頭の要求を、ふつうに処理し、返事の JSON を fn で差しかえて返す（待たせた返事の中身を、届ける前に差しかえる）。fn が undefined を返せば、そのまま */
+  releaseMapped(fn: (body: any) => any): void
+  /** 止めていた要求のうち、いちばん最後に来たものを、ふつうに処理して返事を返す（いちばん新しい送り直しの返事を、先に届ける） */
+  releaseLast(): void
   /** 止めていた先頭の要求を、通信切れで失敗させる */
   fail(): void
   remove(): void
@@ -291,9 +309,13 @@ export function createFakeApi() {
     ingredientCount: r.ingredients.length,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
+    // 2-7：仕込んだ値をそのまま返す（数え直さない）。仕込まなければ 0・偽
+    childCount: r.childCount ?? 0,
+    isArrangement: r.isArrangement ?? false,
+    ...(r.listRaw ?? {}),
   })
-  const cursorFor = (sort: 'created' | 'updated', r: FakeRecipe) =>
-    sort === 'created' ? String(r.id) : `${epochSec(r.updatedAt)}-${r.id}`
+  const cursorFor = (sort: 'created' | 'updated' | 'arranged', r: FakeRecipe) =>
+    sort === 'created' ? String(r.id) : sort === 'updated' ? `${epochSec(r.updatedAt)}-${r.id}` : `${r.childCount ?? 0}-${r.id}`
 
   // ---------- 入力の確認 ----------
   type Validated = { ok: true; value: Omit<FakeRecipe, 'id' | 'authorId' | 'createdAt' | 'updatedAt' | 'version'> } | { ok: false; fields: Record<string, string> }
@@ -498,22 +520,34 @@ export function createFakeApi() {
 
   function listRecipes(req: FakeRequest): Response {
     const sortRaw = req.query.sort
-    if (sortRaw !== undefined && sortRaw !== 'created' && sortRaw !== 'updated')
-      return errorResponse(400, 'invalid', MSG.invalid, { sort: '並びの指定が正しくありません' })
-    const sort = (sortRaw ?? 'created') as 'created' | 'updated'
+    if (sortRaw !== undefined && sortRaw !== 'created' && sortRaw !== 'updated' && sortRaw !== 'arranged')
+      return errorResponse(400, 'invalid', MSG.invalid, { sort: '並び順の指定が正しくありません' })
+    const sort = (sortRaw ?? 'created') as 'created' | 'updated' | 'arranged'
     const before = req.query.before
     let rows = [...recipes]
-    if (sort === 'created') {
+    if (sort === 'arranged') {
+      // 子の数の多い順・同数は id の大きい順。子の数は仕込んだ値だけを使う（数え直さない）
+      const cc = (r: FakeRecipe) => r.childCount ?? 0
+      rows.sort((a, b) => cc(b) - cc(a) || b.id - a.id)
+      if (before !== undefined) {
+        const m = /^(\d+)-([1-9]\d*)$/.exec(before) // 目印は <子の数>-<id>
+        // 桁あふれ（64 ビット整数を超える）も、本物のサーバーと同じく 400（api-design-arrange.md 9 節）
+        const MAX64 = 2n ** 63n - 1n
+        if (!m || BigInt(m[1]) > MAX64 || BigInt(m[2]) > MAX64) return errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
+        const [c, id] = [Number(m[1]), Number(m[2])]
+        rows = rows.filter((r) => cc(r) < c || (cc(r) === c && r.id < id))
+      }
+    } else if (sort === 'created') {
       rows.sort((a, b) => b.id - a.id)
       if (before !== undefined) {
-        if (!/^[1-9]\d*$/.test(before)) return errorResponse(400, 'invalid', MSG.invalid, { before: '形が正しくありません' })
+        if (!/^[1-9]\d*$/.test(before)) return errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
         rows = rows.filter((r) => r.id < Number(before))
       }
     } else {
       rows.sort((a, b) => epochSec(b.updatedAt) - epochSec(a.updatedAt) || b.id - a.id)
       if (before !== undefined) {
         const m = /^(\d+)-([1-9]\d*)$/.exec(before)
-        if (!m) return errorResponse(400, 'invalid', MSG.invalid, { before: '形が正しくありません' })
+        if (!m) return errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
         const [sec, id] = [Number(m[1]), Number(m[2])]
         rows = rows.filter((r) => epochSec(r.updatedAt) < sec || (epochSec(r.updatedAt) === sec && r.id < id))
       }
@@ -623,6 +657,7 @@ export function createFakeApi() {
       headers,
       body,
       rawBody,
+      signal: init?.signal ?? undefined,
     }
     calls.push(req)
     let memo: Promise<Response> | undefined
@@ -652,7 +687,7 @@ export function createFakeApi() {
   }
 
   function hold(match: Matcher, opts: { times?: number } = {}): Gate {
-    type P = { req: FakeRequest; run: () => void; respond: (r: Response) => void; fail: () => void }
+    type P = { req: FakeRequest; run: () => void; runMapped: (fn: (body: any) => any) => void; respond: (r: Response) => void; fail: () => void }
     const pending: P[] = []
     const ic = intercept(
       match,
@@ -661,6 +696,11 @@ export function createFakeApi() {
           pending.push({
             req,
             run: () => next().then(resolve, reject),
+            runMapped: (fn) =>
+              next().then(async (res) => {
+                const body = await res.clone().json()
+                resolve(json(res.status, fn(body) ?? body))
+              }, reject),
             respond: (r) => resolve(r),
             fail: () => reject(new TypeError('Failed to fetch')),
           })
@@ -679,6 +719,8 @@ export function createFakeApi() {
         while (pending.length) pending.shift()!.run()
       },
       respond: (status, body) => pending.shift()?.respond(json(status, body)),
+      releaseMapped: (fn) => pending.shift()?.runMapped(fn),
+      releaseLast: () => pending.pop()?.run(),
       fail: () => pending.shift()?.fail(),
       remove: () => ic.remove(),
     }
@@ -716,6 +758,28 @@ export function createFakeApi() {
   /** 通信切れ（処理されないまま失敗する） */
   function networkDown(match: Matcher, opts: { times?: number } = {}) {
     return intercept(match, () => networkError(), { times: opts.times ?? 1 })
+  }
+  /**
+   * 画面の時間切れ（30 秒。偽の時計で進める）まで返事を返さない。画面が付けた AbortSignal が中止されると、通信が中止されたように失敗する
+   * （画面が signal を付けていないと、ここは止まったまま＝時間切れが起きない）。
+   * processAfterMs を渡すと、中止されてからその時間（偽の時計）あとに、サーバーだけが処理を済ませる（返事は誰にも届かない。⑥-4 の slowServer と同じ作り）
+   */
+  function hangUntilTimeout(match: Matcher, opts: { times?: number; processAfterMs?: number } = {}) {
+    return intercept(
+      match,
+      (req, next) =>
+        new Promise<Response | undefined>((_resolve, reject) => {
+          const onAbort = () => {
+            reject(new DOMException('The operation was aborted.', 'AbortError'))
+            if (opts.processAfterMs !== undefined) setTimeout(() => void next(), opts.processAfterMs)
+          }
+          const sig = req.signal
+          if (!sig) return
+          if (sig.aborted) onAbort()
+          else sig.addEventListener('abort', onAbort, { once: true })
+        }),
+      { times: opts.times ?? 1 },
+    )
   }
   /** サーバーは処理を終えたが、返事が届かない（結果が分からない失敗） */
   function lostReply(match: Matcher, opts: { times?: number } = {}) {
@@ -816,9 +880,67 @@ export function createFakeApi() {
       updatedAt: p.updatedAt ?? createdAt,
       version: p.version ?? 1,
       ...(p.arrange ? { arrange: p.arrange } : {}),
+      ...(p.childCount !== undefined ? { childCount: p.childCount } : {}),
+      ...(p.isArrangement !== undefined ? { isArrangement: p.isArrangement } : {}),
     }
     recipes.push(r)
     return r
+  }
+  /** 別のタブの出来事として、一覧の childCount を変える（仕込みの値を変えるだけ。ほかは数え直さない） */
+  function setChildCount(id: number, n: number) {
+    const r = recipes.find((x) => x.id === id)
+    if (!r) throw new Error(`recipe ${id} がない`)
+    r.childCount = n
+  }
+
+  /** 一覧の 1 件の返事に重ねる欄を、あとから変える（置きかえ。undefined の欄は返事から欠ける）。仕込みの childCount・並びは変えない */
+  function setListRaw(id: number, raw: Record<string, unknown> | undefined) {
+    const r = recipes.find((x) => x.id === id)
+    if (!r) throw new Error(`recipe ${id} がない`)
+    r.listRaw = raw
+  }
+  /** いまの仕込みから作った、一覧の 1 件の JSON（続きの返事に、すでに出ているレシピを混ぜるときに使う。呼び出しの記録には残らない） */
+  function listItemOf(id: number) {
+    const r = recipes.find((x) => x.id === id)
+    if (!r) throw new Error(`recipe ${id} がない`)
+    return listItem(r)
+  }
+
+  // ---------- 一覧の呼び出し（2-7。frontend-test-contract.md 9 節） ----------
+  const isListCall = (r: FakeRequest) => r.method === 'GET' && r.path === '/api/recipes'
+  /** 一覧（GET /api/recipes）の呼び出しの記録から、送った sort と before を取り出す */
+  function listParams() {
+    return calls.filter(isListCall).map((r) => ({ sort: r.query.sort, before: r.query.before, req: r }))
+  }
+  /**
+   * 先頭の取り直し（before なしの一覧）だけを失敗させる。**これを呼んだ時点より後の** before なしの一覧に効く
+   * （最初の読み込み・並びの切りかえ直後の読み込みは、呼ぶ前に済ませておく）。続きの読み込み（before あり）は失敗させない。
+   * kind：network＝通信切れ／500／html＝読めない返事（HTML）。times の既定は 1 回
+   */
+  function failHeadRefetch(kind: 'network' | '500' | 'html', opts: { sort?: string; times?: number } = {}) {
+    const isHead = (r: FakeRequest) => isListCall(r) && r.query.before === undefined && (opts.sort === undefined || r.query.sort === opts.sort)
+    const baseline = calls.filter(isHead).length
+    const afterArm = (r: FakeRequest) => isHead(r) && calls.filter(isHead).indexOf(r) >= baseline
+    if (kind === 'network') return networkDown(afterArm, { times: opts.times })
+    if (kind === '500') return replyError(afterArm, 500, 'server_error', MSG.server, undefined, { times: opts.times })
+    return replyHtml(afterArm, 200, { times: opts.times })
+  }
+  /**
+   * 一覧（filter に合うもの）の「これから数えて n 番目（1 から）」の呼び出しだけ、fn で扱う。
+   * 同じ道の 2 回目以降の返事を差しかえるのに使う（fn が undefined を返せばふつうに処理）
+   * 注意：ほかの intercept・hold が先に取った呼び出しは、ここでは数えない（n 番目がずれるので、同じ一覧に重ねて使わない）
+   */
+  function interceptNthList(n: number, fn: InterceptFn, filter: (r: FakeRequest) => boolean = () => true) {
+    const seen: FakeRequest[] = []
+    return intercept(
+      (r) => {
+        if (!isListCall(r) || !filter(r)) return false
+        if (!seen.includes(r)) seen.push(r)
+        return seen.indexOf(r) === n - 1
+      },
+      fn,
+      { times: 1 },
+    )
   }
   /** n 件のレシピ（レシピ01, レシピ02, ... の順に作る） */
   function seedMany(n: number, author?: FakeUser): FakeRecipe[] {
@@ -876,6 +998,13 @@ export function createFakeApi() {
     seedUser,
     seedRecipe,
     seedMany,
+    setChildCount,
+    setListRaw,
+    listItemOf,
+    hangUntilTimeout,
+    listParams,
+    failHeadRefetch,
+    interceptNthList,
     editBehindTheScenes,
     removeBehindTheScenes,
     setArrange,

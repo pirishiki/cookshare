@@ -340,7 +340,7 @@ NFKC は Go の標準ライブラリにない。**`golang.org/x/text/unicode/nor
 
 ## 9. 一覧の並び「アレンジが多い順」（2-7。2026-11-18 に決定。2-1〜2-5 とは別の PR で作る）
 
-**2026-11-19 にバックエンドを実装した**（`backend/recipes.go` の `arrangedListQuery`。テストは `backend/arrange_sort_test.go`・`arrange_sort_big_test.go` の SR1〜SR21）。画面はこれから（screen-design-arrange.md 9 節）。
+**2026-11-19 にバックエンドを実装した**（`backend/recipes.go` の `arrangedListQuery`。テストは `backend/arrange_sort_test.go`・`arrange_sort_big_test.go` の SR1〜SR21）。画面も 2026-11-19 に実装した（`frontend/src/views/ListView.vue`。決まりは screen-design-arrange.md 9 節）。
 
 `GET /api/recipes?sort=arranged`。`sort` の値は `created`（既定）・`updated`・`arranged` の 3 つ。ほかの値・空・大文字（`Arranged`）は、今までどおり 400（`fields.sort`）。
 

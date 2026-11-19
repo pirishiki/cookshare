@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 文書の機械的な食いちがいを確かめる（リポジトリの直下で動かす：bash scripts/check-docs.sh）。
 # 確かめること（これだけ。数・言い回し・見出しの食いちがいは、docs/checklist-before-writing.md の「A 文書」で人が確かめる）：
-#   1. docs/ の下の *.md が、すべて README.md の「ドキュメントの一覧」の表（行頭が「| [」の行）に載っている
-#   2. README.md と docs/ の下の *.md の中の相対リンク（[文字](ファイル.md)）が、実在するファイルを指している
+#   1. docs/ の下の *.md と直下の CLAUDE.md が、すべて README.md の「ドキュメントの一覧」の表（行頭が「| [」の行）に載っている
+#   2. README.md・CLAUDE.md と docs/ の下の *.md の中の相対リンク（[文字](ファイル.md)）が、実在するファイルを指している
 #      （コードの枠・`…` の中の例、http・メール、リポジトリの外（../../）、.md 以外は見ない。`#見出し` の有無は見ない）
 #      見る書き方は `[文字](ファイル.md)` と `[文字](ファイル.md "タイトル")` だけ（空白入りのファイル名・参照式 `[ref]: x.md`・HTML の <a href> は見ない。使わない決まり）
 #   3. コードの枠（```）が、どの文書でも閉じている（閉じていないと、以降のリンクを全部「コード」として読み飛ばしてしまう）
@@ -18,7 +18,9 @@ prose() {
   tr -d '\r' <"$1" | awk '/^```/ { skip = !skip; next } !skip' | sed -E 's/`[^`]*`//g'
 }
 
-mapfile -t docs < <(find docs -name '*.md' | LC_ALL=C sort)
+# 直下の CLAUDE.md（作業の決まり。最初に読むもの）も文書として見る（README の表に載っているか・リンク・枠・行番号の参照）。
+# 2-7 で足したとき、表に載せ忘れたのに、ここが docs/ の下だけを見ていたため止まらなかった
+mapfile -t docs < <({ find docs -name '*.md'; [ -f CLAUDE.md ] && echo CLAUDE.md; } | LC_ALL=C sort)
 
 # 1. README の表に載っていない文書。表の行（行頭が「| [」）だけを見る（本文のリンクだけで OK にしない）
 readme_table=$(tr -d '\r' <README.md | grep -a '^| \[' || true)

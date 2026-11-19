@@ -268,6 +268,22 @@ a {
   color: var(--muted);
   font-size: 0.9rem;
 }
+/* 一覧のアレンジの印（screen-design-arrange.md 9 節）：橙。版が左・件数が右。入りきらなければ折り返す（横スクロールを出さない）。
+   押せない文字なので 44px の対象外。字の色は --orange（明るい・暗いの両方で、--orange-bg の上で 4.5:1 以上。e2e の lowContrast で測る） */
+.card-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 4px 0;
+}
+.card-mark {
+  padding: 0 8px;
+  border-radius: 4px;
+  background: var(--orange-bg);
+  color: var(--orange);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
 .banner-button {
   display: block;
   width: 100%;

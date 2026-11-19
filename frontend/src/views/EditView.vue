@@ -449,7 +449,7 @@ async function markDeleted() {
 
 /** 保存が済んだあとの動き（成功の返事のときも、409 で先に保存された内容が自分の送った内容と同じだったときも同じ） */
 async function afterSaved(id: number, title: string, same: () => boolean, sentForm: RecipeForm) {
-  cs.listVersion.n++
+  cs.notifyList() // 編集は子の数を変えないので、番号なし
   if (same()) {
     // 保存できた：このレシピの預かりは空にする（次に編集画面を開いたとき、前の入力が戻らない）
     dropPendingEdit(id)
@@ -562,7 +562,7 @@ async function save(fromPanel = false) {
     } else if (e instanceof ApiError && e.status === 404) {
       // 先に削除されていた：入力は画面に残す（「見つかりませんでした」のページに切りかえない）。預かりは空にする（U13）
       dropPendingEdit(id)
-      cs.listVersion.n++
+      cs.notifyList()
       conflict.value = null
       deleted.value = true
       banner.value = { kind: 'error', lines: [DELETED_WHILE_EDITING] }
@@ -591,6 +591,9 @@ async function save(fromPanel = false) {
         unsureBody = body
         heldSentBody = body
         writePendingEdit(id, sentVersion)
+        // 画面にいたままでも、一覧に読み直しを頼む（離れたときと同じ。詳細の削除とそろえる）。時間切れなら 5 秒・15 秒あとにも確かめる
+        // （このあと 15 秒以内に一覧へ移ると、サーバーがあとで済ませた直しが一覧に出る。LS53）。編集は子の数を変えないので番号なし
+        cs.rereadListAfter(e)
       }
       const r = describeFailure(e, 'edit')
       errors.value = r.errors
