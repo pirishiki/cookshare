@@ -1,4 +1,4 @@
-// 一覧の帯と合図：画面の PR の最初のレビュー（2026-11-19）の指摘で足した場面 LS51〜LS55
+// 一覧の帯と合図：画面の PR の最初のレビューと直しの再レビュー（2026-11-19）の指摘で足した場面 LS51〜LS56
 // （screen-design-arrange.md 9 節の「読み進める間の帯と合図」の題と、状態の表 K3・K13）。
 // 合図はどれも本物の道で起こす（削除・投稿・編集を送ってから一覧へ移り、返事を届ける。arrange-sort-signal.test.ts と同じ作り）。
 // 待つのは時間でなく合図（hold・settle・偽の時計）。「ない」を確かめるテストには、同じ場面に「ある」の対を置く。
@@ -27,13 +27,15 @@ const settleMore = async (ctx: Awaited<ReturnType<typeof mountAt>>) => {
   await settle(6)
 }
 
-// ================================================================ LS51：古い取り直しの返事で差しかえない（K13）
-describe('LS51: 先頭だけ出しているときに、そっと取り直しが 2 本重なり、1 本目の返事が 2 本目より後に届く（K13。3 つの並び）', () => {
-  // 先頭の 1 件の子の数：新しい順・更新順はレシピ25 を 0→2、アレンジが多い順は id 24 を 5→6（並びは変わらない）
-  const target = (s: SortKey) => (s === 'arranged' ? { id: 24, from: 5, to: 6 } : { id: 25, from: 0, to: 2 })
+// ---------------------------------------------------------------- LS51・LS56 の仕込み
+// 先頭の 1 件の子の数：新しい順・更新順はレシピ25 を 0→2、アレンジが多い順は id 24 を 5→6（並びは変わらない）
+const target = (s: SortKey) => (s === 'arranged' ? { id: 24, from: 5, to: 6 } : { id: 25, from: 0, to: 2 })
 
-  /** 親のないレシピ01 の削除が時間切れ（サーバーは 1 秒あとに済ませる）。5 秒・15 秒の listCheck の取り直しを 2 本とも待たせた状態まで */
-  async function twoChecksHeld(s: SortKey) {
+/**
+ * 親のないレシピ01 の削除が時間切れ（サーバーは 1 秒あとに済ませる）。5 秒・15 秒の listCheck の取り直しを 2 本とも待たせた状態まで。
+ * failSecond を渡すと、5 秒の 1 本目だけを待たせ、15 秒の 2 本目はその場で失敗させる（LS56 ①：あとから送ったほうが先に失敗）
+ */
+async function twoChecksHeld(s: SortKey, failSecond?: 'network' | 'html') {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const { api, me } = seed25(s)
     const ctx = await mountAt('/recipes/1', { api, user: me })
@@ -46,21 +48,27 @@ describe('LS51: 先頭だけ出しているときに、そっと取り直しが 
     await vi.advanceTimersByTimeAsync(30_001) // 時間切れ → すぐの listVersion（K12 の読み直し）
     await settle(8)
     await vi.advanceTimersByTimeAsync(1_000) // サーバーが削除を済ませる
-    const g = api.hold(isHeadOf(s), { times: 2 })
+    const g = api.hold(isHeadOf(s), { times: failSecond ? 1 : 2 })
     await vi.advanceTimersByTimeAsync(4_000) // 時間切れから 5 秒：1 本目
     await settle(8)
     expect(g.pending, '5 秒の取り直し（1 本目）を待たせている').toBe(1)
+    // 2 本目だけを失敗させる（1 本目は hold が取ったあとなので、ここから後の先頭の要求だけに効く）
+    if (failSecond) api.failHeadRefetch(failSecond)
+    const h = headCount(api, s)
     await vi.advanceTimersByTimeAsync(10_000) // 時間切れから 15 秒：2 本目
     await settle(8)
-    expect(g.pending, '15 秒の取り直し（2 本目）も待たせている').toBe(2)
+    expect(headCount(api, s), '15 秒の取り直し（2 本目）を送った').toBe(h + 1)
+    if (!failSecond) expect(g.pending, '15 秒の取り直し（2 本目）も待たせている').toBe(2)
     return { api, ctx, g }
-  }
-  /** 1 本目の返事を、変わる前の中身（古い数）にして届ける */
-  const oldBody = (s: SortKey) => (body: any) => {
-    const t = target(s)
-    return { ...body, items: body.items.map((x: any) => (x.id === t.id ? { ...x, childCount: t.from } : x)) }
-  }
+}
+/** 1 本目の返事を、変わる前の中身（古い数）にして届ける */
+const oldBody = (s: SortKey) => (body: any) => {
+  const t = target(s)
+  return { ...body, items: body.items.map((x: any) => (x.id === t.id ? { ...x, childCount: t.from } : x)) }
+}
 
+// ================================================================ LS51：古い取り直しの返事で差しかえない（K13）
+describe('LS51: 先頭だけ出しているときに、そっと取り直しが 2 本重なり、1 本目の返事が 2 本目より後に届く（K13。3 つの並び）', () => {
   it.each(ALL_SORTS)('LS51: %s：2 本目（新しい中身）を先に届けて差しかえたあと、1 本目（古い中身）が届いても、印は新しい数のまま（古い返事で差しかえない）。帯は出ない', async (_n, s) => {
     const { api, ctx, g } = await twoChecksHeld(s)
     const t = target(s)
@@ -85,6 +93,44 @@ describe('LS51: 先頭だけ出しているときに、そっと取り直しが 
     expect(cardText(ctx, name(t.id)), '新しい数で差しかえる').toContain(`アレンジ${t.to}件`)
     expect(titles(ctx)).toHaveLength(20)
     expect(hasBand(ctx, s)).toBe(false)
+  })
+})
+
+// ================================================================ LS56：あとから送った取り直しが失敗しても、先に送った読める返事は使う（K13）
+describe('LS56: そっと取り直しが 2 本重なり、あとから送ったほうが失敗、先に送ったほうが読める（K13。3 つの並び）', () => {
+  const FAILS: ['network' | 'html', string][] = [
+    ['network', '通信切れ'],
+    ['html', '読めない返事（HTML）'],
+  ]
+  const cases = ALL_SORTS.flatMap(([n, s]) => FAILS.map(([k, label]) => [n, label, s, k] as [string, string, SortKey, 'network' | 'html']))
+
+  it.each(cases)('LS56 ①: %s：15 秒の取り直しが先に失敗（%s）、そのあと 5 秒の取り直しが読める → 5 秒の返事で差しかえ、新しい数の印', async (_n, _l, s, kind) => {
+    const { api, ctx, g } = await twoChecksHeld(s, kind)
+    const t = target(s)
+    expect(cardText(ctx, name(t.id)), '先に：まだ古い数').not.toContain(`アレンジ${t.to}件`)
+    api.setChildCount(t.id, t.to)
+    g.release() // 5 秒の取り直し（先に送ったほう）が、あとから読める
+    await settle(8)
+    expect(cardText(ctx, name(t.id)), '先に送ったほうの読める返事で差しかえる').toContain(`アレンジ${t.to}件`)
+    expect(titles(ctx)).toHaveLength(20)
+    expect(hasBand(ctx, s)).toBe(false)
+    expect(alertBoxes(ctx, SORTS[s].red)).toHaveLength(0)
+    expect(ctx.has(LOAD_FAIL)).toBe(false)
+  })
+  it.each(ALL_SORTS)('LS56 ②: %s：5 秒の取り直しが先に読め、そのあと 15 秒の取り直しが通信切れ → 5 秒の返事で差しかえたまま', async (_n, s) => {
+    const { api, ctx, g } = await twoChecksHeld(s)
+    const t = target(s)
+    api.setChildCount(t.id, t.to)
+    g.release() // 5 秒の取り直し（先に送ったほう）が先に読める
+    await settle(8)
+    expect(cardText(ctx, name(t.id)), '先に送ったほうでも、まだ新しい返事が届いていなければ差しかえる').toContain(`アレンジ${t.to}件`)
+    g.fail() // 15 秒の取り直しが通信切れ
+    await settle(8)
+    expect(cardText(ctx, name(t.id)), '差しかえたまま').toContain(`アレンジ${t.to}件`)
+    expect(titles(ctx)).toHaveLength(20)
+    expect(hasBand(ctx, s)).toBe(false)
+    expect(alertBoxes(ctx, SORTS[s].red)).toHaveLength(0)
+    expect(ctx.has(LOAD_FAIL)).toBe(false)
   })
 })
 
@@ -197,9 +243,18 @@ describe('LS53: 投稿・編集の画面にいたまま時間切れになり、�
 // ================================================================ LS54：読めない返事（items の 1 件が壊れている）
 describe('LS54: 読めない返事：items の 1 件が壊れている（3 つの並び。新 25・ア 25）', () => {
   const BROKEN: [string, (x: any) => unknown][] = [
-    ['null', () => null],
+    ['中身が null', () => null],
+    ['中身が数', () => 5],
+    ['中身が文字列', () => 'x'],
     ['id が文字列', (x) => ({ ...x, id: String(x.id) })],
+    ['id が 0', (x) => ({ ...x, id: 0 })],
+    ['id が負', (x) => ({ ...x, id: -1 })],
+    ['id が小数', (x) => ({ ...x, id: 1.5 })],
     ['title が数', (x) => ({ ...x, title: 25 })],
+    ['title が欠け', (x) => {
+      const { title: _t, ...rest } = x
+      return rest
+    }],
   ]
   const cases = ALL_SORTS.flatMap(([n, s]) => BROKEN.map(([b, f]) => [n, b, s, f] as [string, string, SortKey, (x: any) => unknown]))
   /** 返事の i 番目の 1 件を壊す */
@@ -242,6 +297,56 @@ describe('LS54: 読めない返事：items の 1 件が壊れている（3 つ�
     await settle(8)
     expect(alertBoxes(ctx, SORTS[s].red)).toHaveLength(1)
     expect(titles(ctx)).toHaveLength(25)
+  })
+  it.each(cases)('LS54 listVersion のそっと取り直し（K14）: %s・%s：読み進めた 25 件でレシピ03 の削除の合図 → 壊れた取り直し。帯も赤も出ず、一覧はレシピ03 だけ外れた 24 件のまま', async (_n, _b, s, f) => {
+    const { api, me } = seed25(s)
+    const { ctx, gate } = await inFlightDelete(api, me, 3, SORTS[s].url)
+    expectRead(api, s)
+    await settleMore(ctx)
+    expect(titles(ctx), '先に：読み進めた 25 件').toHaveLength(25)
+    const before = titles(ctx).filter((x) => x !== name(3))
+    const cardBefore = cardText(ctx, name(s === 'arranged' ? 24 : 25))
+    // 先頭の 1 件の値を変えておく：壊れた返事を使ってしまうと、比べる値が変わって帯が出る（偽の合格にしない）
+    api.setChildCount(s === 'arranged' ? 24 : 25, s === 'arranged' ? 9 : 4)
+    const gH = api.hold(isHeadOf(s))
+    gate.release()
+    await settle(8)
+    expect(gH.pending, '合図で先頭をそっと取り直している').toBe(1)
+    gH.releaseMapped(breakAt(f, 1))
+    await settle(8)
+    expect(hasBand(ctx, s), '壊れた返事で帯を出さない').toBe(false)
+    expect(alertBoxes(ctx, SORTS[s].red)).toHaveLength(0)
+    expect(ctx.has(LOAD_FAIL)).toBe(false)
+    expect(titles(ctx), 'レシピ03 だけが外れ、並びは変わらない').toEqual(before)
+    expect(cardText(ctx, name(s === 'arranged' ? 24 : 25)), '印も変えない').toBe(cardBefore)
+  })
+  it.each(cases)('LS54 listVersion の読み直し（K12）: %s・%s：先頭 20 件だけのときにレシピ03 の削除の合図 → 壊れた読み直し。一覧は 20 件のまま差しかえず、帯は出ず、上に赤「読み込めませんでした」', async (_n, _b, s, f) => {
+    const { api, me } = seed25(s)
+    const { ctx, gate } = await inFlightDelete(api, me, 3, SORTS[s].url)
+    expectRead(api, s)
+    const before = titles(ctx)
+    expect(before, '先に：先頭 20 件').toHaveLength(20)
+    const gH = api.hold(isHeadOf(s))
+    gate.release()
+    await settle(8)
+    expect(gH.pending, '合図で先頭から読み直している').toBe(1)
+    gH.releaseMapped(breakAt(f, 1))
+    await settle(8)
+    expect(titles(ctx), '壊れた返事で差しかえない').toEqual(before)
+    expect(hasBand(ctx, s)).toBe(false)
+    expect(alertBoxes(ctx, LOAD_FAIL), 'K12 の読み直しの失敗と同じ').toHaveLength(1)
+    expect(ctx.buttons(RETRY)).toHaveLength(1)
+  })
+  it.each(ALL_SORTS)('LS54（対）: %s：listVersion のそっと取り直し（K14）が壊れていなければ、先頭の値の変化で帯が出る（上の「出ない」が、取り直しを使わないからではないことの確かめ）', async (_n, s) => {
+    const { api, me } = seed25(s)
+    const { ctx, gate } = await inFlightDelete(api, me, 3, SORTS[s].url)
+    expectRead(api, s)
+    await settleMore(ctx)
+    expect(titles(ctx)).toHaveLength(25)
+    api.setChildCount(s === 'arranged' ? 24 : 25, s === 'arranged' ? 9 : 4)
+    gate.release()
+    await settle(8)
+    expect(hasBand(ctx, s)).toBe(true)
   })
   it.each(ALL_SORTS)('LS54（対）: %s：壊れていない返事では、先頭・続き・取り直しのどれも失敗にならない', async (_n, s) => {
     const { api } = seed25(s)

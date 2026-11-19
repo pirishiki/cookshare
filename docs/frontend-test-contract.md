@@ -76,7 +76,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router }
 
 ## 9. 第 2 段階・一覧の「アレンジが多い順」と印（2-7。2026-11-19）
 
-テストは [screen-design-arrange.md](screen-design-arrange.md)（9 節。LS1〜LS55 と状態の組み合わせ表 K1〜K18。LS13〜LS55 は 2026-11-19 に足した。LS33〜LS55 は新しい順・更新順もふくむ、3 つの並びの帯と合図の場面。LS51〜LS55 は画面の PR の最初のレビューで足した）と [screen-design.md](screen-design.md)（3 節の一覧）だけから書く。API の形は [api-design-arrange.md](api-design-arrange.md)（9 節）。決まりの本体は設計書の 1 か所で、ここには**偽のサーバーが守る約束**だけを書く（決まりを写さない）。テストは `src/arrange-sort.test.ts`（LS1〜LS12）・`src/arrange-sort-band.test.ts`（LS13〜LS23・LS30・LS33〜LS40）・`src/arrange-sort-signal.test.ts`（LS41〜LS50）・`src/arrange-sort-edge.test.ts`（LS24〜LS29・LS31・LS32）と、場面の道具 `src/testing/listScenes.ts`、偽のサーバー自身の確かめ `src/testing/fakeApi-arranged.test.ts`。
+テストは [screen-design-arrange.md](screen-design-arrange.md)（9 節。LS1〜LS56 と状態の組み合わせ表 K1〜K18。LS13〜LS56 は 2026-11-19 に足した。LS33〜LS56 は新しい順・更新順もふくむ、3 つの並びの帯と合図の場面。LS51〜LS56 は画面の PR のレビューで足した）と [screen-design.md](screen-design.md)（3 節の一覧）だけから書く。API の形は [api-design-arrange.md](api-design-arrange.md)（9 節）。決まりの本体は設計書の 1 か所で、ここには**偽のサーバーが守る約束**だけを書く（決まりを写さない）。テストは `src/arrange-sort.test.ts`（LS1〜LS12）・`src/arrange-sort-band.test.ts`（LS13〜LS23・LS30・LS33〜LS40）・`src/arrange-sort-signal.test.ts`（LS41〜LS50）・`src/arrange-sort-edge.test.ts`（LS24〜LS29・LS31・LS32）・`src/arrange-sort-review.test.ts`（LS51〜LS56。画面の PR のレビューの直し）・`src/listSignal.test.ts`（合図の番号の積み方・読み方の単体）と、場面の道具 `src/testing/listScenes.ts`、偽のサーバー自身の確かめ `src/testing/fakeApi-arranged.test.ts`。
 
 - **偽のサーバー（`src/testing/fakeApi.ts`）に足す**：
   - 一覧（`GET /api/recipes`）の 1 件に `childCount`（整数。仕込まなければ 0）と `isArrangement`（真偽。仕込まなければ偽）を入れる。**仕込める**：レシピを作るときに値を渡す。今ある第 1・第 2 段階のテストは、2 欄を持たない仕込みのまま通ること（2 欄がなければ 0・偽の返事を返す）。

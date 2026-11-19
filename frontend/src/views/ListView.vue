@@ -65,7 +65,8 @@ let headPage: Item[] = []
 /** 続きの返事を 1 回でも一覧に使ったか（「読み進めたか」。件数では決めない＝2-7 で変えた所の 4） */
 let usedMore = false
 let checkSeq = 0 // 「さらに読み込む」ごとに増やす番号（古い押しの取り直しの失敗を捨てる）
-let checkHeadSeq = 0 // そっと取り直し（checkHead）ごとに増やす番号（先頭だけのとき、古い取り直しの返事で差しかえない。K13）
+let checkHeadSeq = 0 // そっと取り直し（checkHead）ごとに増やす番号（送った順）
+let headArrivedSeq = 0 // 先頭だけのときに、読めて届いたそっと取り直しの、いちばん新しい番号（これより古い返事で差しかえない。K13）
 /** 続きを待っている間に届いた合図の番号（K14c：その続きの返事に番号のレシピが入っていたら帯） */
 let idsWhileWaiting = new Set<number>()
 /** 合図の番号を、どこまで読んだか（listSignal.ts の total）。一覧を開いたときより前の合図は見ない */
@@ -343,9 +344,12 @@ async function checkHead() {
   // 並びを変えた・読み直した・一覧を離れた：古い返事は捨てる
   if (!data || !alive || ep !== epoch || phase.value !== 'ready' || reloading.value) return
   if (!readDeep()) {
-    // K13：差しかえるのは、いちばん新しく送ったそっと取り直しの返事だけ。5 秒・15 秒の listCheck などで 2 本重なり、
-    // 1 本目が 2 本目より後に届くと、古い中身で items・headPage・nextBefore を戻してしまう（新しいレシピが消える・子の数が戻る。LS51）
-    if (mine !== checkHeadSeq) return
+    // K13：読めて届いた返事のうち、いちばん新しい番号より古い番号の返事だけを捨てる。5 秒・15 秒の listCheck などで 2 本重なり、
+    // 1 本目が 2 本目より後に届くと、古い中身で items・headPage・nextBefore を戻してしまう（新しいレシピが消える・子の数が戻る。LS51）。
+    // 失敗した返事は「届いた」に数えない（上の catch・!data で、headArrivedSeq を進めずに戻る）：あとから送ったほうが失敗しても、
+    // 先に送ったほうが読めれば使う（「いちばん新しく送ったものだけ」にすると、それが失敗したとき、済んだ投稿が黙って出ないまま。LS56）
+    if (mine < headArrivedSeq) return
+    headArrivedSeq = mine
     if (shownValues(data.items) === shownValues(headPage)) return
     items.value = data.items
     nextBefore.value = data.nextBefore
