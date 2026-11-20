@@ -169,5 +169,5 @@
 ## 14. 実装の区切り（PR の切り方）
 
 - **3-1 サーバー（このあと最初の PR）**：`cooks`・`cook_keys`・`tips`（コツは記録と同時に付けるものだけ）・`write_log` の表、3 節の記録する道・読む道（`cooks/mine`）・消す道、詳細の返事の `cookers`・`failReasons`・`myLast`、8 節の `cook`・`tip` の速さと満杯の上限、12 節の戻し・バックアップの表と番号（`cooks`・`tips`）。場面は scenarios-stage3.md の CK1〜CK19・GL1・GL2・GL4・GL6〜GL10（GL9 の戻しの番号は scripts/test の R43d。GL3・GL5 は `comment` などを作る PR で）。
-- **3-1 の画面（3-1 サーバーの次の PR。2026-11-20）**：詳細の「作ってみた」の箇所（screen-design-stage3.md の 2 節・3 節）と、サーバーに 4 節の `PUT /api/cooks/{id}/tip`（あとからのコツ。DELETE は 3-2）。場面は scenarios-stage3.md の TP2（付ける・置きかえ）・TP3・TP9〜TP13、画面は screen-design-stage3.md の SC1〜SC7・SC10・SC13・SC14・SC20（詳細の箇所だけ）・SC21〜SC46。「⭐ 定番にする」は出さない（定番は 3-3）。
+- **3-1 の画面（3-1 サーバーの次の PR。2026-11-20）**：詳細の「作ってみた」の箇所（screen-design-stage3.md の 2 節・3 節）と、サーバーに 4 節の `PUT /api/cooks/{id}/tip`（あとからのコツ。DELETE は 3-2）。場面は scenarios-stage3.md の TP2（付ける・置きかえ）・TP3・TP9〜TP13、画面は screen-design-stage3.md の SC1〜SC7・SC10・SC13・SC14・SC20（詳細の箇所だけ）・SC21〜SC57。「⭐ 定番にする」は出さない（定番は 3-3）。
 - 3-2（コツの一覧・なるほど・リベンジ版・届いたこと）、3-3 以降は、あとの PR。`tip_thanks`・`revenge_links`・`comments` などの表は、作る PR で足す。

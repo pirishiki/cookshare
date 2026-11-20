@@ -145,14 +145,24 @@ export function createCookStore(storage: Storage, randomId: () => string) {
     return e
   }
   /** 預ける（同じ「人:レシピ」の欄だけ差しかえる。cook・tip は渡したものだけ置きかえ、null なら消す）。sessionStorage に書けたら true */
-  function put(userId: number, recipeId: number, part: { cook?: PendingCookSend | null; tip?: PendingTip | null }, now: number): boolean {
+  /**
+   * exactSent：sent を渡したとおりに書く（確かな失敗＝サーバーは札を記録していない、と分かったときだけ。
+   * ふつうは、一度送った札を、あとの書きかけの書き直し〔sent: false〕で「送っていない」に戻さない）
+   */
+  function put(
+    userId: number,
+    recipeId: number,
+    part: { cook?: PendingCookSend | null; tip?: PendingTip | null },
+    now: number,
+    opts: { exactSent?: boolean } = {},
+  ): boolean {
     const all = read()
     const k = slotOf(userId, recipeId)
     const cur = k in all ? readEntry(all[k]).entry : null
     const sameKey = !!cur?.cook && !!part.cook && cur.cook.key === part.cook.key
     let cook = part.cook === undefined ? cur?.cook : (part.cook ?? undefined)
     // 一度送った札は、あとの書きかけの書き直し（sent: false）で「送っていない」に戻さない
-    if (cook && part.cook && sameKey && cur?.cook?.sent) cook = { ...cook, sent: true }
+    if (cook && part.cook && sameKey && cur?.cook?.sent && !opts.exactSent) cook = { ...cook, sent: true }
     // 預けた時刻＝期限を数え始める時刻。期限を延ばさない：同じ札で、すでに「送った」なら、その時刻のまま。
     // 送っていない書きかけ（期限を数えない）が初めて送られたときは、送った時刻から数える（レビュー指摘 4）。札を新しくしたら、時刻も新しく
     const keepTime = cur && (part.cook === undefined || (sameKey && !(cook?.sent && !cur.cook?.sent)))
@@ -204,6 +214,14 @@ export function createCookStore(storage: Storage, randomId: () => string) {
     dropPendingCook(userId: number, recipeId: number, key: string, now: number) {
       const e = get(userId, recipeId)
       if (e?.cook && e.cook.key === key) put(userId, recipeId, { cook: null }, now)
+    },
+    /**
+     * 預かりの記録を「送った」にする（送っている間に人が変わり、結果が分からない返事が来た。B1）。
+     * 預かりの札が渡した札のときだけ（新しく開いた画面が別の札で預け直していたら触らない）
+     */
+    markPendingSent(userId: number, recipeId: number, key: string, now: number) {
+      const e = get(userId, recipeId)
+      if (e?.cook && e.cook.key === key && !e.cook.sent) put(userId, recipeId, { cook: { ...e.cook, sent: true } }, now)
     },
     /**
      * 預かりのコツを外す（成功）。同じ記録で、文が bodies のどれかのときだけ（送った文・いまの欄の文。あとから直して、まだ送っていない文は消さない）。
