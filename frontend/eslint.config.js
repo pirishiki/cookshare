@@ -15,6 +15,8 @@ const skipSelectors = ['skip', 'skipIf', 'runIf', 'fails', 'only'].flatMap((name
   { selector: `MemberExpression[computed=true][property.value='${name}']`, message: SKIP_MSG },
   { selector: `MemberExpression[computed=true][property.type='TemplateLiteral'][property.quasis.0.value.cooked='${name}']`, message: SKIP_MSG },
   { selector: `ObjectPattern > Property[key.name='${name}']`, message: SKIP_MSG },
+  // Vitest のテストの options で飛ばす・絞る形：it('x', { skip: true }, fn)・it('x', fn, { skip: true })
+  { selector: `CallExpression > ObjectExpression > Property[key.name='${name}']`, message: SKIP_MSG },
 ])
 
 // 全体の入れ物（globalThis・window・self・global）の名前
@@ -38,6 +40,8 @@ const timerPatternSelectors = [
   ]),
   // await import('node:timers/promises')（動的な取り込み。静的な import は no-restricted-imports が止める）
   { selector: `ImportExpression[source.value=/timers/]`, message: TIMER_MSG },
+  // 入れ物が何であっても（(globalThis as any).setTimeout・二重の型断言の別名 g.setTimeout など）、.setTimeout・.setInterval の参照そのものを止める
+  { selector: `MemberExpression[computed=false][property.name=/^(setTimeout|setInterval)$/]`, message: TIMER_MSG },
 ]
 
 // 時計の規則（setTimeout・setInterval の参照・取り込み）。テストのファイルだけにかける（部品の fakeApi.ts・harness.ts は意図して使う）

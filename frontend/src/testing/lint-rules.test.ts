@@ -63,6 +63,12 @@ describe('テスト品質の lint：悪い例は止まる', () => {
     ['変数の名前で読む（globalThis[k]）', `it('x', () => { const k = 'setTimeout'; (globalThis as any)[k](() => {}, 10); ${ok} })`, 'no-restricted-syntax'],
     ["文字の足し算で作った名前（globalThis['set' + 'Timeout']）", `it('x', () => { (globalThis as any)['set' + 'Timeout'](() => {}, 10); ${ok} })`, 'no-restricted-syntax'],
     ['動的な取り込み（import(timers)）', `it('x', async () => { const m = await import('node:timers/promises'); await m.setTimeout(10); ${ok} })`, 'no-restricted-syntax'],
+    ['型の断言つきの入れ物（(globalThis as any).setTimeout）', `it('x', () => { (globalThis as any).setTimeout(() => {}, 10); ${ok} })`, 'no-restricted-syntax'],
+    ['型の断言つきの window（(window as any).setTimeout）', `it('x', () => { (window as any).setTimeout(() => {}, 10); ${ok} })`, 'no-restricted-syntax'],
+    ['二重の型断言の別名（globalThis as unknown as Window）', `it('x', () => { const g = globalThis as unknown as Window; g.setTimeout(() => {}, 10); ${ok} })`, 'no-restricted-syntax'],
+    ['テストの options の skip（it(名前, { skip: true }, fn)）', `it('x', { skip: true }, () => { ${ok} })`, 'no-restricted-syntax'],
+    ['テストの options の skip（最後の引数）', `it('x', () => { ${ok} }, { skip: true })`, 'no-restricted-syntax'],
+    ['テストの options の only', `it('x', { only: true }, () => { ${ok} })`, 'no-restricted-syntax'],
     ['待つ道具の取り込み（timers/promises）', `import { setTimeout as sleep } from 'node:timers/promises'\nit('x', async () => { await sleep(10); ${ok} })`, 'no-restricted-imports'],
     // 使われていない disable
     ['使われていない eslint-disable', `// eslint-disable-next-line no-restricted-globals -- 理由\nit('x', () => { ${ok} })`, 'null'],
