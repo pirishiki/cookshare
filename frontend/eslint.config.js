@@ -8,18 +8,37 @@ import vitest from 'eslint-plugin-vitest'
 const TIMER_MSG = '時間まかせの待ちを書かない。待ちは合図（gate・deferred・vi.advanceTimersByTime など）で書く（docs/test-quality-lint.md）。偽の時計の上でだけ、理由つきの eslint-disable-next-line で許す。'
 const SKIP_MSG = '黙って飛ばす書き方（skip・skipIf・runIf・fails）を使わない。飛ばしたテストは「通った」ことにならないが緑になる（docs/test-quality-lint.md）。'
 
-// 「skip」などの名前を取り出す形を、呼ばなくても止める（const s = it.skip・ctx['skip']()・分割代入）
-const skipSelectors = ['skip', 'skipIf', 'runIf', 'fails'].flatMap((name) => [
+// 「skip」「only」などの名前を取り出す形を、呼ばなくても止める（const s = it.skip・ctx['skip']()・ctx[`skip`]()・分割代入）。
+// only は vitest/no-focused-tests が見るが、it['only']・分割代入は見ないので、ここでも止める
+const skipSelectors = ['skip', 'skipIf', 'runIf', 'fails', 'only'].flatMap((name) => [
   { selector: `MemberExpression[computed=false][property.name='${name}']`, message: SKIP_MSG },
   { selector: `MemberExpression[computed=true][property.value='${name}']`, message: SKIP_MSG },
+  { selector: `MemberExpression[computed=true][property.type='TemplateLiteral'][property.quasis.0.value.cooked='${name}']`, message: SKIP_MSG },
   { selector: `ObjectPattern > Property[key.name='${name}']`, message: SKIP_MSG },
 ])
 
-// 時計の名前を、別の形で取り出す回避（const { setTimeout: st } = globalThis）を止める
-const timerPatternSelectors = ['setTimeout', 'setInterval'].map((name) => ({
-  selector: `ObjectPattern > Property[key.name='${name}']`,
-  message: TIMER_MSG,
-}))
+// 全体の入れ物（globalThis・window・self・global）の名前
+const GLOBAL_OBJECTS = '/^(globalThis|window|self|global)$/'
+
+// 時計の名前を、別の形で取り出す回避を止める。うっかり書きそうな形（別名・変数で名前を渡す・動的 import）は止める。
+// 故意の回避（文字を足し算した名前を Reflect で読むなど）は止めない＝本体の「限界」に書いた（docs/test-quality-lint.md）
+const timerPatternSelectors = [
+  // const { setTimeout: st } = globalThis
+  ...['setTimeout', 'setInterval'].map((name) => ({ selector: `ObjectPattern > Property[key.name='${name}']`, message: TIMER_MSG })),
+  // const g = globalThis; g.setTimeout(…)（入れ物を別名に入れる回避）
+  // （TypeScript では、(globalThis as any) のように型の断言が付くので、付く形・付かない形の両方を止める）
+  ...['', '.expression'].flatMap((via) => [
+    { selector: `VariableDeclarator[init${via}.name=${GLOBAL_OBJECTS}]`, message: '全体の入れ物（globalThis・window など）を別名に入れない。時計の回避になる（docs/test-quality-lint.md）。' },
+    { selector: `AssignmentExpression[right${via}.name=${GLOBAL_OBJECTS}]`, message: '全体の入れ物（globalThis・window など）を別名に入れない。時計の回避になる（docs/test-quality-lint.md）。' },
+    // globalThis[k]・globalThis[`setTimeout`]・globalThis['set' + 'Timeout']（名前が文字として決まらない読み方）
+    {
+      selector: `MemberExpression[computed=true][object${via}.name=${GLOBAL_OBJECTS}][property.type!='Literal']`,
+      message: '全体の入れ物を、文字として決まらない名前で読まない。時計の回避になる（docs/test-quality-lint.md）。',
+    },
+  ]),
+  // await import('node:timers/promises')（動的な取り込み。静的な import は no-restricted-imports が止める）
+  { selector: `ImportExpression[source.value=/timers/]`, message: TIMER_MSG },
+]
 
 // 時計の規則（setTimeout・setInterval の参照・取り込み）。テストのファイルだけにかける（部品の fakeApi.ts・harness.ts は意図して使う）
 const timerRules = {

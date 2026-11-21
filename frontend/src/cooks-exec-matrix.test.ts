@@ -34,11 +34,16 @@ const STORES = ['none', 'sentFalse', 'sentTrue', 'other', 'tipsOnly', 'cookAndTi
 const HELD = [null, 'k1', 'k2'] as const
 const EVENT = [null, 'k1', 'k3'] as const
 const CURRENT = ['none', 'k1'] as const
+const WRITABLE = [true, false] as const // 預かりを sessionStorage に書けるか（false＝容量いっぱいなどで書けない）
 
-/** 何も保存できないメモリだけの Storage（テスト用） */
-function memoryStorage(): Storage {
+/**
+ * メモリだけの Storage（テスト用）。breakWrites() を呼ぶと、そのあとの setItem が例外を出す（容量いっぱいの sessionStorage。
+ * 預かりは書けず、置き場はこの画面のメモリだけで持つ。書けなかったときの「入力を預かれませんでした」の一言が出るかは、この stored の値で決まる）
+ */
+function memoryStorage() {
   const m = new Map<string, string>()
-  return {
+  let broken = false
+  const storage: Storage = {
     get length() {
       return m.size
     },
@@ -46,13 +51,17 @@ function memoryStorage(): Storage {
     getItem: (k) => m.get(k) ?? null,
     key: (i) => [...m.keys()][i] ?? null,
     removeItem: (k) => void m.delete(k),
-    setItem: (k, v) => void m.set(k, String(v)),
+    setItem: (k, v) => {
+      if (broken) throw new Error('QuotaExceededError')
+      m.set(k, String(v))
+    },
   }
+  return { storage, breakWrites: () => void (broken = true) }
 }
 
 /** 預かりの状態を作る */
 function setup(state: (typeof STORES)[number], current: (typeof CURRENT)[number]) {
-  const storage = memoryStorage()
+  const { storage, breakWrites } = memoryStorage()
   let n = 0
   const cooks = createCookStore(storage, () => `n${++n}`)
   const cook = (key: string, sent: boolean) => ({ key, result: 'fail' as const, reasons: ['taste' as const], note: '前のメモ', sent })
@@ -61,7 +70,7 @@ function setup(state: (typeof STORES)[number], current: (typeof CURRENT)[number]
   if (state === 'other') cooks.put(OWNER, RID, { cook: cook('k2', false) }, NOW - 10)
   if (state === 'tipsOnly' || state === 'cookAndTips') cooks.put(OWNER, RID, { tip: { cookId: 5, body: '前のコツ' } }, NOW - 10)
   if (current === 'k1') cooks.adoptKey(OWNER, RID, 'k1')
-  return { storage, cooks }
+  return { storage, cooks, breakWrites }
 }
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v ?? null))
@@ -71,38 +80,50 @@ describe('applyCookPlan の全組み合わせ（本物の預かりの置き場�
     const failures: string[] = []
     const hits = {
       other: 0, // 別の札の預かりに触らない
-      tips: 0, // コツに触らない
+      tips: 0, // 前にコツがあるマスで、コツが変わらない
       dropPending: 0, // 同じ札の外し
       markSent: 0, // 同じ札の「送った」
       sentKept: 0, // 「送った」を「送っていない」に戻さない
       noKey: 0, // 札がないときは書かない
-      held: 0, // heldKey の外し・持ち直し
+      heldDrop: 0, // heldKey が外れた
+      heldTake: 0, // heldKey を持ち直した
       from: 0, // 入力元と中身
-      one: 0, // 預かりは 1 件まで
+      one: 0, // 預かりは 1 件まで（書ける置き場のマス）
+      keyDrop: 0, // 札を捨てたあと、いまの札が変わる
+      keyKeep: 0, // 札を捨てないとき、いまの札が変わらない
+      storedFalse: 0, // 書けない置き場で、書こうとしたら stored が false
+      storedTrue: 0, // 書ける置き場で、書こうとしたら stored が true
+      savedAtNew: 0, // 新しく書いた預かりの時刻は「いま」
+      savedAtKept: 0, // 「送った」を保ったまま書き直した預かりの時刻は、元のまま
     }
     let cells = 0
     for (const plan of PLANS)
       for (const state of STORES)
         for (const held of HELD)
           for (const eventKey of EVENT)
-            for (const current of CURRENT) {
+            for (const current of CURRENT)
+              for (const writable of WRITABLE) {
               cells++
-              const { storage, cooks } = setup(state, current)
+              const { storage, cooks, breakWrites } = setup(state, current)
               const pre: PendingCook | null = clone(cooks.get(OWNER, RID))
-              const name = `${JSON.stringify(plan)} 預かり=${state} held=${held} event=${eventKey} current=${current}`
+              // 書けない置き場は、状態を作ったあとで書けなくする（作る前は書けていた預かりが、書けなくなった）
+              if (!writable) breakWrites()
+              const name = `${JSON.stringify(plan)} 預かり=${state} held=${held} event=${eventKey} current=${current} 書ける=${writable}`
               const r = applyCookPlan(cooks, plan, { owner: OWNER, rid: RID, eventKey, heldKey: held, reasons: ['moisture'], note: '新しいメモ', now: NOW })
               const post: PendingCook | null = clone(cooks.get(OWNER, RID))
               const fail = (why: string) => failures.length < 12 && failures.push(`${why}｜${name}`)
 
               // I1 コツには、どの計画も触らない（この部品は記録の計画だけを当てはめる）
               if (JSON.stringify(post?.tips ?? null) !== JSON.stringify(pre?.tips ?? null)) fail('コツが変わった')
-              else hits.tips++
+              else if (pre?.tips) hits.tips++
 
-              // I2 預かりは 1 件まで（「人:レシピ」の欄 1 つ）
-              const raw = storage.getItem(PENDING_COOK_KEY)
-              const slots = raw ? Object.keys(JSON.parse(raw)).length : 0
-              if (slots > 1) fail(`預かりが ${slots} 件`)
-              else hits.one++
+              // I2 預かりは 1 件まで（「人:レシピ」の欄 1 つ）。書けない置き場では、sessionStorage は元のまま（新しい中身はメモリ）なので見ない
+              if (writable) {
+                const raw = storage.getItem(PENDING_COOK_KEY)
+                const slots = raw ? Object.keys(JSON.parse(raw)).length : 0
+                if (slots > 1) fail(`預かりが ${slots} 件`)
+                else hits.one++
+              }
 
               // 書く計画かどうかで分ける
               const putKey = plan.put === null ? undefined : plan.put.key === 'event' ? eventKey : plan.put.key === 'held' ? held : 'ANY'
@@ -114,7 +135,12 @@ describe('applyCookPlan の全組み合わせ（本物の預かりの置き場�
               const target = plan.put === null ? null : plan.put.key === 'event' ? eventKey : plan.put.key === 'held' ? heldAfterDrop : 'ANY'
               const attempts = plan.put !== null && target !== null
               if (r.attempted !== attempts) fail(`書こうとしたかがちがう（期待 ${attempts}）`)
-              if (!attempts && !wrote && r.stored !== true) fail('書かないのに stored が true でない')
+              // I8 stored：書こうとしたなら、置き場に書けたかのとおり（書けないとき false ＝「入力を預かれませんでした」の一言を出す元）。書かないなら true
+              if (attempts) {
+                if (r.stored !== writable) fail(`stored が、書けるか（${writable}）と合わない（${r.stored}）`)
+                else if (writable) hits.storedTrue++
+                else hits.storedFalse++
+              } else if (r.stored !== true) fail('書かないのに stored が true でない')
 
               // I3 heldKey：外す・持ち直す
               const expectHeld = attempts && plan.holdKey ? (r.attempted ? post?.cook?.key ?? null : null) : heldAfterDrop
@@ -122,7 +148,8 @@ describe('applyCookPlan の全組み合わせ（本物の預かりの置き場�
                 // 持ち直す札は、書いた札（new・current なら置き場が決めた札）
                 if (r.heldKey === null || r.heldKey !== post?.cook?.key) fail(`heldKey が書いた札と合わない（${r.heldKey} と ${post?.cook?.key}）`)
               } else if (r.heldKey !== expectHeld) fail(`heldKey がちがう（${r.heldKey}）`)
-              hits.held++
+              if (dropsHeld) hits.heldDrop++
+              if (attempts && plan.holdKey) hits.heldTake++
 
               if (!attempts) {
                 // I4 書かない計画：預かりの「記録」は、触れる札のとき以外、変わらない
@@ -135,7 +162,9 @@ describe('applyCookPlan の全組み合わせ（本物の預かりの置き場�
                   else hits.dropPending++
                 }
                 if (plan.markSent && !plan.dropPending && eventKey !== null && pre?.cook?.key === eventKey && !pre.cook.sent) {
+                  // 「送っていない」から「送った」になった預かりは、送った時刻から期限を数える（savedAt が「いま」）
                   if (post?.cook?.sent !== true || post.cook.note !== pre.cook.note) fail('「送った」にならない・中身が変わった')
+                  else if (post.savedAt !== NOW) fail(`「送った」にしたのに、期限を数え始める時刻が「いま」でない（${post.savedAt}）`)
                   else hits.markSent++
                 }
                 if (plan.put === null && eventKey === null && JSON.stringify(post) !== JSON.stringify(pre)) fail('出来事の札がないのに預かりが変わった')
@@ -163,6 +192,15 @@ describe('applyCookPlan の全組み合わせ（本物の預かりの置き場�
                   }
                   // exact なら、渡した sent のとおり
                   if (plan.put!.exact && c.sent !== plan.put!.sent) fail('exact なのに sent がちがう')
+                  // I9 期限を数え始める時刻（savedAt）：同じ札を「送った」のまま書き直したときだけ元のまま。それ以外（新しい札・別の札・
+                  // 「送っていない」から「送った」になった）は「いま」。外す・送ったにする計画を先に当てたあとの預かりと比べる
+                  const sentNow = before && eventKey !== null && plan.markSent && !plan.dropPending && pre?.cook?.key === eventKey && !pre.cook.sent
+                  const beforeSaved = sentNow ? NOW : pre?.savedAt
+                  const keepsTime = before?.key === c.key && !(c.sent && !before.sent)
+                  const expectSaved = keepsTime ? beforeSaved : NOW
+                  if (post?.savedAt !== expectSaved) fail(`savedAt がちがう（期待 ${expectSaved}、実際 ${post?.savedAt}）`)
+                  else if (keepsTime) hits.savedAtKept++
+                  else hits.savedAtNew++
                 }
                 // I7 別の札の預かりは、書く計画では置きかわる（1 件のまま）。コツは I1 が見る
                 if (pre?.cook && pre.cook.key !== target && target !== 'ANY' && post?.cook?.key === pre.cook.key) fail('別の札のまま残った（置きかわるはず）')
@@ -172,9 +210,18 @@ describe('applyCookPlan の全組み合わせ（本物の預かりの置き場�
                 if (r.attempted || JSON.stringify(post) !== JSON.stringify(pre)) fail('出来事の札がないのに書いた')
                 else hits.noKey++
               }
+              // I10 札（いまの番号札）：捨てる計画で出来事の札と同じなら、いまの札が変わる（次の押下は別の記録）。そうでなければ変わらない。
+              // 捨て忘れると、次の押下が同じ札になり、本当にもう 1 回作った記録が 1 件に潰れる
+              if (current === 'k1') {
+                const keyAfter = cooks.keyFor(OWNER, RID)
+                const dropped = plan.dropKey && eventKey === 'k1'
+                if (dropped ? keyAfter === 'k1' : keyAfter !== 'k1') fail(`いまの札が、${dropped ? '捨てたのに変わらない' : '捨てないのに変わった'}（${keyAfter}）`)
+                else if (dropped) hits.keyDrop++
+                else hits.keyKeep++
+              }
             }
     expect(failures, '破った不変条件（最初の 12 件）').toEqual([])
-    expect(cells, '全マスの数').toBe(528 * 6 * 3 * 3 * 2)
+    expect(cells, '全マスの数').toBe(528 * 6 * 3 * 3 * 2 * 2)
     // 空振りでない：どの不変条件も、本当に当たったマスがある
     for (const [k, v] of Object.entries(hits)) expect(v, `不変条件「${k}」が当たったマスがある`).toBeGreaterThan(0)
   }, 120_000)

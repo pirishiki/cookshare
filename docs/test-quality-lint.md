@@ -18,18 +18,18 @@
 | --- | --- | --- |
 | `it.skip`・`describe.skip`・`xit` | `vitest/no-disabled-tests` | テストのファイル（`src/**/*.{test,spec}.{ts,tsx}`）とテストの部品（`src/testing/`） |
 | `it.only`・`describe.only` | `vitest/no-focused-tests` | 同上 |
-| `skip`・`skipIf`・`runIf`・`fails` の名前の取り出し（`ctx.skip()`・`ctx['skip']`・`const s = it.skip`・分割代入） | `no-restricted-syntax` | 同上 |
+| `skip`・`skipIf`・`runIf`・`fails`・`only` の名前の取り出し（`ctx.skip()`・`ctx['skip']`・`` ctx[`skip`] ``・`it['only']`・`const s = it.skip`・分割代入） | `no-restricted-syntax` | 同上 |
 | `expect` が 1 つもないテスト | `vitest/expect-expect` | テストのファイルだけ |
 | `expect(x)` に matcher がない | `vitest/valid-expect` | テストのファイルだけ |
-| `setTimeout`・`setInterval` の参照（直接呼び・`.call`・別名・引数渡し・分割代入・`globalThis.`・`window.`・添え字） | `no-restricted-globals`・`no-restricted-properties`・`no-restricted-syntax` | テストのファイルだけ（部品の `fakeApi.ts`・`harness.ts` は意図して使う） |
-| 待つ道具の取り込み（`node:timers/promises` など） | `no-restricted-imports` | テストのファイルだけ |
+| `setTimeout`・`setInterval` の参照（直接呼び・`.call`・別名・引数渡し・分割代入・`globalThis.`・`window.`・添え字）と、入れ物（`globalThis`・`window`・`self`・`global`）を別名に入れる・変数や足し算した名前で読む（型の断言 `as` が付く形も） | `no-restricted-globals`・`no-restricted-properties`・`no-restricted-syntax` | テストのファイルだけ（部品の `fakeApi.ts`・`harness.ts` は意図して使う） |
+| 待つ道具の取り込み（`node:timers/promises` など。静的な `import` も動的な `import()` も） | `no-restricted-imports`・`no-restricted-syntax` | テストのファイルだけ |
 | 使われていない disable コメント | `reportUnusedDisableDirectives` | 全部 |
 
 ## 許し方
 
 - **確かめを補助関数の中に置くとき**：その関数の名前を `assert〜` か `expect〜` で始める（`check〜` などは許さない）。
 - **偽の時計（`vi.useFakeTimers`）の上で「サーバーの遅れ」を作るときだけ** `setTimeout` を許す。その行の直前に、次の形のコメントを書く（形は 1 つだけ）：規則を名指しした直後の 1 行の disable コメントで、末尾に「`-- 理由：`」と 8 字以上の理由。いま 1 か所：`form-review.test.ts`。
-- **disable コメントは、理由つき・決まった件数だけ**。lint は「使われていない disable」しか見ないので、ファイルの先頭に全部の規則を止める disable を 1 行書かれると、何も止まらない。そこで `frontend/src/testing/lint-rules.test.ts` が `src/` の全ファイルを読み、許す形でないもの・一覧（ファイルごとの件数）にないものを落とす。足すときは、その一覧を直し、理由を見る。
+- **disable コメントは、理由つき・決まった件数だけ**。lint は「使われていない disable」しか見ないので、ファイルの先頭に全部の規則を止める disable を 1 行書かれると、何も止まらない。そこで `frontend/src/testing/lint-rules.test.ts` が `src/` の全ファイルを読み、許す形でないもの・一覧（ファイルごとの件数）にないものを落とす。`.ts`・`.tsx` は**構文木（パーサーが返すコメント）**で読むので、行末のコメントも、例の文字列を持つこのファイル自身も、同じ方法で見られる（`.vue`・`.js`・`.mjs` は行ごとに見る）。足すときは、その一覧を直し、理由を見る。
 - `it.todo` は「後回し」の記録なので止めない（`standardScenes.ts` が、理由が「後回し」で始まる場面に使う）。
 - `expect(値, '説明')` の第 2 引数は正しい使い方（`maxArgs: 2`）。
 
@@ -37,7 +37,8 @@
 
 - 名前だけで通る補助関数（中身のない `assertNothing()`）・`expect(true).toBe(true)`・空の表の `it.each([])`・`try`／`catch` の中だけにある `expect`・`if (false)` の中の `expect`。
 - `vitest/no-conditional-expect` は入れていない（今のテストに 27 件当たる。ほとんどが「表の引数（画面幅・並び）による分岐」で、確かめるものが分岐ごとに別にある）。見つけた値があるときだけ確かめる形（`if (見つけた) expect(…)` で、`else` がない）は、レビューで探す。
-- Go の「確かめが 1 つもないテスト」の検査は、まだない（後回し）。
+- **故意の回避は止めない**（2026-11-21 にユーザーが決定＝再レビューの必須 2 の B：うっかり書きそうな形を構造で塞ぎ、故意の回避は限界に書く。回避を 1 つずつ追うと、いたちごっこになる）。例：`Reflect.get(globalThis, 'setTimeout')`、`setImmediate`・`requestAnimationFrame`・`Atomics.wait`（時間の待ちに近いが、今の規則に入れていない）。レビューで見る。
+- Go の「確かめが 1 つもないテスト」・`if 条件 { return }` で黙って通る形・`testing.Short()` による早期の終わりの検査は、まだない（今の該当は 0 件。後回し）。
 
 ## 規則が効いているかの確認
 
@@ -49,6 +50,6 @@
 
 ## 後回し（要件定義書の 6 節にも書いた）
 
-- Go の `time.Sleep`（11 か所。多くは「遅れたサーバー」や「止める合図のあとも処理中」を作る用途で、時間まかせの待ちと言い切れない）の一覧化・合図への置きかえ。
+- Go の `time.Sleep`（10 か所。多くは「遅れたサーバー」や「止める合図のあとも処理中」を作る用途で、時間まかせの待ちと言い切れない）の一覧化・合図への置きかえ。
 - Go の「`t.` の確かめが 1 つもないテスト」の検査（画面側の `expect-expect` に当たるもの）。
 - 画面の「確かめたふり」の通り道（上の「限界」）を機械で止める仕組み。

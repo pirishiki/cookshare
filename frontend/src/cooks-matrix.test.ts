@@ -502,12 +502,13 @@ describe('設計書の状態の組み合わせ表と 1 対 1', () => {
     for (const o of Object.keys(OUTSIDE)) expect(all.has(o), `OUTSIDE のマスが設計書にない：${o}`).toBe(true)
     for (const d of all) expect(totals.design.has(d) || d in OUTSIDE, `設計書のマスが、表の行にも OUTSIDE にもない：${d}`).toBe(true)
     // 数（報告用。変えたら設計書・報告の数も直す）
-    expect({ cells: totals.cells, impossible: totals.impossible, design: all.size, rowsCover: totals.design.size, outside: Object.keys(OUTSIDE).length }).toEqual({
+    expect({ cells: totals.cells, impossible: totals.impossible, design: all.size, rowsCover: totals.design.size, outside: Object.keys(OUTSIDE).length, xRows: ALL_TABLES.reduce((n, [, , rows]) => n + rows.filter((r) => r.x).length, 0) }).toEqual({
       cells: 2168,
       impossible: 1436,
       design: 33,
       rowsCover: 25, // 「開き直す」の 1 マスを、行から OUTSIDE に移した（見直しレビュー G2）
       outside: 8,
+      xRows: 1, // 設計書のマスに当てない「計画だけの確かめ」の行（理由 x つき）。増やすなら、理由を見る
     })
   })
 })

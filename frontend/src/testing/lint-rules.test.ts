@@ -5,6 +5,7 @@
 // さらに、規則を黙らせる disable コメントが「理由つき・決まった件数」だけであることを、全ファイルを読んで確かめる。
 import { describe, it, expect } from 'vitest'
 import { ESLint } from 'eslint'
+import tseslint from 'typescript-eslint'
 import { readFileSync, readdirSync } from 'node:fs'
 
 // frontend/ の直下（eslint.config.js がある場所）。__dirname は src/testing/（node の型は node-fs.d.ts のとおり、入れずに済ませている）
@@ -34,8 +35,11 @@ describe('テスト品質の lint：悪い例は止まる', () => {
     ['別名にした skip（呼ばずに取り出す）', `const s = it.skip\ns('x', () => { ${ok} })`, 'no-restricted-syntax'],
     ["添え字の skip（ctx['skip']）", `it('x', (ctx) => { ctx['skip'](); ${ok} })`, 'no-restricted-syntax'],
     ['分割代入の skip', `it('x', (ctx) => { const { skip } = ctx; skip(); ${ok} })`, 'no-restricted-syntax'],
+    ["添え字の only（it['only']）", `it['only']('x', () => { ${ok} })`, 'no-restricted-syntax'],
+    ['分割代入の only', `const { only } = it\nonly('x', () => { ${ok} })`, 'no-restricted-syntax'],
+    ['テンプレート文字列の skip（ctx[`skip`]）', "it('x', (ctx) => { ctx[`skip`](); " + ok + ' })', 'no-restricted-syntax'],
     // 絞る
-    ['it.only', `it.only('x', () => { ${ok} })`, 'vitest/no-focused-tests'],
+    ['it.only',`it.only('x', () => { ${ok} })`, 'vitest/no-focused-tests'],
     ['describe.only', `describe.only('x', () => { it('y', () => { ${ok} }) })`, 'vitest/no-focused-tests'],
     // 確かめない
     ['expect のないテスト', "it('x', () => { const a = 1 + 1; void a })", 'vitest/expect-expect'],
@@ -54,6 +58,11 @@ describe('テスト品質の lint：悪い例は止まる', () => {
     ['window.setTimeout', `it('x', () => { window.setTimeout(() => {}, 10); ${ok} })`, 'no-restricted-properties'],
     ["globalThis['setTimeout']", `it('x', () => { globalThis['setTimeout'](() => {}, 10); ${ok} })`, 'no-restricted-properties'],
     ['分割代入した setTimeout', `it('x', () => { const { setTimeout: st } = globalThis; void st; ${ok} })`, 'no-restricted-syntax'],
+    ['全体の入れ物を別名に（const g = globalThis）', `it('x', () => { const g = globalThis; g.setTimeout(() => {}, 10); ${ok} })`, 'no-restricted-syntax'],
+    ['あとから別名に（g = window）', `let g: unknown\nit('x', () => { g = window; void g; ${ok} })`, 'no-restricted-syntax'],
+    ['変数の名前で読む（globalThis[k]）', `it('x', () => { const k = 'setTimeout'; (globalThis as any)[k](() => {}, 10); ${ok} })`, 'no-restricted-syntax'],
+    ["文字の足し算で作った名前（globalThis['set' + 'Timeout']）", `it('x', () => { (globalThis as any)['set' + 'Timeout'](() => {}, 10); ${ok} })`, 'no-restricted-syntax'],
+    ['動的な取り込み（import(timers)）', `it('x', async () => { const m = await import('node:timers/promises'); await m.setTimeout(10); ${ok} })`, 'no-restricted-syntax'],
     ['待つ道具の取り込み（timers/promises）', `import { setTimeout as sleep } from 'node:timers/promises'\nit('x', async () => { await sleep(10); ${ok} })`, 'no-restricted-imports'],
     // 使われていない disable
     ['使われていない eslint-disable', `// eslint-disable-next-line no-restricted-globals -- 理由\nit('x', () => { ${ok} })`, 'null'],
@@ -104,18 +113,30 @@ const ALLOWED_DISABLE = /^\/\/ eslint-disable-next-line (no-restricted-globals|n
 const ALLOWED_COUNTS: Record<string, number> = { 'form-review.test.ts': 1 }
 
 /**
- * eslint の設定コメント（disable・enable・規則の設定を書き換えるもの・global の宣言）の行を拾う。
- * startOnly が真なら、行の頭（空白のあと）が // か /* の行だけを見る（このファイルのように、例の文字列を持つファイル用）
+ * eslint の設定コメント（disable・enable・規則の設定を書き換えるもの・global の宣言）を拾い、コメントの文字を返す。
+ * .ts・.tsx は構文木（パーサーが返すコメント）で読む：行末のコメントも、例の文字列を持つこのファイルも、同じ方法で正しく見られる
+ * （行の頭だけを見る方法だと、行末の disable でこのファイル自身を黙らせられた。再レビューの指摘）。
+ * .vue・.js・.mjs は構文木で読まないので、行の中に設定コメントの語があれば拾う。
  */
-function findEslintComments(src: string, startOnly: boolean): string[] {
-  const hits: string[] = []
-  for (const raw of src.replace(/\r/g, '').split('\n')) {
-    const line = raw.trim()
-    const isComment = line.startsWith('//') || line.startsWith('/*') || line.startsWith('*')
-    if (startOnly && !isComment) continue
-    if (/eslint-(disable|enable)|\/\*\s*(eslint\s|globals?\s)/.test(line)) hits.push(line)
+function findEslintComments(src: string, file = 'x.ts'): string[] {
+  if (/\.(ts|tsx)$/.test(file)) {
+    // パーサーの型は、parseForESLint を 1 引数・ast を unknown としてしか公開していないので、使う分だけ型を書く
+    type Parser = { parseForESLint(code: string, options: object): { ast: { comments?: Array<{ type: string; value: string }> } } }
+    const { ast } = (tseslint.parser as unknown as Parser).parseForESLint(src, { sourceType: 'module', ecmaVersion: 'latest', comment: true, range: true })
+    const hits: string[] = []
+    for (const c of ast.comments ?? []) {
+      const isLine = String(c.type) === 'Line'
+      // 行コメントは disable・enable の語を、ブロックコメントはそれに加えて先頭の「eslint 規則: …」「global 名前」を設定と見る
+      const isConfig = isLine ? /eslint-(disable|enable)/.test(c.value) : /eslint-(disable|enable)|^\s*(eslint|globals?|exported)\s/.test(c.value)
+      if (isConfig) hits.push(isLine ? `//${c.value}` : `/*${c.value}*/`)
+    }
+    return hits
   }
-  return hits
+  return src
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => /eslint-(disable|enable)|\/\*\s*(eslint\s|globals?\s)/.test(l))
 }
 
 function walk(dir: string): string[] {
@@ -140,24 +161,25 @@ describe('eslint-disable は、理由つき・決まった件数だけ', () => {
       '/* eslint vitest/expect-expect: off */',
       '/* global setTimeout */',
       'it.skip("x", () => {}) // eslint-disable-line',
+      '/** 説明 */ it.skip("x", () => {}) /* eslint-disable-line */',
     ]
     for (const l of badLines) {
       it(`「${l}」は、許す形に当てはまらない`, () => {
-        const hits = findEslintComments(l, false)
+        const hits = findEslintComments(l)
         expect(hits.length, '拾う').toBe(1)
         expect(ALLOWED_DISABLE.test(hits[0]), '許す形ではない').toBe(false)
       })
     }
     it('許す形（直後の 1 行・規則を名指し・理由つき）は許す', () => {
       const l = '// eslint-disable-next-line no-restricted-globals -- 理由：偽の時計の上で遅れを作る'
-      expect(ALLOWED_DISABLE.test(findEslintComments(l, false)[0])).toBe(true)
+      expect(ALLOWED_DISABLE.test(findEslintComments(l)[0])).toBe(true)
     })
     it('理由が短すぎる（8 字未満）・規則名がちがうものは許さない', () => {
       expect(ALLOWED_DISABLE.test('// eslint-disable-next-line no-restricted-globals -- 理由：なし')).toBe(false)
       expect(ALLOWED_DISABLE.test('// eslint-disable-next-line vitest/no-disabled-tests -- 理由：偽の時計の上で遅れを作る')).toBe(false)
     })
     it('設定コメントのない普通のコードは拾わない', () => {
-      expect(findEslintComments("it('x', () => { expect(1).toBe(1) })", false)).toEqual([])
+      expect(findEslintComments("it('x', () => { expect(1).toBe(1) })")).toEqual([])
     })
   })
 
@@ -168,7 +190,7 @@ describe('eslint-disable は、理由つき・決まった件数だけ', () => {
     const problems: string[] = []
     for (const f of files) {
       const name = f.slice(`${root}/src/`.length)
-      const hits = findEslintComments(readFileSync(f, 'utf8'), name === 'testing/lint-rules.test.ts')
+      const hits = findEslintComments(readFileSync(f, 'utf8'), name)
       if (hits.length > 0) found[name] = hits.length
       for (const h of hits) if (!ALLOWED_DISABLE.test(h)) problems.push(`${name}：許す形でない「${h.slice(0, 80)}」`)
     }

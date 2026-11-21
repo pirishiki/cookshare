@@ -2,7 +2,7 @@
 // 理由（PR #39 の見直しレビュー 2-2）：スマホでは、アプリを切りかえたあと OS がタブを殺すとき、pagehide が来ないことがある。
 // 預かりを持っていない間（まだ送っていない書きかけ・成功のあとに残した入力）は、離れる・pagehide でしか書かれず、その窓で入力が消える。
 // 隠れたときに書けば、殺されても書きかけが残る。同じ札は上書きなので、何回書いても 2 件にならない。
-// 書く中身は pagehide と同じ（stashUnsent。何を書くかは cookPlan.ts が決める）。
+// 書く中身は pagehide と同じ（stashUnsent。何を書くかは cookPlan.ts が決める）。場面は docs/screen-design-stage3.md の SC80・SC81。
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { mountAt, settle, click, type Ctx } from './testing/harness'
 import { isCookPost, isTipPut } from './testing/fakeApi'
@@ -119,4 +119,37 @@ describe('タブが隠れたとき（visibilitychange）にも、書きかけを
     await visibilityChange('hidden')
     expect(entryCount(ctx)).toBe(1)
   })
+
+  it('送っている間に入力を直して隠れる → 同じ札・直した入力で「送った」に書き直す（A1）', async () => {
+    const { api, me, r1 } = world()
+    const ctx = await mountAt(urlOf(r1), { api, user: me })
+    await ctx.press(CK.FAIL)
+    await ctx.type(CK.MEMO_LABEL, MEMO)
+    api.hold(isCookPost)
+    click(ctx.get(CK.RECORD))
+    await settle(4)
+    const key = pendingOf(ctx, me.id, r1.id)?.cook?.key
+    expect(pendingOf(ctx, me.id, r1.id)?.cook?.sent, '（準備）送る直前は「送っていない」').toBe(false)
+    await ctx.type(CK.MEMO_LABEL, MEMO + '。直した')
+    await visibilityChange('hidden')
+    expect(pendingOf(ctx, me.id, r1.id)?.cook).toMatchObject({ key, note: MEMO + '。直した', sent: true })
+  })
+
+  it('画面を離れたあとに隠れても、外れた画面は預かりを書かない（リスナーを外している）', async () => {
+    const { api, me, r1 } = world()
+    const ctx = await mountAt(urlOf(r1), { api, user: me })
+    await ctx.press(CK.FAIL)
+    await ctx.type(CK.MEMO_LABEL, MEMO)
+    await ctx.router.push('/')
+    await settle(4)
+    expect(pendingOf(ctx, me.id, r1.id)?.cook, '（準備）離れるときに書かれた').toMatchObject({ note: MEMO })
+    // 預かりを空にしてから隠れる：外れた画面のリスナーが残っていれば、古い入力で書き直してしまう
+    ctx.sessionStorage.removeItem(PENDING_COOK_KEY)
+    await visibilityChange('hidden')
+    expect(pendingOf(ctx, me.id, r1.id)).toBeNull()
+  })
+
+  // ※別の画面が送っている間（inFlightElsewhere）に隠れる・ログアウトだけ・別の人がログインしている場合は、
+  //   どれも stashUnsent の同じ分岐を通る（pagehide と同じ関数）。分岐ごとの結果は cooks-matrix.test.ts（planCook の全マス）が見る。
+  //   ログアウト・別の人は、画面を離れる操作が先に預かりを書き、外れた画面には visibilitychange が届かないので、この経路では起こせない。
 })
