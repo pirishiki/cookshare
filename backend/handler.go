@@ -196,14 +196,27 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Allow", "GET, POST")
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
 		}
+	case path == "/api/me/received":
+		// 届いたこと（自分のレシピに付いた、ほかの人の good の記録。tips.go）
+		a.only(w, r, http.MethodGet, a.listReceived)
+	case strings.HasPrefix(path, "/api/tips/"):
+		// なるほど：/api/tips/{id}/thanks（PUT・DELETE。tips.go）。ほかの下の道・読めない番号は、メソッドによらず 404
+		a.handleTipsRoute(w, r)
 	case strings.HasPrefix(path, "/api/cooks/"):
-		// あとからコツを付ける・置きかえる（本人の good の記録だけ）：/api/cooks/{id}/tip（PUT だけ）
+		// コツ（本人の記録だけ）：/api/cooks/{id}/tip。PUT＝あとから付ける・置きかえる（cooks.go）、DELETE＝消す（tips.go）
 		if id, ok := cookTipID(path); ok {
 			if id == 0 {
 				writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
 				return
 			}
-			a.only(w, r, http.MethodPut, func(w http.ResponseWriter, r *http.Request) { a.putCookTip(w, r, id) })
+			switch r.Method {
+			case http.MethodPut:
+				a.putCookTip(w, r, id)
+			case http.MethodDelete:
+				a.deleteCookTip(w, r, id)
+			default:
+				methodNotAllowed(w, "PUT, DELETE")
+			}
 			return
 		}
 		// 記録の削除（本人だけ）。番号として読めなければ、メソッドによらず 404
@@ -216,6 +229,15 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 		// 作ってみた：/api/recipes/{id}/cooks（POST）・/cooks/mine（GET）
 		if id, mine, ok := cookRoute(path); ok {
 			a.handleCookRoute(w, r, id, mine)
+			return
+		}
+		// みんなのコツの一覧：/api/recipes/{id}/tips（GET だけ。札なしでも読める。tips.go）。番号として読めなければ、メソッドによらず 404
+		if id, ok := recipeTipsID(path); ok {
+			if id == 0 {
+				writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+				return
+			}
+			a.only(w, r, http.MethodGet, func(w http.ResponseWriter, r *http.Request) { a.listTips(w, r, id) })
 			return
 		}
 		// 差分 /api/recipes/{id}/diff・家系図 /api/recipes/{id}/family（GET だけ。札は不要）。

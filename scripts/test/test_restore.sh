@@ -1603,11 +1603,11 @@ DELETE FROM sqlite_sequence WHERE name = 'cooks';"
   assert_restore_success "$FAKE_DB"
   assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000007" "行がなかった cooks の番号"
 
-  CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log の表がない）"
+  CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log・tip_thanks の表がない）"
   reset_restore_state
   reset_fake_logs
   prep_object
-  db_sql "$FAKE_OBJECT" "DROP TABLE tips; DROP TABLE cook_keys; DROP TABLE cooks; DROP TABLE write_log;"
+  db_sql "$FAKE_OBJECT" "DROP TABLE tip_thanks; DROP TABLE tips; DROP TABLE cook_keys; DROP TABLE cooks; DROP TABLE write_log;"
   assert_eq "$(seq_of "$FAKE_OBJECT" cooks)" "なし" "（準備）cooks の行が消えていない"
   run_script restore
   assert_rc 0

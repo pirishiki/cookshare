@@ -19,12 +19,12 @@ STORE_GO="$REPO_ROOT/backend/store.go"
 BASH_BIN="$(command -v bash)"
 ORIG_PATH="$PATH"
 
-# アプリの表 14 こ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes・post_log・cooks・cook_keys・tips・write_log は migrate が作る）。
+# アプリの表 15 こ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes・post_log・cooks・cook_keys・tips・write_log・tip_thanks は migrate が作る）。
 # 増えたら ここ・APP_SCHEMA・script の ADDED_LATER_TABLES を直す（infrastructure.md 4.5）
 # （S3 のテストが store.go と照らして、足し忘れを見つける）
-APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log)
+APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks)
 # 中身を比べる表（refresh_tokens は revoked が変わるので別に比べる）
-PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log)
+PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks)
 
 # 戻した DB の持ち主（C4）。root（Docker）で動くときは nobody にして、持ち主を変える処理が本当に効いたかを見る
 if [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
@@ -33,7 +33,7 @@ else
   SVC_USER="$(id -un)"
 fi
 
-# store.go が作る表（schema と、migrate が作る deleted_recipes・post_log）と同じ形（テスト用の本物そっくりの DB を作る）
+# store.go が作る表（schema と、migrate が作る deleted_recipes・post_log・第 3 段階の表）と同じ形（テスト用の本物そっくりの DB を作る）
 APP_SCHEMA="
 CREATE TABLE IF NOT EXISTS users (
 	id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -137,6 +137,11 @@ CREATE TABLE IF NOT EXISTS write_log (
 	user_id    INTEGER NOT NULL,
 	kind       TEXT NOT NULL,
 	created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tip_thanks (
+	tip_id  INTEGER NOT NULL REFERENCES tips(id) ON DELETE CASCADE,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	PRIMARY KEY (tip_id, user_id)
 );
 "
 
@@ -1063,7 +1068,7 @@ make_empty_sqlite() { # パス
   db_sql "$1" "CREATE TABLE unrelated(x INTEGER); INSERT INTO unrelated VALUES (1);"
 }
 
-# アプリの表（APP_TABLES の 10）はあるが、中身が 1 行もない DB（サーバーが新しく作った空の DB のつもり。integrity_check は ok）
+# アプリの表（APP_TABLES の全部）はあるが、中身が 1 行もない DB（サーバーが新しく作った空の DB のつもり。integrity_check は ok）
 make_empty_app_db() { # パス
   rm -f -- "$1" "$1-wal" "$1-shm" "$1-journal"
   sqlite3 -batch "$1" "$APP_SCHEMA"

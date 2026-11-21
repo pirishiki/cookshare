@@ -2,7 +2,7 @@ package main
 
 // 第 3 段階 3-1 の画面の PR で足した道：PUT /api/cooks/{id}/tip（あとからコツを付ける・置きかえる）。
 // 決まりの本体は docs/api-design-stage3.md の 4 節（本人の good の記録だけ・置きかえ・fail は 400・成功は 204）と 8 節（tip の速さ・満杯）。
-// 場面は docs/scenarios-stage3.md の TP2（付ける・置きかえ）・TP3（fail は 400）・TP9〜TP13（この PR で足した場面）。
+// 場面は docs/scenarios-stage3.md の TP2（付ける・置きかえ）・TP3（fail は 400）・TP9〜TP13（この PR で足した場面）。DELETE の場面は tips_thanks_test.go の TP14。
 // 実装より先に書いた落ちるテスト。HTTP 越し（NewHandler）と SQL だけで確かめる。
 
 import (
@@ -86,13 +86,12 @@ func TestCooks_TP9_PutTipOwnerAndRoute(t *testing.T) {
 		t.Fatalf("404 なのに tips が増えた")
 	}
 	assertErr(t, e.putTip("", id, map[string]any{"body": "コツ"}), 401, "unauthorized")
-	// メソッドちがいは 405（Allow: PUT）。番号として読めない・下の道がちがうものは、メソッドによらず 404
+	// メソッドちがいは 405（Allow は PUT と DELETE。DELETE は 3-2 の PR ① で使えるようになった。TP14）。番号として読めない・下の道がちがうものは、メソッドによらず 404
 	rec := e.call("GET", fmt.Sprintf("/api/cooks/%d/tip", id), nil, a.access)
 	assertErr(t, rec, 405, "method_not_allowed")
-	if rec.Header().Get("Allow") != "PUT" {
-		t.Errorf("Allow = %q、期待 PUT", rec.Header().Get("Allow"))
+	if got := allowSet(rec); got != "DELETE,PUT" {
+		t.Errorf("Allow = %q、期待 DELETE と PUT", got)
 	}
-	assertErr(t, e.call("DELETE", fmt.Sprintf("/api/cooks/%d/tip", id), nil, a.access), 405, "method_not_allowed") // DELETE は 3-2 で作る
 	assertErr(t, e.call("PUT", "/api/cooks/abc/tip", map[string]any{"body": "x"}, a.access), 404, "not_found")
 	assertErr(t, e.call("PUT", "/api/cooks/0/tip", map[string]any{"body": "x"}, a.access), 404, "not_found")
 	assertErr(t, e.call("PUT", fmt.Sprintf("/api/cooks/%d/tips", id), map[string]any{"body": "x"}, a.access), 404, "not_found")
