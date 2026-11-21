@@ -917,13 +917,11 @@ func TestRF03_BadRefreshTokens(t *testing.T) {
 		})
 	}
 	t.Run("文字でない値", func(t *testing.T) {
-		// 数や配列は読み取れない形：400 か 401（どちらにしても 500 にしない）
+		// 数や配列は「使えない札」：401（api-design-minimum.md の refresh の行。範囲外の数 1e999 もふくむ。500 にしない）
 		for _, v := range []any{123, []string{"a"}, map[string]any{"a": 1}, true} {
-			rec := e.call("POST", "/api/auth/refresh", map[string]any{"refreshToken": v}, "")
-			if rec.Code != 400 && rec.Code != 401 {
-				t.Errorf("%v: 状態番号 %d（400 か 401 のはず）", v, rec.Code)
-			}
+			assertErr(t, e.call("POST", "/api/auth/refresh", map[string]any{"refreshToken": v}, ""), 401, "unauthorized")
 		}
+		assertErr(t, e.call("POST", "/api/auth/refresh", `{"refreshToken":1e999}`, ""), 401, "unauthorized")
 	})
 	// 本物は影響を受けていない
 	okMap(t, e.refresh(s.refresh), 200)

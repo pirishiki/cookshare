@@ -21,8 +21,8 @@
 | --- | --- | --- | --- |
 | POST | `/api/auth/register` | 不要 | 登録。201 `{"user": ユーザー}`（札は返さない） |
 | POST | `/api/auth/login` | 不要 | ログイン。200 `{"accessToken", "refreshToken", "user"}`。合わない 401（`bad_credentials`）、試しすぎ 429（`too_many`） |
-| POST | `/api/auth/refresh` | 不要 | 取り直し。送る `{"refreshToken"}`。200 `{"accessToken"}`。だめなら 401（`unauthorized`、`detail`＝「もう一度ログインしてください」）。欄がない・空の文字（`""`）は 400（`fields.refreshToken`）。**空白だけの文字は「使えない札」として 401** |
-| POST | `/api/auth/logout` | あってもなくてもよい | ログアウト。送る `{"refreshToken"}`。204（中身なし）。知らない・期限切れ・すでに使えない札・空白だけの札でも 204。欄がない・空の文字は 400。有効なアクセストークンがついていれば、その札の `jti` も使えなくする |
+| POST | `/api/auth/refresh` | 不要 | 取り直し。送る `{"refreshToken"}`。200 `{"accessToken"}`。だめなら 401（`unauthorized`、`detail`＝「もう一度ログインしてください」）。欄がない・`null`・空の文字（`""`）は 400（`fields.refreshToken`）。**空白だけの文字・文字でない値（数〔1e999 のように範囲外の大きな数もふくむ〕・配列・`{}`・`true`）・形のちがう文字（NUL を含むなど）は「使えない札」として 401**。本文の中の壊れた字（UTF-8 として読めない並び・対でないサロゲート）は、本文全体が 400 |
+| POST | `/api/auth/logout` | あってもなくてもよい | ログアウト。送る `{"refreshToken"}`。204（中身なし）。知らない・期限切れ・すでに使えない札・空白だけの札・**文字でない値（数〔1e999 のように範囲外の大きな数もふくむ〕・配列・`{}`・`true`）や形のちがう文字（NUL を含むなど）の札**でも 204（「使えない札」として扱い、保存は何も変わらず、ほかの人の札も生きている）。欄がない・`null`・空の文字は 400。本文の中の壊れた字（UTF-8 として読めない並び・対でないサロゲート）は、本文全体が 400。有効なアクセストークンがついていれば、その札の `jti` も使えなくする |
 | GET | `/api/auth/me` | 必要 | 自分の情報。200 `{"user": ユーザー}` |
 | POST | `/api/recipes` | 必要 | レシピの投稿。ヘッダー `Idempotency-Key`（任意。画面は必ずつける）。最初は 201 `{"recipe": 詳細}`。同じ人が同じキーで送り直したときは、作り直さず、最初のレシピを 200 で返す（**返す内容は「いまの内容」**。最初のあとに編集されていれば、編集後の内容）。消されていれば 404 |
 | GET | `/api/recipes` | 不要 | 一覧。`?sort=created`（既定）・`?sort=updated`・`?sort=arranged`（アレンジが多い順。api-design-arrange.md 9 節）、`?before=<目印>`（任意）。200 `{"items": [一覧の 1 件], "nextBefore": <目印か null>}`。`sort` が上の 3 つ以外（空・大文字を含む）は 400（`fields.sort`） |
@@ -43,7 +43,7 @@
 - **見えない字だけなら空**：前後を取ったあと、残りが「見えない字」だけなら「空」と同じに扱う。見えない字＝上の字に加えて、書式の字（Unicode の Cf）・表示されない字（Other_Default_Ignorable_Code_Point）・異体字の選択（Variation_Selector）・点字の空白（U+2800）。例：U+061C・U+034F・U+17B4・U+180B〜U+180D・U+FE0F だけ。旗や ZWJ の絵文字は、目に見える字をふくむので空にならない。
 - **使えない字（どの文字の欄でも 400。`fields.<欄>` ＝「使えない文字がふくまれています」。メールは「正しいメールアドレスを入力してください」）**：UTF-8 として読めない並び・制御文字（改行・復帰・タブは、説明や手順の途中なら使える）・向きを変える字（U+202A〜U+202E・U+2066〜U+2069）。**メールは、さらに途中に見えない字・空白があっても 400**（見た目が同じで中身がちがうメールを作らせない）。取りのぞく処理と判定は 1 か所にまとめ、全部の文字の欄が通る（ユーザー名は半角英数字と `_` だけ、パスワードは表示しない）。ログインのメールも同じ取り方をする。
 - **黙って別の字に化ける本文は、読む前に 400**（2026-11-10）：本文の中に、UTF-8 として読めない並び（U+D800 を UTF-8 で書いた `ED A0 80` など）や、**対になっていないサロゲートの `\u` エスケープ**（`\ud800` だけ・`\ud800a`・`\udc00` だけ）があると、Go の JSON が黙って U+FFFD（�）に置きかえて、入れた字とちがう字で保存してしまう（パスワードなら別の字でも同じパスワードになる）。そのため、本文を読む入口（`decodeStrict`）で断り、`code` ＝ `invalid`・`detail` ＝「送られてきた内容を読み取れませんでした」の 400 にする（どの API の本文も同じ。ログインの本文もふくむ）。対になっている（絵文字など）ものと、バックスラッシュそのものを書いた `\\ud800` は通る。画面でも同じ字を「使えない文字」として止める。
-- **空の行は取りのぞく**：手順は空の文字（前後の空白だけのものもふくむ）を、材料は名前も量も空の行を取りのぞく。名前が空で量だけある行は 400（`fields.ingredients`）。取りのぞいて 0 行・0 個は 400。`position` は、取りのぞいたあとの順で 0 から。
+- **空の行は取りのぞく**：手順は空の文字（前後の空白だけのものもふくむ）を、材料は名前も量も空の行を取りのぞく。名前が空で量だけある行は 400（`fields.ingredients`）。取りのぞいて 0 行・0 個は 400。`position` は、取りのぞいたあとの順で 0 から。**`null` の行（`ingredients: [null, …]`・`steps: [null, …]`）は、空の行と同じに取りのぞく**（名前と量が `null` の行も同じ。2026-11-21 にユーザーが決定。失う入力がなく、投稿の本文でも `parentCopy` の中でも同じ扱いにしているため。この決まりの本体はここだけ。確かめ方は docs/scenarios-broken-inputs.md の 4 節）。
 
 ## 3. 送るもの・返すもの
 
@@ -66,7 +66,7 @@
 }
 ```
 
-`description`・`cookingMinutes`・`servings` は書かなくてもよい（返事では、書いていなければ `description` は `""`、あとの 2 つは `null`）。
+`description`・`cookingMinutes`・`servings` は書かなくてもよい（返事では、書いていなければ `description` は `""`、あとの 2 つは `null`）。**省略できる欄の `null` は、書かないのと同じ**（2026-11-21 に明文化。コードはもとからそう動いていた）：レシピの `description`・`cookingMinutes`・`servings`・材料の `amount`、作ってみたの `tip`・`note`・`reasons`、アレンジの `parentCopy`。必須の欄（`title`・`ingredients`・`steps`・`result`・`version` など）の `null` は 400。この決まりの本体はここだけ（確かめは `backend/broken_inputs_sweep_test.go` の `TestBrokenSweep_OptionalNullsMeanOmitted`）。
 
 **レシピの詳細（`recipe`）**：`{"id", "title", "description", "ingredients": [{"name", "amount"}], "steps": [文字], "cookingMinutes", "servings", "author": {"id", "username", "displayName"}, "createdAt", "updatedAt", "version"}`。`ingredients`・`steps` は**入れた順**。`version` は整数（作ったとき 1、編集が成功するたびに +1）。`updatedAt` は作ったとき `createdAt` と同じ、編集のたびに「いま」になる。
 

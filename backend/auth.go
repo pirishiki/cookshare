@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -635,9 +636,11 @@ func (a *App) loadUser(id int64) (userJSON, bool, error) {
 // 取り直し・ログアウト
 // ---------------------------------------------------------------------------
 
-// refreshRequest の RefreshToken は、文字でない値（数・配列など）も受けて、あとで断る
+// refreshRequest の RefreshToken は、文字でない値（数・配列など）も受けて、あとで断る。
+// 生の JSON のまま受ける：`any` で読むと、float64 に収まらない数（1e999 など）が本文全体の読み取り失敗（400）になり、
+// 「どんな札でも logout は 204」の約束がくずれるため（2026-11-21 にユーザーが A で決定）
 type refreshRequest struct {
-	RefreshToken any `json:"refreshToken"`
+	RefreshToken json.RawMessage `json:"refreshToken"`
 }
 
 // uuidV4 は、リフレッシュトークンの形（UUID バージョン 4）
@@ -650,11 +653,14 @@ func readRefreshToken(w http.ResponseWriter, r *http.Request) (token string, val
 	if !readJSON(w, r, &in) {
 		return "", false, false
 	}
-	if in.RefreshToken == nil {
+	raw := bytes.TrimSpace(in.RefreshToken)
+	if len(raw) == 0 || string(raw) == "null" { // 欄がない・null
 		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"refreshToken": textRefreshEmpty})
 		return "", false, false
 	}
-	s, isString := in.RefreshToken.(string)
+	// JSON の文字列のときだけ文字として読む。数（範囲外もふくむ）・配列・オブジェクト・true は、文字でない値
+	var s string
+	isString := raw[0] == '"' && json.Unmarshal(raw, &s) == nil
 	// 空の文字だけが 400。空白だけの文字は「使えない札」として扱う（取り直しは 401、ログアウトは 204）
 	if isString && s == "" {
 		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"refreshToken": textRefreshEmpty})
