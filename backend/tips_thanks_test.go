@@ -1266,6 +1266,19 @@ func TestTips_TP22_ScriptsKnowTable(t *testing.T) {
 		if !containsString(later, "tip_thanks") {
 			t.Errorf("%s の ADDED_LATER_TABLES に tip_thanks がない: %v", script, later)
 		}
+		if script == "restore.sh" {
+			// 番号を 10 億進める表（SEQ_TABLES）に tip_thanks を入れない（番号を持たない）。「ある」の対：cooks・tips は入っている
+			seq, ok := shellArray(body, "SEQ_TABLES")
+			if !ok {
+				t.Fatalf("restore.sh に SEQ_TABLES=(...) がない")
+			}
+			if containsString(seq, "tip_thanks") {
+				t.Errorf("restore.sh の SEQ_TABLES に tip_thanks がある（番号を持たない表）: %v", seq)
+			}
+			if !containsString(seq, "cooks") || !containsString(seq, "tips") {
+				t.Errorf("restore.sh の SEQ_TABLES に cooks・tips がない: %v", seq)
+			}
+		}
 		required, _ := shellArray(body, "REQUIRED_TABLES")
 		if containsString(required, "tip_thanks") {
 			t.Errorf("%s の REQUIRED_TABLES に tip_thanks がある（古いバックアップを戻せなくなる）", script)

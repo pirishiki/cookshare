@@ -183,12 +183,15 @@ var cookTableSteps = []string{
 	"CREATE INDEX IF NOT EXISTS cooks_recipe_result ON cooks (recipe_id, result, user_id)",
 	"CREATE INDEX IF NOT EXISTS cooks_user_recipe ON cooks (user_id, recipe_id, id)",
 	cookKeysTable,
+	// 3-2：届いたこと（tips.go の receivedAllQuery・receivedOneQuery）が、レシピごとの新しい good を番号の順に、
+	// 表を読まずに索引だけで引く索引（user_id まで入れて、ほかの人の記録かを索引の中で見る。測った数は docs/api-design-stage3.md の 4 節の「速さ（測った数）」の箇条）
+	"CREATE INDEX IF NOT EXISTS cooks_recipe_good_id ON cooks (recipe_id, result, id, user_id)",
 	tipsTable,
 	// 3-2：コツの一覧（レシピごと）を、表を全部読まずに引く索引。レシピの削除の CASCADE もこれで引く
 	"CREATE INDEX IF NOT EXISTS tips_recipe_id ON tips (recipe_id, id)",
 	// tip_thanks は write_log の索引より前に作る（移行の最後の文が失敗したときも、tip_thanks が残らないことを TP22 が確かめられるように）
 	// user_id だけの索引は付けない：利用者を消す機能はなく（手で消したときの CASCADE が表を全部読むだけ）、
-	// 索引があると、コツ・レシピの削除で消すなるほどの行ごとに索引も直すので、10 万行の削除が約 0.75 秒かかる（索引なしは約 0.18 秒。2026-11-21 に手元で測った）
+	// 索引があると、コツ・レシピの削除で消すなるほどの行ごとに索引も直すので、削除がかえって遅くなる（測った数は docs/api-design-stage3.md の 2 節の「索引」の箇条）
 	tipThanksTable,
 	writeLogTable,
 	"CREATE INDEX IF NOT EXISTS write_log_user_kind_created ON write_log (user_id, kind, created_at)",

@@ -13,7 +13,7 @@ import (
 //   - GET /api/recipes/{id}/tips?before=  コツの一覧（なるほどの多い順・同数は新しい順。札なしでも読める）
 //   - PUT・DELETE /api/tips/{id}/thanks   なるほど（1 人 1 回。自分のコツには PUT は 403、DELETE は 204 で何もしない）
 //   - DELETE /api/cooks/{id}/tip           コツを消す（本人の記録だけ。コツのない記録・2 回目は 404）
-//   - GET /api/me/received                 届いたこと（自分のレシピに付いた、ほかの人の good の記録。新しい順・50 件）
+//   - GET /api/me/received?recipe=         届いたこと（自分のレシピに付いた、ほかの人の good の記録。新しい順・50 件。?recipe でそのレシピだけ）
 // なるほど・コツを消す・読む道は、上限（L1・速さ）で断らない（8 節：付ける・外す・読む・消す道は断らない）。write_log にも足さない。
 
 const maxReceived = 50 // 届いたことの件数（8 節の「1 回の返事の大きさ」）
@@ -339,24 +339,54 @@ type receivedItemJSON struct {
 	CreatedAt   string             `json:"createdAt"`
 }
 
-// receivedQuery は、自分（?1）のレシピに付いた、ほかの人の good の記録を、新しい順（記録の番号の大きい順）に ?2 件。
-// レシピが消えた記録は、レシピとの JOIN で出ない（記録は残るが、届け先のレシピがない）。題は今のレシピの題。
-// 自分のレシピを索引 recipes_user_id で引き、レシピごとの good を索引 cooks_recipe_result で引く（cooks を全部は読まない）
-const receivedQuery = `SELECT c.id, c.recipe_id, r.title, c.user_id, u.display_name, c.created_at
+// receivedCooksOf は、届いたことの 2 つの問い合わせに共通の形。レシピ r ごとに、ほかの人（?1 でない人）の good を
+// 新しい順に ?2 件だけ、索引 cooks_recipe_good_id（recipe_id, result, id, user_id）から引く（レシピの good を全部集めて並べない）。
+// そのあと、集めた分（多くてもレシピの数 × ?2 件）を番号の大きい順（新しい順。時計が戻っても入れかわらない）に並べ、?2 件を返す。
+// レシピが消えた記録は、レシピとの JOIN で出ない（記録は残るが、届け先のレシピがない）。題は今のレシピの題
+const receivedCooksOf = `SELECT c.id, c.recipe_id, r.title, c.user_id, u.display_name, c.created_at
   FROM recipes r
-  JOIN cooks c ON c.recipe_id = r.id AND c.result = 'good' AND c.user_id <> ?1
-  JOIN users u ON u.id = c.user_id
+  JOIN cooks c ON c.id IN (SELECT k.id FROM cooks k
+                            WHERE k.recipe_id = r.id AND k.result = 'good' AND k.user_id <> ?1
+                            ORDER BY k.id DESC LIMIT ?2)
+  JOIN users u ON u.id = c.user_id`
+
+// receivedAllQuery は、自分（?1）のレシピ全部（索引 recipes_user_id で引く）。receivedOneQuery は、1 つのレシピ（?3。番号の主キーで引き、
+// 持ち主が自分でなければ 0 件。あるかを教えない）。?3 を「0 なら全部」の 1 つの文にまとめないのは、まとめると番号の主キーを使えず、
+// 統計（ANALYZE）があるときに recipes を全部読む計画になることがあるため（2026-11-22 に手元で見た）
+const (
+	receivedAllQuery = receivedCooksOf + `
  WHERE r.user_id = ?1
  ORDER BY c.id DESC
  LIMIT ?2`
+	receivedOneQuery = receivedCooksOf + `
+ WHERE r.id = ?3 AND r.user_id = ?1
+ ORDER BY c.id DESC
+ LIMIT ?2`
+)
 
-// listReceived は、届いたこと。既読の状態は持たない（読むだけ。何も書かない）
+// listReceived は、届いたこと。既読の状態は持たない（読むだけ。何も書かない）。
+// ?recipe={id} があれば、そのレシピの分だけ（レシピの詳細の「届いたこと」用）。判定の順：札（401）→ ? の値が URL として読めない（400）→
+// recipe の形（400 fields.recipe。番号の形はレシピの道と同じ parseRecipeID。2 つ付いたら最初の値）→ 読む（自分のレシピでない・ない・消えたは 0 件）
 func (a *App) listReceived(w http.ResponseWriter, r *http.Request) {
 	user, ok := a.requireUser(w, r)
 	if !ok {
 		return
 	}
-	rows, err := a.store.db.Query(receivedQuery, user.ID, maxReceived)
+	val, found, ok := queryValue(r.URL.RawQuery, "recipe")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid", textReadFail, nil)
+		return
+	}
+	query, args := receivedAllQuery, []any{user.ID, maxReceived}
+	if found {
+		id, valid := parseRecipeID(val)
+		if !valid {
+			writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"recipe": "レシピの番号が正しくありません"})
+			return
+		}
+		query, args = receivedOneQuery, []any{user.ID, maxReceived, id}
+	}
+	rows, err := a.store.db.Query(query, args...)
 	if err != nil {
 		serverError(w, "届いたことの読み出しに失敗", err)
 		return

@@ -1034,7 +1034,8 @@ db_sql() { # DB SQL
   sqlite3 -batch "$1" "$2"
 }
 
-# レシピなど入りの DB を作る。第 2 引数は目印（題名などの末尾に付く）。journal は DELETE（1 ファイル）
+# レシピなど入りの DB を作る。第 2 引数は目印（題名などの末尾に付く）。journal は DELETE（1 ファイル）。
+# APP_TABLES の表には、どれにも 1 行以上入れる（tables_diff が、空どうしの比べで「同じ」と言わないように。2026-11-22 に第 3 段階の表にも足した）
 make_db() { # パス [目印]
   local db=$1 tag=${2:-S3版}
   # 同じ場所に作り直すとき（ループの周回・前の準備の残り）に、INSERT が UNIQUE 違反で大量のエラーを出さないよう、先に消す
@@ -1054,6 +1055,14 @@ INSERT INTO refresh_tokens(user_id,token_hash,revoked,expires_at) VALUES
 INSERT INTO revoked_tokens(jti,expires_at) VALUES ('jti-1-$tag','2099-01-01T00:00:00Z');
 INSERT INTO login_attempts(email,failed_count,locked_until,updated_at) VALUES ('alice.leaktest@example.com',2,NULL,'2026-11-05T00:00:00Z');
 INSERT INTO idempotency_keys(user_id,key,recipe_id,created_at) VALUES (1,'key-1',1,'2026-11-06T00:00:00Z');
+INSERT INTO deleted_recipes(id,root_recipe_id,generation) VALUES (9,9,0);
+INSERT INTO post_log(user_id,created_at) VALUES (1,'2026-11-06T00:00:00Z');
+INSERT INTO cooks(id,user_id,recipe_id,recipe_title,result,reasons,note,created_at) VALUES
+ (1,2,1,'カレー-$tag','good','','','2026-11-07T00:00:00Z'),(2,2,1,'カレー-$tag','fail','moisture','メモ-$tag','2026-11-07T00:00:01Z');
+INSERT INTO cook_keys(user_id,key,cook_id) VALUES (2,'ck-$tag',1);
+INSERT INTO tips(id,cook_id,recipe_id,user_id,body,created_at) VALUES (1,1,1,2,'コツ-$tag','2026-11-07T00:00:00Z');
+INSERT INTO tip_thanks(tip_id,user_id) VALUES (1,1);
+INSERT INTO write_log(user_id,kind,created_at) VALUES (2,'cook','2026-11-07T00:00:00Z'),(2,'tip','2026-11-07T00:00:00Z');
 SQL
 }
 
