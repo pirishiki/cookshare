@@ -131,7 +131,7 @@ const postLogTable = `CREATE TABLE IF NOT EXISTS post_log (
 	created_at TEXT NOT NULL
 )`
 
-// 第 3 段階 3-1「作ってみた」の表（docs/api-design-stage3.md の 2 節。使う側は cooks.go）。migrate の 1 つのトランザクションの中で作る。
+// 第 3 段階の表（docs/api-design-stage3.md の 2 節。使う側は cooks.go・tips.go）。migrate の 1 つのトランザクションの中で作る。
 // 表の一覧は scripts の ADDED_LATER_TABLES・scripts/test/lib.sh にも書く。
 // scripts/test の S3 が store.go の「CREATE TABLE IF NOT EXISTS <名前>」から表の一覧を取るので、表の定義はこのファイルに置き、この書き方を変えない。
 // cooks・cook_keys の recipe_id・cook_id には外部キーを付けない（レシピを消しても本人の記録を残す・消した記録を番号札で生き返らせない。9 節）
@@ -167,6 +167,14 @@ const (
 	kind       TEXT NOT NULL,
 	created_at TEXT NOT NULL
 )`
+	// 「なるほど」（3-2。docs/api-design-stage3.md の 2 節・4 節）。1 人 1 回を複合の主キーで守る（2 回押し・2 つのタブでも 1 行）。
+	// 番号（id）は持たない（戻しで番号を進める表にも入らない。12 節）。
+	// コツ・利用者が消えたら行も消える（ON DELETE CASCADE。コツは記録・レシピの削除でも CASCADE で消えるので、9 節の「tip_thanks も消える」はここで守る）
+	tipThanksTable = `CREATE TABLE IF NOT EXISTS tip_thanks (
+	tip_id  INTEGER NOT NULL REFERENCES tips(id) ON DELETE CASCADE,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	PRIMARY KEY (tip_id, user_id)
+)`
 )
 
 // cookTableSteps は、migrate が作る表と索引（数える問い合わせを、表を全部読まずに答えるための索引つき）
@@ -175,7 +183,16 @@ var cookTableSteps = []string{
 	"CREATE INDEX IF NOT EXISTS cooks_recipe_result ON cooks (recipe_id, result, user_id)",
 	"CREATE INDEX IF NOT EXISTS cooks_user_recipe ON cooks (user_id, recipe_id, id)",
 	cookKeysTable,
+	// 3-2：届いたこと（tips.go の receivedAllQuery・receivedOneQuery）が、レシピごとの新しい good を番号の順に、
+	// 表を読まずに索引だけで引く索引（user_id まで入れて、ほかの人の記録かを索引の中で見る。測った数は docs/api-design-stage3.md の 4 節の「速さ（測った数）」の箇条）
+	"CREATE INDEX IF NOT EXISTS cooks_recipe_good_id ON cooks (recipe_id, result, id, user_id)",
 	tipsTable,
+	// 3-2：コツの一覧（レシピごと）を、表を全部読まずに引く索引。レシピの削除の CASCADE もこれで引く
+	"CREATE INDEX IF NOT EXISTS tips_recipe_id ON tips (recipe_id, id)",
+	// tip_thanks は write_log の索引より前に作る（移行の最後の文が失敗したときも、tip_thanks が残らないことを TP22 が確かめられるように）
+	// user_id だけの索引は付けない：利用者を消す機能はなく（手で消したときの CASCADE が表を全部読むだけ）、
+	// 索引があると、コツ・レシピの削除で消すなるほどの行ごとに索引も直すので、削除がかえって遅くなる（測った数は docs/api-design-stage3.md の 2 節の「索引」の箇条）
+	tipThanksTable,
 	writeLogTable,
 	"CREATE INDEX IF NOT EXISTS write_log_user_kind_created ON write_log (user_id, kind, created_at)",
 }
@@ -347,7 +364,7 @@ func migrate(db *sql.DB) (err error) {
 		}
 	}
 
-	// 第 3 段階 3-1「作ってみた」の表（cooks・cook_keys・tips・write_log。docs/api-design-stage3.md の 2 節）。同じトランザクションの中で作る
+	// 第 3 段階の表（3-1 の cooks・cook_keys・tips・write_log と、3-2 の tip_thanks。docs/api-design-stage3.md の 2 節）。同じトランザクションの中で作る
 	for _, q := range cookTableSteps {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			return err

@@ -19,7 +19,7 @@ const skipSelectors = ['skip', 'skipIf', 'runIf', 'fails', 'only'].flatMap((name
   // （呼び出し先は、テストを宣言する関数だけ：it・test・describe・suite と、.skip・.concurrent・.each(表)(…) つき。
   //  api.list({ skip: 0 }) のような、ふつうの関数に渡すふつうのオブジェクトは止めない）
   {
-    selector: `:matches(CallExpression[callee.name=/^(it|test|describe|suite)$/], CallExpression[callee.object.name=/^(it|test|describe|suite)$/], CallExpression[callee.callee.object.name=/^(it|test|describe|suite)$/]) > ObjectExpression > Property[key.name='${name}']`,
+    selector: `:matches(CallExpression[callee.name=/^(it|test|describe|suite)$/], CallExpression[callee.object.name=/^(it|test|describe|suite)$/], CallExpression[callee.callee.object.name=/^(it|test|describe|suite)$/], CallExpression[callee.callee.object.object.name=/^(it|test|describe|suite)$/]) > ObjectExpression > Property[key.name='${name}']`,
     message: SKIP_MSG,
   },
 ])

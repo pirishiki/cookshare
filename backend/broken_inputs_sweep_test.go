@@ -60,7 +60,7 @@ const (
 type bsRoute struct {
 	name   string
 	method string
-	// tmpl は道。{id} が番号の場所（idOf が "r" ならレシピ、"c" なら記録の番号に置きかえる）
+	// tmpl は道。{id} が番号の場所（idOf が "r" ならレシピ、"c" なら記録、"t" ならコツの番号に置きかえる）
 	tmpl string
 	idOf string
 	// source は、この道がソースに現れる "/api/…" の文字列（TestBrokenSweep_RoutesMatchSource の突き合わせ用）
@@ -85,6 +85,7 @@ type bsCtx struct {
 	buf     *lgBuf
 	a, b, c session
 	r, ck   int64          // A のレシピ・B の記録
+	tip     int64          // B の記録 ck のコツ（なるほどの道の番号。作者は B なので、C が付けられる）
 	ar      int64          // r のアレンジ（子。差分の道はアレンジにだけある）
 	parent  map[string]any // アレンジの投稿に使う、親（r）の詳細（版 1 のとき）
 }
@@ -102,6 +103,9 @@ func newBsCtx(t *testing.T) *bsCtx {
 	if c.ck == 0 {
 		t.Fatalf("作ってみたの返事に cook.id がない: %v", m)
 	}
+	// B の記録にコツを付ける（なるほどの道の相手。ここは今ある道＝PUT /api/cooks/{id}/tip）
+	assertStatus(t, e.call("PUT", fmt.Sprintf("/api/cooks/%d/tip", c.ck), map[string]any{"body": "土台のコツ"}, c.b.access), 204)
+	c.tip = int64(e.count(t, "SELECT id FROM tips WHERE cook_id = ?", c.ck))
 	return c
 }
 
@@ -125,6 +129,8 @@ func (c *bsCtx) idFor(r *bsRoute) string {
 		return fmt.Sprint(c.ck)
 	case "a":
 		return fmt.Sprint(c.ar)
+	case "t":
+		return fmt.Sprint(c.tip)
 	}
 	return ""
 }
@@ -173,6 +179,12 @@ var bsRoutes = []*bsRoute{
 	{name: "post cook fail", method: "POST", tmpl: "/api/recipes/{id}/cooks", idOf: "r", source: []string{"/api/recipes/"}, body: bsCookFail, user: "B", readsAuth: true, keyed: true, want: 201},
 	{name: "my cooks", method: "GET", tmpl: "/api/recipes/{id}/cooks/mine", idOf: "r", source: []string{"/api/recipes/"}, user: "B", readsAuth: true, want: 200},
 	{name: "put tip", method: "PUT", tmpl: "/api/cooks/{id}/tip", idOf: "c", source: []string{"/api/cooks/"}, body: bsTip, user: "B", readsAuth: true, want: 204},
+	// 3-2 の PR ①：コツの一覧・なるほど・届いたこと・コツの削除。並びは、なるほどの付け外しのあとに、コツの削除（コツが消えると、なるほどの道は 404）
+	{name: "list tips", method: "GET", tmpl: "/api/recipes/{id}/tips", idOf: "r", source: []string{"/api/recipes/"}, queries: []string{"before"}, user: "B", readsAuth: true, want: 200},
+	{name: "put thanks", method: "PUT", tmpl: "/api/tips/{id}/thanks", idOf: "t", source: []string{"/api/tips/"}, user: "C", readsAuth: true, want: 204},
+	{name: "delete thanks", method: "DELETE", tmpl: "/api/tips/{id}/thanks", idOf: "t", source: []string{"/api/tips/"}, user: "C", readsAuth: true, want: 204},
+	{name: "received", method: "GET", tmpl: "/api/me/received", source: []string{"/api/me/received"}, queries: []string{"recipe"}, user: "A", readsAuth: true, want: 200},
+	{name: "delete tip", method: "DELETE", tmpl: "/api/cooks/{id}/tip", idOf: "c", source: []string{"/api/cooks/"}, user: "B", readsAuth: true, want: 204},
 	{name: "logout", method: "POST", tmpl: "/api/auth/logout", source: []string{"/api/auth/logout"}, body: bsRefresh, want: 204,
 		tolerant: "logout は、知らない札・読めない札・文字でない値でも 204 にする決まり（2 回押しでも 204。api-design-minimum.md の logout の行）"},
 	{name: "delete cook", method: "DELETE", tmpl: "/api/cooks/{id}", idOf: "c", source: []string{"/api/cooks/"}, user: "B", readsAuth: true, want: 204},
@@ -180,13 +192,14 @@ var bsRoutes = []*bsRoute{
 }
 
 // routeSuffixCalls は、ソースの strings.CutSuffix の呼び出し数。/api/recipes/{id}/diff・family（arrange_family.go の recipeSubPath）、
-// /cooks・/cooks/mine（cooks.go の cookRoute）、/api/cooks/{id}/tip（cooks.go の cookTipID）の 3 つ。
+// /cooks・/cooks/mine（cooks.go の cookRoute）、/api/cooks/{id}/tip（cooks.go の cookTipID）、
+// /api/recipes/{id}/tips（tips.go の recipeTipsID）、/api/tips/{id}/thanks（tips.go の tipThanksID）の 5 つ。
 // 増えたら、道の読み分けが増えたということなので、bsRoutes に足してこの数を直す
-const routeSuffixCalls = 3
+const routeSuffixCalls = 5
 
 // routeReaderFuncs は、道の後ろの部分・番号を読み分ける関数（それぞれ宣言は 1 つ）。
 // 新しい読み分けの関数が足されたら、bsRoutes と一緒にここへ足す（宣言の数は、足した名前だけ確かめる）
-var routeReaderFuncs = []string{"recipeSubPath", "cookRoute", "cookItemID", "cookTipID", "parseRecipeID"}
+var routeReaderFuncs = []string{"recipeSubPath", "cookRoute", "cookItemID", "cookTipID", "recipeTipsID", "tipThanksID", "parseRecipeID"}
 
 // nonRouteLiterals は、"/api…" の文字列のうち、道ではないもの（画面の道かどうかの判定に使う接頭辞）
 var nonRouteLiterals = map[string]string{
@@ -194,6 +207,8 @@ var nonRouteLiterals = map[string]string{
 	"/api/": "web.go の isAPIPath：/api/ で始まる",
 	// logging.go の routeLabel：ログに書く道の名前（{id} を含む。道そのものではない）
 	"/api/cooks/{id}/tip":          "logging.go のログ用の道の名前",
+	"/api/tips/{id}/thanks":        "logging.go のログ用の道の名前",
+	"/api/recipes/{id}/tips":       "logging.go のログ用の道の名前",
 	"/api/cooks/{id}":              "logging.go のログ用の道の名前",
 	"/api/recipes/{id}/cooks/mine": "logging.go のログ用の道の名前",
 	"/api/recipes/{id}/cooks":      "logging.go のログ用の道の名前",
@@ -899,6 +914,9 @@ var bsUnknownPaths = []string{
 	"/api/nope", "/api/auth", "/api/auth/", "/api/", "/api", "/api/healthz/x", "/API/recipes/1", "/api/Recipes/1",
 	"/api/recipes/1/extra", "/api/recipes/1/cooks/extra", "/api/recipes/1/cooks/mine/x", "/api/recipes/1/diff/", "/api/recipes/1/Diff",
 	"/api/recipes/1/cooks/", "/api/recipes/1/", "/api/recipes/1//", "/api/cooks/1/extra", "/api/cooks/1/tip/", "/api/cooks/", "/api/recipes//cooks",
+	// 3-2 の PR ①：なるほど・コツの一覧・届いたこと
+	"/api/tips", "/api/tips/", "/api/tips/1", "/api/tips/1/", "/api/tips/1/thank", "/api/tips/1/thanks/", "/api/tips/1/thanks/x", "/api/tips/1/Thanks", "/api/tips/%00/thanks", "/api/tips/%FF/thanks",
+	"/api/recipes/1/tips/", "/api/recipes/1/tips/x", "/api/recipes/1/Tips", "/api/recipes/%FF/tips", "/api/me", "/api/me/", "/api/me/received/", "/api/me/received/x", "/api/me/Received", "/api/me/%00",
 	"/api/%00", "/api/%FF", "/api/%ED%A0%80", "/api/recipes/%FF/cooks/mine", "/api/cooks/%00/tip",
 	"/api/" + strings.Repeat("a", 100000),
 }

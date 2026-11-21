@@ -70,6 +70,7 @@ describe('テスト品質の lint：悪い例は止まる', () => {
     ['テストの options の skip（最後の引数）', `it('x', () => { ${ok} }, { skip: true })`, 'no-restricted-syntax'],
     ['テストの options の only', `it('x', { only: true }, () => { ${ok} })`, 'no-restricted-syntax'],
     ['テストの options の skip（it.each の表のあと）', `it.each([1])('x', { skip: true }, () => { ${ok} })`, 'no-restricted-syntax'],
+    ['テストの options の skip（it.concurrent.each の表のあと）', `it.concurrent.each([1])('x', { skip: true }, () => { ${ok} })`, 'no-restricted-syntax'],
     ['待つ道具の取り込み（timers/promises）', `import { setTimeout as sleep } from 'node:timers/promises'\nit('x', async () => { await sleep(10); ${ok} })`, 'no-restricted-imports'],
     // 使われていない disable
     ['使われていない eslint-disable', `// eslint-disable-next-line no-restricted-globals -- 理由\nit('x', () => { ${ok} })`, 'null'],

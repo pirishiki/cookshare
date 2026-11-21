@@ -15,7 +15,7 @@ import (
 // 第 3 段階 3-1「作ってみた」（サーバー）。決まりの本体は docs/api-design-stage3.md（1・2・3・8・9 節）。
 // ここには数と文言だけを置く（数と文言の本体は 8 節。backend/limits_docs_test.go が設計書と突き合わせる）。
 //   - 記録する POST /api/recipes/{id}/cooks（番号札つき）・読む GET /api/recipes/{id}/cooks/mine・消す DELETE /api/cooks/{id}
-//   - あとからコツを付ける・置きかえる PUT /api/cooks/{id}/tip（3-1 の画面の PR で足した。成功は 204）
+//   - あとからコツを付ける・置きかえる PUT /api/cooks/{id}/tip（3-1 の画面の PR で足した。成功は 204）。消す DELETE は tips.go（3-2 の PR ①）
 //   - 詳細（GET /api/recipes/{id}）の返事の最上段に cookers・failReasons（作者だけ）・myLast（本人だけ）
 
 var (
@@ -533,7 +533,7 @@ func (a *App) listMyCooks(w http.ResponseWriter, r *http.Request, recipeID int64
 }
 
 // deleteCook は、本人の記録を消す。ほかの人の記録・ない記録は 404（あるかを教えない）。
-// コツは ON DELETE CASCADE で消える。番号札（cook_keys）と write_log は消さない（9 節）
+// コツは ON DELETE CASCADE で消え、そのコツのなるほど（tip_thanks）も CASCADE で同じ文の中で消える。番号札（cook_keys）と write_log は消さない（9 節）
 func (a *App) deleteCook(w http.ResponseWriter, r *http.Request) {
 	user, ok := a.requireUser(w, r)
 	if !ok {
@@ -594,7 +594,7 @@ func readTipBody(body []byte) (tip string, fields map[string]string, ok bool) {
 	case hasBadText(s):
 		fields["body"] = textBadChars
 	case t == "":
-		// 置きかえで空にはしない（消すのは DELETE。3-2 で作る）。画面も空では送らない
+		// 置きかえで空にはしない（消すのは DELETE /api/cooks/{id}/tip。tips.go）。画面も空では送らない
 		fields["body"] = textTipEmpty
 	case utf8.RuneCountInString(t) > maxTipRunes:
 		fields["body"] = "コツは" + strconv.Itoa(maxTipRunes) + "文字以内で入力してください"
@@ -637,7 +637,7 @@ func (a *App) putCookTip(w http.ResponseWriter, r *http.Request, cookID int64) {
 // 判定の順：記録がない・他人の記録（404）→ fail の記録（400 fields.tip）→ 本文の欄（400 fields.body）→
 // 記録のレシピが消えた（404。tips の外部キーで 500 にしない）→ L1（storage_full）→ tip の速さ（write_rate）。
 // 数えるのは保存と同じトランザクションの中（接続は 1 本なので、2 つのタブの同時の PUT も順番になる。行は cook_id の UNIQUE で 1 つ）。
-// 置きかえは同じ行の本文だけを変える（コツの番号・作った日時は変えない＝3-2 の「なるほど」が付く先が変わらない）。
+// 置きかえは同じ行の本文だけを変える（コツの番号・作った日時は変えない＝「なるほど」〔tip_thanks〕が付く先が変わらない）。
 // 保存したときだけ write_log に tip を 1 行足す（記録と一緒に付けたコツと同じ kind で数える）
 func (a *App) replaceTip(userID, cookID int64, tip string, fields map[string]string) (tipPutOutcome, error) {
 	a.runBeforeTxHook("tip")

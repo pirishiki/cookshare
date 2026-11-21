@@ -19,12 +19,12 @@ STORE_GO="$REPO_ROOT/backend/store.go"
 BASH_BIN="$(command -v bash)"
 ORIG_PATH="$PATH"
 
-# アプリの表 14 こ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes・post_log・cooks・cook_keys・tips・write_log は migrate が作る）。
+# アプリの表 15 こ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes・post_log・cooks・cook_keys・tips・write_log・tip_thanks は migrate が作る）。
 # 増えたら ここ・APP_SCHEMA・script の ADDED_LATER_TABLES を直す（infrastructure.md 4.5）
 # （S3 のテストが store.go と照らして、足し忘れを見つける）
-APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log)
+APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks)
 # 中身を比べる表（refresh_tokens は revoked が変わるので別に比べる）
-PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log)
+PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks)
 
 # 戻した DB の持ち主（C4）。root（Docker）で動くときは nobody にして、持ち主を変える処理が本当に効いたかを見る
 if [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
@@ -33,7 +33,7 @@ else
   SVC_USER="$(id -un)"
 fi
 
-# store.go が作る表（schema と、migrate が作る deleted_recipes・post_log）と同じ形（テスト用の本物そっくりの DB を作る）
+# store.go が作る表（schema と、migrate が作る deleted_recipes・post_log・第 3 段階の表）と同じ形（テスト用の本物そっくりの DB を作る）
 APP_SCHEMA="
 CREATE TABLE IF NOT EXISTS users (
 	id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -137,6 +137,11 @@ CREATE TABLE IF NOT EXISTS write_log (
 	user_id    INTEGER NOT NULL,
 	kind       TEXT NOT NULL,
 	created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tip_thanks (
+	tip_id  INTEGER NOT NULL REFERENCES tips(id) ON DELETE CASCADE,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	PRIMARY KEY (tip_id, user_id)
 );
 "
 
@@ -1029,7 +1034,8 @@ db_sql() { # DB SQL
   sqlite3 -batch "$1" "$2"
 }
 
-# レシピなど入りの DB を作る。第 2 引数は目印（題名などの末尾に付く）。journal は DELETE（1 ファイル）
+# レシピなど入りの DB を作る。第 2 引数は目印（題名などの末尾に付く）。journal は DELETE（1 ファイル）。
+# APP_TABLES の表には、どれにも 1 行以上入れる（tables_diff が、空どうしの比べで「同じ」と言わないように。2026-11-22 に第 3 段階の表にも足した）
 make_db() { # パス [目印]
   local db=$1 tag=${2:-S3版}
   # 同じ場所に作り直すとき（ループの周回・前の準備の残り）に、INSERT が UNIQUE 違反で大量のエラーを出さないよう、先に消す
@@ -1049,6 +1055,14 @@ INSERT INTO refresh_tokens(user_id,token_hash,revoked,expires_at) VALUES
 INSERT INTO revoked_tokens(jti,expires_at) VALUES ('jti-1-$tag','2099-01-01T00:00:00Z');
 INSERT INTO login_attempts(email,failed_count,locked_until,updated_at) VALUES ('alice.leaktest@example.com',2,NULL,'2026-11-05T00:00:00Z');
 INSERT INTO idempotency_keys(user_id,key,recipe_id,created_at) VALUES (1,'key-1',1,'2026-11-06T00:00:00Z');
+INSERT INTO deleted_recipes(id,root_recipe_id,generation) VALUES (9,9,0);
+INSERT INTO post_log(user_id,created_at) VALUES (1,'2026-11-06T00:00:00Z');
+INSERT INTO cooks(id,user_id,recipe_id,recipe_title,result,reasons,note,created_at) VALUES
+ (1,2,1,'カレー-$tag','good','','','2026-11-07T00:00:00Z'),(2,2,1,'カレー-$tag','fail','moisture','メモ-$tag','2026-11-07T00:00:01Z');
+INSERT INTO cook_keys(user_id,key,cook_id) VALUES (2,'ck-$tag',1);
+INSERT INTO tips(id,cook_id,recipe_id,user_id,body,created_at) VALUES (1,1,1,2,'コツ-$tag','2026-11-07T00:00:00Z');
+INSERT INTO tip_thanks(tip_id,user_id) VALUES (1,1);
+INSERT INTO write_log(user_id,kind,created_at) VALUES (2,'cook','2026-11-07T00:00:00Z'),(2,'tip','2026-11-07T00:00:00Z');
 SQL
 }
 
@@ -1063,7 +1077,7 @@ make_empty_sqlite() { # パス
   db_sql "$1" "CREATE TABLE unrelated(x INTEGER); INSERT INTO unrelated VALUES (1);"
 }
 
-# アプリの表（APP_TABLES の 10）はあるが、中身が 1 行もない DB（サーバーが新しく作った空の DB のつもり。integrity_check は ok）
+# アプリの表（APP_TABLES の全部）はあるが、中身が 1 行もない DB（サーバーが新しく作った空の DB のつもり。integrity_check は ok）
 make_empty_app_db() { # パス
   rm -f -- "$1" "$1-wal" "$1-shm" "$1-journal"
   sqlite3 -batch "$1" "$APP_SCHEMA"
