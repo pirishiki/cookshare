@@ -197,6 +197,15 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", textMethod, nil)
 		}
 	case strings.HasPrefix(path, "/api/cooks/"):
+		// あとからコツを付ける・置きかえる（本人の good の記録だけ）：/api/cooks/{id}/tip（PUT だけ）
+		if id, ok := cookTipID(path); ok {
+			if id == 0 {
+				writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+				return
+			}
+			a.only(w, r, http.MethodPut, func(w http.ResponseWriter, r *http.Request) { a.putCookTip(w, r, id) })
+			return
+		}
 		// 記録の削除（本人だけ）。番号として読めなければ、メソッドによらず 404
 		if _, ok := cookItemID(path); !ok {
 			writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)

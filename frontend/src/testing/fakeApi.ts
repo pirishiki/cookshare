@@ -106,7 +106,42 @@ export const MSG = {
   stepsTooMany: '手順は20個までです',
   minutesBad: '調理時間は1〜1440分の整数で入力してください',
   servingsBad: '何人分かは1〜100の整数で入力してください',
+  // 第 3 段階 3-1（作ってみた）の欄の文言。本物のサーバー（backend/cooks.go の readCookRequest）と同じ。
+  // 画面が先に止めるときも同じ文言を使う（食いちがうと cooks-fail.test.ts の「メモの長さ」が落ちる）
+  cookResultBad: '結果は「おいしかった」か「ちょっと失敗」から選んでください',
+  cookReasonsBad: '理由は、味・水分・火加減・その他から、重ならないように選んでください',
+  cookReasonsOnGood: 'うまくいった記録には、失敗の理由を付けられません',
+  cookNoteLong: 'メモは500文字以内で入力してください',
+  cookNoteOnGood: 'うまくいった記録には、メモを付けられません',
+  cookTipLong: 'コツは200文字以内で入力してください',
+  cookTipOnFail: '失敗の記録には、コツを付けられません',
+  badChars: '使えない文字がふくまれています',
+  // PUT /api/cooks/{id}/tip の空（api-design-stage3.md の 4 節の「あとからのコツ」の決まりのとおり 400。本物の backend/cooks.go の textTipEmpty と同じ。画面は空では送らない）
+  cookTipEmpty: 'コツを入れてください',
+  // PUT の body が文字でない・ない（本物の readTipBody と同じ。レビュー指摘 11）
+  cookTipShape: 'コツの形がちがいます',
+  // 記録の 404（レシピがない・番号札の記録が消された。本物の textCookGone と同じ。レビュー指摘 7）
+  cookGone: 'このレシピか、前の記録は削除されています',
 }
+
+/** 作ってみた 1 回の記録（偽のサーバーの中の形。recipe_id に外部キーはない＝レシピを消しても残る。api-design-stage3.md の 2 節） */
+export type FakeCook = {
+  id: number
+  userId: number
+  recipeId: number
+  recipeTitle: string
+  result: 'good' | 'fail'
+  reasons: string[]
+  note: string
+  tip: string
+  createdAt: string
+}
+export const COOK_REASON_CODES = ['taste', 'moisture', 'heat', 'other'] as const
+/** 作ってみたの道（偽のサーバー） */
+export const isCookPost = (r: FakeRequest) => r.method === 'POST' && /^\/api\/recipes\/\d+\/cooks$/.test(r.path)
+export const isTipPut = (r: FakeRequest) => r.method === 'PUT' && /^\/api\/cooks\/\d+\/tip$/.test(r.path)
+// 使えない字（U+0000・対でないサロゲート）。本物は validate.go の hasBadText
+const BAD_TEXT_RE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
 export const EXISTING_LIST_PAGE = 20
 
@@ -559,8 +594,18 @@ export function createFakeApi() {
 
   function recipeRoute(req: FakeRequest, id: number): Response {
     const r = recipes.find((x) => x.id === id)
-    if (req.method === 'GET') return r ? json(200, { recipe: detail(r) }) : errorResponse(404, 'not_found', MSG.notFound)
-    if (req.method !== 'PUT' && req.method !== 'DELETE') return errorResponse(405, 'method_not_allowed', 'この方法は使えません')
+    if (req.method === 'GET') {
+      if (!r) return errorResponse(404, 'not_found', MSG.notFound)
+      // 作ってみたの欄（api-design-stage3.md の 3 節）：札がなければ未ログイン、札が付いているのに正しくなければ 401
+      let viewer: FakeUser | null = null
+      if ((req.headers['authorization'] ?? '').trim() !== '') {
+        const v = authed(req)
+        if (v instanceof Response) return v
+        viewer = v
+      }
+      return json(200, { recipe: detail(r), ...cookExtras(r, viewer) })
+    }
+    if (req.method !== 'PUT'&& req.method !== 'DELETE') return errorResponse(405, 'method_not_allowed', 'この方法は使えません')
     const u = authed(req)
     if (u instanceof Response) return u
     // 確認の順番：①id ②札 ③レシピなし 404 ④本人か 403 ⑤本文の形 400・415
@@ -584,6 +629,125 @@ export function createFakeApi() {
     r.updatedAt = now()
     tick()
     return json(200, { recipe: detail(r) })
+  }
+
+  // ---------- 作ってみた（第 3 段階 3-1。api-design-stage3.md の 3 節・4 節） ----------
+  // 数（作った人の数・失敗の理由の人数）と firstTime は、本物と同じく「いまある記録」からそのつど数える（保存しない）。
+  // 画面が数を自分で作っていないことは、テストが intercept で返事を差しかえて確かめる
+  const cooks: FakeCook[] = []
+  const cookKeys = new Map<string, number>() // `${userId}:${key}` -> cookId。記録を消しても残す（生き返らせない）
+  let nextCookId = 1
+  const cookJson = (c: FakeCook) => ({
+    id: c.id,
+    recipeId: c.recipeId,
+    result: c.result,
+    reasons: [...c.reasons],
+    createdAt: c.createdAt,
+    ...(c.note ? { note: c.note } : {}), // 本人の返事だけに note を入れる（本物と同じ）
+  })
+  const countCookers = (recipeId: number) => new Set(cooks.filter((c) => c.recipeId === recipeId && c.result === 'good').map((c) => c.userId)).size
+  const isFirstGood = (c: FakeCook) =>
+    c.result === 'good' && !cooks.some((o) => o.userId === c.userId && o.recipeId === c.recipeId && o.result === 'good' && o.id < c.id)
+  const cookReply = (c: FakeCook, status: 200 | 201) => json(status, { cook: cookJson(c), cookers: countCookers(c.recipeId), firstTime: isFirstGood(c) })
+  /** 詳細の返事の最上段に足す欄：cookers（全員）・failReasons（作者本人だけ）・myLast（ログイン中の本人の直近の記録） */
+  function cookExtras(r: FakeRecipe, viewer: FakeUser | null) {
+    const out: Record<string, unknown> = { cookers: countCookers(r.id) }
+    if (!viewer) return out
+    if (viewer.id === r.authorId) {
+      const fr: Record<string, number> = { taste: 0, moisture: 0, heat: 0, other: 0 }
+      const seen = new Set<string>()
+      for (const c of cooks) {
+        if (c.recipeId !== r.id || c.result !== 'fail') continue
+        for (const code of c.reasons) {
+          const k = `${c.userId}/${code}`
+          if (seen.has(k)) continue // 同じ人は 1 人
+          seen.add(k)
+          fr[code]++
+        }
+      }
+      out.failReasons = fr
+    }
+    const mine = cooks.filter((c) => c.recipeId === r.id && c.userId === viewer.id)
+    const last = mine[mine.length - 1]
+    if (last) out.myLast = cookJson(last)
+    return out
+  }
+  const cleanOrEmpty = (s: unknown) => (typeof s === 'string' ? trimInvisible(s) : '')
+  function createCook(req: FakeRequest, recipeId: number): Response {
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const rawKey = req.headers['idempotency-key']
+    const key = rawKey === undefined ? '' : rawKey.trim()
+    if (key) {
+      const id = cookKeys.get(`${u.id}:${key}`)
+      if (id !== undefined) {
+        const c = cooks.find((x) => x.id === id)
+        return c ? cookReply(c, 200) : errorResponse(404, 'not_found', MSG.cookGone) // 消した記録は生き返らせない
+      }
+    }
+    const bad415 = unsupportedMedia(req)
+    if (bad415) return bad415
+    const b = req.body
+    if (!b || typeof b !== 'object' || Array.isArray(b)) return errorResponse(400, 'invalid', MSG.invalid)
+    const fields: Record<string, string> = {}
+    const result = b.result === 'good' || b.result === 'fail' ? (b.result as 'good' | 'fail') : null
+    if (!result) fields.result = MSG.cookResultBad
+    const reasons: string[] = []
+    if (b.reasons !== undefined && b.reasons !== null) {
+      const list = Array.isArray(b.reasons) ? (b.reasons as unknown[]) : null
+      if (!list) fields.reasons = MSG.cookReasonsBad
+      else if (result === 'good' && list.length > 0) fields.reasons = MSG.cookReasonsOnGood
+      else if (list.some((c, i) => !(COOK_REASON_CODES as readonly unknown[]).includes(c) || list.indexOf(c) !== i)) fields.reasons = MSG.cookReasonsBad
+      else for (const c of COOK_REASON_CODES) if (list.includes(c)) reasons.push(c) // 決まった順にそろえる
+    }
+    const text = (name: 'note' | 'tip', max: number, tooLong: string, notAllowed: boolean, notAllowedMsg: string) => {
+      const raw = b[name]
+      if (raw === undefined || raw === null) return ''
+      if (typeof raw !== 'string') {
+        fields[name] = MSG.invalid
+        return ''
+      }
+      const t = cleanOrEmpty(raw)
+      if (BAD_TEXT_RE.test(raw)) fields[name] = MSG.badChars
+      else if (t === '') return ''
+      else if (notAllowed) fields[name] = notAllowedMsg
+      else if (cpLen(t) > max) fields[name] = tooLong
+      else return t
+      return ''
+    }
+    const note = text('note', 500, MSG.cookNoteLong, result === 'good', MSG.cookNoteOnGood)
+    const tip = text('tip', 200, MSG.cookTipLong, result === 'fail', MSG.cookTipOnFail)
+    if (Object.keys(fields).length) return errorResponse(400, 'invalid', MSG.invalid, fields) // 400 のときは番号札を記録しない
+    const r = recipes.find((x) => x.id === recipeId)
+    if (!r) return errorResponse(404, 'not_found', MSG.cookGone)
+    const c: FakeCook = { id: nextCookId++, userId: u.id, recipeId, recipeTitle: r.title, result: result!, reasons, note, tip, createdAt: now() }
+    cooks.push(c)
+    tick()
+    if (key) cookKeys.set(`${u.id}:${key}`, c.id)
+    return cookReply(c, 201)
+  }
+  /** PUT /api/cooks/{id}/tip {body}：本人の good の記録だけ。置きかえ。成功は 204（画面は 2xx なら成功とし、返事の本文を使わない） */
+  function putTip(req: FakeRequest, cookId: number): Response {
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const bad415 = unsupportedMedia(req)
+    if (bad415) return bad415
+    // 本物（backend/cooks.go の putCookTip・replaceTip）と同じ順：本文が JSON のオブジェクトでない（400・欄なし）→ 本人の記録がない（404）→
+    // fail の記録（400 fields.tip）→ 本文の欄（400 fields.body）→ 記録のレシピが消えた（404）。上限（429）は偽のサーバーでは数えない
+    const b = req.body
+    if (!b || typeof b !== 'object' || Array.isArray(b)) return errorResponse(400, 'invalid', MSG.invalid)
+    const c = cooks.find((x) => x.id === cookId && x.userId === u.id)
+    if (!c) return errorResponse(404, 'not_found', MSG.notFound) // 他人の記録も同じ 404（あることを教えない）
+    if (c.result === 'fail') return errorResponse(400, 'invalid', MSG.invalid, { tip: MSG.cookTipOnFail })
+    const raw = b.body
+    if (typeof raw !== 'string') return errorResponse(400, 'invalid', MSG.invalid, { body: MSG.cookTipShape })
+    const t = cleanOrEmpty(raw)
+    if (BAD_TEXT_RE.test(raw)) return errorResponse(400, 'invalid', MSG.invalid, { body: MSG.badChars })
+    if (t === '') return errorResponse(400, 'invalid', MSG.invalid, { body: MSG.cookTipEmpty })
+    if (cpLen(t) > 200) return errorResponse(400, 'invalid', MSG.invalid, { body: MSG.cookTipLong })
+    if (!recipes.some((x) => x.id === c.recipeId)) return errorResponse(404, 'not_found', MSG.notFound) // 記録は残るが、レシピが消えた
+    c.tip = t
+    return json(204)
   }
 
   // 差分・家系図：返事の中身はテストが仕込む（計算しない）。レシピがない・仕込みがない（＝親のないレシピ）は 404
@@ -616,6 +780,10 @@ export function createFakeApi() {
     }
     const m = /^\/api\/recipes\/([1-9]\d*)$/.exec(path)
     if (m) return recipeRoute(req, Number(m[1]))
+    const cookPost = /^\/api\/recipes\/([1-9]\d*)\/cooks$/.exec(path)
+    if (cookPost) return only('POST', () => createCook(req, Number(cookPost[1])))
+    const tipPut = /^\/api\/cooks\/([1-9]\d*)\/tip$/.exec(path)
+    if (tipPut) return only('PUT', () => putTip(req, Number(tipPut[1])))
     const sub = /^\/api\/recipes\/([1-9]\d*)\/(diff|family)$/.exec(path)
     if (sub) return readOnlyRoute(req, Number(sub[1]), sub[2] as 'diff' | 'family')
     return errorResponse(404, 'not_found', MSG.notFound)
@@ -1037,6 +1205,32 @@ export function createFakeApi() {
     armCreated,
     replyCreate,
     replyCreateConflict,
+    // ---- 作ってみた（3-1）----
+    /** いまある記録（偽のサーバーの中身。画面が「記録は 1 件」を確かめるのに使う） */
+    cooks,
+    /** 番号札 → 記録の番号（`${利用者の番号}:${札}`） */
+    cookKeys,
+    /** POST /api/recipes/:id/cooks の呼び出し（送った本文・Idempotency-Key を取り出せる） */
+    cookCalls: () => calls.filter(isCookPost),
+    /** PUT /api/cooks/:id/tip の呼び出し */
+    tipCalls: () => calls.filter(isTipPut),
+    /** 前に記録があった状態を作る（別の人の成功など。番号札は使わない）。作った人の数を 12 にしたいときなどに使う */
+    seedCook(p: { user: FakeUser; recipe: FakeRecipe; result?: 'good' | 'fail'; reasons?: string[]; note?: string }): FakeCook {
+      const c: FakeCook = {
+        id: nextCookId++,
+        userId: p.user.id,
+        recipeId: p.recipe.id,
+        recipeTitle: p.recipe.title,
+        result: p.result ?? 'good',
+        reasons: p.reasons ?? [],
+        note: p.note ?? '',
+        tip: '',
+        createdAt: now(),
+      }
+      cooks.push(c)
+      tick()
+      return c
+    },
   }
 }
 

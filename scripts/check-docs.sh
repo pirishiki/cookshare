@@ -8,7 +8,10 @@
 #   3. コードの枠（```）が、どの文書でも閉じている（閉じていないと、以降のリンクを全部「コード」として読み飛ばしてしまう）
 #   4. 行番号で文書の中を指す参照（「○○.md の N 行」「上の N 行」（N は 2 桁以上））がない（行が増えるとずれるので、名前で指す）
 #   5. 「X.md の N 節「題」」「[文字](X.md) の N 節の「題」」の題が、参照先の文書に実在する。ファイル名のない「N 節の「題」」は、同じ文書の中に、参照を除いた本文で題を含む行がある（参照だけが何行あっても通らない。題が記号だけで空なら NG）
-#   6. 「LM1〜LMn」「LF1〜LFn」の範囲の n が、docs/scenarios-limits.md の場面の表の最大の番号と同じ（場面を足したのに範囲が古い形。「LM1〜LM7・LM29〜…」のような一部の列挙は見ない）
+#   6. 「LM1〜LMn」「LF1〜LFn」の範囲の n が、docs/scenarios-limits.md の場面の表の最大の番号と同じ（場面を足したのに範囲が古い形。「LM1〜LM7・LM29〜…」のような一部の列挙は見ない）。
+#      第 3 段階の「SC1〜SCn」（docs/screen-design-stage3.md）・「CK1〜CKn」「TP1〜TPn」（docs/scenarios-stage3.md）も同じ。
+#      6-2：1 から始まらない範囲（「SC21〜SC38」など）も含め、LM・LF・SC・CK・TP の範囲の終わりが、場面の表の最大より大きければ NG
+#      （探す所：README.md・docs・backend/*_test.go・frontend/src/*.ts・frontend/src/testing/*.ts・frontend/src/components/*.vue・frontend/src/views/*.vue・e2e/*.mjs）
 #   7. 同じ行に「本体はここだけ」と別の「本体は」が同居していない（決まりの本体が 2 か所になる形）
 #   （上限の数・返事の文言が設計書とコードで同じかは、backend/limits_docs_test.go が確かめる）
 set -euo pipefail
@@ -142,9 +145,13 @@ done
 # 6. 場面の番号の範囲（「LM1〜LM42」「LF1〜LF13」）が、場面の表の実際の最大の番号と同じか（場面を足したのに範囲が古い）。
 #    対象は docs/scenarios-limits.md の LM・LF。ほかの場面の接頭辞（SR など）も、同じ形で足せる。
 #    範囲の始まりが 1 のものだけ見る（「LM39〜LM42」のような一部の範囲は見ない）
-for pfx in LM LF; do
+#    2026-11-20（3-1 の画面の PR）：第 3 段階の場面（screen-design-stage3.md の SC・scenarios-stage3.md の CK・TP）も足した
+#    （SC21〜 を足したとき、README の表の「SC1〜SC20」が古いままになる形を止める）
+for pair in docs/scenarios-limits.md:LM docs/scenarios-limits.md:LF docs/screen-design-stage3.md:SC docs/scenarios-stage3.md:CK docs/scenarios-stage3.md:TP; do
+  table=${pair%%:*}
+  pfx=${pair##*:}
   # 場面の行が 1 つもないとき（grep が失敗するとき）も、無言で止まらず、次の接頭辞へ進む
-  max=$(tr -d '\r' <docs/scenarios-limits.md | grep -aoE "^\| ${pfx}[0-9]+ " | grep -aoE '[0-9]+' | sort -n | tail -1 || true)
+  max=$(tr -d '\r' <"$table" | grep -aoE "^\| ${pfx}[0-9]+ " | grep -aoE '[0-9]+' | sort -n | tail -1 || true)
   [ -z "$max" ] && continue
   while IFS= read -r hit; do
     case "$hit" in *"・${pfx}") continue ;; esac # 「LM1〜LM7・LM29〜…」のように一部を並べた書き方は見ない
@@ -153,7 +160,17 @@ for pfx in LM LF; do
       echo "NG: 範囲「${hit}」が、場面の表の最大（${pfx}${max}）と食いちがいます"
       status=1
     fi
-  done < <(grep -rahoE "${pfx}1〜${pfx}[0-9]+(・${pfx})?" README.md docs backend/*_test.go frontend/src/*.ts e2e/*.mjs 2>/dev/null | sort -u || true)
+  done < <(grep -rahoE "${pfx}1〜${pfx}[0-9]+(・${pfx})?" README.md docs backend/*_test.go frontend/src/*.ts frontend/src/testing/*.ts frontend/src/components/*.vue frontend/src/views/*.vue e2e/*.mjs 2>/dev/null | sort -u || true)
+  # 6-2. 1 から始まらない範囲（「SC21〜SC30」など一部の範囲）も含め、終わりの番号が場面の表の最大より大きい範囲は NG
+  #      （表にない場面を指している＝場面を消した・番号を書きまちがえた。2026-11-20 の 3-1 の画面のレビュー指摘 12）。
+  #      一部の範囲が「古い（最大より小さい）」かは、わざと一部を指すこともあるので機械では見ない（人が A2 で確かめる）
+  while IFS= read -r hit; do
+    m=${hit##*"${pfx}"}
+    if [ "$m" -gt "$max" ]; then
+      echo "NG: 範囲「${hit}」の終わりが、場面の表の最大（${pfx}${max}）より大きい（表にない場面を指しています）"
+      status=1
+    fi
+  done < <(grep -rahoE "${pfx}[0-9]+〜${pfx}[0-9]+" README.md docs backend/*_test.go frontend/src/*.ts frontend/src/testing/*.ts frontend/src/components/*.vue frontend/src/views/*.vue e2e/*.mjs 2>/dev/null | sort -u || true)
 done
 
 # 7. 同じ行に「本体はここだけ」と「本体は（ほかの場所）」が同居していない（本体が 2 か所になる。2026-11-19 の上限の PR で、

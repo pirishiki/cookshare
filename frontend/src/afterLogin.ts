@@ -15,12 +15,15 @@ export function settleDraftsAfterLogin(cs: CookShare, userId: number) {
   const otherDraft = cs.draft.discardIfOtherUser(userId)
   const otherPending = cs.pendingPost.discardIfOtherUser(userId)
   const otherEdit = cs.pendingEdit.discardIfOtherUser(userId)
+  // 作ってみた（3-1）の預かり（😅 の理由・メモ、コツ、番号札）も、別の人のものは捨てる（本人だけのメモを次の人に見せない）
+  const otherCook = cs.cooks.discardIfOtherUser(userId)
   // 壊れた印も、全部を必ず取り出す（|| で片方だけにしない。残った印があとの画面で 2 回目の一言にならないように）
   const brokenDraft = cs.draft.takeBroken()
   const brokenPost = cs.pendingPost.takeBroken()
   const brokenEdit = cs.pendingEdit.takeBroken()
-  if (otherDraft || otherPending || otherEdit) cs.flash.show(DRAFT_MISMATCH, 'notice', { navigating: true, navs: 2 })
-  if (brokenDraft || brokenPost || brokenEdit) cs.flash.show(DRAFT_UNREADABLE, 'notice', { navigating: true, navs: 2 })
+  const brokenCook = cs.cooks.takeBroken()
+  if (otherDraft || otherPending || otherEdit || otherCook) cs.flash.show(DRAFT_MISMATCH, 'notice', { navigating: true, navs: 2 })
+  if (brokenDraft || brokenPost || brokenEdit || brokenCook) cs.flash.show(DRAFT_UNREADABLE, 'notice', { navigating: true, navs: 2 })
 }
 
 /** 戻り先は「使う直前に」毎回確かめる（画面設計書 1 節）。別の人の預かりは捨てて、一言出す */

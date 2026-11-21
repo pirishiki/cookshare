@@ -281,6 +281,27 @@ export function checkRecipe(f: RecipeForm): { body: RecipeBody; errors: RecipeEr
   }
 }
 
+// ---------------------------------------------------------------- 作ってみた（第 3 段階 3-1。api-design-stage3.md の 3 節・4 節）
+// サーバーの backend/cooks.go（readOptionalText・readTipBody）と同じ規則・同じ順番・同じ文言：使えない字 → 空 → 長さ（コードポイントで数える）
+export const COOK_LIMITS = { note: 500, tip: 200 }
+export const COOK_MSG = {
+  noteLong: 'メモは500文字以内で入力してください',
+  tipLong: 'コツは200文字以内で入力してください',
+  tipEmpty: 'コツを入れてください',
+  forbidden: MSG.forbidden,
+}
+/**
+ * 作ってみたのメモ・コツを確かめる。value は送る形（前後を取り、見えない字だけなら空）。
+ * required（コツ）なら空は理由つき、そうでなければ（メモ）空は「付けない」
+ */
+export function checkCookText(raw: string, kind: 'note' | 'tip'): { value: string; error?: string } {
+  const value = cleanText(raw)
+  if (hasBadText(raw)) return { value, error: COOK_MSG.forbidden }
+  if (value === '') return kind === 'tip' ? { value, error: COOK_MSG.tipEmpty } : { value }
+  if (cpLen(value) > COOK_LIMITS[kind]) return { value, error: kind === 'note' ? COOK_MSG.noteLong : COOK_MSG.tipLong }
+  return { value }
+}
+
 /**
  * 「変えたか」を比べるための形（画面設計書 5 節）。前後の空白を取り、空の行を取りのぞく。
  * 空の行を足しただけは「変えた」と数えない。文字を入れる・消す・行を消す・並びを変えるのは「変えた」。

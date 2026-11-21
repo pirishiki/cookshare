@@ -275,6 +275,9 @@ func routeOf(path string) string {
 	case "/api/auth/register", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout", "/api/auth/me", "/api/recipes":
 		return path
 	}
+	if id, ok := cookTipID(path); ok && id != 0 {
+		return "/api/cooks/{id}/tip"
+	}
 	if id, ok := cookItemID(path); ok && id != 0 {
 		return "/api/cooks/{id}"
 	}

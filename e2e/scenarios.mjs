@@ -68,7 +68,7 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
     if (r.status >= 300) throw new Error('register ' + r.status + ' ' + JSON.stringify(r.json))
     const l = await api('POST', '/api/auth/login', { email, password: PASS })
     if (l.status >= 300) throw new Error('login ' + l.status + ' ' + JSON.stringify(l.json))
-    return { email, token: l.json.accessToken }
+    return { email, token: l.json.accessToken, id: l.json.user?.id }
   }
   async function createRecipe(token, title, extra = {}) {
     const r = await api('POST', '/api/recipes', {
@@ -593,6 +593,98 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
           { const lc = await lowContrast(page); log(`${T} L2 文字 ${scale}：文字のコントラスト 4.5 未満なし（帯が出ているとき）`, lc.length === 0, lc.join(' / ')) }
           await shot(page, `s10-l2-signup-rate-${scale === '100%' ? '100' : '200'}`)
         } catch (e) { log(`${T} L2 文字 ${scale} 実行`, false, String(e).slice(0, 300)) }
+        await ctx.close()
+      }
+    }
+
+    // ---- C：作ってみた（3-1。docs/screen-design-stage3.md 6 節の SC20 のうち、詳細の 4 つの箇所＝前回の一言・作ってみた・成功の画面・届いたこと）。
+    //      暗い色・360px・文字 100%／150%／200%：横スクロールなし・コントラスト 4.5 以上・ボタン 44px 以上・入力欄の文字 16px 以上・
+    //      押した理由が色以外（✓ の字）でも分かる・「記録する」が消えたら印が成功の画面へ移る（C3）
+    //      （マイ記録の 4 タブ・ユーザー画面は、作る PR〔3-3・3-6〕で足す）
+    {
+      const cookTarget = await createRecipe(owner.token, `親子丼${rand}`)
+      const measure = async (page, label) => {
+        log(`${T} ${label}：360px で横スクロールなし`, await noHScroll(page))
+        { const lc = await lowContrast(page); log(`${T} ${label}：文字のコントラスト 4.5 未満なし`, lc.length === 0, lc.join(' / ')) }
+        const bs = await boxes(page)
+        const smallBtn = bs.filter((b) => (b.tag === 'BUTTON' || b.tag === 'A' || b.tag === 'SUMMARY') && b.h < 44)
+        log(`${T} ${label}：ボタン・リンクの高さ 44px 以上`, smallBtn.length === 0, smallBtn.map((b) => `${b.text}:${b.h}`).join(', '))
+        const smallFs = bs.filter((b) => (b.tag === 'INPUT' || b.tag === 'TEXTAREA') && b.fs < 16)
+        log(`${T} ${label}：入力欄の文字 16px 以上`, smallFs.length === 0, smallFs.map((b) => `${b.text}:${b.fs}`).join(', '))
+      }
+      for (const scale of ['100%', '150%', '200%']) {
+        const tag = scale.replace('%', '')
+        const { ctx, page } = await newCtx(SCHEME)
+        try {
+          await loginUi(page, maker.email)
+          await page.goto(`${WEB}/recipes/${cookTarget.id}`)
+          // 絵文字は aria-hidden なので、読み上げの名前は「おいしかった」「ちょっと失敗」
+          await page.getByRole('button', { name: 'おいしかった' }).waitFor({ timeout: 8000 })
+          if (scale !== '100%') await page.addStyleTag({ content: `html{font-size:${scale} !important}` })
+          await measure(page, `C 文字 ${scale} 作ってみたの箇所`)
+          await page.getByRole('button', { name: 'おいしかった' }).click()
+          await page.getByLabel('うまくいったコツ').waitFor({ timeout: 8000 })
+          await measure(page, `C 文字 ${scale} 成功の画面（コツ欄）`)
+          await shot(page, `s11-c-good-${tag}`)
+          await page.getByRole('button', { name: 'ちょっと失敗' }).click()
+          await page.getByRole('button', { name: '水分' }).click()
+          await page.getByRole('button', { name: '火加減' }).click()
+          await page.getByLabel('自分だけのメモ').fill('水が多かった。' + 'longlonglonglonglonglonglonglonglonglonglong')
+          const pressedMarks = await page.evaluate(() => [...document.querySelectorAll('.cook-reason[aria-pressed="true"]')].map((b) => b.innerText.includes('✓')))
+          log(`${T} C 文字 ${scale}：押した理由は ✓ の字でも分かる（色だけに頼らない）`, pressedMarks.length === 2 && pressedMarks.every(Boolean), JSON.stringify(pressedMarks))
+          await measure(page, `C 文字 ${scale} 😅 のフォーム`)
+          await shot(page, `s11-c-fail-form-${tag}`)
+          await page.getByRole('button', { name: '記録する' }).click()
+          await page.getByText('記録しました', { exact: true }).waitFor({ timeout: 8000 })
+          const a = await active(page)
+          log(`${T} C 文字 ${scale}：「記録する」が消えたら、印は成功の画面へ（C3）`, a.startsWith('DIV') && a.includes('記録しました'), a)
+          // 開き直すと、前回の一言とメモ（閉じた折りたたみ）が出る。メモを開いても、長い英数字が横にはみ出さない（C7）
+          await page.reload()
+          await page.getByRole('button', { name: 'おいしかった' }).waitFor({ timeout: 8000 })
+          if (scale !== '100%') await page.addStyleTag({ content: `html{font-size:${scale} !important}` })
+          await page.getByText('前回は水分・火加減が気になりました').waitFor({ timeout: 8000 })
+          await page.locator('[data-testid="cook-note"] summary').click()
+          await measure(page, `C 文字 ${scale} 開き直した詳細（前回の一言・自分のメモを開いた）`)
+          await shot(page, `s11-c-last-${tag}`)
+        } catch (e) { log(`${T} C 文字 ${scale} 実行`, false, String(e).slice(0, 300)) }
+        await ctx.close()
+      }
+      // 元の投稿者：届いたこと（失敗の理由のまとめ）
+      {
+        const { ctx, page } = await newCtx(SCHEME)
+        try {
+          await loginUi(page, owner.email)
+          await page.goto(`${WEB}/recipes/${cookTarget.id}`)
+          await page.getByText('届いたこと').waitFor({ timeout: 8000 })
+          log(`${T} C 作者：失敗の理由のまとめが出る（人の数）`, (await page.getByText('水分が気になった人').count()) > 0)
+          await measure(page, `C 作者の詳細（届いたこと）`)
+          await shot(page, 's11-c-owner')
+        } catch (e) { log(`${T} C 作者 実行`, false, String(e).slice(0, 300)) }
+        await ctx.close()
+      }
+      // ほかの記録のコツの一言（SC72・SC76。再レビュー指摘 2）：長い英数字 200 字のコツが一言に入っても、360px で横にはみ出さない
+      {
+        const tipTarget = await createRecipe(owner.token, `焼きそば${rand}`)
+        const cookOf = async (n) => {
+          const r = await api('POST', `/api/recipes/${tipTarget.id}/cooks`, { result: 'good' }, maker.token, { 'Idempotency-Key': `e2e-tip-${rand}-${n}` })
+          return r.json?.cook?.id
+        }
+        const c1 = await cookOf(1)
+        await cookOf(2) // いまの記録は 2。記録 1 のコツは「いまの記録ではない」
+        const long = 'a'.repeat(200)
+        const { ctx, page } = await newCtx(SCHEME)
+        try {
+          await loginUi(page, maker.email)
+          await page.evaluate(
+            ([uid, rid, cid, body]) =>
+              sessionStorage.setItem('cookshare.pendingCook', JSON.stringify({ [`${uid}:${rid}`]: { v: 2, userId: uid, recipeId: rid, savedAt: Date.now(), tips: { [cid]: body } } })),
+            [maker.id, tipTarget.id, c1, long],
+          )
+          await page.goto(`${WEB}/recipes/${tipTarget.id}`)
+          await page.getByText(`記録 ${c1} に書いていたコツ`).waitFor({ timeout: 8000 })
+          await measure(page, 'C ほかの記録のコツの一言（長い英数字 200 字）')
+          await shot(page, 's11-c-other-tip')
+        } catch (e) { log(`${T} C ほかの記録のコツの一言 実行`, false, String(e).slice(0, 300)) }
         await ctx.close()
       }
     }

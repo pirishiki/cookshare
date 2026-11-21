@@ -23,6 +23,7 @@ import FamilyView from './views/FamilyView.vue'
 import { parseRecipeId } from './recipeId'
 import { isTimeout } from './saveError'
 import { emptySignal, raiseSignal } from './listSignal'
+import { createCookStore } from './cookStore'
 
 export type Deps = {
   fetch: typeof fetch // API の呼び出し。テストでは偽のサーバーに差しかえる
@@ -41,6 +42,8 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   const pendingPost = createPendingPostStore(deps.sessionStorage)
   const pendingEdit = createPendingEditStore(deps.sessionStorage)
   const rawDraft = createDraftStore(deps.sessionStorage)
+  // 作ってみた（3-1）の送信中の旗・番号札・預かり。詳細の画面の部品の外に置く（離れて戻っても 2 回送らない）
+  const cooks = createCookStore(deps.sessionStorage, deps.randomId)
 
   /**
    * ログイン画面へ移るときの預かり（1 件だけ）が、別の画面の預かりで上書きされるとき、前の預かりを一覧の預かりへ移す（推奨 5）。
@@ -160,6 +163,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     draft,
     pendingPost,
     pendingEdit,
+    cooks,
     router,
     randomId: deps.randomId,
     now,
