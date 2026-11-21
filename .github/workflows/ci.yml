@@ -17,8 +17,11 @@ permissions:
   contents: read
 
 jobs:
+  # サーバーのテストは 2 つの job に分けて、同時に動かす（2026-11-22。1 つの job に入れていたときは、
+  # go test 約 1.5 分＋ -race 約 7.5 分の合計 9〜10 分を待っていた。分けると、待ち時間は長いほう〔-race〕だけになる。
+  # 使う実行時間の合計は同じ）
   backend:
-    name: backend（go test・go test -race）
+    name: backend（go test）
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -36,6 +39,22 @@ jobs:
       # 普通のテスト。-count=1 は前回の結果の使い回し（キャッシュ）をさせない指定
       - name: go test
         run: go test -count=1 ./...
+
+  backend-race:
+    name: backend-race（go test -race）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false  # push しないので、認証情報を残さない
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
       # データ競合（2 つの処理が同時に同じものを書き換える問題）の検査。
       # gcc が要るので手元の PC では動かせない。Linux の CI では最初から入っている
       - name: go test -race
