@@ -21,7 +21,9 @@ export type CookEvent =
   /**
    * 返事。outcome：ok＝2xx／uncertain＝結果が分からない／certain＝確かな失敗（400・429 など）／gone＝404／sessionExpired＝札切れ（取り直しもだめ）。
    * onScreen＝まだこの画面にいる（同じ人で）。sameUser＝送った人がまだログインしている。loggedOut＝だれもログインしていない。
-   * keepInput＝成功でも 😅 の入力を残す（Q2・送っている間に直した）
+   * keepInput＝成功でも 😅 の入力を残す（Q2・送っている間に直した）。
+   * sentBefore＝この送信の前から、預かりのこの札が「送った」だった（前の送信の結果が分からない）。札切れのとき、送っている間の書き直し（A1）で
+   * 付いた「送った」を、この前の値に戻すのに使う
    */
   | {
       kind: 'reply'
@@ -32,6 +34,7 @@ export type CookEvent =
       sameUser: boolean
       loggedOut: boolean
       keepInput: boolean
+      sentBefore: boolean
     }
 
 /**
@@ -81,12 +84,19 @@ function planReply(ev: Extract<CookEvent, { kind: 'reply' }>, form: FormNow): Co
   if (ev.outcome === 'sessionExpired') {
     // 別の人がログインしている：預かりに触らない（同じ人がログインし直していたら、だれもいないときと同じに預ける）
     if (!ev.loggedOut && !ev.sameUser) return NONE
-    // 😋 は記録されていない（401）。😅 の書きかけがあれば、それを新しい札で預ける。離れていたら、開いている画面に開き直させる
+    // 😋 は記録されていない（401）。😅 の書きかけがあれば、それを新しい札で預ける。離れていたら、開いている画面に開き直させる。
+    // ただし、前の送信の結果が分からない札（sentBefore）なら、その 😋 は記録されているかもしれないので、札を捨てず、
+    // 😅 の書きかけを同じ札・「送った」で預ける（送り直して 😋 が返れば F2 の「中身がちがう」の一言で入力を残す。2026-11-21 にユーザーが決定＝指摘 3 の A）
+    if (goodWithForm && ev.sentBefore) return plan({ put: { key: 'event', from: 'form', sent: true, exact: true }, reopen: !ev.onScreen })
     if (goodWithForm) return plan({ dropKey: true, put: { key: 'new', from: 'form', sent: false }, reopen: !ev.onScreen })
-    return plan({ put: { key: 'event', from: ev.result === 'fail' ? 'form' : 'good', sent: true }, reopen: !ev.onScreen })
+    // 札切れ（401）＝この送信はサーバーに届いても記録されていない：「送っていない」で預ける（2026-11-21 にユーザーが決定＝β の A）。
+    // 前の送信の結果が分からなかった札（sentBefore）だけは「送った」のまま（期限を当てる）。
+    // 送っている間に離れた・ページが隠れた書き直し（A1）で「送った」になっていても、この送信の分は届いていないので、送る前の値に戻す（exact）
+    return plan({ put: { key: 'event', from: ev.result === 'fail' ? 'form' : 'good', sent: ev.sentBefore, exact: true }, reopen: !ev.onScreen })
   }
   // 人が変わった（ログアウトした・別の人がログインした）：送った人の預かりだけを、札が同じときだけ片づける（2026-11-20 にユーザーが決定＝B1）。
-  // 成功・404＝外す（送る直前の「送っていない」を残さない）／結果が分からない＝「送った」に書き直す（入力はそのまま）／確かな失敗＝そのまま。
+  // 成功・404＝外す（送る直前の「送っていない」を残さない）／結果が分からない＝「送った」に書き直す（入力はそのまま）／
+  // 確かな失敗＝だれもいなければ、同じ人のときと同じ（certainPlan。前の送信の結果が分からない札は外さず「送った」のまま）。別の人がログインしていればそのまま。
   // いまログインしている別の人の預かり（別のスロット）には触らない
   if (!ev.sameUser) {
     if (ev.outcome === 'ok' || ev.outcome === 'gone') {
@@ -99,8 +109,10 @@ function planReply(ev: Extract<CookEvent, { kind: 'reply' }>, form: FormNow): Co
     }
     if (ev.outcome === 'uncertain') return plan({ markSent: true })
     // 確かな失敗：だれもいない（ログアウトしたまま）で書きかけがあれば、「送っていない」に戻す（サーバーに札はない。送っている間の書き直しで
-    // 「送った」になっていても戻す＝exact。2026-11-21 にユーザーが決定＝A）。別の人がログインしているときは、前の人のメモを書かない
-    if (ev.outcome === 'certain' && ev.loggedOut && form.writing) return plan({ put: { key: 'event', from: 'form', sent: false, exact: true } })
+    // 「送った」になっていても戻す＝exact。2026-11-21 にユーザーが決定＝A）。書きかけがなければ、送る直前の預かりを外す（同じ人の確かな失敗と同じ。
+    // Opus のレビュー指摘 4）。別の人がログインしているときは、前の人のメモを書かない（前の人の預かりはログインのときに捨ててある）
+    // 前の送信の結果が分からない札（sentBefore）は、外さず「送った」のまま（下の certainPlan。同じ人のときと同じ）
+    if (ev.outcome === 'certain' && ev.loggedOut) return certainPlan(ev, form, false)
     return NONE
   }
   switch (ev.outcome) {
@@ -110,21 +122,32 @@ function planReply(ev: Extract<CookEvent, { kind: 'reply' }>, form: FormNow): Co
         return plan({ dropKey: true, dropPending: true, put: { key: 'new', from: 'form', sent: false }, reopen: true })
       return plan({ dropKey: true, dropPending: true })
     case 'gone':
-      // 札はもう使えない。離れていて書いたものがあれば、新しい札の書きかけとして預ける
+      // 札はもう使えない。離れていて書いたものがあれば、新しい札の書きかけとして預け、開いている画面に開き直させる
+      // （😅 でも開き直させる。送っている間に開いた画面は、送っている最中の預かりを戻さないので、開き直さないと戻らない。全組み合わせの表で見つけた）
       if (!ev.onScreen && form.writing)
-        return plan({ dropKey: true, dropPending: true, put: { key: 'new', from: 'form', sent: false }, reopen: goodWithForm })
+        return plan({ dropKey: true, dropPending: true, put: { key: 'new', from: 'form', sent: false }, reopen: true })
       return plan({ dropKey: true, dropPending: true })
     case 'uncertain':
       // 札を残し、送った札で預ける（開き直しても同じ札で送れる）。😋 のときに 😅 の書きかけがあり、離れていたら、書きかけを同じ札で
       if (!ev.onScreen && goodWithForm) return plan({ put: { key: 'event', from: 'form', sent: true }, reopen: true })
       return plan({ put: { key: 'event', from: ev.result === 'fail' ? 'form' : 'good', sent: true }, holdKey: ev.onScreen, reopen: !ev.onScreen })
     case 'certain':
-      // 確かな失敗：サーバーに札はない（送っていない扱い）。書いたものがあれば「送っていない」で預ける（離れていれば開き直させる。
-      // 画面にいても、送る直前の預かりを、いまの入力のまま残す＝閉じても戻る）。書いたものがなければ、送る直前の預かりを外す（A）
-      // （送っている間に「送った」で書き直していても、確かな失敗と分かったので「送っていない」に戻す＝exact）
-      if (form.writing) return plan({ put: { key: 'event', from: 'form', sent: false, exact: true }, reopen: !ev.onScreen })
-      return plan({ dropPending: true })
+      return certainPlan(ev, form, !ev.onScreen)
   }
+}
+
+/**
+ * 確かな失敗（400・429）：この送信は記録されていない（サーバーは番号札の記録を 400・429 より先に確かめ、済んでいれば 200 で返す。backend/cooks.go の createCook）。
+ * - 書いたものがあれば、送る直前の預かりを、いまの入力で残す（閉じても戻る。離れていれば開き直させる＝reopen）
+ * - 書いたものがなければ、送る直前の預かりを外す（A）
+ * - sent は送る前の値に戻す（exact。送っている間に「送った」で書き直していても、この送信は届いていない）。
+ *   前の送信の結果が分からない札（sentBefore）は「送った」のまま残し、書いたものがなくても外さない：前の送信がまだ届いていない
+ *   （通信の途中）なら、あとで記録されることがあり、札を捨てると次の押下が別の記録になる（2026-11-21 にユーザーが決定＝指摘 3 の A と同じ形）
+ */
+function certainPlan(ev: Extract<CookEvent, { kind: 'reply' }>, form: FormNow, reopen: boolean): CookPlan {
+  if (form.writing) return plan({ put: { key: 'event', from: 'form', sent: ev.sentBefore, exact: true }, reopen })
+  if (ev.sentBefore) return plan({ put: { key: 'event', from: ev.result === 'fail' ? 'form' : 'good', sent: true, exact: true } })
+  return plan({ dropPending: true })
 }
 
 // ---------------------------------------------------------------- コツ
@@ -168,8 +191,10 @@ export function planTip(ev: TipEvent, tip: TipNow): TipPlan {
   switch (ev.kind) {
     case 'edit':
       if (ev.heldTip === null || tip.cookId !== ev.heldTip || ev.sending) return TIP_NONE
-      // 欄を空にしたら外す（中身のない預かりを残さない）
-      return tip.blank ? { ...TIP_NONE, drop: { cookId: ev.heldTip } } : { ...TIP_NONE, put: { cookId: ev.heldTip, body: tip.text } }
+      // 欄を空にした・送り終えた文に打ち戻したら外す（中身のない預かり・保存済みの文を「戻しました」で出す預かりを残さない。Opus のレビュー指摘 5）
+      return tip.blank || tip.text === tip.sentBody
+        ? { ...TIP_NONE, drop: { cookId: ev.heldTip } }
+        : { ...TIP_NONE, put: { cookId: ev.heldTip, body: tip.text } }
     case 'stash':
       // 送っている間でも書く（送る直前に預けた文を、いまの文で書き直す＝A。返事の後始末が外す・書き直す）
       if (tip.cookId === null || !tip.good || tip.gone || tip.blank || tip.text === tip.sentBody) return TIP_NONE
@@ -179,7 +204,12 @@ export function planTip(ev: TipEvent, tip: TipNow): TipPlan {
     case 'movedAside':
       return { ...TIP_NONE, drop: { cookId: ev.cookId } }
     case 'reply': {
-      if (ev.outcome === 'sessionExpired') return ev.loggedOut ? { ...TIP_NONE, put: forRecord(ev.cookId, ev.sentBody) } : TIP_NONE
+      // 札切れ：別の人がログインしている＝触らない。だれもいない・同じ人がログインし直した＝この記録の文を預け、離れていたら開き直させる
+      // （記録の札切れと同じ形。同じ人なら「もう一度押してください」の押す先を出す。Opus のレビュー指摘 2）
+      if (ev.outcome === 'sessionExpired') {
+        if (!ev.loggedOut && !ev.sameUser) return TIP_NONE
+        return { ...TIP_NONE, put: forRecord(ev.cookId, ev.sentBody), reopen: !ev.onScreen }
+      }
       // 404：その記録のコツの預かりを、人が変わっていても外す（送った人のスロットだけ。縛ると 404 の記録のコツが残る。再レビュー指摘 1）
       if (ev.outcome === 'gone') return { ...TIP_NONE, drop: { cookId: ev.cookId }, gone: true }
       // 人が変わった（B1 のコツ版）：成功なら送った文の預かりを外す（同じ人がログインしても保存済みの文が「戻しました」で出ないように）。

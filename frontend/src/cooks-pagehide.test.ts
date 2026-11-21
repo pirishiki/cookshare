@@ -56,7 +56,7 @@ describe('SC47（まとめたあとの守り）：預けているあいだに直
     api.networkDown(isTipPut)
     await ctx.press(CK.TIP_SEND)
     await ctx.type(CK.TIP_LABEL, TIP + '。弱火で')
-    expect(pendingOf(ctx, me.id, r1.id)?.tip?.body).toBe(TIP + '。弱火で')
+    expect(Object.values(pendingOf(ctx, me.id, r1.id)?.tips ?? {})).toEqual([TIP + '。弱火で'])
   })
 })
 
@@ -92,7 +92,7 @@ describe('SC48（A）：送っている間にページが隠れる（再読み�
     api.hold(isTipPut)
     click(ctx.get(CK.TIP_SEND))
     await settle(4)
-    expect(pendingOf(ctx, me.id, r1.id)?.tip).toEqual({ cookId: api.cooks[0].id, body: TIP })
+    expect(pendingOf(ctx, me.id, r1.id)?.tips).toEqual({ [api.cooks[0].id]: TIP })
   })
 })
 

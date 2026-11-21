@@ -3,7 +3,7 @@
 //   詳細の画面を離れて戻ってきても（A→B→A）、送っている間は押せない（部品の中に持つと、作り直した部品が旗を知らずに 2 回送る）。
 // - 番号札：「人 × レシピ」ごとに 1 つ。結果が分からない失敗のあとの押し直しは同じ札。成功（2xx）か、札が使えないと分かった（404）ら捨てる。
 // - 預かり（sessionStorage の PENDING_COOK_KEY）：結果が分からない失敗・ログインの期限切れ・送っている間に離れたあとの失敗（F6）のとき、
-//   番号札と入力（😅 の理由・メモ／コツとその記録の番号）を預ける。開き直しても同じ札で送り直せる（F3）。置き場は投稿・編集の預かりと分ける。
+//   番号札と入力（😅 の理由・メモ／コツは記録ごとに、その記録の番号と文）を預ける。開き直しても同じ札で送り直せる（F3）。置き場は投稿・編集の預かりと分ける。
 //   期限は投稿の預かりと同じ（draft.ts の isPendingExpired。6 日・時計が戻ったら使わない）。
 // 決まりの本体：docs/screen-design-stage3.md の 3 節（作ってみたの動き）・6 節の SC1〜SC3・SC7。
 import { reactive } from 'vue'
@@ -20,12 +20,20 @@ export type CookReason = (typeof COOK_REASONS)[number]
  * 期限の判定をせず、同じ札をそのまま使ってよい（何日たっても 2 件にならない）。送ったものは true（期限 6 日で札を使わない）
  */
 export type PendingCookSend = { key: string; result: 'good' | 'fail'; reasons: CookReason[]; note: string; sent: boolean }
-/** 預けたコツ（どの記録へ送るか・書いた文） */
+/** 預けるコツ 1 つ（どの記録へ送るか・書いた文） */
 export type PendingTip = { cookId: number; body: string }
-/** 「人 × レシピ」ごとの預かり 1 件 */
-export type PendingCook = { userId: number; recipeId: number; savedAt: number; cook?: PendingCookSend; tip?: PendingTip }
-/** 預かりの形の版（レビュー指摘 9）。ちがう版は読まず、壊れたものとして「読み取れなかった」の一言を出す。版がないものは、この版より前の形として読む */
-export const PENDING_COOK_VERSION = 1
+/**
+ * 「人 × レシピ」ごとの預かり 1 件。tips：コツは記録ごと（記録の番号 → 文。2026-11-21 にユーザーが決定＝α の A）。
+ * 1 つの欄にすると、送っている間に別の記録の成功の画面へ切りかわったとき、記録 2 の書きかけが記録 1 のコツを置きかえる（Opus のレビュー指摘 1）
+ */
+export type PendingCook = { userId: number; recipeId: number; savedAt: number; cook?: PendingCookSend; tips?: Record<number, string> }
+/**
+ * 預かりの形の版（レビュー指摘 9）。ちがう版は読まず、壊れたものとして「読み取れなかった」の一言を出す。
+ * 2＝コツを記録ごと（tips）。1 と版なしは前の形（コツは 1 つの tip）として読み、書くときは 2 にする
+ */
+export const PENDING_COOK_VERSION = 2
+/** 記録の番号として読める文字（JSON のキーは文字。1 以上の整数だけ） */
+const isCookIdKey = (k: string) => /^[1-9][0-9]{0,15}$/.test(k) && Number.isSafeInteger(Number(k))
 
 const slotOf = (userId: number, recipeId: number) => `${userId}:${recipeId}`
 
@@ -38,7 +46,9 @@ function readEntry(x: unknown): { entry: PendingCook | null; partBroken: boolean
   if (!x || typeof x !== 'object') return none
   const e = x as Record<string, any>
   if (typeof e.userId !== 'number' || typeof e.recipeId !== 'number') return none
-  if (e.v !== undefined && e.v !== PENDING_COOK_VERSION) return none
+  // 版：2（いまの形）・1 と版なし（前の形。コツは tip の 1 つ）だけ読む。ほかは壊れた 1 件
+  if (e.v !== undefined && e.v !== 1 && e.v !== PENDING_COOK_VERSION) return none
+  const oldShape = e.v !== PENDING_COOK_VERSION
   const out: PendingCook = { userId: e.userId, recipeId: e.recipeId, savedAt: typeof e.savedAt === 'number' ? e.savedAt : NaN }
   let partBroken = false
   const c = e.cook
@@ -54,16 +64,29 @@ function readEntry(x: unknown): { entry: PendingCook | null; partBroken: boolean
       }
     } else partBroken = true
   }
-  const t = e.tip
-  if (t !== undefined) {
-    if (t && typeof t === 'object' && typeof t.cookId === 'number' && Number.isInteger(t.cookId) && t.cookId > 0 && typeof t.body === 'string') {
-      out.tip = { cookId: t.cookId, body: t.body }
+  const tips: Record<number, string> = {}
+  if (oldShape) {
+    // 前の形：コツは 1 つ（tip: { cookId, body }）。記録ごとの形に読みかえる
+    const t = e.tip
+    if (t !== undefined) {
+      if (t && typeof t === 'object' && typeof t.cookId === 'number' && Number.isInteger(t.cookId) && t.cookId > 0 && typeof t.body === 'string') {
+        tips[t.cookId] = t.body
+      } else partBroken = true
+    }
+  } else if (e.tips !== undefined) {
+    // いまの形：記録の番号 → 文。読めない 1 つ（番号でないキー・文でない値）は捨てて、印をつける（読める記録のコツは残す）
+    if (e.tips && typeof e.tips === 'object' && !Array.isArray(e.tips)) {
+      for (const [k, b] of Object.entries(e.tips as Record<string, unknown>)) {
+        if (isCookIdKey(k) && typeof b === 'string') tips[Number(k)] = b
+        else partBroken = true
+      }
     } else partBroken = true
   }
-  return { entry: out.cook || out.tip ? out : null, partBroken }
+  if (Object.keys(tips).length > 0) out.tips = tips
+  return { entry: out.cook || out.tips ? out : null, partBroken }
 }
 /** 預かりに「人が書いたもの」（理由・メモ・コツ）があるか。番号札だけ（😋）のものは、別の人に捨てても「戻しませんでした」と言わない */
-const hasWriting = (e: PendingCook) => !!e.tip || (!!e.cook && (e.cook.note !== '' || e.cook.reasons.length > 0 || e.cook.result === 'fail'))
+const hasWriting = (e: PendingCook) => !!e.tips || (!!e.cook && (e.cook.note !== '' || e.cook.reasons.length > 0 || e.cook.result === 'fail'))
 
 export function createCookStore(storage: Storage, randomId: () => string) {
   // ---- アプリ全体の旗（メモリ） ----
@@ -77,6 +100,11 @@ export function createCookStore(storage: Storage, randomId: () => string) {
   })
   /** 使っている番号札（「人:レシピ」→ 札）。成功・404 で捨てる。開き直したあとは預かりから戻す */
   const keys = new Map<string, string>()
+  /**
+   * この画面（アプリ）で記録が確かになった、いちばん新しい記録の番号（「人:レシピ」→ 番号）。どの画面で返事を受けても入れる
+   * （送っている間に開いた画面の詳細の myLast は古いことがあるので、いまの記録はこれと myLast の新しいほう。再レビュー指摘 5）
+   */
+  const made = new Map<string, number>()
 
   // ---- 預かり（sessionStorage。書けなければこの画面のメモリ。draft.ts の createSlot と同じ考え方） ----
   let memory: string | null = null
@@ -144,15 +172,16 @@ export function createCookStore(storage: Storage, randomId: () => string) {
     }
     return e
   }
-  /** 預ける（同じ「人:レシピ」の欄だけ差しかえる。cook・tip は渡したものだけ置きかえ、null なら消す）。sessionStorage に書けたら true */
   /**
+   * 預ける（同じ「人:レシピ」の欄だけ差しかえる）。cook は渡したら置きかえ、null なら消す。
+   * tip は、その記録のコツだけを置きかえる（ほかの記録のコツには触らない）。dropTip は、その記録のコツだけを消す。sessionStorage に書けたら true。
    * exactSent：sent を渡したとおりに書く（確かな失敗＝サーバーは札を記録していない、と分かったときだけ。
    * ふつうは、一度送った札を、あとの書きかけの書き直し〔sent: false〕で「送っていない」に戻さない）
    */
   function put(
     userId: number,
     recipeId: number,
-    part: { cook?: PendingCookSend | null; tip?: PendingTip | null },
+    part: { cook?: PendingCookSend | null; tip?: PendingTip; dropTip?: number },
     now: number,
     opts: { exactSent?: boolean } = {},
   ): boolean {
@@ -167,10 +196,13 @@ export function createCookStore(storage: Storage, randomId: () => string) {
     // 送っていない書きかけ（期限を数えない）が初めて送られたときは、送った時刻から数える（レビュー指摘 4）。札を新しくしたら、時刻も新しく
     const keepTime = cur && (part.cook === undefined || (sameKey && !(cook?.sent && !cur.cook?.sent)))
     const next: PendingCook & { v: number } = { v: PENDING_COOK_VERSION, userId, recipeId, savedAt: keepTime && cur ? cur.savedAt : now }
-    const tip = part.tip === undefined ? cur?.tip : (part.tip ?? undefined)
+    // コツ：記録ごとに置きかえ・消す（いまの預かりの写しを直す）
+    const tips: Record<number, string> = { ...(cur?.tips ?? {}) }
+    if (part.dropTip !== undefined) delete tips[part.dropTip]
+    if (part.tip) tips[part.tip.cookId] = part.tip.body
     if (cook) next.cook = cook
-    if (tip) next.tip = tip
-    if (next.cook || next.tip) all[k] = next
+    if (Object.keys(tips).length > 0) next.tips = tips
+    if (next.cook || next.tips) all[k] = next
     else delete all[k]
     return writeAll(all)
   }
@@ -208,6 +240,12 @@ export function createCookStore(storage: Storage, randomId: () => string) {
       const k = slotOf(userId, recipeId)
       if (keys.get(k) === key) keys.delete(k)
     },
+    /** 記録が確かになった（成功の返事）。番号が大きいほうを残す（同じ札の送り直しの 200 は前の記録＝小さい番号） */
+    noteMade(userId: number, recipeId: number, cookId: number) {
+      const k = slotOf(userId, recipeId)
+      if ((made.get(k) ?? 0) < cookId) made.set(k, cookId)
+    },
+    lastMade: (userId: number, recipeId: number): number | null => made.get(slotOf(userId, recipeId)) ?? null,
     get,
     put,
     /** 預かりの記録の送信を外す（成功・404）。預かりの札が渡した札のときだけ（新しく開いた画面が別の札で預け直していたら触らない） */
@@ -228,8 +266,8 @@ export function createCookStore(storage: Storage, randomId: () => string) {
      * bodies を渡さないときは、文に関係なく、その記録のコツを外す（404＝記録かレシピが消えた。レビュー指摘 3）
      */
     dropPendingTip(userId: number, recipeId: number, cookId: number, now: number, bodies?: string[]) {
-      const e = get(userId, recipeId)
-      if (e?.tip && e.tip.cookId === cookId && (!bodies || bodies.includes(e.tip.body))) put(userId, recipeId, { tip: null }, now)
+      const body = get(userId, recipeId)?.tips?.[cookId]
+      if (body !== undefined && (!bodies || bodies.includes(body))) put(userId, recipeId, { dropTip: cookId }, now)
     },
     /** 預かりの札が期限切れか（6 日・時計が戻った・時刻が読めない）。一度も送っていない書きかけは切れない（サーバーに札がない） */
     expired: (e: PendingCook, now: number) => !!e.cook?.sent && isPendingExpired(e.savedAt, now),

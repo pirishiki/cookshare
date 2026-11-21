@@ -12,6 +12,7 @@ import { isCookPost, isTipPut } from './testing/fakeApi'
 import { CK, world, urlOf, failForm, switchUser } from './testing/cooksScenes'
 import { PENDING_COOK_KEY } from './cookStore'
 import { PENDING_NOT_STORED } from './draft'
+import { tipOtherRecord } from './cookText'
 
 vi.setConfig({ testTimeout: 30000 })
 afterEach(() => {
@@ -70,8 +71,12 @@ describe('SC52（指摘 1）：記録 1 のコツを送っている間に、記�
     await settle(6)
     if (how === 'ok') expect(api.cooks.find((c) => c.id === c1)!.tip, 'サーバーには送った文').toBe(TIP)
     const p = pendingOf(ctx, me.id, r1.id)
-    expect(p?.tip?.body ?? null, '記録 1 の預かりに、記録 2 の欄の文を入れない').not.toBe('X')
-    if (how !== 'ok') expect(p?.tip).toEqual({ cookId: c1, body: TIP })
+    expect(p?.tips?.[c1] ?? null, '記録 1 の預かりに、記録 2 の欄の文を入れない').not.toBe('X')
+    // 結果が分からない・確かな失敗：記録 1 の文は、開き直しで「記録 1 に書いていたコツ」の一言にして外す（2026-11-21 に決定＝α の残りの A。SC72）
+    if (how !== 'ok') {
+      expect(ctx.has(tipOtherRecord(c1, TIP))).toBe(true)
+      expect(p?.tips?.[c1] ?? null).toBeNull()
+    }
     expect(ctx.field(CK.TIP_LABEL).value, '記録 2 の欄の文は画面に残る').toBe('X')
   })
 })
@@ -107,7 +112,7 @@ describe('SC53（A1）：送っている札を書き直すと「送った」', (
     await ctx.type(CK.TIP_LABEL, TIP + '。弱火で')
     window.dispatchEvent(new Event('pagehide'))
     await settle(2)
-    expect(pendingOf(ctx, me.id, r1.id)?.tip).toEqual({ cookId: api.cooks[0].id, body: TIP + '。弱火で' })
+    expect(pendingOf(ctx, me.id, r1.id)?.tips).toEqual({ [api.cooks[0].id]: TIP + '。弱火で' })
   })
 })
 
@@ -194,9 +199,9 @@ describe('SC55（指摘 4）：コツ欄を空にして預かりを外したあ�
     api.networkDown(isTipPut)
     await ctx.press(CK.TIP_SEND)
     await ctx.type(CK.TIP_LABEL, '')
-    expect(pendingOf(ctx, me.id, r1.id)?.tip ?? null, '（準備）空にしたら外れる').toBeNull()
+    expect(pendingOf(ctx, me.id, r1.id)?.tips ?? null, '（準備）空にしたら外れる').toBeNull()
     await ctx.type(CK.TIP_LABEL, '打ち直したコツ')
-    expect(pendingOf(ctx, me.id, r1.id)?.tip?.body).toBe('打ち直したコツ')
+    expect(Object.values(pendingOf(ctx, me.id, r1.id)?.tips ?? {})).toEqual(['打ち直したコツ'])
   })
 })
 

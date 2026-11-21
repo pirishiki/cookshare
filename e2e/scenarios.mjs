@@ -68,7 +68,7 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
     if (r.status >= 300) throw new Error('register ' + r.status + ' ' + JSON.stringify(r.json))
     const l = await api('POST', '/api/auth/login', { email, password: PASS })
     if (l.status >= 300) throw new Error('login ' + l.status + ' ' + JSON.stringify(l.json))
-    return { email, token: l.json.accessToken }
+    return { email, token: l.json.accessToken, id: l.json.user?.id }
   }
   async function createRecipe(token, title, extra = {}) {
     const r = await api('POST', '/api/recipes', {
@@ -660,6 +660,31 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
           await measure(page, `C 作者の詳細（届いたこと）`)
           await shot(page, 's11-c-owner')
         } catch (e) { log(`${T} C 作者 実行`, false, String(e).slice(0, 300)) }
+        await ctx.close()
+      }
+      // ほかの記録のコツの一言（SC72・SC76。再レビュー指摘 2）：長い英数字 200 字のコツが一言に入っても、360px で横にはみ出さない
+      {
+        const tipTarget = await createRecipe(owner.token, `焼きそば${rand}`)
+        const cookOf = async (n) => {
+          const r = await api('POST', `/api/recipes/${tipTarget.id}/cooks`, { result: 'good' }, maker.token, { 'Idempotency-Key': `e2e-tip-${rand}-${n}` })
+          return r.json?.cook?.id
+        }
+        const c1 = await cookOf(1)
+        await cookOf(2) // いまの記録は 2。記録 1 のコツは「いまの記録ではない」
+        const long = 'a'.repeat(200)
+        const { ctx, page } = await newCtx(SCHEME)
+        try {
+          await loginUi(page, maker.email)
+          await page.evaluate(
+            ([uid, rid, cid, body]) =>
+              sessionStorage.setItem('cookshare.pendingCook', JSON.stringify({ [`${uid}:${rid}`]: { v: 2, userId: uid, recipeId: rid, savedAt: Date.now(), tips: { [cid]: body } } })),
+            [maker.id, tipTarget.id, c1, long],
+          )
+          await page.goto(`${WEB}/recipes/${tipTarget.id}`)
+          await page.getByText(`記録 ${c1} に書いていたコツ`).waitFor({ timeout: 8000 })
+          await measure(page, 'C ほかの記録のコツの一言（長い英数字 200 字）')
+          await shot(page, 's11-c-other-tip')
+        } catch (e) { log(`${T} C ほかの記録のコツの一言 実行`, false, String(e).slice(0, 300)) }
         await ctx.close()
       }
     }

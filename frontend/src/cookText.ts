@@ -15,6 +15,17 @@ export const lastLine = (names: string[]) => `前回は${names.join('・')}が�
 export const COOK_GONE = 'このレシピか、前の記録は削除されています'
 /** 前の記録のコツ欄に、まだ送っていない文があったまま新しい記録をした：新しい記録へは移さず、文を添えて伝える（レビュー指摘 6a） */
 export const tipMovedAside = (body: string) => `前の記録に書いていたコツは、新しい記録には移さず外しました（書いた文：「${body}」）`
+/**
+ * 開き直したとき、いまの記録でない記録のコツの預かりがあった：開く道がないので、文を添えて伝えてから預かりから外す
+ * （黙って使われないまま残さない。文はこの一言にだけ残り、一言を閉じると消える。2026-11-21 にユーザーが決定＝α の残りの A）
+ */
+export const tipOtherRecord = (cookId: number, body: string) => tipsOtherRecords([{ cookId, body }])
+/**
+ * 上の一言を、いくつの記録の分でも 1 つにまとめる（「記録 1 に…：「…」／記録 2 に…：「…」（…）」。
+ * 1 つずつ出すと、同時に持てる一言の上限で押し出され、預かりから外した文がどこにも残らない。再レビュー指摘 1）
+ */
+export const tipsOtherRecords = (items: { cookId: number; body: string }[]) =>
+  `${items.map((t) => `記録 ${t.cookId} に書いていたコツ：「${t.body}」`).join('／')}（いまの記録ではないので、預かりから外しました）`
 /** 失敗の帯に続ける一言（😅 の入力・コツの文は消さない） */
 export const COOK_KEPT = '入力は残してあります。'
 export const TIP_FAIL = 'コツを保存できませんでした'

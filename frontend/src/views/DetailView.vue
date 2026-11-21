@@ -342,7 +342,9 @@ const myLast = computed(() => {
   const x = m as Record<string, unknown>
   if (x.result !== 'good' && x.result !== 'fail') return null
   const reasons = Array.isArray(x.reasons) ? COOK_REASONS.filter((c) => (x.reasons as unknown[]).includes(c)) : []
-  return { result: x.result, reasons, note: typeof x.note === 'string' ? x.note : '' }
+  // id：いまの記録（預かりのコツを、どの記録の成功の画面で戻すか。2026-11-21 に決定＝α の A）。読めなければ null
+  const id = typeof x.id === 'number' && Number.isInteger(x.id) && x.id >= 1 ? x.id : null
+  return { id, result: x.result, reasons, note: typeof x.note === 'string' ? x.note : '' }
 })
 /** 「前回は水分・火加減が気になりました」：前回が失敗で、知っている理由が 1 つ以上あるときだけ（F5：理由の名前だけ） */
 const cookLast = computed(() => {
@@ -463,6 +465,7 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
       :cookers="cookExtras.cookers"
       :fail-reasons="cookExtras.failReasons"
       :viewer-id="cookExtras.viewerId"
+      :my-last-id="myLast?.id ?? null"
     />
 
     <template v-if="isOwner">

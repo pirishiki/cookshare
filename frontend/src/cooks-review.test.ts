@@ -275,13 +275,13 @@ describe('指摘 9：壊れた・版のちがう預かり', () => {
     expect(ctx0.has(DRAFT_UNREADABLE)).toBe(true)
   })
 
-  it('版のちがう預かり（v: 2）は戻さず、「読み取れなかった」の一言', async () => {
+  it('版のちがう預かり（v: 3。知らない版）は戻さず、「読み取れなかった」の一言', async () => {
     const { api, me, r1 } = world()
     const s = new MemoryStorage()
     const ctx0 = await mountAt('/', { api, user: me, sessionStorage: s })
     s.setItem(
       PENDING_COOK_KEY,
-      JSON.stringify({ [`${me.id}:${r1.id}`]: { v: 2, userId: me.id, recipeId: r1.id, savedAt: Date.now(), cook: { key: 'k1', result: 'fail', reasons: [], note: MEMO, sent: false } } }),
+      JSON.stringify({ [`${me.id}:${r1.id}`]: { v: 3, userId: me.id, recipeId: r1.id, savedAt: Date.now(), cook: { key: 'k1', result: 'fail', reasons: [], note: MEMO, sent: false } } }),
     )
     await go(ctx0, urlOf(r1))
     expect(failForm(ctx0)).toBeNull()

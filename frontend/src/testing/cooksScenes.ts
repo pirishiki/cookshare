@@ -84,8 +84,8 @@
 //   預かりに入れたメモ・コツは、別の人に捨てたあと sessionStorage・localStorage のどこにも残らない。
 //
 // ■ 実装の PR でユーザーが決めた分かれ道（F2〜F6・送る前に離れたときの B・レビューのあとの Q1〜Q3。決まりの本体は docs/screen-design-stage3.md の 3 節
-//   「作ってみたの預かりと送り直し」、場面は 6 節の SC21〜SC62、テストは cooks-pending.test.ts〔SC21〜SC26〕・cooks-unsent.test.ts〔SC27〜SC30〕・
-//   cooks-review.test.ts〔SC31〜SC38〕・cooks-review2.test.ts〔SC39〜SC43〕・cooks-review3.test.ts〔SC44〜SC46〕・cooks-pagehide.test.ts〔SC47〜SC51〕・cooks-review4.test.ts〔SC52〜SC57〕・cooks-review5.test.ts〔SC58〜SC62〕。預かりを書く所は src/cookPlan.ts の 1 か所）で足した名前：COOK_REPLAYED（Q1）・DETAIL_MINE_UNSURE・tipMovedAside も src/cookText.ts。
+//   「作ってみたの預かりと送り直し」、場面は 6 節の SC21〜SC79、テストは cooks-pending.test.ts〔SC21〜SC26〕・cooks-unsent.test.ts〔SC27〜SC30〕・
+//   cooks-review.test.ts〔SC31〜SC38〕・cooks-review2.test.ts〔SC39〜SC43〕・cooks-review3.test.ts〔SC44〜SC46〕・cooks-pagehide.test.ts〔SC47〜SC51〕・cooks-review4.test.ts〔SC52〜SC57〕・cooks-review5.test.ts〔SC58〜SC62〕・cooks-review6.test.ts〔SC63〜SC71〕・cooks-review7.test.ts〔SC72〜SC74〕・cooks-review8.test.ts〔SC75〜SC79〕。全組み合わせは cooks-matrix.test.ts。預かりを書く所は src/cookPlan.ts の 1 か所）で足した名前：COOK_REPLAYED（Q1）・DETAIL_MINE_UNSURE・tipMovedAside も src/cookText.ts。
 //   一言の文言は src/cookText.ts の COOK_DIFFERENT（F2）・COOK_PENDING_EXPIRED（F3 の期限切れ）、戻したときは draft.ts の PENDING_RESTORED。
 // ======================================================================================================
 import { expect } from 'vitest'

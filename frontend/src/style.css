@@ -171,6 +171,8 @@ a {
   margin: 0 0 16px;
   padding: 12px;
   border-radius: 8px;
+  /* 帯には題・サーバーの理由など長い字が入ることがある：枠の中で折り返す（知らせの帯は UserText で改行も残す。C7） */
+  overflow-wrap: anywhere;
 }
 .banner-notice {
   background: var(--yellow-bg);
