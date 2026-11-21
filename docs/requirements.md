@@ -180,7 +180,7 @@
 | 入口・構成（2026-11-13 に決定） | CloudFront（既定のアドレス）→ VPC オリジン → EC2 1 台（Go のサーバーが `/api` と画面を一緒に配る）＋ SQLite。バックアップは 1 時間ごとに S3 へ | くわしくは [infrastructure.md](infrastructure.md)。VPC オリジンを公開サブネットの EC2 に使えるかは公式に明記がなく、1-5 の最初に小さく確かめる（動かなければ D1 を選び直す） |
 | 認証 | JWT | |
 | 画像 | S3（想定） | 費用を避けるため、デプロイ後は片づける前提 |
-| 自動チェック（CI） | GitHub Actions（第 1 段階の 1-3 で作った。`.github/workflows/ci.yml`。2026-11-13） | PR のたび・main に入るたびに `go test`・画面の `npm ci`・`npm run lint`（テストの品質の検査。[test-quality-lint.md](test-quality-lint.md)）・ビルド・`npm test` を動かす（Go は `go.mod` の版、Node は 26）。**`go test -race`（データ競合の検査）も 1-3 で一緒に入れる（2026-11-09 に決定）**。理由：Windows の `-race` には gcc（cgo）が要るが、この PC では Avast が Go のテストを邪魔している（`go test` 末尾の unlinkat の失敗）ため、gcc は入れない。Linux の GitHub Actions なら gcc が最初から入っていて、PC の環境も変わらない。それまで（1-3 より前）の PR では未実施と PR に書く |
+| 自動チェック（CI） | GitHub Actions（第 1 段階の 1-3 で作った。`.github/workflows/ci.yml`。2026-11-13） | PR のたび・main に入るたびに `go test`・画面の `npm ci`・`npm run lint`（テストの品質の検査。[test-quality-lint.md](test-quality-lint.md)）・ビルド・`npm test` を動かす（Go は `go.mod` の版、Node は 26）。**`go test -race`（データ競合の検査）も 1-3 で一緒に入れる（2026-11-09 に決定）**。理由：Windows の `-race` には gcc（cgo）が要るが、この PC では Avast が Go のテストを邪魔している（`go test` 末尾の unlinkat の失敗）ため、gcc は入れない。Linux の GitHub Actions なら gcc が最初から入っていて、PC の環境も変わらない。それまで（1-3 より前）の PR では未実施と PR に書く。**2026-11-22 に、`go test`（job 名 `backend`）と `go test -race`（job 名 `backend-race`）を別の job に分け、同時に動かすようにした**（PR #43 の CI で、1 つの job に入れていたときの待ち時間が 9〜10 分〔`go test` 約 1.5 分＋`-race` 約 7.5 分〕で、PR のたびに増えていたため。実行時間の合計は同じで、待つのは長いほう〔`-race`〕だけになる）。見直しの合図：`backend-race` が 10 分を超えたら、重い検査（壊れた入力の一括テスト・全マスの表）の中身を見直す |
 
 ### 8.0 費用の比べ（2026-11-08・サーバーの置き場）
 
