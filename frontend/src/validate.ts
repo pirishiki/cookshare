@@ -13,7 +13,7 @@ const EDGE_RE = new RegExp(`^[\\s${EDGE_CHARS}]+|[\\s${EDGE_CHARS}]+$`, 'g')
 // 取ったあとに「見えない字」だけが残ったら、空と同じに扱う（書式の字・異体字の選択・点字の空白など）。
 // サーバーの isInvisibleRune と同じ集まり：Go の unicode.IsSpace は U+0085（次の行）をふくむが、JS の \s はふくまないので足す。
 // （2026-11-11 に全コードポイントで Go と突き合わせ、ちがいはこの 1 字だけだった。Go 1.27・Unicode 17・Node 24 で確認）。
-// Go か Node（ブラウザ）の版を上げて Unicode の版が変わったら、同じ突き合わせをやり直す（docs/checklist-before-writing.md）
+// 今は手でなく、validate-codepoints.test.ts と backend/validate_codepoints_test.go が共通の正解表と突き合わせる（落ちたら docs/scenarios-validate-codepoints.md）
 const INVISIBLE_ONLY_RE = /^(?:[\s\u{0085}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u{2800}])*$/u
 // 使えない字：制御文字と、向きを変える字。対になっていないサロゲート（\p{Cs}）も入れる
 // （送ると JSON の段階で別の字 U+FFFD に化けて、入れた字とちがう字で保存されるため）。
@@ -190,7 +190,7 @@ export function cleanText(s: string): string {
   return isBlank(s) ? '' : trimEdges(s)
 }
 /** 使えない字があるか。改行・復帰・タブは、どの欄でも途中なら許す（サーバーの hasBadText と同じ） */
-function hasBadText(s: string): boolean {
+export function hasBadText(s: string): boolean {
   return FORBIDDEN_RE.test(s.replace(/[\t\n\r]/g, ''))
 }
 

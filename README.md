@@ -59,7 +59,7 @@ Go ＋ Vue ＋ SQLite で作っています。**第 1 段階（レシピの投�
 | --- | --- | --- |
 | バージョン管理 | Git・GitHub（今は private。提出前に public にする） | Git 2.56.0 |
 | コンテナー | Docker（PostgreSQL に切りかえる場合などに使う） | 29.9.2 |
-| 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。PR のたび・main に入るたびに、サーバーの `go test` と `go test -race`、画面の `npm ci`・ビルド・`npm test`、`scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている）を動かす。ほかに、`infra`（シェルの台本を ShellCheck で検査。Terraform の設計図 `infra/` に fmt・validate・`terraform test`（偽の provider）・`scripts/test/infra-static.sh`・TFLint・Trivy）と、`scripts-test`（バックアップを取る・戻す script のテスト。偽の `aws` を使い、AWS には何もしない。root で動かし、SKIP が 1 つでもあれば失敗）、`docs`（`scripts/check-docs.sh`：文書〔`docs/*.md` と `CLAUDE.md`〕が README の一覧表に載っているか・相対リンクの先があるか・コードの枠が閉じているか・行番号で文書の中を指す参照がないか・「X.md の N 節」の題が参照先にあるか・場面の番号の範囲が表と合うか・本体の言い切りが同じ行に 2 つないか。検査の中身の本体は、script の冒頭の説明） | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
+| 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。PR のたび・main に入るたびに、サーバーの `go test` と `go test -race`、画面の `npm ci`・`npm run lint`（テストの品質の検査。[docs/test-quality-lint.md](docs/test-quality-lint.md)）・ビルド・`npm test`、`scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている）を動かす。ほかに、`infra`（シェルの台本を ShellCheck で検査。Terraform の設計図 `infra/` に fmt・validate・`terraform test`（偽の provider）・`scripts/test/infra-static.sh`・TFLint・Trivy）と、`scripts-test`（バックアップを取る・戻す script のテスト。偽の `aws` を使い、AWS には何もしない。root で動かし、SKIP が 1 つでもあれば失敗）、`docs`（`scripts/check-docs.sh`：文書〔`docs/*.md` と `CLAUDE.md`〕が README の一覧表に載っているか・相対リンクの先があるか・コードの枠が閉じているか・行番号で文書の中を指す参照がないか・「X.md の N 節」の題が参照先にあるか・場面の番号の範囲が表と合うか・本体の言い切りが同じ行に 2 つないか。検査の中身の本体は、script の冒頭の説明） | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
 
 ## 起動方法
 
@@ -89,7 +89,7 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 
 ### 3. テスト
 
-- 画面：`npm test`（全部通る）。
+- 画面：`npm test`（全部通る）と、`npm run lint`（テストの品質の検査。エラー 0 件）。
 - サーバー：`cd backend` して `go test ./...`。終わりに出る `unlinkat` の失敗（exit 1）は、ウイルス対策ソフトとの競合で、テストの失敗ではない。`go test -race`（データ競合の検査）は gcc が要るので、手元の PC では動かさず、GitHub Actions（Linux）で動かす。
 - バックアップ・戻しの script：Git Bash で `bash scripts/test/docker-run.sh`（Docker の中の Amazon Linux で動かす。この PC には `sqlite3`・`flock` がないため）。終了コードは 0＝全部 PASS・1＝FAIL・2＝道具がなくて飛ばした。
 - PR の説明文（リポジトリの外のファイル。CI は見ない）：`gh pr edit --body-file` の前に、Git Bash で `bash scripts/check-pr-body.sh 説明文のファイル --tests 画面のテストの件数`（古い言葉・SC の範囲・件数・CLAUDE.md 4 節の 1〜8 を確かめる。決まりは CLAUDE.md 4 節の 4）。
@@ -132,6 +132,8 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 | [docs/screen-design-stage3.md](docs/screen-design-stage3.md) | 画面設計：第 3 段階（詳細に置くもの・作ってみたの動き・マイ記録・ユーザーとフォロー・色と印〔リベンジ＝青紫〕・作ってみたの預かりと送り直し・画面の場面 SC1〜SC79） |
 | [docs/scenarios-arrange.md](docs/scenarios-arrange.md) | 場面の一覧：アレンジ・差分・家系図（第 2 段階）。投稿・詳細・差分・家系図・親の編集と削除・移行・画面、投稿の状態の組み合わせ表 |
 | [docs/screen-design-arrange.md](docs/screen-design-arrange.md) | 画面設計書（第 2 段階）：アレンジして作る・差分・家系図・詳細の入口。パソコンとスマホ（360px）の図、409 のときの動き・書いている間に親が削除されたときの動き |
+| [docs/scenarios-validate-codepoints.md](docs/scenarios-validate-codepoints.md) | 画面（`validate.ts`）とサーバー（`validate.go`）の判定を、全コードポイントで突き合わせる検査：共通の正解表・突き合わせる規則・Unicode の版が上がって落ちたときの直し方 |
+| [docs/test-quality-lint.md](docs/test-quality-lint.md) | テスト品質の lint：テストが何も確かめずに通る形を機械で止める。止める形（本体）・許し方・効いているかの確かめ・lint で見えない限界 |
 | [docs/checklist-before-writing.md](docs/checklist-before-writing.md) | 書く前のチェックリスト：作業の種類（A 文書・B サーバー・C 画面・D インフラ・運用）ごとの短い版。書く前に、その種類の節を読む。レビュー・テストを頼む担当にもそのまま渡す |
 | [docs/checklist-details.md](docs/checklist-details.md) | チェックリストの詳しい版（引く用）：過去の指摘の形と、確かめる問い。短い版（書く前に読む）の各項目から引く |
 | [docs/frontend-test-contract.md](docs/frontend-test-contract.md) | 画面のテストの約束：実装の入口（createCookShare）・偽のサーバーと道具の置き方・jsdom で確かめられないこと |
