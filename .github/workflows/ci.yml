@@ -59,6 +59,8 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       # npm ci は package-lock.json の版どおりに入れる（lock とずれていたら失敗する）
       - run: npm ci
+      # テストの品質の検査（ESLint。止める形は docs/test-quality-lint.md）
+      - run: npm run lint
       # 型の検査（vue-tsc）と本番用のビルド
       - run: npm run build
       - run: npm test

@@ -154,7 +154,7 @@ describe('指摘 6: arrange の形が外れた返事は、arrange なし（今�
 
 // ---------------------------------------------------------------- 7. 読み直しのあとの印（別の画面へ移っていたら、移さない）
 describe('指摘 7: 「もう一度読み込む」の途中で別のレシピへ移り、返事が遅れて届いても、新しい画面の見出しに印を移さない', () => {
-  async function leaveDuringRetry(api: FakeApi, ctx: Awaited<ReturnType<typeof mountAt>>, gate: { release(): void }, nextUrl: string) {
+  async function assertLeaveDuringRetry(api: FakeApi, ctx: Awaited<ReturnType<typeof mountAt>>, gate: { release(): void }, nextUrl: string) {
     const retry = ctx.get('もう一度読み込む')
     retry.focus()
     retry.click()
@@ -180,7 +180,7 @@ describe('指摘 7: 「もう一度読み込む」の途中で別のレシピへ
     api.networkDown(isDiffOf(a.id), { times: 1 })
     const ctx = await mountAt(`/recipes/${a.id}/diff`, { api })
     const gate = api.hold(isDiffOf(a.id))
-    await leaveDuringRetry(api, ctx, gate, `/recipes/${b.id}/diff`)
+    await assertLeaveDuringRetry(api, ctx, gate, `/recipes/${b.id}/diff`)
   })
 
   it('家系図', async () => {
@@ -192,7 +192,7 @@ describe('指摘 7: 「もう一度読み込む」の途中で別のレシピへ
     api.networkDown(isFamilyOf(a.id), { times: 1 })
     const ctx = await mountAt(`/recipes/${a.id}/family`, { api })
     const gate = api.hold(isFamilyOf(a.id))
-    await leaveDuringRetry(api, ctx, gate, `/recipes/${b.id}/family`)
+    await assertLeaveDuringRetry(api, ctx, gate, `/recipes/${b.id}/family`)
   })
 
   it('詳細', async () => {
@@ -203,7 +203,7 @@ describe('指摘 7: 「もう一度読み込む」の途中で別のレシピへ
     api.networkDown(isGetOf(a.id), { times: 1 })
     const ctx = await mountAt(`/recipes/${a.id}`, { api })
     const gate = api.hold(isGetOf(a.id))
-    await leaveDuringRetry(api, ctx, gate, `/recipes/${b.id}`)
+    await assertLeaveDuringRetry(api, ctx, gate, `/recipes/${b.id}`)
   })
 
   it('編集', async () => {
@@ -214,7 +214,7 @@ describe('指摘 7: 「もう一度読み込む」の途中で別のレシピへ
     api.networkDown(isGetOf(a.id), { times: 1 })
     const ctx = await mountAt(`/recipes/${a.id}/edit`, { api, user: me })
     const gate = api.hold(isGetOf(a.id))
-    await leaveDuringRetry(api, ctx, gate, `/recipes/${b.id}/edit`)
+    await assertLeaveDuringRetry(api, ctx, gate, `/recipes/${b.id}/edit`)
   })
 })
 

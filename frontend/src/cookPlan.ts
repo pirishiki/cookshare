@@ -14,7 +14,7 @@ export type FormNow = { open: boolean; writing: boolean; reasons: CookReason[]; 
 export type CookEvent =
   /** 預けているあいだに入力を直した（heldKey＝この画面が預けた・戻した札） */
   | { kind: 'edit'; heldKey: string | null; sendingHere: boolean }
-  /** 離れる（部品が外れる）・ページが隠れる（pagehide）。inFlightHere＝この画面が送っている記録、inFlightElsewhere＝別の画面が送っている */
+  /** 離れる（部品が外れる）・ページが隠れる（pagehide・タブが隠れた visibilitychange）。inFlightHere＝この画面が送っている記録、inFlightElsewhere＝別の画面が送っている */
   | { kind: 'stash'; inFlightHere: { key: string; result: 'good' | 'fail' } | null; inFlightElsewhere: boolean }
   /** 送る直前（送っている間に再読み込み・タブを閉じても、札と入力が残るように。2026-11-20 にユーザーが決定＝A） */
   | { kind: 'beforeSend'; key: string; result: 'good' | 'fail' }

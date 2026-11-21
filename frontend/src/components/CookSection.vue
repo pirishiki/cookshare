@@ -8,8 +8,9 @@ import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { isLimitError, isUncertain } from '../saveError'
 import { checkCookText, cleanText } from '../validate'
-import { COOK_REASONS, type CookReason, type PendingCookSend } from '../cookStore'
+import { COOK_REASONS, type CookReason } from '../cookStore'
 import { planCook, planTip, type CookPlan, type FormNow, type TipNow, type TipPlan } from '../cookPlan'
+import { applyCookPlan } from '../cookExec'
 import { DRAFT_UNREADABLE, PENDING_NOT_STORED, PENDING_RESTORED } from '../draft'
 import { focusAfter, takeFocusTicket } from '../focus'
 import {
@@ -47,10 +48,17 @@ onBeforeUnmount(() => {
   // 送る前に離れる（別の画面へ移る・ログアウトでログイン画面へ・開き直し）：書きかけを黙って預かりに書く（2026-11-20 に決定＝B）
   stashUnsent(true)
   window.removeEventListener('pagehide', onPageHide)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 // 本物のブラウザの再読み込み・タブを閉じるときは、部品が外れる前に画面が消えるので、pagehide でも書く
 const onPageHide = () => stashUnsent(false)
 window.addEventListener('pagehide', onPageHide)
+// スマホでは、アプリを切りかえたあと OS がタブを殺すとき pagehide が来ないことがある。隠れた時点でも書いておく
+// （PR #39 の見直しレビュー 2-2）。書く中身は pagehide と同じ。同じ札は上書きなので、何回呼ばれても預かりは 1 件のまま
+const onVisibilityChange = () => {
+  if (document.visibilityState === 'hidden') stashUnsent(false)
+}
+document.addEventListener('visibilitychange', onVisibilityChange)
 // 同じ画面に 2 つ出ることはないが、テストは 2 つの画面（別のタブ）を同時に開くので、ラベルの id は部品ごとに変える
 const uid = Math.random().toString(36).slice(2, 8)
 const ids = { memo: `cook-memo-${uid}`, tip: `cook-tip-${uid}`, reasons: `cook-reasons-${uid}`, heading: `cook-heading-${uid}` }
@@ -174,28 +182,12 @@ function reportNotStored(stored: boolean, how: NotStored) {
 }
 /** 記録の計画を実行する。eventKey＝出来事の札（送った札。なければ null） */
 function runCook(p: CookPlan, owner: number, eventKey: string | null, how: NotStored): boolean {
-  if (eventKey !== null) {
-    if (p.dropKey) cs.cooks.dropKey(owner, rid, eventKey)
-    if (p.dropPending) cs.cooks.dropPendingCook(owner, rid, eventKey, cs.now())
-    if (p.markSent) cs.cooks.markPendingSent(owner, rid, eventKey, cs.now())
-    if ((p.dropKey || p.dropPending) && heldKey === eventKey) heldKey = null
-  }
-  let stored = true
-  if (p.put) {
-    // 札：event＝送った札／held＝この画面が預けた札／new・current＝いまの札（dropKey のあとなら新しい札）
-    const key = p.put.key === 'event' ? eventKey : p.put.key === 'held' ? heldKey : cs.cooks.keyFor(owner, rid)
-    if (key !== null) {
-      const entry: PendingCookSend =
-        p.put.from === 'form'
-          ? { key, result: 'fail', reasons: [...reasons.value], note: memo.value, sent: p.put.sent }
-          : { key, result: 'good', reasons: [], note: '', sent: p.put.sent }
-      stored = cs.cooks.put(owner, rid, { cook: entry }, cs.now(), { exactSent: p.put.exact })
-      if (p.holdKey) heldKey = key
-      reportNotStored(stored, how)
-    }
-  }
+  // 計画を預かりの置き場に当てはめる所は cookExec.ts（不変条件の検査は cooks-exec-matrix.test.ts）。ここは、画面の旗と一言だけ
+  const r = applyCookPlan(cs.cooks, p, { owner, rid, eventKey, heldKey, reasons: reasons.value, note: memo.value, now: cs.now() })
+  heldKey = r.heldKey
+  if (r.attempted) reportNotStored(r.stored, how)
   if (p.reopen) cs.cooks.live.restored++
-  return stored
+  return r.stored
 }
 /** コツの計画を実行する */
 function runTip(p: TipPlan, owner: number, how: NotStored): boolean {

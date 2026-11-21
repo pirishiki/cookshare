@@ -559,6 +559,7 @@ describe('⑥-4 時間切れ（30 秒）のときは、サーバーがまだ処�
         init.signal?.addEventListener('abort', () => {
           reject(new Error('aborted'))
           // 画面は時間切れであきらめたが、サーバーは少しあとで処理を済ませる
+          // eslint-disable-next-line no-restricted-globals -- 理由：偽の時計（vi.useFakeTimers）の上で「サーバーの処理が delay ミリ秒遅れて済む」ことを作る。本物の時間は待たない
           setTimeout(() => void real(input, { ...init, signal: undefined }), delay)
         })
       })
