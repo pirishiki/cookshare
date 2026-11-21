@@ -93,6 +93,7 @@ describe('applyCookPlan の全組み合わせ（本物の預かりの置き場�
       keyDrop: 0, // 札を捨てたあと、いまの札が変わる
       keyKeep: 0, // 札を捨てないとき、いまの札が変わらない
       keyNew: 0, // いまの札で書くとき（new・current）、捨てたあとなら新しい札・捨てないならいまの札
+      keyNext: 0, // いまの札がなかったとき、書いた札が次の押下のいまの札になる
       storedFalse: 0, // 書けない置き場で、書こうとしたら stored が false
       storedTrue: 0, // 書ける置き場で、書こうとしたら stored が true
       savedAtNew: 0, // 新しく書いた預かりの時刻は「いま」
@@ -182,6 +183,12 @@ describe('applyCookPlan の全組み合わせ（本物の預かりの置き場�
                     const droppedNow = plan.dropKey && eventKey === current
                     if (droppedNow ? c.key === current : c.key !== current) fail(`書いた札がいまの札と合わない（${droppedNow ? '捨てたのに同じ札' : '捨てないのに別の札'}：${c.key}）`)
                     else hits.keyNew++
+                  }
+                  // いまの札がなかったとき（current='none'）に new・current で書いた札は、次の押下のいまの札になる（置き場が札を採用する）。
+                  // 採用しないと、次の押下が別の札になり、同じ記録を 2 件作ってしまう
+                  if (target === 'ANY' && current === 'none') {
+                    if (cooks.keyFor(OWNER, RID) !== c.key) fail(`書いた札が、次の押下のいまの札と同じでない（${c.key}）`)
+                    else hits.keyNext++
                   }
                   if (plan.put!.from === 'good') {
                     if (c.result !== 'good' || c.reasons.length !== 0 || c.note !== '') fail('😋 の中身がちがう')

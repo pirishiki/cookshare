@@ -16,7 +16,12 @@ const skipSelectors = ['skip', 'skipIf', 'runIf', 'fails', 'only'].flatMap((name
   { selector: `MemberExpression[computed=true][property.type='TemplateLiteral'][property.quasis.0.value.cooked='${name}']`, message: SKIP_MSG },
   { selector: `ObjectPattern > Property[key.name='${name}']`, message: SKIP_MSG },
   // Vitest のテストの options で飛ばす・絞る形：it('x', { skip: true }, fn)・it('x', fn, { skip: true })
-  { selector: `CallExpression > ObjectExpression > Property[key.name='${name}']`, message: SKIP_MSG },
+  // （呼び出し先は、テストを宣言する関数だけ：it・test・describe・suite と、.skip・.concurrent・.each(表)(…) つき。
+  //  api.list({ skip: 0 }) のような、ふつうの関数に渡すふつうのオブジェクトは止めない）
+  {
+    selector: `:matches(CallExpression[callee.name=/^(it|test|describe|suite)$/], CallExpression[callee.object.name=/^(it|test|describe|suite)$/], CallExpression[callee.callee.object.name=/^(it|test|describe|suite)$/]) > ObjectExpression > Property[key.name='${name}']`,
+    message: SKIP_MSG,
+  },
 ])
 
 // 全体の入れ物（globalThis・window・self・global）の名前

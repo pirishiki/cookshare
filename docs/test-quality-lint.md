@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | `it.skip`・`describe.skip`・`xit` | `vitest/no-disabled-tests` | テストのファイル（`src/**/*.{test,spec}.{ts,tsx}`）とテストの部品（`src/testing/`） |
 | `it.only`・`describe.only` | `vitest/no-focused-tests` | 同上 |
-| `skip`・`skipIf`・`runIf`・`fails`・`only` の名前の取り出し（`ctx.skip()`・`ctx['skip']`・`` ctx[`skip`] ``・`it['only']`・`const s = it.skip`・分割代入・テストの options `it('x', { skip: true }, fn)`） | `no-restricted-syntax` | 同上 |
+| `skip`・`skipIf`・`runIf`・`fails`・`only` の名前の取り出し（`ctx.skip()`・`ctx['skip']`・`` ctx[`skip`] ``・`it['only']`・`const s = it.skip`・分割代入・テスト宣言〔`it`・`test`・`describe`。`.each`・`.concurrent` つきも〕の options `it('x', { skip: true }, fn)`。ふつうの関数に渡す `{ skip: 0 }` は止めない） | `no-restricted-syntax` | 同上 |
 | `expect` が 1 つもないテスト | `vitest/expect-expect` | テストのファイルだけ |
 | `expect(x)` に matcher がない | `vitest/valid-expect` | テストのファイルだけ |
 | `setTimeout`・`setInterval` の参照（直接呼び・`.call`・別名・引数渡し・分割代入・`globalThis.`・`window.`・添え字）と、入れ物（`globalThis`・`window`・`self`・`global`）を別名に入れる・変数や足し算した名前で読む（型の断言 `as` が付く形も）。入れ物が何であっても、`.setTimeout`・`.setInterval` の参照そのものを止める（`(globalThis as any).setTimeout`・二重の型断言の別名も） | `no-restricted-globals`・`no-restricted-properties`・`no-restricted-syntax` | テストのファイルだけ（部品の `fakeApi.ts`・`harness.ts` は意図して使う） |
@@ -37,7 +37,8 @@
 
 - 名前だけで通る補助関数（中身のない `assertNothing()`）・`expect(true).toBe(true)`・空の表の `it.each([])`・`try`／`catch` の中だけにある `expect`・`if (false)` の中の `expect`。
 - `vitest/no-conditional-expect` は入れていない（今のテストに 27 件当たる。ほとんどが「表の引数（画面幅・並び）による分岐」で、確かめるものが分岐ごとに別にある）。見つけた値があるときだけ確かめる形（`if (見つけた) expect(…)` で、`else` がない）は、レビューで探す。
-- **故意の回避は止めない**（2026-11-21 にユーザーが決定＝再レビューの必須 2 の B：うっかり書きそうな形を構造で塞ぎ、故意の回避は限界に書く。回避を 1 つずつ追うと、いたちごっこになる）。例：`Reflect.get(globalThis, 'setTimeout')`、`setImmediate`・`requestAnimationFrame`・`Atomics.wait`（時間の待ちに近いが、今の規則に入れていない）。レビューで見る。
+- **故意の回避は止めない**（2026-11-21 にユーザーが決定＝再レビューの必須 2 の B：うっかり書きそうな形を構造で塞ぎ、故意の回避は限界に書く。回避を 1 つずつ追うと、いたちごっこになる）。例：`Reflect.get(globalThis, 'setTimeout')`、`setImmediate`・`requestAnimationFrame`・`Atomics.wait`（時間の待ちに近いが、今の規則に入れていない）。レビューで見る。引用符つきのキー（`it('x', { 'skip': true }, fn)`）も止めない。
+- 入れ物が何でも `.setTimeout` の参照を止めるので、画面のテストに Node の別物（`srv.setTimeout(5)` など）が要るときは、理由つきの disable コメントで許す。
 - Go の「確かめが 1 つもないテスト」・`if 条件 { return }` で黙って通る形・`testing.Short()` による早期の終わりの検査は、まだない（今の該当は 0 件。後回し）。
 
 ## 規則が効いているかの確認
