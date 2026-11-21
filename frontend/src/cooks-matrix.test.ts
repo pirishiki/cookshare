@@ -12,7 +12,8 @@ import { planCook, planTip, type CookEvent, type CookPlan, type FormNow, type Ti
 
 type Axes = Record<string, readonly string[]>
 type Cell = Record<string, string>
-type Row = { d?: readonly [string, string]; m: Record<string, readonly string[]>; e?: string; impossible?: string }
+// x：設計書のマスに当たらない「計画だけの確かめ」の行（理由つき。d の代わりに書く。設計書のマスは OUTSIDE にある）
+type Row = { d?: readonly [string, string]; x?: string; m: Record<string, readonly string[]>; e?: string; impossible?: string }
 
 // ---------------------------------------------------------------- 設計書の行・列の名前（表の第 1 列と見出しのまま）
 const D2XX = '2xx'
@@ -40,6 +41,7 @@ const OUTSIDE: Record<string, string> = {
   [`${DQ1} × ${CX}`]: '同上',
   [`${DA} × ${CX}`]: '別の人のログインで前の人の預かりを捨てるのは afterLogin.ts の discardIfOtherUser（cookStore）',
   [`${DLEAVE} × ${CX}`]: '離れるときの持ち主（ログアウトしただけなら書いた人・別の人なら触らない）は CookSection.vue の stashUnsent が選ぶ',
+  [`${DREOPEN} × ${CL}`]: '送っている最中の預かりを戻さないのは CookShare の restore（CookSection.vue）。計画（planCook）が決めるのではない（見直しレビュー G2）',
   [`${DRESEND} × ${CH}`]: '「送った」の引き継ぎと期限は cookStore の put・expired（cooks-pending.test.ts などの画面のテスト）',
   [`（開き直す）いまの記録でない記録のコツの預かりがあった × ${CH}`]: '読むときの片づけは CookSection.vue の restore（cooks-review7.test.ts の SC72〜SC74・cooks-review8.test.ts の SC75・SC78・SC79）',
 }
@@ -47,6 +49,9 @@ const OUTSIDE: Record<string, string> = {
 // ---------------------------------------------------------------- 軸
 const WR = ['reasons', 'memo'] as const // 😅 の書きかけがある（理由だけ・メモだけ）
 const NW = ['closed', 'empty'] as const // 😅 の書きかけがない（フォームが閉じている・開いているが空）
+// ※LS と NB は、計画に渡す入力が同じになる組（relogin は same と、none は false と、planCook には同じ入力）。表のマスの数の約半分は、この重なり。
+//   ちがいは一言の文言（「切りかわった」か「ログインし直した」か）と預かりの sent の値の出どころで、計画は決めない。
+//   一言は画面のテスト（SC57・SC70 など）が、sent の値は上の cooks-exec-matrix.test.ts と cookStore のテストが見る（見直しレビュー G3）
 const LS = ['same', 'relogin'] as const // 同じ人（ログインしたまま・ログインし直した）
 const NB = ['none', 'false'] as const // 前の送信の結果が分からない札ではない（送る前の sent がない・false）
 
@@ -132,8 +137,12 @@ function runTable(title: string, axes: Axes, rows: Row[], check: (c: Cell, e: st
     expect(hit.length, `${title}：マス「${nameOf(c)}」に当たる行の数（ちょうど 1）`).toBe(1)
     const r = hit[0]
     used.add(r)
-    expect(r.d, `${title}：行に設計書の名前がない`).toBeDefined()
-    t.designCells.add(`${r.d![0]} × ${r.d![1]}`)
+    if (r.d === undefined) {
+      // 設計書のマスに当たらない行は、理由（x）が要る（黙って除かない）
+      expect(r.x, `${title}：行に設計書の名前も理由（x）もない`).toBeTruthy()
+    } else {
+      t.designCells.add(`${r.d[0]} × ${r.d[1]}`)
+    }
     check(c, r.e!)
   }
   rows.forEach((r, i) => expect(used.has(r), `${title}：${i + 1} 行目（${JSON.stringify(r.m)}）はどのマスにも当たらない`).toBe(true))
@@ -270,9 +279,15 @@ const COOK_STASH_AXES = { I: ['none', 'good', 'fail'], E: ['no', 'yes'], F: ['cl
 const COOK_STASH_ROWS: Row[] = [
   { m: { I: ['good', 'fail'], E: ['no'] }, impossible: 'この画面が送っていれば、アプリ全体の送信中の旗（isSending）も立っている' },
   { m: { I: ['fail'], F: ['closed'] }, impossible: '😅 はフォームから送る。送っている間、フォームは閉じない' },
-  { d: [DLEAVE, CL], m: { F: NW }, e: 'なにもしない' },
+  // 送っている間（I が good・fail）に離れる・隠れるが、書きかけがない（😋 だけ・フォームが空）：何も書き直さず、送る直前の「送っていない」のまま
+  // （2026-11-21 にユーザーが決定＝PR #39 の見直しレビュー 2-1 の A。以前はこのマスを「書きかけのまま離れる」の行に当てていて、設計書の A の行の
+  //  マスと食いちがっていた〔見直しレビュー G1〕）
+  { d: [DA, CL], m: { I: ['good', 'fail'], F: NW }, e: 'なにもしない' },
+  { d: [DLEAVE, CL], m: { I: ['none'], F: NW }, e: 'なにもしない' },
   { d: [DA, CL], m: { I: ['good', 'fail'], F: WR }, e: 'put:event/form/true holdKey' },
-  { d: [DREOPEN, CL], m: { I: ['none'], E: ['yes'], F: WR }, e: 'なにもしない' },
+  // 別の画面が送っている間に、書きかけで離れる：その画面の返事の後始末に任せる。※設計書の「（送っている最中）開き直す」の列を決めるのは
+  // CookSection.vue の restore（送っている最中の預かりは戻さない）で、この計画ではない（見直しレビュー G2。OUTSIDE に移した）。この行は計画だけの確かめ
+  { x: '計画だけの確かめ。設計書の「（送っている最中）開き直す」のマスは OUTSIDE（restore が決める）', m: { I: ['none'], E: ['yes'], F: WR }, e: 'なにもしない' },
   { d: [DLEAVE, CL], m: { I: ['none'], E: ['no'], F: WR }, e: 'put:current/form/false holdKey' },
 ]
 const COOK_BEFORE_AXES = { R: ['good', 'fail'], F: ['closed', 'empty', 'reasons', 'memo'] } as const
@@ -367,11 +382,32 @@ const TIP_MOVED_AXES = { T: ['same'] } as const
 const TIP_MOVED_ROWS: Row[] = [{ d: [DMOVED, CH], m: { T: ['same'] }, e: 'drop:1' }]
 
 // ================================================================ テスト
-const totals = { cells: 0, impossible: 0, design: new Set<string>() }
-const add = (t: Tally) => {
-  totals.cells += t.cells
-  totals.impossible += t.impossible
-  t.designCells.forEach((d) => totals.design.add(d))
+// 各 it は、自分の表を計画と比べるだけ（戻り値は使わない）。設計書との突き合わせ（一番下の it）は、前の it が貯めた数に頼らず、
+// 下の tallyAll で全部の表を自分で数え直す（`-t` で 1 件だけ動かしても、順番を変えても落ちない。見直しレビュー G5）
+const add = (_t: Tally): void => undefined
+
+/** 全部の表（名前・軸・行）。表を足したら、ここにも足す（足し忘れは、下の突き合わせの「設計書のマスがない」で落ちる） */
+const ALL_TABLES: Array<[string, Axes, Row[]]> = [
+  ['記録の返事', COOK_REPLY_AXES, COOK_REPLY_ROWS],
+  ['記録の入力を直す', COOK_EDIT_AXES, COOK_EDIT_ROWS],
+  ['記録の離れる', COOK_STASH_AXES, COOK_STASH_ROWS],
+  ['記録の送る直前', COOK_BEFORE_AXES, COOK_BEFORE_ROWS],
+  ['コツの返事', TIP_REPLY_AXES, TIP_REPLY_ROWS],
+  ['コツの入力を直す', TIP_EDIT_AXES, TIP_EDIT_ROWS],
+  ['コツの離れる', TIP_STASH_AXES, TIP_STASH_ROWS],
+  ['コツの送る直前', TIP_BEFORE_AXES, TIP_BEFORE_ROWS],
+  ['コツの外す', TIP_MOVED_AXES, TIP_MOVED_ROWS],
+]
+/** 全部の表を、計画を比べずに数える（マスの数・ありえない数・使った設計書のマス） */
+function tallyAll() {
+  const totals = { cells: 0, impossible: 0, design: new Set<string>() }
+  for (const [name, axes, rows] of ALL_TABLES) {
+    const t = runTable(name, axes, rows, () => undefined)
+    totals.cells += t.cells
+    totals.impossible += t.impossible
+    t.designCells.forEach((d) => totals.design.add(d))
+  }
+  return totals
 }
 
 describe('planCook の全組み合わせ', () => {
@@ -456,7 +492,7 @@ describe('設計書の状態の組み合わせ表と 1 対 1', () => {
     return { all, blank }
   }
   it('設計書の ― 以外のマスは、全部、表の行か OUTSIDE のどちらか 1 つにある。表の行は設計書のマスだけを指す', () => {
-    // 上の describe が全部走ったあとに数える（vitest は同じファイルの it を順番に走らせる）
+    const totals = tallyAll()
     const { all, blank } = designCells()
     for (const d of totals.design) {
       expect(blank.has(d), `表の行が設計書の「―」のマスを指している：${d}`).toBe(false)
@@ -470,8 +506,8 @@ describe('設計書の状態の組み合わせ表と 1 対 1', () => {
       cells: 2168,
       impossible: 1436,
       design: 33,
-      rowsCover: 26,
-      outside: 7,
+      rowsCover: 25, // 「開き直す」の 1 マスを、行から OUTSIDE に移した（見直しレビュー G2）
+      outside: 8,
     })
   })
 })
