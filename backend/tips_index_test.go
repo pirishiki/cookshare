@@ -127,7 +127,7 @@ func TestTips_ReceivedInnerLimit(t *testing.T) {
 		return strings.Join(out, ",")
 	}
 	got := ids(`SELECT c.id FROM recipes r JOIN cooks c ON c.id IN (`+receivedPerRecipe+`) WHERE r.id = ?3 ORDER BY c.id DESC`, e.o.id, maxReceived, e.r)
-	want := ids(`SELECT id FROM cooks WHERE recipe_id = ?1 AND result = 'good' AND user_id <> ?2 ORDER BY id DESC LIMIT 50`, e.r, e.o.id)
+	want := ids(`SELECT id FROM cooks WHERE recipe_id = ?1 AND result = 'good' AND user_id <> ?2 ORDER BY id DESC LIMIT ?3`, e.r, e.o.id, maxReceived)
 	if got != want || got == "" {
 		t.Errorf("内側の番号 = %s\n期待       = %s", got, want)
 	}

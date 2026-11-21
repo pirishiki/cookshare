@@ -386,6 +386,18 @@ func TestTipsMatrix_DocMatchesTable(t *testing.T) {
 		t.Errorf("文書が決めたマス %d、軸のマス（状態を除く）%d", len(doc), checked)
 	}
 
+	// 「効果の言葉」の段落：テストが使う言葉が、どれも段落に書いてある（段落の言葉を消す・変えると落ちる）
+	if wi := strings.Index(section, "**効果の言葉**"); wi < 0 {
+		t.Errorf("2.2 節に「効果の言葉」の段落がない")
+	} else {
+		para, _, _ := strings.Cut(section[wi:], "\n\n")
+		for w := range tmEffectWords {
+			if !strings.Contains(para, w) {
+				t.Errorf("「効果の言葉」の段落に、テストが使う言葉「%s」がない", w)
+			}
+		}
+	}
+
 	// ありえない組み合わせの表：呼ぶ人と理由が tmImpossible と同じ（多くも少なくもない）
 	_, impRows := tmDocTable(t, section, "ありえない組み合わせ")
 	docImp := map[tmActor]string{}
@@ -395,6 +407,9 @@ func TestTipsMatrix_DocMatchesTable(t *testing.T) {
 		if !ok || !strings.HasPrefix(r[0], "「付けている」×") {
 			t.Errorf("ありえない組み合わせの行「%s」が「「付けている」× 呼ぶ人」の形でない", r[0])
 			continue
+		}
+		if _, dup := docImp[a]; dup {
+			t.Errorf("ありえない組み合わせの行「%s」が 2 回書いてある", r[0])
 		}
 		docImp[a] = r[1]
 	}
