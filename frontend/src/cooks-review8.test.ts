@@ -70,6 +70,17 @@ describe('SC75（指摘 1）：ほかの記録のコツの一言は 1 つにま�
     for (const t of ['a', 'b', 'c', 'd']) f.show(t, 'notice')
     expect(f.state.items.map((i) => i.text)).toContain(msg)
   })
+  it('clear したあとは keep の印が残らない：同じ文を keep なしで出し直せば、上限で捨てられる（hide・画面移動と同じ）', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: {} }] })
+    await router.push('/')
+    const f = createFlash(router)
+    const msg = tipOtherRecord(1, 'コツ1')
+    f.show(msg, 'notice', { keep: true })
+    f.clear()
+    f.show(msg, 'notice') // keep なし：ふつうの知らせ（いちばん古いので、上限を超えると捨てられる）
+    for (const t of ['a', 'b', 'c']) f.show(t, 'notice')
+    expect(f.state.items.map((i) => i.text)).not.toContain(msg)
+  })
 })
 
 describe('SC76（指摘 2）：一言の帯は、改行を残し長い英数字を折り返す', () => {

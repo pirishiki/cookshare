@@ -104,6 +104,7 @@ export function createFlash(router: Router) {
     state.items = []
     remaining.clear()
     owners.clear()
+    kept.clear() // 外し忘れると、あとで同じ文の知らせが「上限に数えない」ままになる（forget と同じ形）
   }
   router.afterEach((_to, _from, failure) => {
     // 失敗した移動（同じ場所への重複・取り消し・中止）は、画面が変わっていないので数えない
