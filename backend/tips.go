@@ -345,10 +345,14 @@ type receivedItemJSON struct {
 // レシピが消えた記録は、レシピとの JOIN で出ない（記録は残るが、届け先のレシピがない）。題は今のレシピの題
 const receivedCooksOf = `SELECT c.id, c.recipe_id, r.title, c.user_id, u.display_name, c.created_at
   FROM recipes r
-  JOIN cooks c ON c.id IN (SELECT k.id FROM cooks k
-                            WHERE k.recipe_id = r.id AND k.result = 'good' AND k.user_id <> ?1
-                            ORDER BY k.id DESC LIMIT ?2)
+  JOIN cooks c ON c.id IN (` + receivedPerRecipe + `)
   JOIN users u ON u.id = c.user_id`
+
+// receivedPerRecipe は、レシピ r.id の、ほかの人（?1 でない人）の good の、新しい ?2 件の番号（内側の LIMIT。これがないと、
+// レシピの good を全部集めてから並べることになり、件数に比例して重くなる。テストの TestTips_ReceivedInnerLimit が行数で確かめる）
+const receivedPerRecipe = `SELECT k.id FROM cooks k
+                            WHERE k.recipe_id = r.id AND k.result = 'good' AND k.user_id <> ?1
+                            ORDER BY k.id DESC LIMIT ?2`
 
 // receivedAllQuery は、自分（?1）のレシピ全部（索引 recipes_user_id で引く）。receivedOneQuery は、1 つのレシピ（?3。番号の主キーで引き、
 // 持ち主が自分でなければ 0 件。あるかを教えない）。?3 を「0 なら全部」の 1 つの文にまとめないのは、まとめると番号の主キーを使えず、

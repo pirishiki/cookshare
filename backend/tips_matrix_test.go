@@ -13,7 +13,6 @@ package main
 import (
 	"fmt"
 	"net/http/httptest"
-	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -383,12 +382,13 @@ func TestTipsMatrix_AllCells(t *testing.T) {
 		}
 	}
 	// 数えたマスの数（軸を足したのに回っていない・空の繰り返しで「通った」と見えるのを防ぐ）
-	wantCells := len(tmEvents)*len(tmActors)*len(tmStates)*len(tmTargets) - skipped*len(tmTargets)
-	if cells != wantCells || cells != 252 {
-		t.Errorf("流したマス %d、期待 %d（＝252。docs/scenarios-stage3.md の 2.2 節の数）", cells, wantCells)
+	// 期待の数は軸と tmImpossible から作る（数を直書きしない。文書の数は TestTipsMatrix_DocMatchesTable が同じ tmCounts と比べる）
+	c := tmCounts()
+	if cells != c.cells || cells == 0 {
+		t.Errorf("流したマス %d、期待 %d（軸の積 %d − ありえないマス %d）", cells, c.cells, c.all, c.impossibleCells)
 	}
-	if skipped != 3*len(tmEvents) {
-		t.Errorf("ありえない組み合わせの数 %d、期待 %d（状態「付けている」×（ログインなし・コツの作者・コツの作者＝レシピの作者）× 出来事）", skipped, 3*len(tmEvents))
+	if skipped != c.impossibleGroups {
+		t.Errorf("ありえない組み合わせ（出来事 × 状態 × 呼ぶ人）の数 %d、期待 %d", skipped, c.impossibleGroups)
 	}
 	t.Logf("流したマス：%d・ありえない組み合わせ：%d（出来事 %d × 呼ぶ人 %d × 状態 2 × 対象 %d）", cells, skipped, len(tmEvents), len(tmActors), len(tmTargets))
 }
@@ -501,47 +501,5 @@ func (w *tmWorld) checkListMatchesRows(t *testing.T, fx tmFix, after tmSnapshot)
 		if row["thankedByMe"] != tmIn(users, fmt.Sprint(s.id)) {
 			t.Errorf("%s の一覧の thankedByMe = %v、期待 %v", name, row["thankedByMe"], tmIn(users, fmt.Sprint(s.id)))
 		}
-	}
-}
-
-// 表（2.2 節）と軸が食いちがわない：文書の表に、軸の値が全部書いてある。軸に値を足したら、文書の表にも足す（足さないとここで落ちる）
-func TestTipsMatrix_DocListsEveryAxisValue(t *testing.T) {
-	b, err := os.ReadFile("../docs/scenarios-stage3.md")
-	if err != nil {
-		t.Fatalf("場面の一覧を読めません：%v", err)
-	}
-	doc := strings.ReplaceAll(string(b), "\r", "")
-	start := strings.Index(doc, "### 2.2 ")
-	if start < 0 {
-		t.Fatalf("docs/scenarios-stage3.md に「### 2.2 」の節（全マスの表）がありません")
-	}
-	section := doc[start:]
-	if end := strings.Index(section[4:], "\n### "); end > 0 {
-		section = section[:end+4]
-	}
-	var values []string
-	for _, v := range tmEvents {
-		values = append(values, string(v))
-	}
-	for _, v := range tmActors {
-		values = append(values, string(v))
-	}
-	for _, v := range tmTargets {
-		values = append(values, string(v))
-	}
-	for _, v := range values {
-		if !strings.Contains(section, v) {
-			t.Errorf("2.2 節の表に、軸の値「%s」がありません（コードの軸と文書の表が食いちがっています）", v)
-		}
-	}
-	// ありえない組み合わせの理由が、文書にも書いてある
-	for _, actor := range tmActors {
-		if reason, imp := tmImpossible(actor, true); imp && !strings.Contains(section, reason) {
-			t.Errorf("2.2 節に、ありえない組み合わせの理由がありません：%s", reason)
-		}
-	}
-	// マスの数の文が、テストの数と同じ
-	if !strings.Contains(section, "252") {
-		t.Errorf("2.2 節に、マスの数（252）が書いてありません")
 	}
 }
