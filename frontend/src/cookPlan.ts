@@ -2,6 +2,9 @@
 // 画面（CookSection.vue）は、出来事（入力を直した・離れる・送る直前・返事）と、いまの入力・結果・札・人を渡し、
 // ここが返す「計画」（札を捨てる・預かりを外す・預ける・開き直させる）を、そのまま実行するだけにする。ここは画面にも保存先にも触らない（純粋な関数）。
 // 決まりの本体は docs/screen-design-stage3.md の 3 節「作ってみたの預かりと送り直し」の状態の組み合わせ表。表の行を変えたら、ここを直す。
+// 将来の注意：cookStore.put は、書きかえるときにスロットの記録の札を確かめない（key:'current'・'new' の put は、いまの札で上書きする）。
+// 今は、送っている間は isSending が書きかけの預け（stash の current）を止めるので実害はない。送っている間に別の札で書く計画を足すときは、札を確かめる
+
 import type { CookReason } from './cookStore'
 
 /** いまの 😅 のフォーム（open＝開いている、writing＝理由か、前後の空白・見えない字を除いたメモがある） */
@@ -95,6 +98,9 @@ function planReply(ev: Extract<CookEvent, { kind: 'reply' }>, form: FormNow): Co
       return plan({ dropKey: true, dropPending: true })
     }
     if (ev.outcome === 'uncertain') return plan({ markSent: true })
+    // 確かな失敗：だれもいない（ログアウトしたまま）で書きかけがあれば、「送っていない」に戻す（サーバーに札はない。送っている間の書き直しで
+    // 「送った」になっていても戻す＝exact。2026-11-21 にユーザーが決定＝A）。別の人がログインしているときは、前の人のメモを書かない
+    if (ev.outcome === 'certain' && ev.loggedOut && form.writing) return plan({ put: { key: 'event', from: 'form', sent: false, exact: true } })
     return NONE
   }
   switch (ev.outcome) {
@@ -174,8 +180,11 @@ export function planTip(ev: TipEvent, tip: TipNow): TipPlan {
       return { ...TIP_NONE, drop: { cookId: ev.cookId } }
     case 'reply': {
       if (ev.outcome === 'sessionExpired') return ev.loggedOut ? { ...TIP_NONE, put: forRecord(ev.cookId, ev.sentBody) } : TIP_NONE
-      if (ev.outcome === 'gone') return { ...TIP_NONE, drop: ev.sameUser ? { cookId: ev.cookId } : null, gone: true }
-      if (!ev.sameUser) return TIP_NONE
+      // 404：その記録のコツの預かりを、人が変わっていても外す（送った人のスロットだけ。縛ると 404 の記録のコツが残る。再レビュー指摘 1）
+      if (ev.outcome === 'gone') return { ...TIP_NONE, drop: { cookId: ev.cookId }, gone: true }
+      // 人が変わった（B1 のコツ版）：成功なら送った文の預かりを外す（同じ人がログインしても保存済みの文が「戻しました」で出ないように）。
+      // 結果が分からない・確かな失敗は、そのまま（コツの預かりには「送ったか」がない。置きかえなので送り直しても 2 つにならない）
+      if (!ev.sameUser) return ev.outcome === 'ok' ? { ...TIP_NONE, drop: { cookId: ev.cookId, bodies: [ev.sentBody] } } : TIP_NONE
       if (ev.outcome === 'ok') {
         // 送った文（と、同じ記録の欄なら、いまの欄の文）の預かりを外す
         const drop = { cookId: ev.cookId, bodies: sameRecord ? [ev.sentBody, tip.text] : [ev.sentBody] }

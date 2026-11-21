@@ -186,7 +186,7 @@ function runCook(p: CookPlan, owner: number, eventKey: string | null, how: NotSt
 function runTip(p: TipPlan, owner: number, how: NotStored): boolean {
   if (p.drop) cs.cooks.dropPendingTip(owner, rid, p.drop.cookId, cs.now(), p.drop.bodies)
   // heldTip を外すのは 404（記録かレシピが消えた）のときだけ。欄を空にして外したあとの打ち直しも、その場で預かりに書く（レビュー指摘 4）
-  if (p.gone && heldTip !== null && (p.drop === null || heldTip === p.drop.cookId)) heldTip = null
+  if (p.gone && p.drop !== null && heldTip === p.drop.cookId) heldTip = null // 同じ記録の 404 のときだけ（レビュー指摘 4）
   let stored = true
   if (p.put) {
     stored = cs.cooks.put(owner, rid, { tip: p.put }, cs.now())
@@ -389,6 +389,13 @@ async function send(result: 'good' | 'fail') {
         differs ? `「${title}」は、${COOK_DIFFERENT}` : replayed ? `「${title}」は、${COOK_REPLAYED}` : cookLeftMessage('ok', title),
         differs || replayed ? 'notice' : 'done',
       )
+      // ログアウトしても画面は開いたまま（人が変わった）：記録された 😅 の入力をフォームに残すと、離れるときに書きかけとして預け直され、
+      // 同じ人がログインすると記録済みのメモが「戻しました」で出る（再レビュー指摘 1）。記録されたので消す
+      if (alive && result === 'fail' && !keepInput) {
+        formOpen.value = false
+        reasons.value = []
+        memo.value = ''
+      }
       return
     }
     if (isCount(data.cookers)) shownCookers.value = data.cookers
