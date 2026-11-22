@@ -6,7 +6,7 @@ package main
 //   - RV33：アクセスログの道の名前（logging.go の routeOf。書き方は tips_route_test.go と同じ）
 //   - RV34：速さ：stories が、自分の分だけを引く計画（全表の走査にならない）。書き方は tips_index_test.go の計画の見方に合わせ、
 //     本番と同じく統計（ANALYZE）なしで見る。測った秒の数は実装のあとに docs/api-design-stage3.md の 4 節「速さ（測った数）」へ足す
-//   - RV32（壊れた入力の一括テスト）は backend/broken_inputs_sweep_test.go の bsRoutes に行を足してある
+//   - RV32（壊れた入力の一括テスト）は backend/broken_inputs_sweep_test.go の bsRoutes に行を足し、アレンジの投稿の本文（bsArrange）に revengeOf を入れてある
 // 決まりの本体は docs/api-design-stage3.md の 2 節の表・12 節「戻したとき」・3 節「物語を読む」の「速さ」の箇条。
 
 import (

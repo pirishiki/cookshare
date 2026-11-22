@@ -1,7 +1,7 @@
 package main
 
 // 第 3 段階 3-2 の PR ②：リベンジ版（POST /api/recipes の revengeOf・詳細と家系図の kind）の「落ちるテスト」。
-// 場面は docs/scenarios-stage3.md の 3 節 RV1〜RV18。決まりの本体は docs/api-design-stage3.md の 3 節
+// 場面は docs/scenarios-stage3.md の 3 節 RV1〜RV4・RV8〜RV18（RV5〜RV7 は revenge_stories_test.go）。決まりの本体は docs/api-design-stage3.md の 3 節
 // 「`revengeOf` の入力の決まり」「`arrange.kind`（詳細）と枝の `kind`（家系図）」「リベンジ版」の各箇条（文言・順・欄の名前はそこのとおり。ここに書き写さない）。
 // 本番のコードは使わず、HTTP 越し（NewHandler）と SQL だけで確かめる（新しい Go の名前は使わない）。
 // 実装が作るもの：表 revenge_links（recipe_id が主キー・cook_id。外部キーなし）、詳細 recipe.arrange.kind・家系図 nodes[].kind。

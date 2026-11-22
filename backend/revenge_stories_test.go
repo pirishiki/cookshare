@@ -503,7 +503,9 @@ func TestStories_RV29_PerPerson(t *testing.T) {
 	}
 }
 
-// RV30：偽の revenge_links 行（手で書き換えた行）→ stories は 500 にせずその行を飛ばす（成立しない）。ERROR を残す。
+// RV30：偽の revenge_links 行（手で書き換えた行）→ stories は 500 にせずその行を飛ばす（成立しない）。
+// ERROR を出すのは「V の作者が自分でない」行だけで、飛ばした行ごとに 1 行（ここでは 2 行ちょうど）。cook_id が自分の good・他人の記録・
+// ない記録を指す行は、本物の削除（RV25）と見分けられないので、ERROR を出さずに飛ばす（2026-11-22 にユーザーが決定）。
 // 詳細・家系図の kind は revenge のまま（行があるため）。「ある」の対：本物の 1 件は出続ける・偽の行がないあいだは ERROR が出ない
 func TestStories_RV30_BrokenLinkRowsAreSkipped(t *testing.T) {
 	buf := lgCapture(t) // NewHandler が差しかえ後のログを取るよう、環境より先に
@@ -514,7 +516,8 @@ func TestStories_RV30_BrokenLinkRowsAreSkipped(t *testing.T) {
 	w2 := asInt(e.arrangeFrom(t, e.a.access, e.r, nil)["id"]) // cook_id が他人（B）の失敗の記録
 	w3 := asInt(e.arrangeFrom(t, e.a.access, e.r, nil)["id"]) // cook_id が存在しない記録
 	w4 := asInt(e.arrangeFrom(t, e.b.access, e.r, nil)["id"]) // V の作者が A でない（B）
-	for _, w := range []int64{w1, w2, w3, w4} {
+	w5 := asInt(e.arrangeFrom(t, e.b.access, e.r, nil)["id"]) // V の作者が A でない（B）の 2 つ目（ERROR が行ごとに出るかを見る）
+	for _, w := range []int64{w1, w2, w3, w4, w5} {
 		e.goodCook(t, e.a.access, w) // 「good がない」からの不成立と見分けるため、どれにも A の good を付ける
 	}
 	buf.Reset()
@@ -524,7 +527,7 @@ func TestStories_RV30_BrokenLinkRowsAreSkipped(t *testing.T) {
 	if errs := lgLinesWithLevel(lgLines(t, buf), "ERROR"); len(errs) != 0 {
 		t.Fatalf("偽の行がないのに ERROR が出た: %v", errs)
 	}
-	for _, f := range []struct{ recipe, cook int64 }{{w1, s.goodID}, {w2, cB}, {w3, 999999}, {w4, s.failID}} {
+	for _, f := range []struct{ recipe, cook int64 }{{w1, s.goodID}, {w2, cB}, {w3, 999999}, {w4, s.failID}, {w5, s.failID}} {
 		e.exec(t, "INSERT INTO revenge_links (recipe_id, cook_id) VALUES (?, ?)", f.recipe, f.cook)
 	}
 	buf.Reset()
@@ -533,10 +536,19 @@ func TestStories_RV30_BrokenLinkRowsAreSkipped(t *testing.T) {
 	if len(items) != 1 || asInt(dig(items[0], "goodCook", "id")) != s.goodID {
 		t.Errorf("偽の行があるときの物語 = %v、期待 本物の 1 件だけ", items)
 	}
-	if errs := lgLinesWithLevel(lgLines(t, buf), "ERROR"); len(errs) < 1 {
-		t.Errorf("偽の行を飛ばしたのに ERROR が 1 行も出ていない（黙って出さない）")
+	// ERROR は、V の作者が自分でない行（w4・w5）ごとに 1 行ずつ＝ちょうど 2 行。w1〜w3 には出さない
+	if errs := lgLinesWithLevel(lgLines(t, buf), "ERROR"); len(errs) != 2 {
+		t.Errorf("ERROR = %d 行、期待 2（V の作者が自分でない行ごとに 1 行。cook_id が good・他人・ない記録の行には出さない）: %v", len(errs), errs)
+	} else {
+		got := map[int64]bool{}
+		for _, l := range errs {
+			got[asInt(l["recipe_id"])] = true
+		}
+		if !got[w4] || !got[w5] {
+			t.Errorf("ERROR の recipe_id = %v、期待 %d と %d", got, w4, w5)
+		}
 	}
-	for _, w := range []int64{w1, w2, w3, w4} {
+	for _, w := range []int64{w1, w2, w3, w4, w5} {
 		if got := e.detailKind(t, w); got != "revenge" {
 			t.Errorf("偽の行があるレシピ %d の詳細の kind = %v、期待 revenge（revenge_links にあるため）", w, got)
 		}

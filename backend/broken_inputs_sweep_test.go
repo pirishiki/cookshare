@@ -87,6 +87,7 @@ type bsCtx struct {
 	r, ck   int64          // A のレシピ・B の記録
 	tip     int64          // B の記録 ck のコツ（なるほどの道の番号。作者は B なので、C が付けられる）
 	ar      int64          // r のアレンジ（子。差分の道はアレンジにだけある）
+	fail    int64          // A の r への fail の記録（アレンジの投稿の revengeOf に入れる。3-2 の PR ②・RV32）
 	parent  map[string]any // アレンジの投稿に使う、親（r）の詳細（版 1 のとき）
 }
 
@@ -102,6 +103,11 @@ func newBsCtx(t *testing.T) *bsCtx {
 	c.ck = asInt(dig(m, "cook", "id"))
 	if c.ck == 0 {
 		t.Fatalf("作ってみたの返事に cook.id がない: %v", m)
+	}
+	// A の fail の記録（アレンジの投稿を、リベンジ版として送るため。revengeOf の欄も壊せるように）
+	mf := okMap(t, e.call("POST", fmt.Sprintf("/api/recipes/%d/cooks", c.r), map[string]any{"result": "fail"}, c.a.access, "Idempotency-Key", "bs-seed-fail"), 201)
+	if c.fail = asInt(dig(mf, "cook", "id")); c.fail == 0 {
+		t.Fatalf("fail の記録の返事に cook.id がない: %v", mf)
 	}
 	// B の記録にコツを付ける（なるほどの道の相手。ここは今ある道＝PUT /api/cooks/{id}/tip）
 	assertStatus(t, e.call("PUT", fmt.Sprintf("/api/cooks/%d/tip", c.ck), map[string]any{"body": "土台のコツ"}, c.b.access), 204)
@@ -148,8 +154,11 @@ func bsRecipePut(c *bsCtx) map[string]any {
 	return withOver(validRecipe(), map[string]any{"version": 1})
 }
 
-// アレンジの投稿：親の詳細を読んだとおりに送る（parentRecipeId・parentVersion・parentCopy つき）
-func bsArrange(c *bsCtx) map[string]any { return arrangeBody(c.parent, nil) }
+// アレンジの投稿：親の詳細を読んだとおりに送る（parentRecipeId・parentVersion・parentCopy つき）。
+// 3-2 の PR ②から、revengeOf（A の fail の記録の番号）も付けて、リベンジ版として送る（revengeOf の欄も壊す。RV32）
+func bsArrange(c *bsCtx) map[string]any {
+	return arrangeBody(c.parent, map[string]any{"revengeOf": c.fail})
+}
 func bsCookGood(c *bsCtx) map[string]any {
 	// 理由（reasons）は、うまくいった記録では空の配列だけ許される。欄を全部つけて、全部の欄を壊せるようにする
 	// （note は、うまくいった記録に付けると 400、tip は失敗の記録に付けると 400 の決まりなので、good に note・fail に tip は付けない）
@@ -339,6 +348,7 @@ type bsReq struct {
 // ここにない欄の null は断る。必須の欄（title・email・password・result・body・version・parentRecipeId・parentVersion など）は断る
 var bsNullOK = map[string]bool{
 	"description": true, "cookingMinutes": true, "servings": true, "tip": true, "note": true, "reasons": true, "parentCopy": true,
+	"revengeOf": true, // null は「ない」（普通のアレンジとして 201。api-design-stage3.md の 3 節「`revengeOf` の入力の決まり」）
 }
 
 // bsNullAmountPath は、材料の量の場所（量が空の行は有効なので、null は「ない」と同じ。行の数が変わっても追いつく）
@@ -1202,6 +1212,17 @@ func TestBrokenSweep_OptionalNullsMeanOmitted(t *testing.T) {
 		if string(a) != string(b) {
 			t.Errorf("parentCopy が null のときの %s が、書かないときとちがう: %s／%s", key, a, b)
 		}
+	}
+	// リベンジ版の revengeOf が null は、書かないのと同じ（普通のアレンジ：kind は arrange・revenge_links に行を作らない。3-2 の PR ②）
+	linksBefore := c.count(t, "SELECT COUNT(*) FROM revenge_links")
+	for name, over := range map[string]map[string]any{"null": {"revengeOf": nil}, "書かない": {"revengeOf": omit{}}} {
+		got := recipeOf(t, okMap(t, c.postRecipe(c.a.access, arrangeBody(liveParent, over), nextKey()), 201))
+		if k := got["arrange"].(map[string]any)["kind"]; k != "arrange" {
+			t.Errorf("revengeOf が %s のときの kind = %v、期待 arrange（普通のアレンジ）", name, k)
+		}
+	}
+	if n := c.count(t, "SELECT COUNT(*) FROM revenge_links"); n != linksBefore {
+		t.Errorf("revengeOf が null・書かないのに revenge_links が %d → %d 行", linksBefore, n)
 	}
 }
 

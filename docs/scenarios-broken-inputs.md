@@ -34,6 +34,8 @@
 
 知らない道（どの道にも当たらない `/api/…`：後ろを足した・大文字・末尾の `/`・`//`・実在の番号つきなど）にも、7 つのメソッド（GET・HEAD・POST・PUT・DELETE・PATCH・OPTIONS）で流す（`bsUnknownPaths`）。
 
+**アレンジの投稿の基本の本文**（`bsArrange`）は、3-2 の PR ②から、リベンジ版として送る（親の詳細を読んだとおりの `parentRecipeId`・`parentVersion`・`parentCopy` に、自分〔A〕の `fail` の記録の番号 `revengeOf` を足す）。`revengeOf` は数の欄として、上の数の欄の壊れ方を全部流す（scenarios-stage3.md の RV32。2026-11-22。形の決まりの本体は api-design-stage3.md の 3 節「`revengeOf` の入力の決まり」）。
+
 **欄の範囲の限界**：基本の本文にない欄は流れない。`note` は、うまくいった記録に付けると 400、`tip` は失敗の記録に付けると 400 の決まりなので、good に note・fail に tip は付けた形を作れない（付けた時点で壊れた入力になる。その 400 は道ごとのテストが見る）。
 
 ## 3. 流さない（ありえない）組み合わせと、その理由
@@ -52,7 +54,7 @@
 | --- | --- | --- |
 | 親がいるときの `parentCopy` の中身（字の NUL・長さ、名前が `null` の行） | 親がいるときは、写しの中身を読まずに捨てる。形（型）は見て 400 にする | api-design-arrange.md の表の「`parentCopy` の**中身**がまちがい」の行 |
 | 材料・手順の 1 行の `null`、材料・手順の配列が `[null]` | 空の行と同じに取りのぞく（2026-11-21 にユーザーが決定。この一括テストが見つけた食いちがい。api-design-arrange.md は「型まちがいは 400」と読めたが、コードは本文でも `parentCopy` でも取りのぞいていた）。本文で `[null]` は 0 行になり 400、`parentCopy` では親がいれば 201 | api-design-minimum.md の「空の行は取りのぞく」 |
-| 省略できる欄の `null`（`description`・`cookingMinutes`・`servings`・`tip`・`note`・`reasons`・`parentCopy`・材料の `amount`） | 「ない」と同じ。**値が省略と同じに保存されること**（コツが文字「null」で残らない、など）は `TestBrokenSweep_OptionalNullsMeanOmitted` が、8 欄とも省略した記録・投稿と比べて確かめる | api-design-minimum.md の「書かなくてもよい」欄の箇条（「省略できる欄の `null` は、書かないのと同じ」） |
+| 省略できる欄の `null`（`description`・`cookingMinutes`・`servings`・`tip`・`note`・`reasons`・`parentCopy`・材料の `amount`・リベンジ版の `revengeOf`〔3-2 の PR ②〕） | 「ない」と同じ。**値が省略と同じに保存されること**（コツが文字「null」で残らない、`revengeOf` が `null` なら普通のアレンジ〔`kind` は `arrange`・`revenge_links` に行を作らない〕、など）は `TestBrokenSweep_OptionalNullsMeanOmitted` が、9 欄とも省略した記録・投稿と比べて確かめる | api-design-minimum.md の「書かなくてもよい」欄の箇条（「省略できる欄の `null` は、書かないのと同じ」） |
 | logout の `refreshToken` の欄（文字でない値〔範囲外の大きな数 `1e999` もふくむ〕・NUL を含む文字） | 「使えない札」として、**ちょうど 204**（保存は何も変わらない）。`null`・空の文字・本文の中の壊れた字は 400（`TestBrokenSweep_LogoutRefreshTokenForms` が、204・保存不変・ほかの人の札が生きている・取り直しは 401 を確かめる） | api-design-minimum.md の道の表の `POST /api/auth/logout`・`POST /api/auth/refresh` の行、scenarios-minimum.md の H9 |
 
 ## 5. 表にない道が増えたら落ちる

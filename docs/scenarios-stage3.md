@@ -193,9 +193,9 @@ api-design-stage3.md の 3 節「作ってみた（3-1）とリベンジ版（3-
 | RV27 | 元のレシピ R を削除する（V は残る）。物語は成立済み | 物語は残る。`recipe.deleted` は `true`・`title` は記録の写し。`diffRecipeId` は V のまま（差分は親の写しとの比べなので読める） |
 | RV28 | `stories` の読み進め：A の物語が 45 件 | 20・20・5 件・`nextBefore` の通りに続きを読むと重複も抜けもない。`before` の形：空・0・負・符号・小数・桁あふれ・`1-2`・2 つ付く・URL として読めない値は 400（形は `fields.before`、読めない値は `fields` なし。「ある」の対：正しい `before` は続きが出る） |
 | RV29 | 別の人 B の物語：B が同じ R に `fail` → B のリベンジ版 V2 → B の `good`。A は何もしていない | A の `stories` に B の物語は出ない。B の `stories` に A の物語は出ない |
-| RV30 | 偽の `revenge_links` 行（手で書き換えた行：`cook_id` が `good` の記録・他人の記録・存在しない記録・`recipe_id` が V の作者と別の人） | `stories` は 500 にせず、その行を飛ばす（成立しない）。詳細・家系図の `kind` は `revenge`（`revenge_links` にあるため）。壊れた行を黙って出さない（ERROR を 1 行残す） |
+| RV30 | 偽の `revenge_links` 行（手で書き換えた行：`cook_id` が `good` の記録・他人の記録・存在しない記録・`recipe_id` が V の作者と別の人〔2 行〕） | `stories` は 500 にせず、その行を飛ばす（成立しない）。詳細・家系図の `kind` は `revenge`（`revenge_links` にあるため）。ERROR は、V の作者が別の人の行ごとに 1 行＝**ちょうど 2 行**。`cook_id` の偽の行には出さない（本物の削除と見分けられない。範囲の本体は api-design-stage3.md の 3 節「物語を読む」の箇条。2026-11-22 にユーザーが決定） |
 | RV31 | バックアップから戻したあと（新しい表 `revenge_links` が古いバックアップに無い・ある） | 古いバックアップに表が無くても戻せる（`ADDED_LATER_TABLES` に `revenge_links`）。ある場合は行も戻る。`revenge_links` は番号を持たないので、番号を進める表には入れない（`scripts/test` の `R43` の系列の `R43e`。期待の細部は scenarios-restore.md の R43e の行） |
-| RV32 | 壊れた入力の一括テスト：`/api/me/stories` と、`POST /api/recipes` の `revengeOf` | `backend/broken_inputs_sweep_test.go` の `bsRoutes` に `/api/me/stories` を足す（足さないとソースとの突き合わせで落ちる）。`revengeOf` の入力は RV8 で確かめる |
+| RV32 | 壊れた入力の一括テスト：`/api/me/stories` と、`POST /api/recipes` の `revengeOf` | `backend/broken_inputs_sweep_test.go` の `bsRoutes` に `/api/me/stories` を足す（足さないとソースとの突き合わせで落ちる）。`revengeOf` は、一括テストのアレンジの投稿の基本の本文（`bsArrange`）にも入れ、数の欄の壊れ方を全部流す（scenarios-broken-inputs.md の 2 節）。決まった期待（文言・`fields` の数）は RV8 でも確かめる |
 | RV33 | ログ：`/api/me/stories` の `route` | `routeOf`（logging.go）に足す（足さないと「unmatched」） |
 | RV34 | 速さ：A の `fail` の記録 10 万件（リベンジ版は上限の中）・`revenge_links` 数千行・ほかの人の行 10 万行で `stories` | 自分の分だけを引く計画（全表の走査にならない）。測った数は api-design-stage3.md の 4 節の「速さ（測った数）」に書く |
 
