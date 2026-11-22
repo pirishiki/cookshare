@@ -38,9 +38,10 @@ func parseRaceArrays(script string) (map[string][]string, []string) {
 		if regexp.MustCompile(`(?m)^\s*` + arr + `\+=`).MatchString(script) {
 			problems = append(problems, arr+" に += で足す形があります（検査が読めない）")
 		}
-		m := regexp.MustCompile(`(?m)^` + arr + `=\(([^)]*)\)`).FindStringSubmatch(script)
+		// 1 行で閉じていること（複数行は、G1〜G12 のテストの読み取り〔lib.sh の script_table_list〕が読めない）
+		m := regexp.MustCompile(`(?m)^` + arr + `=\(([^)\n]*)\)`).FindStringSubmatch(script)
 		if m == nil {
-			problems = append(problems, arr+" の配列を読めません（閉じのかっこがない・中に ) がある）")
+			problems = append(problems, arr+" の配列を 1 行で読めません（複数行に分けている・閉じのかっこがない・中に ) がある）")
 			continue
 		}
 		names := strings.Fields(m[1])
@@ -123,6 +124,10 @@ func checkRaceMatrix(ci string) []string {
 	if strings.Contains(ci, "RACE_FLAG") {
 		problems = append(problems, "ci.yml に RACE_FLAG があります（-race が黙って外れる）")
 	}
+	// 1 つのグループが失敗しても、ほかは最後まで動かす（失敗の全体が 1 回で分かる）
+	if !strings.Contains(ci, "fail-fast: false") {
+		problems = append(problems, "matrix に fail-fast: false がありません")
+	}
 	return problems
 }
 
@@ -136,6 +141,8 @@ func checkRaceAggregate(ci string) []string {
 	}
 	var problems []string
 	for _, want := range []string{
+		// ルールセットの必須のチェックに登録する名前そのもの。変わると、必須のチェックが未報告のまま待つ
+		"name: backend-race（go test -race）\n",
 		"needs: backend-race-groups",
 		"if: ${{ always() }}",
 		"needs.backend-race-groups.result",
@@ -204,8 +211,7 @@ func TestRaceGroups_RealFilesAreConsistent(t *testing.T) {
 }
 
 const goodRaceScript = `SLOW_TESTS=(TestA)
-HEAVY_TESTS=(TestB
-  TestC)
+HEAVY_TESTS=(TestB TestC)
 case "$group" in
   slow | heavy)
     declare -n tests="${group^^}_TESTS"
@@ -217,20 +223,21 @@ case "$group" in
 esac
 `
 
-const goodRaceCI = "matrix:\n  group: [slow, heavy, rest]\nrun: bash scripts/race-groups.sh ${{ matrix.group }}\n"
+const goodRaceCI = "fail-fast: false\nmatrix:\n  group: [slow, heavy, rest]\nrun: bash scripts/race-groups.sh ${{ matrix.group }}\n"
 
 // 悪い例は止まり、良い例は止まらない：配列の読み取り
 func TestRaceGroups_ParseArrays_BadAndGood(t *testing.T) {
 	good, problems := parseRaceArrays(goodRaceScript)
 	if len(problems) != 0 || len(good["SLOW_TESTS"]) != 1 || len(good["HEAVY_TESTS"]) != 2 {
-		t.Fatalf("良い例が止まりました（複数行の配列も読める）：%v %v", good, problems)
+		t.Fatalf("良い例が止まりました：%v %v", good, problems)
 	}
 	bad := map[string]string{
 		"空の配列":        strings.Replace(goodRaceScript, "SLOW_TESTS=(TestA)", "SLOW_TESTS=()", 1),
 		"配列が 2 回定義":   goodRaceScript + "SLOW_TESTS=(TestZ)\n",
 		"+= で足す":      goodRaceScript + "HEAVY_TESTS+=(TestZ)\n",
-		"配列がない":       strings.Replace(goodRaceScript, "HEAVY_TESTS=(TestB\n  TestC)", "", 1),
-		"配列の中に ) がある": strings.Replace(goodRaceScript, "TestB\n", "TestB # (x)\n", 1),
+		"配列がない":       strings.Replace(goodRaceScript, "HEAVY_TESTS=(TestB TestC)", "", 1),
+		"配列の中に ) がある": strings.Replace(goodRaceScript, "TestB TestC", "TestB # (x) TestC", 1),
+		"複数行に分けている":   strings.Replace(goodRaceScript, "TestB TestC", "TestB\n  TestC", 1),
 		"テスト名の形でない":   strings.Replace(goodRaceScript, "TestA", "Test-A", 1),
 	}
 	for name, script := range bad {
@@ -297,6 +304,7 @@ func TestRaceGroups_CheckMatrix_BadAndGood(t *testing.T) {
 		"script を呼ばない":     strings.Replace(goodRaceCI, "scripts/race-groups.sh ${{ matrix.group }}", "go test -race ./...", 1),
 		"matrix.group を渡さない": strings.Replace(goodRaceCI, " ${{ matrix.group }}", "", 1),
 		"RACE_FLAG が入る":     goodRaceCI + "env:\n  RACE_FLAG: \"\"\n",
+		"fail-fast が外れた":    strings.Replace(goodRaceCI, "fail-fast: false\n", "", 1),
 	}
 	for name, ci := range bad {
 		if len(checkRaceMatrix(ci)) == 0 {
@@ -309,6 +317,7 @@ const goodAggregateCI = `jobs:
   backend-race-groups:
     name: x
   backend-race:
+    name: backend-race（go test -race）
     needs: backend-race-groups
     if: ${{ always() }}
     steps:
@@ -327,6 +336,7 @@ func TestRaceGroups_CheckAggregate_BadAndGood(t *testing.T) {
 	}
 	bad := map[string]string{
 		"まとめ役がない":           strings.Replace(goodAggregateCI, "  backend-race:\n", "  backend-other:\n", 1),
+		"job の名前が変わった":       strings.Replace(goodAggregateCI, "name: backend-race（go test -race）", "name: backend-race", 1),
 		"always() がない":       strings.Replace(goodAggregateCI, "    if: ${{ always() }}\n", "", 1),
 		"needs がない":          strings.Replace(goodAggregateCI, "    needs: backend-race-groups\n", "", 1),
 		"結果を見ない":            strings.Replace(goodAggregateCI, "needs.backend-race-groups.result", "needs.other.result", 1),

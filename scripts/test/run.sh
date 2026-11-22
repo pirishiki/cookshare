@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# restore.sh・backup.sh のテストを全部動かす入口（docs/scenarios-restore.md の場面 R1〜R58・B1〜B39・S1〜S3。枠組みの自己テストは T0。9 節の札の場面 R50〜R58・B30〜B39 は test_active.sh）。
-# 場面の一覧は、関数名の前置き（test_T0・test_R・test_B・test_S）で自動で拾う。新しい場面は test_*.sh に test_R… / test_B… の関数を足すだけでよい。
+# restore.sh・backup.sh のテスト（と、go test -race を分ける scripts/race-groups.sh のテスト G1〜G12。docs/scenarios-race-groups.md）を全部動かす入口（docs/scenarios-restore.md の場面 R1〜R58・B1〜B39・S1〜S3。枠組みの自己テストは T0。9 節の札の場面 R50〜R58・B30〜B39 は test_active.sh）。
+# 場面の一覧は、関数名の前置き（test_T0・test_R・test_B・test_S・test_G）で自動で拾う。新しい場面は test_*.sh に test_R… / test_B… の関数を足すだけでよい。
 #   Linux（CI の ubuntu・Docker の amazonlinux）で動かす：bash scripts/test/run.sh
 #   手元の Windows では Git Bash から：bash scripts/test/docker-run.sh（Docker の中でこの run.sh を動かす）
 # 終了コード：0＝全部 PASS／1＝FAIL がある（COOKSHARE_TEST_REQUIRE_NO_SKIP=1 のときは SKIP があっても 1）／

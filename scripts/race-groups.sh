@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# go test -race を 3 つのグループに分けて動かす（CI の backend-race job が、グループごとに 1 回ずつ呼ぶ）。
+# go test -race を 3 つのグループに分けて動かす（CI の backend-race-groups job が、グループごとに 1 回ずつ呼ぶ）。
 #
 # なぜ分けるか：サーバーのテストは 1 つのパッケージで、-race を付けると約 8 分かかり、PR のたびに待つ。
 # 重い 5 つ（2026-11-22 に CI で測った：SR21 が約 233 秒・壊れた入力の一括が約 85 秒・RV34 が約 44 秒・
@@ -17,8 +17,10 @@
 # 手元で「グループの分け方・PASS の確かめ」の流れだけ試すときは、RACE_FLAG= を空にする（例：RACE_FLAG= bash scripts/race-groups.sh heavy）。
 # 空にすると -race が付かないので、データ競合の検査にはならない。CI（環境変数 CI がある所）では RACE_FLAG を設定すると失敗にする。
 set -euo pipefail
+# bash 4.3 以上が要る（declare -n・空の配列を set -u で展開する形）。CI の ubuntu・amazonlinux・Git Bash は 5.x
 
-# 名前は空白で区切る（複数行に分けてもよい。ただし配列は 1 回だけ定義し、+= で足さない。テストが止める）
+# 名前は空白で区切り、配列ごとに 1 行で書く（複数行に分けない。G1〜G12 のテストの読み取り〔lib.sh の script_table_list〕が 1 行だけを読むため）。
+# 配列は 1 回だけ定義し、+= で足さない。これらは backend/race_groups_test.go が止める
 SLOW_TESTS=(TestSR21_SameOrderAsSlowQuery)
 HEAVY_TESTS=(TestBrokenSweep_AllCells TestRevenge_RV34_StoriesPlanHasNoFullScan TestTipsMatrix_AllCells TestValidateCodepoints_GoMatchesGolden)
 

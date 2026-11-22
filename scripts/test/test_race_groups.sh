@@ -219,8 +219,11 @@ test_G11_unknown_group_is_usage_error() {
   assert_rc 2
   assert_file_has "$RUN_ERR" "使い方" "使い方を出す"
   assert_eq "$(wc -c < "$FAKE_DIR/go.log" | tr -d ' ')" "0" "go を呼んでいない"
+  # 引数なしも同じ（使い方・go を呼ばない）
   run_race
   assert_rc 2
+  assert_file_has "$RUN_ERR" "使い方" "引数なし：使い方を出す"
+  assert_eq "$(wc -c < "$FAKE_DIR/go.log" | tr -d ' ')" "0" "引数なし：go を呼んでいない"
 }
 
 test_G12_temp_log_is_removed() {

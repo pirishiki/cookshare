@@ -8,7 +8,7 @@
 
 | 段 | どこが見るか | 見るもの |
 | --- | --- | --- |
-| 1. 書き方の検査 | `backend/race_groups_test.go`（普通の `go test`。悪い例で落ちることも確かめる） | 名前が実在する最上位のテストとちょうど 1 個ずつ一致・グループの重なりなし・配列の読み方（空・二重定義・`+=`）・script の配線（`slow \| heavy)` の枝が group 名から配列を引く・`rest)` が両方を `-skip`）・`ci.yml` の matrix とまとめ役の job |
+| 1. 書き方の検査 | `backend/race_groups_test.go`（普通の `go test`。悪い例で落ちることも確かめる） | 名前が実在する最上位のテストとちょうど 1 個ずつ一致・グループの重なりなし・配列の読み方（1 行で書く・空・二重定義・`+=`）・script の配線（`slow \| heavy)` の枝が group 名から配列を引く・`rest)` が両方を `-skip`）・`ci.yml` の matrix とまとめ役の job |
 | 2. 動かしたときの検査 | `scripts/test/test_race_groups.sh`（下の G1〜G12。CI の `scripts-test`。偽の `go` を使う） | script が `go` に渡す引数・PASS の確かめ・終了コード・一時ファイルの後始末 |
 
 本物の `go test -race` の実行は、手元（Windows）では動かない（gcc が要る）。CI の `backend-race-groups` が受け持つ（**手元では確かめていない**）。

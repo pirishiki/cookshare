@@ -211,7 +211,9 @@ jobs:
         if: steps.has_infra.outputs.present == 'true'
         run: docker run --rm -v "$PWD:/src" -w /src aquasec/trivy:0.76.1 config --quiet --exit-code 1 infra
 
-  # 戻し・バックアップの script（scripts/restore.sh・backup.sh）のテスト（docs/scenarios-restore.md）。
+  # 戻し・バックアップの script（scripts/restore.sh・backup.sh）のテスト（docs/scenarios-restore.md）と、
+  # go test -race を分ける script（scripts/race-groups.sh）のテスト（場面 G1〜G12。docs/scenarios-race-groups.md。偽の go を使う）。
+  # job 名は変えない（必須のチェックの登録に響くため）。
   # 偽の aws コマンドを使うので、AWS には何もしない。終了コードは 0＝全部 PASS／1＝FAIL／2＝道具がなくて飛ばした
   # （2 も失敗として扱う。黙って通さない）。sqlite3・flock・shellcheck（S1。ubuntu の画像に入っている）が要る
   scripts-test:
