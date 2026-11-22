@@ -87,6 +87,7 @@ type bsCtx struct {
 	r, ck   int64          // A のレシピ・B の記録
 	tip     int64          // B の記録 ck のコツ（なるほどの道の番号。作者は B なので、C が付けられる）
 	ar      int64          // r のアレンジ（子。差分の道はアレンジにだけある）
+	fail    int64          // A の r への fail の記録（アレンジの投稿の revengeOf に入れる。3-2 の PR ②・RV32）
 	parent  map[string]any // アレンジの投稿に使う、親（r）の詳細（版 1 のとき）
 }
 
@@ -102,6 +103,11 @@ func newBsCtx(t *testing.T) *bsCtx {
 	c.ck = asInt(dig(m, "cook", "id"))
 	if c.ck == 0 {
 		t.Fatalf("作ってみたの返事に cook.id がない: %v", m)
+	}
+	// A の fail の記録（アレンジの投稿を、リベンジ版として送るため。revengeOf の欄も壊せるように）
+	mf := okMap(t, e.call("POST", fmt.Sprintf("/api/recipes/%d/cooks", c.r), map[string]any{"result": "fail"}, c.a.access, "Idempotency-Key", "bs-seed-fail"), 201)
+	if c.fail = asInt(dig(mf, "cook", "id")); c.fail == 0 {
+		t.Fatalf("fail の記録の返事に cook.id がない: %v", mf)
 	}
 	// B の記録にコツを付ける（なるほどの道の相手。ここは今ある道＝PUT /api/cooks/{id}/tip）
 	assertStatus(t, e.call("PUT", fmt.Sprintf("/api/cooks/%d/tip", c.ck), map[string]any{"body": "土台のコツ"}, c.b.access), 204)
@@ -148,8 +154,11 @@ func bsRecipePut(c *bsCtx) map[string]any {
 	return withOver(validRecipe(), map[string]any{"version": 1})
 }
 
-// アレンジの投稿：親の詳細を読んだとおりに送る（parentRecipeId・parentVersion・parentCopy つき）
-func bsArrange(c *bsCtx) map[string]any { return arrangeBody(c.parent, nil) }
+// アレンジの投稿：親の詳細を読んだとおりに送る（parentRecipeId・parentVersion・parentCopy つき）。
+// 3-2 の PR ②から、revengeOf（A の fail の記録の番号）も付けて、リベンジ版として送る（revengeOf の欄も壊す。RV32）
+func bsArrange(c *bsCtx) map[string]any {
+	return arrangeBody(c.parent, map[string]any{"revengeOf": c.fail})
+}
 func bsCookGood(c *bsCtx) map[string]any {
 	// 理由（reasons）は、うまくいった記録では空の配列だけ許される。欄を全部つけて、全部の欄を壊せるようにする
 	// （note は、うまくいった記録に付けると 400、tip は失敗の記録に付けると 400 の決まりなので、good に note・fail に tip は付けない）
@@ -184,6 +193,8 @@ var bsRoutes = []*bsRoute{
 	{name: "put thanks", method: "PUT", tmpl: "/api/tips/{id}/thanks", idOf: "t", source: []string{"/api/tips/"}, user: "C", readsAuth: true, want: 204},
 	{name: "delete thanks", method: "DELETE", tmpl: "/api/tips/{id}/thanks", idOf: "t", source: []string{"/api/tips/"}, user: "C", readsAuth: true, want: 204},
 	{name: "received", method: "GET", tmpl: "/api/me/received", source: []string{"/api/me/received"}, queries: []string{"recipe"}, user: "A", readsAuth: true, want: 200},
+	// 3-2 の PR ②：物語を読む（RV32。決まりの本体は api-design-stage3.md の 3 節「物語を読む」。before は半角数字だけ）
+	{name: "stories", method: "GET", tmpl: "/api/me/stories", source: []string{"/api/me/stories"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
 	{name: "delete tip", method: "DELETE", tmpl: "/api/cooks/{id}/tip", idOf: "c", source: []string{"/api/cooks/"}, user: "B", readsAuth: true, want: 204},
 	{name: "logout", method: "POST", tmpl: "/api/auth/logout", source: []string{"/api/auth/logout"}, body: bsRefresh, want: 204,
 		tolerant: "logout は、知らない札・読めない札・文字でない値でも 204 にする決まり（2 回押しでも 204。api-design-minimum.md の logout の行）"},
@@ -337,6 +348,7 @@ type bsReq struct {
 // ここにない欄の null は断る。必須の欄（title・email・password・result・body・version・parentRecipeId・parentVersion など）は断る
 var bsNullOK = map[string]bool{
 	"description": true, "cookingMinutes": true, "servings": true, "tip": true, "note": true, "reasons": true, "parentCopy": true,
+	"revengeOf": true, // null は「ない」（普通のアレンジとして 201。api-design-stage3.md の 3 節「`revengeOf` の入力の決まり」）
 }
 
 // bsNullAmountPath は、材料の量の場所（量が空の行は有効なので、null は「ない」と同じ。行の数が変わっても追いつく）
@@ -494,6 +506,11 @@ func bsFieldCells(t *testing.T, c *bsCtx, r *bsRoute) []bsReq {
 				req.lenient = lenientNullRow
 			case rv.raw == "null" && (bsNullOK[key] || bsNullAmountPath.MatchString(key)):
 				req.lenient = lenientNull // 省略できる欄
+			}
+			// revengeOf の壊れた値は、必ず「形のまちがい」の 400（readRevengeOf）。後ろの記録の検索（404）で落ちて合格する偽の合格を防ぐため、
+			// ちょうど 400 に縛る（null は「ない」なので縛らない）
+			if lf.path[0] == "revengeOf" && rv.raw != "null" {
+				req.exact = 400
 			}
 			// 数の欄（調理時間・人数分・版）は整数だけ。0・負の数・小数・1e3 は断る（ParseInt）ので、受け入れの印は付けない。
 			// logout の札の欄は、文字でない値・NUL を含む文字も「使えない札」として 204（auth.go の readRefreshToken）。
@@ -917,6 +934,8 @@ var bsUnknownPaths = []string{
 	// 3-2 の PR ①：なるほど・コツの一覧・届いたこと
 	"/api/tips", "/api/tips/", "/api/tips/1", "/api/tips/1/", "/api/tips/1/thank", "/api/tips/1/thanks/", "/api/tips/1/thanks/x", "/api/tips/1/Thanks", "/api/tips/%00/thanks", "/api/tips/%FF/thanks",
 	"/api/recipes/1/tips/", "/api/recipes/1/tips/x", "/api/recipes/1/Tips", "/api/recipes/%FF/tips", "/api/me", "/api/me/", "/api/me/received/", "/api/me/received/x", "/api/me/Received", "/api/me/%00",
+	// 3-2 の PR ②：物語（RV32）
+	"/api/me/stories/", "/api/me/stories/x", "/api/me/Stories", "/api/me/stories%00", "/api/me/%FFstories",
 	"/api/%00", "/api/%FF", "/api/%ED%A0%80", "/api/recipes/%FF/cooks/mine", "/api/cooks/%00/tip",
 	"/api/" + strings.Repeat("a", 100000),
 }
@@ -924,7 +943,7 @@ var bsUnknownPaths = []string{
 // bsMinCells は、場所ごとの流すマス数の下限（実数。2026-11-21）
 const bsMinUnknown = 182 // 知らない道のマスの下限（実数。パスの一覧が空・短くなったら落ちる）
 
-var bsMinCells = map[bsPlace]int{plBody: 150, plField: 1061, plCT: 140, plPath: 130, plQuery: 80, plKey: 77, plAuth: 210, plMethod: 95}
+var bsMinCells = map[bsPlace]int{plBody: 150, plField: 1075, plCT: 140, plPath: 130, plQuery: 80, plKey: 77, plAuth: 210, plMethod: 95}
 
 // 「ある」の対：正しい入力は、全部の道で通る（壊れた入力が断られたのは、壊れていたからで、元の要求が悪いからではない）
 func TestBrokenSweep_ValidBaseRequestsSucceed(t *testing.T) {
@@ -1198,6 +1217,17 @@ func TestBrokenSweep_OptionalNullsMeanOmitted(t *testing.T) {
 		if string(a) != string(b) {
 			t.Errorf("parentCopy が null のときの %s が、書かないときとちがう: %s／%s", key, a, b)
 		}
+	}
+	// リベンジ版の revengeOf が null は、書かないのと同じ（普通のアレンジ：kind は arrange・revenge_links に行を作らない。3-2 の PR ②）
+	linksBefore := c.count(t, "SELECT COUNT(*) FROM revenge_links")
+	for name, over := range map[string]map[string]any{"null": {"revengeOf": nil}, "書かない": {"revengeOf": omit{}}} {
+		got := recipeOf(t, okMap(t, c.postRecipe(c.a.access, arrangeBody(liveParent, over), nextKey()), 201))
+		if k := got["arrange"].(map[string]any)["kind"]; k != "arrange" {
+			t.Errorf("revengeOf が %s のときの kind = %v、期待 arrange（普通のアレンジ）", name, k)
+		}
+	}
+	if n := c.count(t, "SELECT COUNT(*) FROM revenge_links"); n != linksBefore {
+		t.Errorf("revengeOf が null・書かないのに revenge_links が %d → %d 行", linksBefore, n)
 	}
 }
 

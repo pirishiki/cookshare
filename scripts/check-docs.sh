@@ -9,8 +9,8 @@
 #   4. 行番号で文書の中を指す参照（「○○.md の N 行」「上の N 行」（N は 2 桁以上））がない（行が増えるとずれるので、名前で指す）
 #   5. 「X.md の N 節「題」」「[文字](X.md) の N 節の「題」」の題が、参照先の文書に実在する。ファイル名のない「N 節の「題」」は、同じ文書の中に、参照を除いた本文で題を含む行がある（参照だけが何行あっても通らない。題が記号だけで空なら NG）
 #   6. 「LM1〜LMn」「LF1〜LFn」の範囲の n が、docs/scenarios-limits.md の場面の表の最大の番号と同じ（場面を足したのに範囲が古い形。「LM1〜LM7・LM29〜…」のような一部の列挙は見ない）。
-#      第 3 段階の「SC1〜SCn」（docs/screen-design-stage3.md）・「CK1〜CKn」「TP1〜TPn」（docs/scenarios-stage3.md）も同じ。
-#      6-2：1 から始まらない範囲（「SC21〜SC38」など）も含め、LM・LF・SC・CK・TP の範囲の終わりが、場面の表の最大より大きければ NG
+#      第 3 段階の「SC1〜SCn」（docs/screen-design-stage3.md）・「CK1〜CKn」「TP1〜TPn」「RV1〜RVn」（docs/scenarios-stage3.md）も同じ。
+#      6-2：1 から始まらない範囲（「SC21〜SC38」など）も含め、LM・LF・SC・CK・TP・RV の範囲の終わりが、場面の表の最大より大きければ NG
 #      （探す所：README.md・docs・backend/*_test.go・frontend/src/*.ts・frontend/src/testing/*.ts・frontend/src/components/*.vue・frontend/src/views/*.vue・e2e/*.mjs）
 #   7. 同じ行に「本体はここだけ」と別の「本体は」が同居していない（決まりの本体が 2 か所になる形）
 #   （上限の数・返事の文言が設計書とコードで同じかは、backend/limits_docs_test.go が確かめる）
@@ -147,7 +147,8 @@ done
 #    範囲の始まりが 1 のものだけ見る（「LM39〜LM42」のような一部の範囲は見ない）
 #    2026-11-20（3-1 の画面の PR）：第 3 段階の場面（screen-design-stage3.md の SC・scenarios-stage3.md の CK・TP）も足した
 #    （SC21〜 を足したとき、README の表の「SC1〜SC20」が古いままになる形を止める）
-for pair in docs/scenarios-limits.md:LM docs/scenarios-limits.md:LF docs/screen-design-stage3.md:SC docs/scenarios-stage3.md:CK docs/scenarios-stage3.md:TP; do
+#    2026-11-22（3-2 の PR ②のレビュー）：scenarios-stage3.md の RV も足した（設計書の 14 節が「RV1〜RV7 と RV8 以降」と古い形だったため）
+for pair in docs/scenarios-limits.md:LM docs/scenarios-limits.md:LF docs/screen-design-stage3.md:SC docs/scenarios-stage3.md:CK docs/scenarios-stage3.md:TP docs/scenarios-stage3.md:RV; do
   table=${pair%%:*}
   pfx=${pair##*:}
   # 場面の行が 1 つもないとき（grep が失敗するとき）も、無言で止まらず、次の接頭辞へ進む

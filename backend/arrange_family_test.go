@@ -76,7 +76,7 @@ func TestArrange_FM1_FM10_SingleRoot(t *testing.T) {
 		t.Fatalf("nodes = %d 件、期待 1", len(nodes))
 	}
 	n := nodes[0]
-	wantKeys := "author,changes,childCount,createdAt,deleted,generation,id,moreChanges,parentId,stepChanges,title"
+	wantKeys := "author,changes,childCount,createdAt,deleted,generation,id,kind,moreChanges,parentId,stepChanges,title"
 	if got := strings.Join(sortedKeys(n), ","); got != wantKeys {
 		t.Errorf("節のキー = %s、期待 %s", got, wantKeys)
 	}

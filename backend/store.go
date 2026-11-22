@@ -175,6 +175,14 @@ const (
 	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	PRIMARY KEY (tip_id, user_id)
 )`
+	// リベンジ版（3-2 の PR ②。docs/api-design-stage3.md の 2 節の表・3 節「リベンジ版」）。このレシピ（recipe_id）は、この失敗の記録（cook_id）へのリベンジ版。
+	// 1 レシピに 1 行（recipe_id が主キー）。同じ記録に何本作ってもよいので cook_id は一意にしない。
+	// 外部キーは付けない：レシピ・記録を消しても行を残す（V が消えても物語は残る・記録が消えたら物語は成立しない。9 節）。
+	// 番号（id）は持たない（戻しで番号を進める表にも入らない。12 節）
+	revengeLinksTable = `CREATE TABLE IF NOT EXISTS revenge_links (
+	recipe_id INTEGER PRIMARY KEY,
+	cook_id   INTEGER NOT NULL
+)`
 )
 
 // cookTableSteps は、migrate が作る表と索引（数える問い合わせを、表を全部読まずに答えるための索引つき）
@@ -193,6 +201,10 @@ var cookTableSteps = []string{
 	// user_id だけの索引は付けない：利用者を消す機能はなく（手で消したときの CASCADE が表を全部読むだけ）、
 	// 索引があると、コツ・レシピの削除で消すなるほどの行ごとに索引も直すので、削除がかえって遅くなる（測った数は docs/api-design-stage3.md の 2 節の「索引」の箇条）
 	tipThanksTable,
+	// 3-2 の PR ②：物語（GET /api/me/stories）は、自分の fail の記録から revenge_links を cook_id で引く（表を全部読まない。
+	// 測った数は docs/api-design-stage3.md の 4 節の「速さ（測った数）」の箇条）。write_log の索引より前に作る（tip_thanks と同じ理由）
+	revengeLinksTable,
+	"CREATE INDEX IF NOT EXISTS revenge_links_cook_id ON revenge_links (cook_id)",
 	writeLogTable,
 	"CREATE INDEX IF NOT EXISTS write_log_user_kind_created ON write_log (user_id, kind, created_at)",
 }
@@ -364,7 +376,7 @@ func migrate(db *sql.DB) (err error) {
 		}
 	}
 
-	// 第 3 段階の表（3-1 の cooks・cook_keys・tips・write_log と、3-2 の tip_thanks。docs/api-design-stage3.md の 2 節）。同じトランザクションの中で作る
+	// 第 3 段階の表（3-1 の cooks・cook_keys・tips・write_log と、3-2 の tip_thanks・revenge_links。docs/api-design-stage3.md の 2 節）。同じトランザクションの中で作る
 	for _, q := range cookTableSteps {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			return err

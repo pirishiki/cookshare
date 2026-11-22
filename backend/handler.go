@@ -199,6 +199,9 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/me/received":
 		// 届いたこと（自分のレシピに付いた、ほかの人の good の記録。tips.go）
 		a.only(w, r, http.MethodGet, a.listReceived)
+	case path == "/api/me/stories":
+		// 物語（自分の失敗 → リベンジ版 → 成功。revenge.go）
+		a.only(w, r, http.MethodGet, a.listStories)
 	case strings.HasPrefix(path, "/api/tips/"):
 		// なるほど：/api/tips/{id}/thanks（PUT・DELETE。tips.go）。ほかの下の道・読めない番号は、メソッドによらず 404
 		a.handleTipsRoute(w, r)

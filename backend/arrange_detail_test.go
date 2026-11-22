@@ -14,6 +14,10 @@ import (
 // arrangeKeys は、詳細の arrange 欄のキー（api-design-arrange.md 4 節）
 var arrangeKeys = []string{"childCount", "familyAuthorCount", "familySize", "generation", "parentDeleted", "parentRecipeId", "parentTitle", "rootDeleted", "rootRecipeId"}
 
+// arrangeKeysWithKind は、3-2 の PR ②で kind を足したあとの詳細の arrange 欄のキー（並べた順。docs/api-design-stage3.md の 3 節
+// 「`arrange.kind`（詳細）と枝の `kind`（家系図）」）。arrangeKeys は「今までの 9 つ」として revenge_test.go の RV16 が使うので、別に持つ
+var arrangeKeysWithKind = []string{"childCount", "familyAuthorCount", "familySize", "generation", "kind", "parentDeleted", "parentRecipeId", "parentTitle", "rootDeleted", "rootRecipeId"}
+
 func sortedKeys(m map[string]any) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -29,8 +33,8 @@ func TestArrange_DT1_DT11_RootDetail(t *testing.T) {
 	a := e.signup(t, 1)
 	id := asInt(e.mustRecipe(t, a.access, validRecipe())["id"])
 	arr := arrOf(t, e.getRecipe(t, id))
-	if got := sortedKeys(arr); strings.Join(got, ",") != strings.Join(arrangeKeys, ",") {
-		t.Errorf("arrange のキー = %v、期待 %v", got, arrangeKeys)
+	if got := sortedKeys(arr); strings.Join(got, ",") != strings.Join(arrangeKeysWithKind, ",") {
+		t.Errorf("arrange のキー = %v、期待 %v", got, arrangeKeysWithKind)
 	}
 	if v, has := arr["parentRecipeId"]; !has || v != nil {
 		t.Errorf("parentRecipeId = %v（キーあり=%v）、期待 null", v, has)
@@ -243,8 +247,8 @@ func TestArrange_DT9_DT10_ShapeOfResponses(t *testing.T) {
 		if keys := sortedKeys(r); strings.Join(keys, ",") != strings.Join(wantTop, ",") {
 			t.Errorf("%s の recipe のキー = %v、期待 %v（今ある欄は変えず arrange だけ足す）", name, keys, wantTop)
 		}
-		if keys := sortedKeys(arrOf(t, r)); strings.Join(keys, ",") != strings.Join(arrangeKeys, ",") {
-			t.Errorf("%s の arrange のキー = %v、期待 %v", name, keys, arrangeKeys)
+		if keys := sortedKeys(arrOf(t, r)); strings.Join(keys, ",") != strings.Join(arrangeKeysWithKind, ",") {
+			t.Errorf("%s の arrange のキー = %v、期待 %v", name, keys, arrangeKeysWithKind)
 		}
 	}
 	if asInt(arrOf(t, put)["parentRecipeId"]) != pid || asInt(arrOf(t, put)["generation"]) != 1 {
