@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# restore.sh・backup.sh のテストを全部動かす入口（docs/scenarios-restore.md の場面 R1〜R58・B1〜B39・S1〜S3。枠組みの自己テストは T0。9 節の札の場面 R50〜R58・B30〜B39 は test_active.sh）。
-# 場面の一覧は、関数名の前置き（test_T0・test_R・test_B・test_S）で自動で拾う。新しい場面は test_*.sh に test_R… / test_B… の関数を足すだけでよい。
+# restore.sh・backup.sh のテスト（と、go test -race を分ける scripts/race-groups.sh のテスト G1〜G12。docs/scenarios-race-groups.md）を全部動かす入口（docs/scenarios-restore.md の場面 R1〜R58・B1〜B39・S1〜S3。枠組みの自己テストは T0。9 節の札の場面 R50〜R58・B30〜B39 は test_active.sh）。
+# 場面の一覧は、関数名の前置き（test_T0・test_R・test_B・test_S・test_G）で自動で拾う。新しい場面は test_*.sh に test_R… / test_B… の関数を足すだけでよい。
 #   Linux（CI の ubuntu・Docker の amazonlinux）で動かす：bash scripts/test/run.sh
 #   手元の Windows では Git Bash から：bash scripts/test/docker-run.sh（Docker の中でこの run.sh を動かす）
 # 終了コード：0＝全部 PASS／1＝FAIL がある（COOKSHARE_TEST_REQUIRE_NO_SKIP=1 のときは SKIP があっても 1）／
@@ -45,6 +45,8 @@ fi
 . "$TEST_DIR/test_active.sh"
 # shellcheck source=./test_common.sh
 . "$TEST_DIR/test_common.sh"
+# shellcheck source=./test_race_groups.sh
+. "$TEST_DIR/test_race_groups.sh"
 
 # テスト全体の作業場（終わったら、自分が作ったこの 1 か所だけを消す）
 SUITE_ROOT="$(mktemp -d)"
@@ -64,8 +66,8 @@ echo "   script: $RESTORE_SH"
 echo "           $BACKUP_SH"
 echo
 
-# 順番：枠組みの自己テスト → 戻す(R) → 取る(B) → 共通(S)
-for prefix in test_T0 test_R test_B test_S; do
+# 順番：枠組みの自己テスト → 戻す(R) → 取る(B) → 共通(S) → go test -race の分け方(G。docs/scenarios-race-groups.md)
+for prefix in test_T0 test_R test_B test_S test_G; do
   while IFS= read -r fn; do
     run_test "$fn"
   done < <(compgen -A function "$prefix" | sort -V)

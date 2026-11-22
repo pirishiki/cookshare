@@ -59,7 +59,7 @@ Go ＋ Vue ＋ SQLite で作っています。**第 1 段階（レシピの投�
 | --- | --- | --- |
 | バージョン管理 | Git・GitHub（今は private。提出前に public にする） | Git 2.56.0 |
 | コンテナー | Docker（PostgreSQL に切りかえる場合などに使う） | 29.9.2 |
-| 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。PR のたび・main に入るたびに、サーバーの `go test` と `go test -race`、画面の `npm ci`・`npm run lint`（テストの品質の検査。[docs/test-quality-lint.md](docs/test-quality-lint.md)）・ビルド・`npm test`、`scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている）を動かす。ほかに、`infra`（シェルの台本を ShellCheck で検査。Terraform の設計図 `infra/` に fmt・validate・`terraform test`（偽の provider）・`scripts/test/infra-static.sh`・TFLint・Trivy）と、`scripts-test`（バックアップを取る・戻す script のテスト。偽の `aws` を使い、AWS には何もしない。root で動かし、SKIP が 1 つでもあれば失敗）、`docs`（`scripts/check-docs.sh`：文書〔`docs/*.md` と `CLAUDE.md`〕が README の一覧表に載っているか・相対リンクの先があるか・コードの枠が閉じているか・行番号で文書の中を指す参照がないか・「X.md の N 節」の題が参照先にあるか・場面の番号の範囲が表と合うか・本体の言い切りが同じ行に 2 つないか。検査の中身の本体は、script の冒頭の説明） | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
+| 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。PR のたび・main に入るたびに、サーバーの `go test` と `go test -race`（`-race` は重いテストを別の job に出して 3 つに分け、同時に動かす。`scripts/race-groups.sh`）、画面の `npm ci`・`npm run lint`（テストの品質の検査。[docs/test-quality-lint.md](docs/test-quality-lint.md)）・ビルド・`npm test`、`scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている）を動かす。ほかに、`infra`（シェルの台本を ShellCheck で検査。Terraform の設計図 `infra/` に fmt・validate・`terraform test`（偽の provider）・`scripts/test/infra-static.sh`・TFLint・Trivy）と、`scripts-test`（バックアップを取る・戻す script のテストと、`go test -race` の分け方の script〔`scripts/race-groups.sh`。場面 G1〜G12〕のテスト。偽の `aws` を使い、AWS には何もしない。root で動かし、SKIP が 1 つでもあれば失敗）、`docs`（`scripts/check-docs.sh`：文書〔`docs/*.md` と `CLAUDE.md`〕が README の一覧表に載っているか・相対リンクの先があるか・コードの枠が閉じているか・行番号で文書の中を指す参照がないか・「X.md の N 節」の題が参照先にあるか・場面の番号の範囲が表と合うか・本体の言い切りが同じ行に 2 つないか。検査の中身の本体は、script の冒頭の説明） | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
 
 ## 起動方法
 
@@ -127,6 +127,7 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 | [docs/api-design-limits.md](docs/api-design-limits.md) | API・データ設計：作成数・DB の大きさの上限（登録・投稿）。1 人 200 件・1 人 1 時間 30 件・登録 全体 1 時間 20 人・DB 1 GiB。返事（429 と 4 つの `code`）・判定の順番・数え方（`post_log`）・戻しで進める番号の幅の根拠。上限の決まりの本体 |
 | [docs/scenarios-limits.md](docs/scenarios-limits.md) | 場面の一覧：上限（LM1〜LM42、画面の LF1〜LF13）。状態の組み合わせ表・1 人 200 件・投稿の速さ・登録の速さ・DB の大きさ・二重と同時・移行と戻し・画面の場面・手元の Chrome で確かめる一覧 |
 | [docs/scenarios-broken-inputs.md](docs/scenarios-broken-inputs.md) | 場面の一覧：壊れた入力の一括テスト（全部の道 × 入れる場所 × 壊れ方）。期待 E1〜E4（5xx にならない・JSON の返事・何も保存しない・ログ）・流さない組み合わせ・設計で受け入れるマス・落ちるのを見た変異 |
+| [docs/scenarios-race-groups.md](docs/scenarios-race-groups.md) | 場面の一覧：`go test -race` を slow・heavy・rest に分けて動かす script（`scripts/race-groups.sh`）。場面 G1〜G12（PASS の確かめ・名前の書きまちがい・`-race` の付け外し・CI で `RACE_FLAG` を拒む・後始末）と、2 段の検査の分担 |
 | [docs/api-design-stage3.md](docs/api-design-stage3.md) | API・データ設計：第 3 段階（作ってみた・コツ・なるほど・リベンジ版・マイ記録・お気に入り・コメント・フォロー・写真の方針）。表・API・数え方（そのつど数える）・上限（書き足す速さ・持てる数）・削除したとき・戻したとき。第 3 段階の決まりの本体 |
 | [docs/scenarios-stage3.md](docs/scenarios-stage3.md) | 場面の一覧：第 3 段階（CK・TP・RC・RV・MR・FV・CM・FL・GL）。状態の組み合わせ表（記録の欄・付ける外す）・なるほど／コツの削除の全マスの表（2.2 節）・手順×自動処理の表 |
 | [docs/screen-design-stage3.md](docs/screen-design-stage3.md) | 画面設計：第 3 段階（詳細に置くもの・作ってみたの動き・マイ記録・ユーザーとフォロー・色と印〔リベンジ＝青紫〕・作ってみたの預かりと送り直し・画面の場面 SC1〜SC81） |
