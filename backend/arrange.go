@@ -28,6 +28,32 @@ const (
 	textParentConflict   = "元のレシピが先に更新されました。元のレシピを読み込み直してください"
 )
 
+// リベンジ版の欄（revengeOf）の、まちがいの文言（docs/api-design-stage3.md の 3 節「`revengeOf` の入力の決まり」の箇条のとおり）
+const (
+	textRevengeBadShape    = "失敗の記録の指定が正しくありません"
+	textRevengeNoParent    = "リベンジ版は、元のレシピを指定して作ります"
+	textRevengeNotFound    = "失敗の記録が見つかりませんでした"
+	textRevengeWrongRecipe = "その失敗の記録は、このレシピのものではありません"
+)
+
+// 詳細の arrange.kind・家系図の nodes[].kind の値（docs/api-design-stage3.md の 3 節「`arrange.kind`（詳細）と枝の `kind`（家系図）」）。
+// アレンジでないレシピ（元のレシピ・削除された場所取りの枝）は null
+var (
+	kindArrange = "arrange"
+	kindRevenge = "revenge"
+)
+
+// arrangeKind は、kind の値を決める：revenge_links に行があれば revenge、なければ親があるとき arrange、どちらでもなければ null（nil）
+func arrangeKind(hasParent, hasRevengeLink bool) *string {
+	switch {
+	case hasRevengeLink:
+		return &kindRevenge
+	case hasParent:
+		return &kindArrange
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // 送られてくる形・返す形
 // ---------------------------------------------------------------------------
@@ -44,6 +70,7 @@ type arrangeRequest struct {
 	parentID   int64
 	version    int64
 	parentCopy *parentCopyInput // nil は「ない」。親の行がもう無いときだけ使う（A10）
+	revengeOf  int64            // リベンジ版の、自分の fail の記録の番号（0 は「ない」。readRevengeOf が読む）
 }
 
 // arrangeJSON は、詳細の返事の recipe に足す arrange 欄（api-design-arrange.md 4 節）
@@ -57,6 +84,7 @@ type arrangeJSON struct {
 	ChildCount        int64   `json:"childCount"`
 	FamilySize        *int64  `json:"familySize"`
 	FamilyAuthorCount *int64  `json:"familyAuthorCount"`
+	Kind              *string `json:"kind"` // "arrange"・"revenge"・null（3-2 の PR ②。arrangeKind が決める）
 }
 
 // parentConflictBody は、アレンジの投稿の 409 の返事。親のいまの詳細を parent に入れる
@@ -119,6 +147,53 @@ func readArrangeRequest(obj map[string]json.RawMessage, fields map[string]string
 		}
 	}
 	return req
+}
+
+// readRevengeOf は、本文の revengeOf（リベンジ版の、自分の fail の記録の番号）を読む（docs/api-design-stage3.md の 3 節
+// 「`revengeOf` の入力の決まり」の箇条のとおり）。arr は readArrangeRequest の結果（nil＝parentRecipeId がない）。
+// まちがいは fields に足す（アレンジの欄の形のまちがいと同じ回にまとめて 400 にする。親のあるなしを調べる前）：
+//   - 書かない・null は「ない」（今までの投稿）
+//   - 形（正の整数でない）が先。形がまちがっていれば、親がないことは言わない（1 つの欄に 1 つの理由）
+//   - 形は正しいのに parentRecipeId がない（arr が nil）は、リベンジ版はアレンジの 1 種類なので 400。
+//     parentVersion・parentCopy だけがあるときの 400（readArrangeRequest が足す）とは別の欄なので、両方入る
+//
+// 正しければ arr.revengeOf に入れる（記録が自分の fail か・親と同じレシピかは、保存のトランザクションの中で確かめる）
+func readRevengeOf(obj map[string]json.RawMessage, fields map[string]string, arr *arrangeRequest) {
+	raw, has := obj["revengeOf"]
+	if !has || string(bytes.TrimSpace(raw)) == "null" {
+		return
+	}
+	n, ok := parsePositiveInt(raw) // 読み方は parentRecipeId と同じ（文字・小数・7.0・1e3・真偽・配列・オブジェクト・0 以下・桁あふれは不可）
+	if !ok {
+		fields["revengeOf"] = textRevengeBadShape
+		return
+	}
+	if arr == nil {
+		fields["revengeOf"] = textRevengeNoParent
+		return
+	}
+	arr.revengeOf = n
+}
+
+// checkRevengeCook は、リベンジ版の記録（arr.revengeOf）を、投稿のトランザクションの中で確かめる（アレンジの確認のあと。3 節の「判定の順」）：
+//   - 自分（userID）の fail の記録でない（他人の記録・good・ない・消えた）→ revengeNotFound（404。他人の記録があるかを教えない）
+//   - 記録のレシピが親（arr.parentID）と同じでない → revengeWrongRecipe（400）
+//
+// 404 を 400 より先にするのは、他人の記録の番号に、レシピの手がかりを返さないため（条件に user_id と result を入れて 1 回で引く）。
+// 同じトランザクションの中で確かめるので、確かめてから revenge_links を書くまでの間に、記録が消されることはない（接続 1 本。RV15）
+func checkRevengeCook(tx *sql.Tx, userID int64, arr *arrangeRequest) (parentOutcome, error) {
+	var recipeID int64
+	err := tx.QueryRow("SELECT recipe_id FROM cooks WHERE id = ? AND user_id = ? AND result = 'fail'", arr.revengeOf, userID).Scan(&recipeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return revengeNotFound, nil
+	}
+	if err != nil {
+		return parentOK, err
+	}
+	if recipeID != arr.parentID {
+		return revengeWrongRecipe, nil
+	}
+	return parentOK, nil
 }
 
 // parsePositiveInt は、JSON の整数で 1 以上だけを通す。
@@ -225,11 +300,13 @@ func (r arrangeRow) effectiveRoot() int64 {
 type parentOutcome int
 
 const (
-	parentOK       parentOutcome = iota // 子を作ってよい（親がいない＝元のレシピのときもこれ）
-	parentNotFound                      // 404：番号が一度も使われていない、または削除済みで写しがない
-	parentTooDeep                       // 400：親の世代が上限
-	parentConflict                      // 409：親の版がちがう
-	parentBadCopy                       // 400：親が削除済みで、使う写し（parentCopy）の中身が決まりに合わない
+	parentOK           parentOutcome = iota // 子を作ってよい（親がいない＝元のレシピのときもこれ）
+	parentNotFound                          // 404：番号が一度も使われていない、または削除済みで写しがない
+	parentTooDeep                           // 400：親の世代が上限
+	parentConflict                          // 409：親の版がちがう
+	parentBadCopy                           // 400：親が削除済みで、使う写し（parentCopy）の中身が決まりに合わない
+	revengeNotFound                         // 404：revengeOf が、自分の fail の記録でない（3-2 の PR ②。checkRevengeCook）
+	revengeWrongRecipe                      // 400：revengeOf の記録のレシピが、親と同じでない
 )
 
 // childLink は、新しいレシピに書く 4 列。元のレシピは、全部 nil と世代 0（NULL のまま）
@@ -378,8 +455,9 @@ func loadArrange(q queryer, row arrangeRow, ownerID int64) (arrangeJSON, error) 
 	// ?1＝親の番号、?2＝元の番号、?3＝自分の番号、?4＝元のレシピか（1/0）、?5＝自分の作者。
 	// 家族＝元の番号が自分のレシピ（壊れた行で元の番号が NULL なら、親の番号が自分のもの。2.5 節の「親を元として扱う」）。
 	// 自分自身（親が自分の壊れた行）は、子・家族に数えない
+	// 最後の列は、revenge_links に自分の行があるか（kind を決める。主キーで引くので 1 行だけ見る）
 	var parentTitle sql.NullString
-	var parentExists, rootExists, children, familyOthers, familyAuthors int64
+	var parentExists, rootExists, children, familyOthers, familyAuthors, revengeLink int64
 	isRootArg := 0
 	if isRoot {
 		isRootArg = 1
@@ -392,13 +470,15 @@ func loadArrange(q queryer, row arrangeRow, ownerID int64) (arrangeJSON, error) 
 		CASE WHEN ?4 = 1 THEN (SELECT COUNT(*) FROM recipes
 		  WHERE id <> ?3 AND (root_recipe_id = ?3 OR (root_recipe_id IS NULL AND parent_recipe_id = ?3))) ELSE 0 END,
 		CASE WHEN ?4 = 1 THEN (SELECT COUNT(DISTINCT user_id) FROM recipes
-		  WHERE id <> ?3 AND (root_recipe_id = ?3 OR (root_recipe_id IS NULL AND parent_recipe_id = ?3)) AND user_id <> ?5) ELSE 0 END`,
+		  WHERE id <> ?3 AND (root_recipe_id = ?3 OR (root_recipe_id IS NULL AND parent_recipe_id = ?3)) AND user_id <> ?5) ELSE 0 END,
+		(SELECT COUNT(*) FROM revenge_links WHERE recipe_id = ?3)`,
 		parentArg, a.RootRecipeID, row.id, isRootArg, ownerID).
-		Scan(&parentTitle, &parentExists, &rootExists, &children, &familyOthers, &familyAuthors)
+		Scan(&parentTitle, &parentExists, &rootExists, &children, &familyOthers, &familyAuthors, &revengeLink)
 	if err != nil {
 		return arrangeJSON{}, err
 	}
 	a.ChildCount = children
+	a.Kind = arrangeKind(hasParent, revengeLink > 0)
 	if hasParent {
 		a.ParentDeleted = parentExists == 0
 		if parentTitle.Valid {

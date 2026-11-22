@@ -65,7 +65,7 @@ TMP_DIR="$STATE_DIR/restore-tmp"
 # 一致は scripts/test の S3 と backend の TestScriptTableListsMatchStore が確かめる（backup.sh も同じ一覧）
 REQUIRED_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
 # shellcheck disable=SC2034  # 確かめには使わない。表の分け方の一覧として、テストが読む
-ADDED_LATER_TABLES=(deleted_recipes post_log cooks cook_keys tips write_log tip_thanks)
+ADDED_LATER_TABLES=(deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links)
 
 # ---------------------------------------------------------------------------
 # ログ
@@ -260,7 +260,7 @@ SEQ_LIMIT=9223372036854775807
 # 進める表（recipes・users のほか、第 3 段階 3-1 で足した cooks・tips。docs/api-design-stage3.md の 12 節）。
 # cooks・tips は、足す前に取った古いバックアップには表がない。表がなければ「今の最大の番号」は 0 として、同じように 10 億進めた行を書く
 # （サーバーが起動のときに表を作ると、番号はこの行の値から始まる。戻す前に付いていた番号を使い回さない）
-# 3-2 で足した tip_thanks は番号を持たない（主キーが (tip_id, user_id)）ので、ここには入れない
+# 3-2 で足した tip_thanks・revenge_links は番号を持たない（主キーが (tip_id, user_id)・recipe_id）ので、ここには入れない
 SEQ_TABLES=(recipes users cooks tips)
 bump_sequences() { # ファイル 呼び名
   local f=$1 t cur after exists max_id want_cond="" want_n=0 seq_sql=""

@@ -46,6 +46,7 @@ type familyNodeJSON struct {
 	Changes     []familyChangeJSON `json:"changes"`
 	MoreChanges int                `json:"moreChanges"`
 	StepChanges int                `json:"stepChanges"`
+	Kind        *string            `json:"kind"` // "arrange"・"revenge"・null（元・場所取り。3-2 の PR ②。詳細の arrange.kind と同じ arrangeKind で決める）
 }
 
 type familyJSON struct {
@@ -64,6 +65,7 @@ type familyMember struct {
 	createdAt   string
 	authorID    int64
 	displayName string
+	revenge     bool // revenge_links に行があるか（枝の kind）
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +289,9 @@ func (a *App) loadFamily(w http.ResponseWriter, focusID int64) (familyJSON, bool
 			ChildCount: childCounts[m.row.id],
 			Changes:    []familyChangeJSON{},
 		}
+		// 枝の kind：詳細の arrange.kind と同じ決め方（親があるか〔親が自分の壊れた行は親なし〕と、revenge_links の行）
+		_, hasParent := m.row.effectiveParent()
+		n.Kind = arrangeKind(hasParent, m.revenge)
 		if p := n.ParentID; p != nil && placeholders[*p] {
 			if g, ok := minChildGen[*p]; !ok || m.row.generation < g {
 				minChildGen[*p] = m.row.generation
@@ -408,9 +413,11 @@ func summarizeChanges(rows []diffRowJSON) ([]familyChangeJSON, int) {
 // 読む（どれも 1 回の問い合わせ。件数で回数が増えない）
 // ---------------------------------------------------------------------------
 
-// readFamilyMembers は、元 rootID の家族の実在のレシピを全部読む（作者の表示名つき）
+// readFamilyMembers は、元 rootID の家族の実在のレシピを全部読む（作者の表示名・revenge_links の行があるかつき）。
+// revenge_links は同じ問い合わせの中で主キーで引く（問い合わせの回数を家族の件数で増やさない。FM11）
 func readFamilyMembers(tx *sql.Tx, rootID int64) ([]familyMember, error) {
-	rows, err := tx.Query(`SELECT r.id, r.parent_recipe_id, r.root_recipe_id, r.generation, r.title, r.created_at, u.id, u.display_name
+	rows, err := tx.Query(`SELECT r.id, r.parent_recipe_id, r.root_recipe_id, r.generation, r.title, r.created_at, u.id, u.display_name,
+		       EXISTS (SELECT 1 FROM revenge_links l WHERE l.recipe_id = r.id)
 		  FROM recipes r JOIN users u ON u.id = r.user_id
 		 WHERE r.id = ?1 OR r.root_recipe_id = ?1 OR (r.root_recipe_id IS NULL AND r.parent_recipe_id = ?1)`, rootID)
 	if err != nil {
@@ -420,7 +427,7 @@ func readFamilyMembers(tx *sql.Tx, rootID int64) ([]familyMember, error) {
 	var out []familyMember
 	for rows.Next() {
 		var m familyMember
-		if err := rows.Scan(&m.row.id, &m.row.parent, &m.row.root, &m.row.generation, &m.title, &m.createdAt, &m.authorID, &m.displayName); err != nil {
+		if err := rows.Scan(&m.row.id, &m.row.parent, &m.row.root, &m.row.generation, &m.title, &m.createdAt, &m.authorID, &m.displayName, &m.revenge); err != nil {
 			return nil, err
 		}
 		out = append(out, m)

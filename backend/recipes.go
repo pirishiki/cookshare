@@ -91,7 +91,14 @@ type recipeListItem struct {
 	// どの並びでも入れる（docs/api-design-arrange.md 9 節）
 	ChildCount    int64 `json:"childCount"`
 	IsArrangement bool  `json:"isArrangement"`
+	// 詳細の arrange.kind と同じ決まりの kind（"arrange"・"revenge"・null。arrangeKind が決める）。
+	// 一覧の 1 件にも入れる（2026-11-22 にユーザーが決定。docs/api-design-stage3.md の 3 節「`arrange.kind`（詳細）と枝の `kind`（家系図）」）
+	Kind *string `json:"kind"`
 }
+
+// listRevengeCol は、一覧の 1 件が revenge_links に行を持つか（0/1）。行ごとに主キー（recipe_id）で 1 行だけ見るので、
+// revenge_links を全部は読まない（TestRevenge_ListKindPlanUsesPrimaryKey が計画を確かめる。別名 rl はそのテストが見分けに使う）
+const listRevengeCol = `EXISTS (SELECT 1 FROM revenge_links rl WHERE rl.recipe_id = r.id)`
 
 // queryer は、問い合わせができるもの（*sql.DB と *sql.Tx の両方が当てはまる）。
 // トランザクションの中では tx を渡す（接続が 1 本なので、中で db を使うと止まる）
@@ -336,6 +343,8 @@ func (a *App) createRecipe(w http.ResponseWriter, r *http.Request) {
 	}
 	// アレンジの欄（parentRecipeId・parentVersion・parentCopy）の形も、親を調べる前にここで確かめる（api-design-arrange.md 3.1 節の 3）
 	arr := readArrangeRequest(obj, fields)
+	// リベンジ版の欄（revengeOf）の形も、同じ回に確かめる（docs/api-design-stage3.md の 3 節「`revengeOf` の入力の決まり」）
+	readRevengeOf(obj, fields, arr)
 	if len(fields) > 0 {
 		// 400 になった投稿は、キーを記録しない（直して、同じキーで送れる）
 		writeError(w, http.StatusBadRequest, "invalid", textInvalid, fields)
@@ -365,6 +374,12 @@ func (a *App) createRecipe(w http.ResponseWriter, r *http.Request) {
 	case parentConflict:
 		logBrokenArrange(w, res.parent) // 返す親が壊れた行（親が自分）なら ERROR を 1 行（2.5 節）
 		writeJSON(w, http.StatusConflict, parentConflictBody{Code: "conflict", Detail: textParentConflict, Parent: res.parent})
+		return
+	case revengeNotFound:
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, map[string]string{"revengeOf": textRevengeNotFound})
+		return
+	case revengeWrongRecipe:
+		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"revengeOf": textRevengeWrongRecipe})
 		return
 	}
 	if res.existing {
@@ -514,6 +529,17 @@ func (a *App) insertRecipe(userID int64, key string, c cleanRecipe, arr *arrange
 		}
 		link = pr.link
 		result.fromCopy, result.hadRecord = pr.fromCopy, pr.hadRecord
+		// リベンジ版なら、アレンジの確認（親の 404・409・世代・写し）のあとに、失敗の記録を確かめる（3 節の「判定の順」）。
+		// 断るときは何も書いていないので、このまま Rollback で終わる（レシピも revenge_links も番号札の行も作らない）
+		if arr.revengeOf != 0 {
+			outcome, err := checkRevengeCook(tx, userID, arr)
+			if err != nil {
+				return insertResult{}, err
+			}
+			if outcome != parentOK {
+				return insertResult{outcome: outcome}, nil
+			}
+		}
 	}
 
 	// 作ったときは、更新日時＝作成日時、version＝1
@@ -533,6 +559,13 @@ func (a *App) insertRecipe(userID int64, key string, c cleanRecipe, arr *arrange
 	}
 	if err := insertChildren(tx, id, c); err != nil {
 		return insertResult{}, err
+	}
+	// リベンジ版の 1 行（recipe_id＝新しいレシピ・cook_id＝失敗の記録）。レシピと同じトランザクションなので、
+	// 「リベンジ版のレシピだけがあって revenge_links が無い」形にはならない（RV15）。返事の kind が revenge になるよう、読み出しの前に書く
+	if arr != nil && arr.revengeOf != 0 {
+		if _, err := tx.Exec("INSERT INTO revenge_links (recipe_id, cook_id) VALUES (?, ?)", id, arr.revengeOf); err != nil {
+			return insertResult{}, err
+		}
 	}
 	if key != "" {
 		if _, err := tx.Exec(
@@ -918,7 +951,8 @@ func allDigits(s string) bool {
 const arrangedListQuery = `SELECT r.id, r.title, u.display_name,
        (SELECT COUNT(*) FROM recipe_ingredients i WHERE i.recipe_id = r.id), r.created_at, r.updated_at,
        s.cnt,
-       (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id)
+       (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id),
+       ` + listRevengeCol + `
   FROM (
     SELECT * FROM (
       SELECT p.id AS id, c.cnt AS cnt
@@ -987,7 +1021,8 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 	const cols = `SELECT r.id, r.title, u.display_name,
 	                     (SELECT COUNT(*) FROM recipe_ingredients i WHERE i.recipe_id = r.id), r.created_at, r.updated_at,
 	                     (SELECT COUNT(*) FROM recipes k WHERE k.parent_recipe_id = r.id AND k.id <> r.id),
-	                     (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id)
+	                     (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id),
+	                     ` + listRevengeCol + `
 	                FROM recipes r JOIN users u ON u.id = r.user_id`
 	var rows *sql.Rows
 	var err error
@@ -1046,11 +1081,14 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 	items := []recipeListItem{} // nil ではなく空の配列にして、JSON で null でなく [] にする
 	for rows.Next() {
 		var it recipeListItem
+		var revenge bool
 		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
-			&it.ChildCount, &it.IsArrangement); err != nil {
+			&it.ChildCount, &it.IsArrangement, &revenge); err != nil {
 			serverError(w, "一覧の行の読み出しに失敗", err)
 			return
 		}
+		// アレンジ版か（isArrangement。親が自分の壊れた行は偽）は、詳細の「親があるか」と同じ決め方なので、そのまま使う
+		it.Kind = arrangeKind(it.IsArrangement, revenge)
 		items = append(items, it)
 	}
 	if err := rows.Err(); err != nil {

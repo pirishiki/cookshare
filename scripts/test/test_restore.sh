@@ -1603,11 +1603,11 @@ DELETE FROM sqlite_sequence WHERE name = 'cooks';"
   assert_restore_success "$FAKE_DB"
   assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000007" "行がなかった cooks の番号"
 
-  CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log・tip_thanks の表がない）"
+  CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log・tip_thanks・revenge_links の表がない）"
   reset_restore_state
   reset_fake_logs
   prep_object
-  db_sql "$FAKE_OBJECT" "DROP TABLE tip_thanks; DROP TABLE tips; DROP TABLE cook_keys; DROP TABLE cooks; DROP TABLE write_log;"
+  db_sql "$FAKE_OBJECT" "DROP TABLE revenge_links; DROP TABLE tip_thanks; DROP TABLE tips; DROP TABLE cook_keys; DROP TABLE cooks; DROP TABLE write_log;"
   assert_eq "$(seq_of "$FAKE_OBJECT" cooks)" "なし" "（準備）cooks の行が消えていない"
   run_script restore
   assert_rc 0
@@ -1615,6 +1615,32 @@ DELETE FROM sqlite_sequence WHERE name = 'cooks';"
   assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000000" "表がなかった cooks の番号"
   assert_eq "$(seq_of "$FAKE_DB" tips)" "1000000000" "表がなかった tips の番号"
   assert_eq "$(seq_of "$FAKE_DB" recipes)" "1000000002" "recipes の番号（今までどおり）"
+}
+
+test_R43e_revenge_links_old_and_new_backup() {
+  describe "R43e（第 3 段階 3-2 の PR ②。scenarios-stage3.md の RV31）: 古いバックアップに revenge_links の表がなくても戻せる。表がある版は行もそのまま戻る。revenge_links は番号を持たないので、番号を進める表にはない（sqlite_sequence に行ができない）"
+  new_ws
+  need_script restore || return 0
+  CTX="revenge_links の表がない古いバックアップ"
+  prep_object
+  db_sql "$FAKE_OBJECT" "DROP TABLE revenge_links;"
+  assert_eq "$(db_sql "$FAKE_OBJECT" "SELECT COUNT(*) FROM sqlite_master WHERE name = 'revenge_links';")" "0" "（準備）revenge_links の表が消えていない"
+  run_script restore
+  # 表がない版は、アプリの表の全部（assert_restore_success の確かめ）がそろわないので、R43d の古いバックアップと同じ形で確かめる
+  assert_rc 0
+  assert_exists "$FAKE_DB" "DB が本物の場所に置かれている"
+  assert_eq "$(db_sql "$FAKE_DB" "SELECT COUNT(*) FROM sqlite_master WHERE name = 'revenge_links';")" "0" "表がない版を戻したのに revenge_links ができた（サーバーが起動で作る）"
+  assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000002" "cooks の番号（今までどおり進める）"
+
+  CTX="revenge_links の表に行がある版（行もそのまま戻る）"
+  reset_restore_state
+  reset_fake_logs
+  prep_object
+  db_sql "$FAKE_OBJECT" "INSERT INTO revenge_links (recipe_id, cook_id) VALUES (7, 1);"
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_eq "$(db_sql "$FAKE_DB" "SELECT group_concat(recipe_id || ':' || cook_id, ',') FROM (SELECT * FROM revenge_links ORDER BY recipe_id);")" "2:2,7:1" "revenge_links の行"
+  assert_eq "$(seq_of "$FAKE_DB" revenge_links)" "なし" "番号を持たない revenge_links の番号の行ができた"
 }
 
 test_R43b_sequence_jump_failures() {

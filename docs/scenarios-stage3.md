@@ -171,6 +171,35 @@ api-design-stage3.md の 3 節「作ってみた（3-1）とリベンジ版（3-
 | RV5 | リベンジ版 V に A が `good` を記録 | 物語が成立：`GET /api/me/stories` に `{R, c1, A の good}`。O（元の投稿者）の `GET /api/me/received` には**リベンジの成功は出ない**（api-design-stage3.md の 3 節「物語」のとおり。出るのは O のレシピ R に付いた `good` だけ） |
 | RV6 | 最初から `good` だけ（リベンジなし） | 物語は成立しない。家系図にも出ない |
 | RV7 | リベンジ版 V に B が `good` | 物語は A のものとして成立しない（同じ人の `good` だけ）。B の `stories` には出ない |
+| RV8 | `revengeOf` の形：文字 `"7"`・小数 `1.5`・`7.0`・`true`・配列・オブジェクト・`1e3`・0・負・桁あふれ | 400 `fields.revengeOf`（api-design-stage3.md の 3 節の「`revengeOf` の入力の決まり」のとおり）。何も作らない。「ある」の対：正しい整数は RV1 で 201 |
+| RV9 | `revengeOf: null`・書かない | 「ない」（今までの投稿として 201。`revenge_links` は 0 行。`arrange.kind` は `arrange`／元なら `null`） |
+| RV10 | `revengeOf` があるのに `parentRecipeId` がない（`null` も） | 400 `fields.revengeOf`。`parentVersion` だけ・`parentCopy` だけも付くと、`fields` に両方入る |
+| RV11 | 判定の順：札なし＋壊れた `revengeOf`／他人の記録＋親がちがう（RV2 と RV3 の両方）／存在しない親＋他人の記録／上限（1 人のレシピの数）に当たっている人の、他人の記録・自分の記録 | 札なしは 401（形より先）。他人の記録＋親がちがうは **404**（400 にして、記録のレシピの手がかりを返さない）。親が存在しない（アレンジの 404）は記録の確認より先で、`fields.parentRecipeId`。上限に当たっていれば、記録によらず 429（記録の 404 より先。何も作らない）。順の本体は api-design-stage3.md の 3 節「`revengeOf` の入力の決まり」の判定の順 |
+| RV12 | アレンジの確認で落ちる：親の `version` がちがう（409）・世代が 10 以上（400）・材料の形（400） | 全部、`revenge_links` も作らない・番号札も使い切らない（アレンジの決まりのとおり）。再送で直せば 201 |
+| RV13 | 同じ番号札（`Idempotency-Key`）で RV1 を 2 回 | 2 回目は 200 で最初の返事。`revenge_links` は 1 行 |
+| RV14 | 同じ失敗の記録 c1 に、リベンジ版を 2 本（別の番号札） | 両方 201。`revenge_links` は 2 行（V1・V2）。物語は V ごとに別々（RV23 のとおり） |
+| RV15 | 投稿を処理している間に、c1 が `DELETE /api/cooks/{id}` で消される（確認と保存の間） | 先に消えていれば 404 で何も作らない。保存のあとなら 201 で、`revenge_links` が残り、物語は成立しない（RV25）。**リベンジ版のレシピだけがあって `revenge_links` が無い、という形にならない** |
+| RV16 | 詳細の `arrange.kind`・家系図の `nodes[].kind`・一覧の 1 件の `kind`：元のレシピ・普通のアレンジ・リベンジ版・削除された場所取り・リベンジ版の子（普通のアレンジ）。一覧は並び 3 つ（新しい順・更新順・アレンジが多い順）と読み進めの 2 ページ目以降も | 元＝`null`・アレンジ＝`arrange`・リベンジ＝`revenge`・場所取り＝`null`（一覧には出ない）・リベンジ版の子（V を親にしたアレンジ）＝`arrange`。一覧の 1 件にも `kind` を入れる（`arrange` の欄は入れない。決まりは api-design-stage3.md の 3 節「arrange.kind（詳細）と枝の kind（家系図）」の箇条のとおり。2026-11-22 にユーザーが決定）。一覧の問い合わせの回数は件数で増えず、`revenge_links` を全部読まない。**既存の欄（`parentRecipeId`・`childCount` など）は変わらない** |
+| RV17 | 親 R を削除したあとの、リベンジ版 V の詳細・家系図 | `kind` は `revenge` のまま（`revenge_links` が残る）。親は「削除されたレシピ」 |
+| RV18 | リベンジ版を作ったあと、アレンジの数（子の数・家族の数・人数・「アレンジが多い順」）を読む | 普通のアレンジと同じに数える（V は R の子 1 件）。一覧の並び「アレンジが多い順」も変わらない |
+| RV19 | `GET /api/me/stories`：札なし・正しくない札・POST／PUT／DELETE | 401（札なし・正しくない札）。メソッドちがいは 405・`Allow: GET`。札は、ほかのメソッドの確認より後でよいが、番号を持たない道なので 404 にはならない |
+| RV20 | `stories`：物語が 0 件・A が失敗の記録だけ（リベンジ版なし）・RV6 | `{items: [], nextBefore: null}`（200） |
+| RV21 | `stories` の 1 件の欄（RV5）：`recipe`・`failCook`（`note` つき）・`goodCook`・`diffRecipeId` | 欄の名前と値で確かめる（api-design-stage3.md の 3 節の「物語を読む」のとおり。メール・ユーザー名・ほかの人の情報は返らない。B の記録の `note` は返らない） |
+| RV22 | 物語の `goodCook`：同じ V に A が `good` を 3 回 | 1 件だけ・最初の `good`。最初の `good` を `DELETE /api/cooks/{id}` で消すと、次の `good` が `goodCook` になる。3 つ全部消すと物語は消える |
+| RV23 | 同じ c1 のリベンジ版 V1・V2 に、A が両方で `good` | 物語は 2 件（V ごと）。`goodCook.id` の大きい順 |
+| RV24 | 物語の成立の順に並ぶ：V1 の `good`（番号が小さい）→ V2 の `good`（大きい）。時計が戻って V2 の `good` の日時が古い | `goodCook.id` の大きい順なので、日時が古くても入れかわらない |
+| RV25 | 失敗の記録 c1 を消す（`DELETE /api/cooks/{id}`） | 物語は消える（`stories` に出ない）。リベンジ版 V は残り、詳細の `kind` は `revenge` のまま。同じ番号札の送り直しでも c1 は生き返らない（CK の決まり） |
+| RV26 | リベンジ版 V を削除する（`DELETE /api/recipes/{id}`）。物語は成立済み | 物語は**残る**。`diffRecipeId` は `null`・`goodCook.recipeId` は V の番号のまま。`recipe`（R）は残っていれば今の題、R も消えていれば `failCook` の `recipe_title` と `deleted: true` |
+| RV27 | 元のレシピ R を削除する（V は残る）。物語は成立済み | 物語は残る。`recipe.deleted` は `true`・`title` は記録の写し。`diffRecipeId` は V のまま（差分は親の写しとの比べなので読める） |
+| RV28 | `stories` の読み進め：A の物語が 45 件 | 20・20・5 件・`nextBefore` の通りに続きを読むと重複も抜けもない。`before` の形：空・0・負・符号・小数・桁あふれ・`1-2`・2 つ付く・URL として読めない値は 400（形は `fields.before`、読めない値は `fields` なし。「ある」の対：正しい `before` は続きが出る） |
+| RV29 | 別の人 B の物語：B が同じ R に `fail` → B のリベンジ版 V2 → B の `good`。A は何もしていない | A の `stories` に B の物語は出ない。B の `stories` に A の物語は出ない |
+| RV30 | 偽の `revenge_links` 行（手で書き換えた行：`cook_id` が `good` の記録・他人の記録・存在しない記録・`recipe_id` が V の作者と別の人） | `stories` は 500 にせず、その行を飛ばす（成立しない）。詳細・家系図の `kind` は `revenge`（`revenge_links` にあるため）。壊れた行を黙って出さない（ERROR を 1 行残す） |
+| RV31 | バックアップから戻したあと（新しい表 `revenge_links` が古いバックアップに無い・ある） | 古いバックアップに表が無くても戻せる（`ADDED_LATER_TABLES` に `revenge_links`）。ある場合は行も戻る。`revenge_links` は番号を持たないので、番号を進める表には入れない（`scripts/test` の `R43` の系列の `R43e`。期待の細部は scenarios-restore.md の R43e の行） |
+| RV32 | 壊れた入力の一括テスト：`/api/me/stories` と、`POST /api/recipes` の `revengeOf` | `backend/broken_inputs_sweep_test.go` の `bsRoutes` に `/api/me/stories` を足す（足さないとソースとの突き合わせで落ちる）。`revengeOf` の入力は RV8 で確かめる |
+| RV33 | ログ：`/api/me/stories` の `route` | `routeOf`（logging.go）に足す（足さないと「unmatched」） |
+| RV34 | 速さ：A の `fail` の記録 10 万件（リベンジ版は上限の中）・`revenge_links` 数千行・ほかの人の行 10 万行で `stories` | 自分の分だけを引く計画（全表の走査にならない）。測った数は api-design-stage3.md の 4 節の「速さ（測った数）」に書く |
+
+**「状態を持つ」か（CLAUDE.md の 4 節の 8）**：②は**いいえ**。預かり・合図・送信中・期限・タイマーを新しく持たない（`revenge_links` は投稿の同じトランザクションで 1 行足すだけ。物語は保存せず、読むたびに組み立てる）。同時処理は「投稿の確認と保存の間に失敗の記録が消える」の 1 つで、RV15 に書いた（全マスの表は作らない。理由：出来事が「投稿」と「記録の削除」の 2 つだけ・結果が 3 通り〔404・201＋物語なし・201＋物語あり〕で、RV15・RV25 で全部当たる）。
 | MR1 | A が R に `fail` を 3 回（c1・c2・c3）。`revenge-waiting` | R は 1 行（最新の c3 の `note`）。リベンジ待ちは期限なし（1 年後の時計でも出る） |
 | MR2 | `PUT /api/cooks/c3/dismiss` → `revenge-waiting` | R が消える。`cooks` は残り、`cooks/mine` に出る。`DELETE .../dismiss` で戻る。2 回 PUT しても同じ |
 | MR3 | R に A が `good` を記録しただけ（リベンジ版ではない）→ `revenge-waiting` | R は**まだ残る**（「成立していない」の条件は、リベンジ版の `good`。同じレシピの再挑戦は成立にしない。リベンジの物語は、リベンジ版を作ったときだけ） |

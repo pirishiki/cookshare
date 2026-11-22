@@ -787,7 +787,7 @@ func TestV03_ListItemShape(t *testing.T) {
 	first := items[0].(map[string]any) // 新しい順なので B
 	second := items[1].(map[string]any)
 	// childCount・isArrangement は 2-7 で足した欄（docs/api-design-arrange.md 9 節。どの並びでも入る）
-	wantKeys := []string{"id", "title", "authorDisplayName", "ingredientCount", "createdAt", "updatedAt", "childCount", "isArrangement"}
+	wantKeys := []string{"id", "title", "authorDisplayName", "ingredientCount", "createdAt", "updatedAt", "childCount", "isArrangement", "kind"}
 	for _, it := range []map[string]any{first, second} {
 		if len(it) != len(wantKeys) {
 			t.Errorf("一覧の 1 件のキー = %v、期待 %v だけ（手順の全文は入れない）", it, wantKeys)

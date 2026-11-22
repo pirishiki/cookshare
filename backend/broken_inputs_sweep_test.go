@@ -184,6 +184,8 @@ var bsRoutes = []*bsRoute{
 	{name: "put thanks", method: "PUT", tmpl: "/api/tips/{id}/thanks", idOf: "t", source: []string{"/api/tips/"}, user: "C", readsAuth: true, want: 204},
 	{name: "delete thanks", method: "DELETE", tmpl: "/api/tips/{id}/thanks", idOf: "t", source: []string{"/api/tips/"}, user: "C", readsAuth: true, want: 204},
 	{name: "received", method: "GET", tmpl: "/api/me/received", source: []string{"/api/me/received"}, queries: []string{"recipe"}, user: "A", readsAuth: true, want: 200},
+	// 3-2 の PR ②：物語を読む（RV32。決まりの本体は api-design-stage3.md の 3 節「物語を読む」。before は半角数字だけ）
+	{name: "stories", method: "GET", tmpl: "/api/me/stories", source: []string{"/api/me/stories"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
 	{name: "delete tip", method: "DELETE", tmpl: "/api/cooks/{id}/tip", idOf: "c", source: []string{"/api/cooks/"}, user: "B", readsAuth: true, want: 204},
 	{name: "logout", method: "POST", tmpl: "/api/auth/logout", source: []string{"/api/auth/logout"}, body: bsRefresh, want: 204,
 		tolerant: "logout は、知らない札・読めない札・文字でない値でも 204 にする決まり（2 回押しでも 204。api-design-minimum.md の logout の行）"},
@@ -917,6 +919,8 @@ var bsUnknownPaths = []string{
 	// 3-2 の PR ①：なるほど・コツの一覧・届いたこと
 	"/api/tips", "/api/tips/", "/api/tips/1", "/api/tips/1/", "/api/tips/1/thank", "/api/tips/1/thanks/", "/api/tips/1/thanks/x", "/api/tips/1/Thanks", "/api/tips/%00/thanks", "/api/tips/%FF/thanks",
 	"/api/recipes/1/tips/", "/api/recipes/1/tips/x", "/api/recipes/1/Tips", "/api/recipes/%FF/tips", "/api/me", "/api/me/", "/api/me/received/", "/api/me/received/x", "/api/me/Received", "/api/me/%00",
+	// 3-2 の PR ②：物語（RV32）
+	"/api/me/stories/", "/api/me/stories/x", "/api/me/Stories", "/api/me/stories%00", "/api/me/%FFstories",
 	"/api/%00", "/api/%FF", "/api/%ED%A0%80", "/api/recipes/%FF/cooks/mine", "/api/cooks/%00/tip",
 	"/api/" + strings.Repeat("a", 100000),
 }
