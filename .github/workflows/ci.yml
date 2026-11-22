@@ -44,8 +44,8 @@ jobs:
   # 1 つのテスト〔SR21〕だけで約 4 分かかるので、重いものを別の job に出すと待ち時間は約 5 分になる）。
   # 名前の一覧は scripts/race-groups.sh だけにある。slow・heavy 以外の全部が rest に入る（足したテストの漏れがない）。
   # グループを足す・変えるときは、scripts/race-groups.sh と backend/race_groups_test.go も直す
-  backend-race:
-    name: backend-race（go test -race・${{ matrix.group }}）
+  backend-race-groups:
+    name: backend-race-groups（go test -race・${{ matrix.group }}）
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # 1 つが失敗しても、ほかのグループは最後まで動かす（失敗の全体が 1 回で分かる）
@@ -65,6 +65,28 @@ jobs:
       # gcc が要るので手元の PC では動かせない。Linux の CI では最初から入っている
       - name: go test -race（${{ matrix.group }}）
         run: bash scripts/race-groups.sh ${{ matrix.group }}
+
+  # 3 つのグループの「まとめ役」。GitHub のルールセットの必須のチェックは、この 1 つの名前だけにする。
+  # グループを足しても、登録の変更がいらない（登録し忘れて、赤のまま通る穴を作らない）。
+  # if: always() は、どれかのグループが失敗・取り消しでも、この job を必ず動かして失敗にするため
+  # （付けないと、前の job が失敗したとき、この job は「飛ばした」になり、必須のチェックが未報告のまま止まる）。
+  # 成功したときだけ通す（失敗・取り消し・飛ばしは全部失敗）
+  backend-race:
+    name: backend-race（go test -race）
+    needs: backend-race-groups
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 3 つのグループが全部成功したか
+        env:
+          GROUPS_RESULT: ${{ needs.backend-race-groups.result }}
+        run: |
+          echo "backend-race-groups の結果：$GROUPS_RESULT"
+          if [ "$GROUPS_RESULT" != "success" ]; then
+            echo "::error::go test -race のグループが全部は成功していない（$GROUPS_RESULT）"
+            exit 1
+          fi
 
   frontend:
     name: frontend（ビルド・npm test）

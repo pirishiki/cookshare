@@ -11,13 +11,14 @@
 #   rest  … 上の 2 つを除いた全部（新しく足したテストは、ここに自動で入る＝どの job にも入らない漏れが起きない）
 #
 # 決まりの本体：重いテストの名前の一覧は、この 2 つの配列だけに書く（ほかに書き写さない）。
-# 名前の書きまちがい・消したテストの名前の残りは、普通の go test の backend/race_groups_test.go が止める。
+# 名前の書きまちがい・消したテストの名前の残り・script の配線のまちがいは、普通の go test の
+# backend/race_groups_test.go が止める（悪い例で落ちることも、そのテストが確かめる）。
 # 手元（Windows）では -race が動かない（gcc が要る）ので、本物の実行は CI の Linux で行う。
 # 手元で「グループの分け方・PASS の確かめ」の流れだけ試すときは、RACE_FLAG= を空にする（例：RACE_FLAG= bash scripts/race-groups.sh heavy）。
-# 空にすると -race が付かないので、データ競合の検査にはならない（CI は空にしない）。
+# 空にすると -race が付かないので、データ競合の検査にはならない。CI（環境変数 CI がある所）では RACE_FLAG を設定すると失敗にする。
 set -euo pipefail
 
-# 1 行で書く（race_groups_test.go がこの形を読む）。名前は空白で区切る
+# 名前は空白で区切る（複数行に分けてもよい。ただし配列は 1 回だけ定義し、+= で足さない。テストが止める）
 SLOW_TESTS=(TestSR21_SameOrderAsSlowQuery)
 HEAVY_TESTS=(TestBrokenSweep_AllCells TestRevenge_RV34_StoriesPlanHasNoFullScan TestTipsMatrix_AllCells TestValidateCodepoints_GoMatchesGolden)
 
@@ -26,7 +27,16 @@ cd "$(dirname "$0")/../backend"
 
 # -race を付けるか。RACE_FLAG が未設定なら付ける（CI はこちら）。空にすると付けない（手元で流れだけ試すとき）
 race_args=()
-if [ -n "${RACE_FLAG--race}" ]; then race_args=("${RACE_FLAG--race}"); fi
+if [ -n "${CI:-}" ] && [ "${RACE_FLAG+set}" = "set" ]; then
+  # CI で -race が黙って外れたまま緑になるのを防ぐ
+  echo "::error::CI では RACE_FLAG を設定しない（データ競合の検査が外れてしまう）" >&2
+  exit 2
+fi
+if [ -n "${RACE_FLAG--race}" ]; then
+  race_args=("${RACE_FLAG--race}")
+else
+  echo "注意：-race なしで動かします（RACE_FLAG が空）。データ競合の検査にはなりません" >&2
+fi
 
 # 名前の配列を「^(A|B|C)$」の形にする（-run・-skip は正規表現。^$ で名前の一部だけ合う誤爆を防ぐ）
 join_regex() {
@@ -49,18 +59,27 @@ assert_all_passed() {
 }
 
 run_named() {
-  local log
+  local log rc=0
   log="$(mktemp)"
-  # tee でログに残しつつ、go test の失敗はそのまま失敗にする（pipefail）
-  go test "${race_args[@]}" -count=1 -v -run "$(join_regex "$@")" ./... | tee "$log"
-  assert_all_passed "$log" "$@"
+  # tee でログに残しつつ、go test の失敗はそのまま失敗にする（pipefail）。失敗しても後始末まで進むよう、終了コードを持ち回る
+  go test "${race_args[@]}" -count=1 -v -run "$(join_regex "$@")" ./... | tee "$log" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    assert_all_passed "$log" "$@" || rc=$?
+  fi
   rm -f "$log"
+  return "$rc"
 }
 
+# 名前の一覧は、グループの名前から配列を引く（slow なら SLOW_TESTS・heavy なら HEAVY_TESTS）。
+# 行ごとに手で書くと、slow と heavy の取りちがいで、どの job にも入らないテストが出る
 case "$group" in
-  slow)  run_named "${SLOW_TESTS[@]}" ;;
-  heavy) run_named "${HEAVY_TESTS[@]}" ;;
-  rest)  go test "${race_args[@]}" -count=1 -skip "$(join_regex "${SLOW_TESTS[@]}" "${HEAVY_TESTS[@]}")" ./... ;;
+  slow | heavy)
+    declare -n tests="${group^^}_TESTS"
+    run_named "${tests[@]}"
+    ;;
+  rest)
+    go test "${race_args[@]}" -count=1 -skip "$(join_regex "${SLOW_TESTS[@]}" "${HEAVY_TESTS[@]}")" ./...
+    ;;
   *)
     echo "使い方：bash scripts/race-groups.sh slow|heavy|rest" >&2
     exit 2

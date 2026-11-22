@@ -1,9 +1,12 @@
 package main
 
 // `go test -race` を複数の job に分けて動かす仕組み（scripts/race-groups.sh と .github/workflows/ci.yml）の検査。
-// 目的：名前の書きまちがい・消したテストの名前の残り・グループの重なり・CI がグループを動かし忘れる形を、
-// 普通の `go test` の段階で止める（-race の job は 8 分近くかかり、書きまちがいに気づくのが遅いため）。
+// 目的：名前の書きまちがい・消したテストの名前の残り・グループの重なり・script の配線のまちがい・
+// CI がグループを動かし忘れる形を、普通の `go test` の段階で止める
+// （-race の job は数分かかり、書きまちがいに気づくのが遅いため。しかも -run は何も合わなくても成功する＝黙って緑になる）。
 // 決まりの本体：名前の一覧は scripts/race-groups.sh だけに書く（ここには書き写さない）。
+// 作り：検査を「文字列を受け取って問題の一覧を返す関数」にし、実物に当てるテストと、
+// 悪い例で落ちる・良い例で落ちない表のテストを対にする（docs/test-quality-lint.md の「悪い例は止まる・良い例は止まらない」）。
 
 import (
 	"go/ast"
@@ -12,26 +15,144 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// script の「名前の配列」（NAME=( ... )）を読む。配列が見つからないのは検査の失敗（空で通さない）
-func readRaceGroup(t *testing.T, script, arrayName string) []string {
-	t.Helper()
-	re := regexp.MustCompile(`(?m)^` + arrayName + `=\(([^)]*)\)`)
-	m := re.FindStringSubmatch(script)
-	if m == nil {
-		t.Fatalf("scripts/race-groups.sh に %s=( ... ) の配列がありません", arrayName)
+// 数を文字にする（問題の文に入れる）
+func itoa(n int) string { return strconv.Itoa(n) }
+
+var raceArrayNames = []string{"SLOW_TESTS", "HEAVY_TESTS"}
+
+// script の名前の配列を読む。配列は 1 回だけ定義し、+= で足さない（足すと、検査が読まない名前が script だけで使われる）
+func parseRaceArrays(script string) (map[string][]string, []string) {
+	groups := map[string][]string{}
+	var problems []string
+	nameRe := regexp.MustCompile(`^Test[A-Za-z0-9_]+$`)
+	for _, arr := range raceArrayNames {
+		if n := len(regexp.MustCompile(`(?m)^` + arr + `=\(`).FindAllString(script, -1)); n != 1 {
+			problems = append(problems, arr+" の定義が "+itoa(n)+" 個です（ちょうど 1 個）")
+			continue
+		}
+		if regexp.MustCompile(`(?m)^\s*` + arr + `\+=`).MatchString(script) {
+			problems = append(problems, arr+" に += で足す形があります（検査が読めない）")
+		}
+		m := regexp.MustCompile(`(?m)^` + arr + `=\(([^)]*)\)`).FindStringSubmatch(script)
+		if m == nil {
+			problems = append(problems, arr+" の配列を読めません（閉じのかっこがない・中に ) がある）")
+			continue
+		}
+		names := strings.Fields(m[1])
+		if len(names) == 0 {
+			problems = append(problems, arr+" が空です（空のグループは、何も確かめずに緑になる）")
+		}
+		for _, n := range names {
+			if !nameRe.MatchString(n) {
+				problems = append(problems, arr+" の「"+n+"」はテスト名の形ではありません")
+			}
+		}
+		groups[arr] = names
 	}
-	names := strings.Fields(m[1])
-	if len(names) == 0 {
-		t.Fatalf("%s が空です（空のグループは、何も確かめずに緑になる）", arrayName)
-	}
-	return names
+	return groups, problems
 }
 
-// backend/ の下のテストファイルから、最上位の Test 関数の名前を全部集める
+// 名前が実在する最上位のテストとちょうど 1 個ずつ一致し、グループの内外で重ならない
+func checkRaceNames(groups map[string][]string, existing map[string]int) []string {
+	var problems []string
+	seen := map[string]string{}
+	for _, arr := range raceArrayNames {
+		for _, name := range groups[arr] {
+			if existing[name] != 1 {
+				problems = append(problems, arr+" の「"+name+"」は、最上位のテストとして "+itoa(existing[name])+" 個あります（ちょうど 1 個）")
+			}
+			if prev, dup := seen[name]; dup {
+				problems = append(problems, "「"+name+"」が "+prev+" と "+arr+" の重なりで 2 回入っています")
+			}
+			seen[name] = arr
+		}
+	}
+	return problems
+}
+
+// script の配線：名前の配列を group の名前から引く（行ごとの手書きは、slow と heavy の取りちがいを許す）。
+// rest は両方の配列を -skip で外す
+func checkRaceWiring(script string) []string {
+	var problems []string
+	if !regexp.MustCompile(`(?m)^\s*slow \| heavy\)`).MatchString(script) {
+		problems = append(problems, "case に「slow | heavy)」の 1 行がありません")
+	}
+	if !strings.Contains(script, `declare -n tests="${group^^}_TESTS"`) {
+		problems = append(problems, `配列を group の名前から引く行（declare -n tests="${group^^}_TESTS"）がありません`)
+	}
+	rest := regexp.MustCompile(`(?s)\n\s*rest\)\n(.*?)\n\s*;;`).FindStringSubmatch(script)
+	switch {
+	case rest == nil:
+		problems = append(problems, "case に rest) の枝がありません")
+	case !strings.Contains(rest[1], "-skip") || !strings.Contains(rest[1], "${SLOW_TESTS[@]}") || !strings.Contains(rest[1], "${HEAVY_TESTS[@]}"):
+		problems = append(problems, "rest) の枝が、-skip で SLOW_TESTS と HEAVY_TESTS の両方を外していません")
+	}
+	return problems
+}
+
+// ci.yml：matrix の group が slow・heavy・rest のちょうど 3 つで、script を matrix.group つきで呼ぶ。
+// RACE_FLAG は、-race を外す手元用の逃げ道なので、ci.yml に書かない
+func checkRaceMatrix(ci string) []string {
+	var problems []string
+	m := regexp.MustCompile(`group:\s*\[([^\]]*)\]`).FindStringSubmatch(ci)
+	if m == nil {
+		return []string{"ci.yml に matrix の group: [ ... ] がありません"}
+	}
+	got := map[string]int{}
+	total := 0
+	for _, g := range strings.Split(m[1], ",") {
+		got[strings.TrimSpace(g)]++
+		total++
+	}
+	for _, want := range []string{"slow", "heavy", "rest"} {
+		if got[want] != 1 {
+			problems = append(problems, "matrix の group に「"+want+"」が "+itoa(got[want])+" 個あります（ちょうど 1 個）")
+		}
+	}
+	if total != 3 {
+		problems = append(problems, "matrix の group が "+itoa(total)+" 個です（3 個だけ。増やしたらこの検査も直す）")
+	}
+	if !strings.Contains(ci, "scripts/race-groups.sh ${{ matrix.group }}") {
+		problems = append(problems, "ci.yml が scripts/race-groups.sh を matrix.group つきで呼んでいません")
+	}
+	if strings.Contains(ci, "RACE_FLAG") {
+		problems = append(problems, "ci.yml に RACE_FLAG があります（-race が黙って外れる）")
+	}
+	return problems
+}
+
+// ci.yml のまとめ役の job（必須のチェックはこの 1 つだけ）：3 つのグループを待ち、成功以外は全部失敗にする。
+// always() がないと、グループが失敗したときこの job は「飛ばした」になり、必須のチェックが未報告のまま止まる
+// （逆に、結果を success と比べないと、取り消し・飛ばしが緑に見える）
+func checkRaceAggregate(ci string) []string {
+	m := regexp.MustCompile(`(?s)\n  backend-race:\n(.*?)(?:\n  [a-z][a-z-]*:\n|$)`).FindStringSubmatch(ci)
+	if m == nil {
+		return []string{"ci.yml に、まとめ役の job（backend-race:）がありません"}
+	}
+	var problems []string
+	for _, want := range []string{
+		"needs: backend-race-groups",
+		"if: ${{ always() }}",
+		"needs.backend-race-groups.result",
+		`!= "success"`,
+		"exit 1",
+	} {
+		if !strings.Contains(m[1], want) {
+			problems = append(problems, "まとめ役の job に「"+want+"」がありません")
+		}
+	}
+	if !strings.Contains(ci, "\n  backend-race-groups:\n") {
+		problems = append(problems, "ci.yml に、グループの job（backend-race-groups:）がありません")
+	}
+	return problems
+}
+
+// backend/ の下のテストファイルから、最上位の Test 関数の名前と個数を集める
 func topLevelTestNames(t *testing.T) map[string]int {
 	t.Helper()
 	files, err := filepath.Glob("*_test.go")
@@ -55,66 +176,167 @@ func topLevelTestNames(t *testing.T) map[string]int {
 	return found
 }
 
-func readRaceScript(t *testing.T) string {
+func readRepoFile(t *testing.T, path string) string {
 	t.Helper()
-	b, err := os.ReadFile("../scripts/race-groups.sh")
+	b, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("scripts/race-groups.sh を読めません：%v", err)
+		t.Fatalf("%s を読めません：%v", path, err)
 	}
 	return strings.ReplaceAll(string(b), "\r", "")
 }
 
-// 一覧の名前が、実在する最上位のテストと 1 つずつ一致する（書きまちがえると -run が何も選ばず、黙って緑になる）
-func TestRaceGroups_NamesExistExactlyOnce(t *testing.T) {
-	script := readRaceScript(t)
-	existing := topLevelTestNames(t)
-	for _, arr := range []string{"SLOW_TESTS", "HEAVY_TESTS"} {
-		for _, name := range readRaceGroup(t, script, arr) {
-			if existing[name] != 1 {
-				t.Errorf("%s の「%s」は、最上位のテストとして %d 個あります（ちょうど 1 個でなければなりません）", arr, name, existing[name])
-			}
+// 実物（scripts/race-groups.sh・ci.yml・テストの名前）が、上の検査を全部通る
+func TestRaceGroups_RealFilesAreConsistent(t *testing.T) {
+	script := readRepoFile(t, "../scripts/race-groups.sh")
+	groups, problems := parseRaceArrays(script)
+	problems = append(problems, checkRaceNames(groups, topLevelTestNames(t))...)
+	problems = append(problems, checkRaceWiring(script)...)
+	ci := readRepoFile(t, "../.github/workflows/ci.yml")
+	problems = append(problems, checkRaceMatrix(ci)...)
+	problems = append(problems, checkRaceAggregate(ci)...)
+	for _, p := range problems {
+		t.Error(p)
+	}
+	// 「問題なし」が、空の読み取りで偽に通っていない（実物から名前が読めている）
+	if len(groups["SLOW_TESTS"]) == 0 || len(groups["HEAVY_TESTS"]) == 0 {
+		t.Errorf("実物の script から名前を読めていません：%v", groups)
+	}
+}
+
+const goodRaceScript = `SLOW_TESTS=(TestA)
+HEAVY_TESTS=(TestB
+  TestC)
+case "$group" in
+  slow | heavy)
+    declare -n tests="${group^^}_TESTS"
+    run_named "${tests[@]}"
+    ;;
+  rest)
+    go test -skip "$(join_regex "${SLOW_TESTS[@]}" "${HEAVY_TESTS[@]}")" ./...
+    ;;
+esac
+`
+
+const goodRaceCI = "matrix:\n  group: [slow, heavy, rest]\nrun: bash scripts/race-groups.sh ${{ matrix.group }}\n"
+
+// 悪い例は止まり、良い例は止まらない：配列の読み取り
+func TestRaceGroups_ParseArrays_BadAndGood(t *testing.T) {
+	good, problems := parseRaceArrays(goodRaceScript)
+	if len(problems) != 0 || len(good["SLOW_TESTS"]) != 1 || len(good["HEAVY_TESTS"]) != 2 {
+		t.Fatalf("良い例が止まりました（複数行の配列も読める）：%v %v", good, problems)
+	}
+	bad := map[string]string{
+		"空の配列":        strings.Replace(goodRaceScript, "SLOW_TESTS=(TestA)", "SLOW_TESTS=()", 1),
+		"配列が 2 回定義":   goodRaceScript + "SLOW_TESTS=(TestZ)\n",
+		"+= で足す":      goodRaceScript + "HEAVY_TESTS+=(TestZ)\n",
+		"配列がない":       strings.Replace(goodRaceScript, "HEAVY_TESTS=(TestB\n  TestC)", "", 1),
+		"配列の中に ) がある": strings.Replace(goodRaceScript, "TestB\n", "TestB # (x)\n", 1),
+		"テスト名の形でない":   strings.Replace(goodRaceScript, "TestA", "Test-A", 1),
+	}
+	for name, script := range bad {
+		if _, p := parseRaceArrays(script); len(p) == 0 {
+			t.Errorf("悪い例「%s」が止まりませんでした", name)
 		}
 	}
 }
 
-// 同じ名前が 2 つのグループに入っていない（入っていると 2 回動いて、時間の見積もりもずれる）
-func TestRaceGroups_NoOverlap(t *testing.T) {
-	script := readRaceScript(t)
-	seen := map[string]string{}
-	for _, arr := range []string{"SLOW_TESTS", "HEAVY_TESTS"} {
-		for _, name := range readRaceGroup(t, script, arr) {
-			if prev, dup := seen[name]; dup {
-				t.Errorf("「%s」が %s と %s の両方に入っています", name, prev, arr)
-			}
-			seen[name] = arr
+// 悪い例は止まり、良い例は止まらない：名前の実在・重なり
+func TestRaceGroups_CheckNames_BadAndGood(t *testing.T) {
+	existing := map[string]int{"TestA": 1, "TestB": 1, "TestC": 1}
+	if p := checkRaceNames(map[string][]string{"SLOW_TESTS": {"TestA"}, "HEAVY_TESTS": {"TestB", "TestC"}}, existing); len(p) != 0 {
+		t.Fatalf("良い例が止まりました：%v", p)
+	}
+	bad := map[string]map[string][]string{
+		"実在しない名前（書きまちがい）":  {"SLOW_TESTS": {"TestAA"}, "HEAVY_TESTS": {"TestB"}},
+		"2 グループに同じ名前":      {"SLOW_TESTS": {"TestA"}, "HEAVY_TESTS": {"TestA"}},
+		"同じグループに同じ名前が 2 回": {"SLOW_TESTS": {"TestA", "TestA"}, "HEAVY_TESTS": {"TestB"}},
+	}
+	for name, groups := range bad {
+		if len(checkRaceNames(groups, existing)) == 0 {
+			t.Errorf("悪い例「%s」が止まりませんでした", name)
+		}
+	}
+	// 同じ名前のテストが 2 個ある（Go ではコンパイルエラーだが、検査としては「ちょうど 1 個」で止める）
+	if len(checkRaceNames(map[string][]string{"SLOW_TESTS": {"TestA"}, "HEAVY_TESTS": {"TestB"}}, map[string]int{"TestA": 2, "TestB": 1})) == 0 {
+		t.Error("悪い例「テストが 2 個ある」が止まりませんでした")
+	}
+}
+
+// 悪い例は止まり、良い例は止まらない：script の配線（slow と heavy の取りちがい・rest の外し忘れ）
+func TestRaceGroups_CheckWiring_BadAndGood(t *testing.T) {
+	if p := checkRaceWiring(goodRaceScript); len(p) != 0 {
+		t.Fatalf("良い例が止まりました：%v", p)
+	}
+	bad := map[string]string{
+		"行ごとの手書きで取りちがえる": strings.Replace(goodRaceScript, "  slow | heavy)\n    declare -n tests=\"${group^^}_TESTS\"\n    run_named \"${tests[@]}\"",
+			"  slow)\n    run_named \"${SLOW_TESTS[@]}\"\n    ;;\n  heavy)\n    run_named \"${SLOW_TESTS[@]}\"", 1),
+		"配列を引く行がない":         strings.Replace(goodRaceScript, `declare -n tests="${group^^}_TESTS"`, `tests=(TestA)`, 1),
+		"rest が HEAVY を外さない": strings.Replace(goodRaceScript, ` "${HEAVY_TESTS[@]}"`, "", 1),
+		"rest が SLOW を外さない":  strings.Replace(goodRaceScript, `"${SLOW_TESTS[@]}" `, "", 1),
+		"rest が -skip でない":   strings.Replace(goodRaceScript, "-skip", "-run", 1),
+		"rest の枝がない":         strings.Replace(goodRaceScript, "  rest)\n", "  other)\n", 1),
+	}
+	for name, script := range bad {
+		if len(checkRaceWiring(script)) == 0 {
+			t.Errorf("悪い例「%s」が止まりませんでした", name)
 		}
 	}
 }
 
-// CI が 3 つのグループ（slow・heavy・rest）を全部動かす（1 つ抜けると、そのテストが -race にかからない）
-func TestRaceGroups_CIRunsEveryGroup(t *testing.T) {
-	b, err := os.ReadFile("../.github/workflows/ci.yml")
-	if err != nil {
-		t.Fatalf("ci.yml を読めません：%v", err)
+// 悪い例は止まり、良い例は止まらない：ci.yml の matrix
+func TestRaceGroups_CheckMatrix_BadAndGood(t *testing.T) {
+	if p := checkRaceMatrix(goodRaceCI); len(p) != 0 {
+		t.Fatalf("良い例が止まりました：%v", p)
 	}
-	ci := strings.ReplaceAll(string(b), "\r", "")
-	m := regexp.MustCompile(`group:\s*\[([^\]]*)\]`).FindStringSubmatch(ci)
-	if m == nil {
-		t.Fatal("ci.yml に matrix の group: [ ... ] がありません")
+	bad := map[string]string{
+		"matrix がない":       "run: bash scripts/race-groups.sh ${{ matrix.group }}\n",
+		"2 個だけ":            strings.Replace(goodRaceCI, "[slow, heavy, rest]", "[slow, heavy]", 1),
+		"4 個に増えた":          strings.Replace(goodRaceCI, "[slow, heavy, rest]", "[slow, heavy, rest, extra]", 1),
+		"名前のタイポ":           strings.Replace(goodRaceCI, "heavy", "hevy", 1),
+		"同じ名前が 2 回で 3 個":   strings.Replace(goodRaceCI, "[slow, heavy, rest]", "[slow, slow, rest]", 1),
+		"script を呼ばない":     strings.Replace(goodRaceCI, "scripts/race-groups.sh ${{ matrix.group }}", "go test -race ./...", 1),
+		"matrix.group を渡さない": strings.Replace(goodRaceCI, " ${{ matrix.group }}", "", 1),
+		"RACE_FLAG が入る":     goodRaceCI + "env:\n  RACE_FLAG: \"\"\n",
 	}
-	got := map[string]bool{}
-	for _, g := range strings.Split(m[1], ",") {
-		got[strings.TrimSpace(g)] = true
-	}
-	for _, want := range []string{"slow", "heavy", "rest"} {
-		if !got[want] {
-			t.Errorf("ci.yml の matrix の group に「%s」がありません", want)
+	for name, ci := range bad {
+		if len(checkRaceMatrix(ci)) == 0 {
+			t.Errorf("悪い例「%s」が止まりませんでした", name)
 		}
 	}
-	if len(got) != 3 {
-		t.Errorf("ci.yml の matrix の group が %d 個です（slow・heavy・rest の 3 個だけ。増やしたらこの検査も直す）", len(got))
+}
+
+const goodAggregateCI = `jobs:
+  backend-race-groups:
+    name: x
+  backend-race:
+    needs: backend-race-groups
+    if: ${{ always() }}
+    steps:
+      - run: |
+          if [ "${{ needs.backend-race-groups.result }}" != "success" ]; then
+            exit 1
+          fi
+  frontend:
+    name: y
+`
+
+// 悪い例は止まり、良い例は止まらない：まとめ役の job
+func TestRaceGroups_CheckAggregate_BadAndGood(t *testing.T) {
+	if p := checkRaceAggregate(goodAggregateCI); len(p) != 0 {
+		t.Fatalf("良い例が止まりました：%v", p)
 	}
-	if !strings.Contains(ci, "scripts/race-groups.sh ${{ matrix.group }}") {
-		t.Error("ci.yml が scripts/race-groups.sh を matrix.group つきで呼んでいません")
+	bad := map[string]string{
+		"まとめ役がない":           strings.Replace(goodAggregateCI, "  backend-race:\n", "  backend-other:\n", 1),
+		"always() がない":       strings.Replace(goodAggregateCI, "    if: ${{ always() }}\n", "", 1),
+		"needs がない":          strings.Replace(goodAggregateCI, "    needs: backend-race-groups\n", "", 1),
+		"結果を見ない":            strings.Replace(goodAggregateCI, "needs.backend-race-groups.result", "needs.other.result", 1),
+		"success 以外を失敗にしない": strings.Replace(goodAggregateCI, `!= "success"`, `== "failure"`, 1),
+		"失敗で終わらない":          strings.Replace(goodAggregateCI, "exit 1", "true", 1),
+		"グループの job がない":      strings.Replace(goodAggregateCI, "  backend-race-groups:\n    name: x\n", "", 1),
+	}
+	for name, ci := range bad {
+		if len(checkRaceAggregate(ci)) == 0 {
+			t.Errorf("悪い例「%s」が止まりませんでした", name)
+		}
 	}
 }
