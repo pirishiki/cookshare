@@ -40,13 +40,19 @@ jobs:
       - name: go test
         run: go test -count=1 ./...
 
+  # -race はさらに 3 つのグループに分けて同時に動かす（2026-11-22。1 つにすると約 8 分。CI で測ると、
+  # 1 つのテスト〔SR21〕だけで約 4 分かかるので、重いものを別の job に出すと待ち時間は約 5 分になる）。
+  # 名前の一覧は scripts/race-groups.sh だけにある。slow・heavy 以外の全部が rest に入る（足したテストの漏れがない）。
+  # グループを足す・変えるときは、scripts/race-groups.sh と backend/race_groups_test.go も直す
   backend-race:
-    name: backend-race（go test -race）
+    name: backend-race（go test -race・${{ matrix.group }}）
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: backend
+    timeout-minutes: 15
+    # 1 つが失敗しても、ほかのグループは最後まで動かす（失敗の全体が 1 回で分かる）
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [slow, heavy, rest]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -57,8 +63,8 @@ jobs:
           cache-dependency-path: backend/go.sum
       # データ競合（2 つの処理が同時に同じものを書き換える問題）の検査。
       # gcc が要るので手元の PC では動かせない。Linux の CI では最初から入っている
-      - name: go test -race
-        run: go test -race -count=1 ./...
+      - name: go test -race（${{ matrix.group }}）
+        run: bash scripts/race-groups.sh ${{ matrix.group }}
 
   frontend:
     name: frontend（ビルド・npm test）
