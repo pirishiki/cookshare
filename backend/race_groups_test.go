@@ -340,3 +340,85 @@ func TestRaceGroups_CheckAggregate_BadAndGood(t *testing.T) {
 		}
 	}
 }
+
+// 場面の番号（G1〜Gn）が、テスト関数（scripts/test/test_race_groups.sh の test_G<番号>_）と、
+// 場面の文書（docs/scenarios-race-groups.md の表の行）と、「G1〜Gn」と書いた他の場所で食いちがわない
+func checkRaceScenes(testScript, doc string, mentions map[string]string) []string {
+	var problems []string
+	collect := func(re *regexp.Regexp, text string) map[int]bool {
+		got := map[int]bool{}
+		for _, m := range re.FindAllStringSubmatch(text, -1) {
+			n, _ := strconv.Atoi(m[1])
+			got[n] = true
+		}
+		return got
+	}
+	inTests := collect(regexp.MustCompile(`(?m)^test_G(\d+)_`), testScript)
+	inDoc := collect(regexp.MustCompile(`(?m)^\| G(\d+) \|`), doc)
+	if len(inTests) == 0 {
+		problems = append(problems, "テスト関数 test_G<番号>_ が 1 つも見つかりません")
+	}
+	max := 0
+	for n := range inTests {
+		if !inDoc[n] {
+			problems = append(problems, "G"+itoa(n)+" はテストにあるが、場面の文書の表にない")
+		}
+		if n > max {
+			max = n
+		}
+	}
+	for n := range inDoc {
+		if !inTests[n] {
+			problems = append(problems, "G"+itoa(n)+" は場面の文書の表にあるが、テストがない")
+		}
+	}
+	for n := 1; n <= max; n++ {
+		if !inTests[n] {
+			problems = append(problems, "G"+itoa(n)+" が抜けています（番号は 1 から続ける）")
+		}
+	}
+	for where, text := range mentions {
+		for _, m := range regexp.MustCompile(`G1〜G(\d+)`).FindAllStringSubmatch(text, -1) {
+			if n, _ := strconv.Atoi(m[1]); n != max {
+				problems = append(problems, where+" の「G1〜G"+m[1]+"」が、実際の最大 G"+itoa(max)+" とちがいます")
+			}
+		}
+	}
+	return problems
+}
+
+func TestRaceGroups_RealScenesAreConsistent(t *testing.T) {
+	problems := checkRaceScenes(
+		readRepoFile(t, "../scripts/test/test_race_groups.sh"),
+		readRepoFile(t, "../docs/scenarios-race-groups.md"),
+		map[string]string{
+			"README.md":                       readRepoFile(t, "../README.md"),
+			"docs/requirements.md":            readRepoFile(t, "../docs/requirements.md"),
+			"docs/scenarios-race-groups.md":   readRepoFile(t, "../docs/scenarios-race-groups.md"),
+			"scripts/test/test_race_groups.sh": readRepoFile(t, "../scripts/test/test_race_groups.sh"),
+		})
+	for _, p := range problems {
+		t.Error(p)
+	}
+}
+
+// 悪い例は止まり、良い例は止まらない：場面の番号
+func TestRaceGroups_CheckScenes_BadAndGood(t *testing.T) {
+	const tests = "test_G1_a() {\n}\ntest_G2_b() {\n}\n"
+	const doc = "| G1 | x | y |\n| G2 | x | y |\n"
+	if p := checkRaceScenes(tests, doc, map[string]string{"readme": "場面 G1〜G2"}); len(p) != 0 {
+		t.Fatalf("良い例が止まりました：%v", p)
+	}
+	bad := map[string][3]string{
+		"文書に行がない":     {tests, "| G1 | x | y |\n", ""},
+		"テストがない":      {"test_G1_a() {\n}\n", doc, ""},
+		"番号が飛ぶ":       {"test_G1_a() {\n}\ntest_G3_b() {\n}\n", "| G1 | x | y |\n| G3 | x | y |\n", ""},
+		"テストが 1 つもない": {"", doc, ""},
+		"他の場所の範囲が古い":  {tests, doc, "場面 G1〜G1"},
+	}
+	for name, c := range bad {
+		if len(checkRaceScenes(c[0], c[1], map[string]string{"readme": c[2]})) == 0 {
+			t.Errorf("悪い例「%s」が止まりませんでした", name)
+		}
+	}
+}
