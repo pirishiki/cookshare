@@ -507,6 +507,11 @@ func bsFieldCells(t *testing.T, c *bsCtx, r *bsRoute) []bsReq {
 			case rv.raw == "null" && (bsNullOK[key] || bsNullAmountPath.MatchString(key)):
 				req.lenient = lenientNull // 省略できる欄
 			}
+			// revengeOf の壊れた値は、必ず「形のまちがい」の 400（readRevengeOf）。後ろの記録の検索（404）で落ちて合格する偽の合格を防ぐため、
+			// ちょうど 400 に縛る（null は「ない」なので縛らない）
+			if lf.path[0] == "revengeOf" && rv.raw != "null" {
+				req.exact = 400
+			}
 			// 数の欄（調理時間・人数分・版）は整数だけ。0・負の数・小数・1e3 は断る（ParseInt）ので、受け入れの印は付けない。
 			// logout の札の欄は、文字でない値・NUL を含む文字も「使えない札」として 204（auth.go の readRefreshToken）。
 			// null と空の文字は 400。本文の中の壊れた字（読めない並び・対でないサロゲート）は、本文全体が 400
@@ -938,7 +943,7 @@ var bsUnknownPaths = []string{
 // bsMinCells は、場所ごとの流すマス数の下限（実数。2026-11-21）
 const bsMinUnknown = 182 // 知らない道のマスの下限（実数。パスの一覧が空・短くなったら落ちる）
 
-var bsMinCells = map[bsPlace]int{plBody: 150, plField: 1061, plCT: 140, plPath: 130, plQuery: 80, plKey: 77, plAuth: 210, plMethod: 95}
+var bsMinCells = map[bsPlace]int{plBody: 150, plField: 1075, plCT: 140, plPath: 130, plQuery: 80, plKey: 77, plAuth: 210, plMethod: 95}
 
 // 「ある」の対：正しい入力は、全部の道で通る（壊れた入力が断られたのは、壊れていたからで、元の要求が悪いからではない）
 func TestBrokenSweep_ValidBaseRequestsSucceed(t *testing.T) {
