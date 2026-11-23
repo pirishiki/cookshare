@@ -9,6 +9,10 @@
   /* アレンジに関わるものは橙（桃色の薄い地に、赤みのある橙の文字。screen-design-arrange.md 1 節）。緑は「足した」と成功だけ */
   --orange: #b53a09;
   --orange-bg: #ffe2d1;
+  /* リベンジは青紫（screen-design-stage3.md 1 節）。アレンジの橙・足した緑・減らした赤・変えた黄とは別の色。
+     字の色 --purple は --purple-bg の上で 6.27:1・白の上で 7.71:1（2026-11-23 に WCAG の式で測った。e2e の lowContrast でも測る） */
+  --purple: #5a32c8;
+  --purple-bg: #ebe4ff;
   --green-text: #2f7d4f; /* 緑の字（暗い設定では明るい緑にする）。白・暗い地の上で 4.5:1 以上。緑の地（--green-bg）の上では使わない */
   --line: #d9d9d9;
   --text: #222;
@@ -29,6 +33,9 @@
     --on-red: #1b1b1b;
     --orange: #ff9a5c;
     --orange-bg: #4d2813;
+    /* 暗い設定の青紫：--purple-bg の上で 7.43:1・暗い地（#1b1b1b）の上で 9.67:1（2026-11-23 に WCAG の式で測った） */
+    --purple: #c9b8ff;
+    --purple-bg: #33275c;
     --green-text: #6fcf97;
   }
 }
@@ -925,4 +932,72 @@ fieldset.plain > .drag-hint + .rows {
 .arrange-kept-top::after {
   content: attr(data-ghost);
   visibility: hidden;
+}
+
+/* ---- リベンジの印（第 3 段階 3-2。screen-design-stage3.md 1 節・2.1 節「リベンジの印」）：青紫の地に青紫の字。色だけに頼らず、必ず「🔁 リベンジ版」の文字を付ける。
+   一覧（.card-mark と同じ形）・詳細・家系図（.fam-arrange と同じ形）で同じ色の組（--purple・--purple-bg） */
+.card-mark-revenge,
+.kind-revenge,
+.fam-revenge {
+  padding: 0 8px;
+  border-radius: 4px;
+  background: var(--purple-bg);
+  color: var(--purple);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.kind-revenge {
+  display: inline-block;
+  margin: 4px 0;
+}
+.fam-revenge {
+  padding: 0 6px;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+/* ---- みんなのコツ・届いたこと（第 3 段階 3-2。screen-design-stage3.md 2.1 節） ---- */
+.tips-section,
+.received-section {
+  margin-top: 24px;
+}
+.tips-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tip-row {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.tip-row > * + * {
+  margin-top: 4px;
+}
+.tip-row p {
+  margin: 0;
+}
+.tip-actions {
+  display: flex;
+  flex-wrap: wrap; /* 文字 200% でも 360px から横にはみ出さない */
+  gap: 8px;
+  align-items: center;
+}
+/* 押した「なるほど」は、色だけでなく ✓ の字（::before。ボタンの名前には入らない）と太い枠・太字でも分かるようにする（aria-pressed） */
+.tip-thanks[aria-pressed='true'] {
+  border-color: var(--green);
+  border-width: 2px;
+  font-weight: bold;
+}
+.tip-thanks[aria-pressed='true']::before {
+  content: '✓ ';
+}
+.tip-count {
+  color: var(--muted);
+}
+.received-list {
+  margin: 0;
+  padding-left: 1.2em;
 }

@@ -9,6 +9,7 @@ import { ApiError } from '../session'
 import { parseRecipeId } from '../recipeId'
 import { focusAfter, takeFocusTicket } from '../focus'
 import { PLUS, MINUS, TILDE, ARROW } from '../arrangeText'
+import { FAMILY_ARRANGE_MARK, KIND_REVENGE_MARK, kindOf } from '../tipText'
 
 type Item = { name: string; amount: string }
 type Change = { kind: string; from: Item | null; to: Item | null }
@@ -24,6 +25,8 @@ type FamNode = {
   changes: Change[]
   moreChanges: number
   stepChanges: number
+  /** 3-2：枝の種類（"arrange"・"revenge"・null。api-design-stage3.md の 3 節）。壊れた値も来うるので unknown（形の確認では見ない＝壊れていても木は出す） */
+  kind?: unknown
 }
 type Family = { rootId: number; rootDeleted: boolean; focusId: number; total: number; truncated: boolean; nodes: FamNode[] }
 /** 木を平らに並べた 1 行（親が先・子があと）。depth は木の深さ（元＝0） */
@@ -271,8 +274,10 @@ const backTo = computed(() => `/recipes/${idParam.value}`)
         </p>
         <template v-else>
           <p class="fam-line">
-            <!-- 元以外の実在の節は「🌱 アレンジ」の文字（橙。色だけに頼らない）。元は「（元）」、場所取りには付けない -->
-            <span v-if="!isRoot(r.node)" class="fam-arrange">🌱 アレンジ</span>
+            <!-- 元以外の実在の節は「🌱 アレンジ」の文字（橙。色だけに頼らない）。元は「（元）」、場所取りには付けない。
+                 リベンジ版の枝（kind がちょうど "revenge"）は、代わりに青紫の「🔁 リベンジ版」（両方は出さない。ほかの値は今までのまま。3-2） -->
+            <span v-if="!isRoot(r.node) && kindOf(r.node.kind) === 'revenge'" class="fam-revenge">{{ KIND_REVENGE_MARK }}</span>
+            <span v-else-if="!isRoot(r.node)" class="fam-arrange">{{ FAMILY_ARRANGE_MARK }}</span>
             <!-- 今見ているレシピは「▶」と太字（色だけにしない） -->
             <span v-if="isFocus(r.node)" class="fam-mark" aria-hidden="true">▶</span>
             <RouterLink :to="`/recipes/${r.node.id}`" class="fam-link" :data-node="r.node.id" :aria-current="isFocus(r.node) ? 'true' : undefined">{{ r.node.title ?? '（タイトルなし）' }}</RouterLink>

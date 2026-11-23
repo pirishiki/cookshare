@@ -7,6 +7,7 @@ import { useCookShare } from '../context'
 import { localDate } from '../format'
 import { focusAfter, takeFocusTicket } from '../focus'
 import { freshSignalIds } from '../listSignal'
+import { REVENGE_EMOJI, REVENGE_LABEL, kindOf } from '../tipText'
 
 type Sort = 'created' | 'updated' | 'arranged'
 /** 一覧の 1 件。childCount・isArrangement は壊れた値も来うるので unknown で受け、印を出すときに確かめる（LS25） */
@@ -19,6 +20,8 @@ type Item = {
   updatedAt: string
   childCount?: unknown
   isArrangement?: unknown
+  /** 3-2：`"revenge"`・`"arrange"`・null（api-design-stage3.md の 3 節「arrange.kind（詳細）と枝の kind（家系図）」）。壊れた値も来うるので unknown */
+  kind?: unknown
 }
 type ListRes = { items: Item[]; nextBefore: string | null }
 type HeadResult = 'ok' | 'fail' | 'stale'
@@ -85,12 +88,17 @@ onBeforeUnmount(() => {
 const countMark = (x: Item) => (typeof x.childCount === 'number' && Number.isSafeInteger(x.childCount) && x.childCount >= 1 ? x.childCount : 0)
 /** 版の印。true のときだけ真（"true"・1・null・欠けは偽） */
 const versionMark = (x: Item) => x.isArrangement === true
+/**
+ * リベンジの印（3-2。screen-design-stage3.md 2.1 節「リベンジの印」）：kind がちょうど "revenge" のときだけ真。
+ * 真なら青紫の「🔁 リベンジ版」を、橙の「🌱 アレンジ版」の代わりに出す（両方は出さない）。null・ない・知らない値は今までの出し方（版の印）
+ */
+const revengeMark = (x: Item) => kindOf(x.kind) === 'revenge'
 
 // ---- 比べる値（screen-design-arrange.md 9 節の「比べる値」） ----
 // 表示する値の全部。日時は秒までしかないので、同じ秒の中で直されても気づけるよう、表示する項目も比べる。
 // 項目の境目があいまいにならないよう JSON の形にする（タイトルに : や | があっても、別の内容が同じ文字にならない）
 const shownValues = (xs: Item[]) =>
-  JSON.stringify(xs.map((x) => [x.id, x.updatedAt, x.title, x.authorDisplayName, x.ingredientCount, countMark(x), versionMark(x)]))
+  JSON.stringify(xs.map((x) => [x.id, x.updatedAt, x.title, x.authorDisplayName, x.ingredientCount, countMark(x), versionMark(x), revengeMark(x)]))
 /**
  * 帯のために比べる値。新しい順・更新順は表示する値の全部、アレンジが多い順は「id・件数の印・版の印」の並びだけ
  * （タイトルなどはアレンジが多い順の並びに関係せず、比べると「並びが変わりました」が嘘になるため）。件数（ページの長さ）のちがいも「変わった」
@@ -489,8 +497,10 @@ const moreBusy = computed(() => moreState.value === 'loading' || reloading.value
         <RouterLink :to="`/recipes/${r.id}`" class="card">
           <strong class="card-title">{{ r.title }}</strong>
           <!-- アレンジの印（版が左・件数が右）。絵文字は読み上げから外し、文字で伝える（色と絵文字だけに頼らない） -->
-          <span v-if="versionMark(r) || countMark(r) > 0" class="card-marks">
-            <span v-if="versionMark(r)" class="card-mark"><span aria-hidden="true">🌱</span> アレンジ版</span>
+          <!-- リベンジ版は、版の印を青紫の「🔁 リベンジ版」にする（橙の「アレンジ版」と両方は出さない。文字の印で、色だけに頼らない） -->
+          <span v-if="revengeMark(r) || versionMark(r) || countMark(r) > 0" class="card-marks">
+            <span v-if="revengeMark(r)" class="card-mark card-mark-revenge"><span aria-hidden="true">{{ REVENGE_EMOJI }}</span> {{ REVENGE_LABEL }}</span>
+            <span v-else-if="versionMark(r)" class="card-mark"><span aria-hidden="true">🌱</span> アレンジ版</span>
             <span v-if="countMark(r) > 0" class="card-mark"><span aria-hidden="true">🌱</span> アレンジ {{ countMark(r) }} 件</span>
           </span>
           <span class="card-meta">{{ r.authorDisplayName }}／材料 {{ r.ingredientCount }} 点／{{ dateLabel(r) }}</span>

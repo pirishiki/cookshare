@@ -10,7 +10,10 @@ import { localDate } from '../format'
 import { parseRecipeId } from '../recipeId'
 import { isUncertain } from '../saveError'
 import CookSection from '../components/CookSection.vue'
+import TipsSection from '../components/TipsSection.vue'
+import ReceivedSection from '../components/ReceivedSection.vue'
 import UserText from '../components/UserText.vue'
+import { KIND_REVENGE_MARK, kindOf } from '../tipText'
 import { COOK_REASONS } from '../cookStore'
 import { DETAIL_MINE_UNSURE, REASON_NAMES, lastLine } from '../cookText'
 
@@ -36,6 +39,8 @@ type Arrange = {
   childCount: number
   familySize: number | null
   familyAuthorCount: number | null
+  /** 3-2：`"arrange"`・`"revenge"`・null（api-design-stage3.md の 3 節）。壊れた値も来うるので unknown（validArrange では見ない） */
+  kind?: unknown
 }
 
 /** 削除の結果が分からない失敗の帯（画面設計書 4 節の表・2.2 節） */
@@ -366,6 +371,10 @@ function validArrange(a: unknown): Arrange | null {
   return a as Arrange
 }
 const arrange = computed(() => validArrange(recipe.value?.arrange))
+/** リベンジ版の印（3-2）：詳細は kind がちょうど "revenge" のときだけ「🔁 リベンジ版」（"arrange" の詳細には今までどおり印を足さない。2.1 節「リベンジの印」） */
+const isRevenge = computed(() => kindOf(arrange.value?.kind) === 'revenge')
+/** みんなのコツを先頭から読み直させる合図（「作ってみた」の成功の画面からコツを送って 204 になったとき。SC90） */
+const tipsReload = ref(0)
 /** 子（親がいるレシピ）か。親が削除済みでも子 */
 const isChild = computed(() => arrange.value?.parentRecipeId != null)
 /** 親が削除済み（または、タイトルが分からない）なら、リンクなしの「削除されたレシピ」 */
@@ -430,6 +439,8 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
       <UserText :text="cookNote" />
     </details>
     <p v-if="banner" class="banner banner-error" role="alert">{{ banner }}</p>
+    <!-- リベンジ版の印（青紫。色だけに頼らず文字の印。入口は作らない＝印だけ。2026-11-22 にユーザーが決定） -->
+    <p v-if="isRevenge"><span data-testid="kind-mark" class="kind-revenge">{{ KIND_REVENGE_MARK }}</span></p>
     <p v-if="isChild" class="arrange-from">
       <template v-if="parentGone">アレンジ元：削除されたレシピ</template>
       <template v-else>アレンジ元：<RouterLink :to="`/recipes/${arrange!.parentRecipeId}`">{{ arrange!.parentTitle }}</RouterLink></template>
@@ -466,7 +477,12 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
       :fail-reasons="cookExtras.failReasons"
       :viewer-id="cookExtras.viewerId"
       :my-last-id="myLast?.id ?? null"
+      @tip-sent="tipsReload++"
     />
+    <!-- みんなのコツ（3-2）：「作ってみた」の下。レシピごとに作り直す（別のレシピの返事を混ぜない） -->
+    <TipsSection :key="recipe.id" :recipe="recipe" :reload="tipsReload" />
+    <!-- 届いたこと（作者本人だけ。見出し「作ってくれた人」。0 件・作者でない人・ログインなしには出さない） -->
+    <ReceivedSection :key="recipe.id" :recipe="recipe" />
 
     <template v-if="isOwner">
       <!-- 送っている間のボタンは disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。押しても何もしない -->

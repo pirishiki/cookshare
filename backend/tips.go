@@ -225,7 +225,9 @@ type tipAuthorJSON struct {
 	DisplayName string `json:"displayName"`
 }
 
-// tipItemJSON は、一覧の 1 行（4 節の「一覧」の 6 つだけ。メール・ユーザー名・記録の番号は返さない）
+// tipItemJSON は、一覧の 1 行（4 節の「一覧」の 6 つと、mine が真の行にだけ cookId。メール・ユーザー名・他人の記録の番号は返さない）。
+// CookID は、そのコツの記録の番号（画面が DELETE /api/cooks/{cookId}/tip で自分のコツを消すのに使う。2026-11-22 にユーザーが A で決定）。
+// 他人の行ではキーごと出さない（omitempty。番号は 1 以上なので、0 は「出さない」の印になる。null も出さない）
 type tipItemJSON struct {
 	ID          int64         `json:"id"`
 	Author      tipAuthorJSON `json:"author"`
@@ -233,6 +235,7 @@ type tipItemJSON struct {
 	Thanks      int64         `json:"thanks"`
 	ThankedByMe bool          `json:"thankedByMe"`
 	Mine        bool          `json:"mine"`
+	CookID      int64         `json:"cookId,omitempty"`
 }
 
 // tipListQuery は、1 つのレシピのコツの 1 ページ（21 件）を読む。
@@ -241,8 +244,8 @@ type tipItemJSON struct {
 // コツごとの数は、主キー (tip_id, user_id) の索引の範囲を数えるだけで、tip_thanks を全部は読まない。
 // 目印があれば、（なるほどの数, 番号）が目印より前のものだけ（目印の行そのものは出ない）。
 // 引数は番号つき（?1 レシピ・?2 見ている人〈未ログインは 0＝誰とも一致しない〉・?3 目印あり〈0/1〉・?4 目印の数・?5 目印の番号・?6 読む件数）
-const tipListQuery = `SELECT id, user_id, display_name, body, n, me FROM (
-	SELECT t.id AS id, t.user_id AS user_id, u.display_name AS display_name, t.body AS body,
+const tipListQuery = `SELECT id, user_id, display_name, body, n, me, cook_id FROM (
+	SELECT t.id AS id, t.user_id AS user_id, u.display_name AS display_name, t.body AS body, t.cook_id AS cook_id,
 	       (SELECT COUNT(*) FROM tip_thanks s WHERE s.tip_id = t.id) AS n,
 	       EXISTS (SELECT 1 FROM tip_thanks s WHERE s.tip_id = t.id AND s.user_id = ?2) AS me
 	  FROM tips t JOIN users u ON u.id = t.user_id
@@ -300,11 +303,16 @@ func (a *App) listTips(w http.ResponseWriter, r *http.Request, recipeID int64) {
 	items := []tipItemJSON{} // 空でも null にせず []
 	for rows.Next() {
 		var it tipItemJSON
-		if err := rows.Scan(&it.ID, &it.Author.ID, &it.Author.DisplayName, &it.Body, &it.Thanks, &it.ThankedByMe); err != nil {
+		var cookID int64
+		if err := rows.Scan(&it.ID, &it.Author.ID, &it.Author.DisplayName, &it.Body, &it.Thanks, &it.ThankedByMe, &cookID); err != nil {
 			serverError(w, "コツの一覧の行の読み出しに失敗", err)
 			return
 		}
 		it.Mine = viewer != 0 && it.Author.ID == viewer
+		// 記録の番号は、本人の行にだけ付ける（他人の記録の番号は返さない。他人の行は 0 のまま＝キーを出さない）
+		if it.Mine {
+			it.CookID = cookID
+		}
 		items = append(items, it)
 	}
 	if err := rows.Err(); err != nil {
