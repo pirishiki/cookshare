@@ -22,6 +22,8 @@ export type ArrangeInfo = {
   childCount: number
   familySize: number | null
   familyAuthorCount: number | null
+  /** 3-2：`"arrange"`・`"revenge"`・null（アレンジでない）。画面が壊れた値で壊れないことを確かめるため、どんな値も仕込める（unknown） */
+  kind?: unknown
 }
 export type FakeRecipe = {
   id: number
@@ -52,6 +54,8 @@ export type FakeRecipe = {
    * 値が undefined の欄は、返事から欠ける（JSON にすると消える）。並びには使わない（並びは childCount の仕込みだけ）
    */
   listRaw?: Record<string, unknown>
+  /** 一覧の 1 件の `kind`（3-2）。仕込まなければ返事に入れない（listRaw で入れてもよい）。どんな値も入れられる（壊れた値の確かめ用） */
+  kind?: unknown
 }
 export type FakeRequest = {
   method: string
@@ -140,6 +144,16 @@ export const COOK_REASON_CODES = ['taste', 'moisture', 'heat', 'other'] as const
 /** 作ってみたの道（偽のサーバー） */
 export const isCookPost = (r: FakeRequest) => r.method === 'POST' && /^\/api\/recipes\/\d+\/cooks$/.test(r.path)
 export const isTipPut = (r: FakeRequest) => r.method === 'PUT' && /^\/api\/cooks\/\d+\/tip$/.test(r.path)
+// 3-2 の画面（みんなのコツ・なるほど・コツを消す・届いたこと）の道。api-design-stage3.md の 4 節
+export const isTipsGet = (r: FakeRequest) => r.method === 'GET' && /^\/api\/recipes\/\d+\/tips$/.test(r.path)
+export const isThanksPut = (r: FakeRequest) => r.method === 'PUT' && /^\/api\/tips\/\d+\/thanks$/.test(r.path)
+export const isThanksDelete = (r: FakeRequest) => r.method === 'DELETE' && /^\/api\/tips\/\d+\/thanks$/.test(r.path)
+export const isThanksAny = (r: FakeRequest) => isThanksPut(r) || isThanksDelete(r)
+export const isTipDelete = (r: FakeRequest) => r.method === 'DELETE' && /^\/api\/cooks\/\d+\/tip$/.test(r.path)
+export const isReceivedGet = (r: FakeRequest) => r.method === 'GET' && r.path === '/api/me/received'
+/** 1 回のコツの一覧・届いたことの大きさ（api-design-stage3.md の 8 節の末尾） */
+export const TIPS_PAGE = 20
+export const RECEIVED_MAX = 50
 // 使えない字（U+0000・対でないサロゲート）。本物は validate.go の hasBadText
 const BAD_TEXT_RE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
@@ -221,6 +235,8 @@ export type FamilyNode = {
   changes: FamilyChange[]
   moreChanges: number
   stepChanges: number
+  /** 3-2：枝の `kind`。仕込まなければ返事に入れない。どんな値も入れられる */
+  kind?: unknown
 }
 export type FamilyBody = {
   rootId: number
@@ -347,6 +363,7 @@ export function createFakeApi() {
     // 2-7：仕込んだ値をそのまま返す（数え直さない）。仕込まなければ 0・偽
     childCount: r.childCount ?? 0,
     isArrangement: r.isArrangement ?? false,
+    ...('kind' in r ? { kind: r.kind } : {}),
     ...(r.listRaw ?? {}),
   })
   const cursorFor = (sort: 'created' | 'updated' | 'arranged', r: FakeRecipe) =>
@@ -722,6 +739,7 @@ export function createFakeApi() {
     if (!r) return errorResponse(404, 'not_found', MSG.cookGone)
     const c: FakeCook = { id: nextCookId++, userId: u.id, recipeId, recipeTitle: r.title, result: result!, reasons, note, tip, createdAt: now() }
     cooks.push(c)
+    tipIdOf(c) // コツつきの記録なら、このとき番号が付く
     tick()
     if (key) cookKeys.set(`${u.id}:${key}`, c.id)
     return cookReply(c, 201)
@@ -747,7 +765,144 @@ export function createFakeApi() {
     if (cpLen(t) > 200) return errorResponse(400, 'invalid', MSG.invalid, { body: MSG.cookTipLong })
     if (!recipes.some((x) => x.id === c.recipeId)) return errorResponse(404, 'not_found', MSG.notFound) // 記録は残るが、レシピが消えた
     c.tip = t
+    tipIdOf(c) // 新しいコツなら番号が付く（置きかえは同じ番号のまま。なるほどが付く先が変わらない）
     return json(204)
+  }
+
+  // ---------- みんなのコツ・なるほど・コツを消す・届いたこと（3-2。api-design-stage3.md の 4 節） ----------
+  // コツは記録（FakeCook.tip）が持つ。本物の `tips` 表に当たる番号（tipId）は、コツが付いた最初に振る（置きかえでは変わらない。消して付け直すと新しい番号）。
+  // テストが c.tip を直接書きかえても追いつくよう、番号は「いま c.tip が空でないか」から、そのつど決める。
+  const tipIds = new Map<number, number>() // cookId -> tipId
+  let nextTipId = 1
+  const thanks = new Set<string>() // `${tipId}:${userId}`。本物の tip_thanks（主キー (tip_id, user_id)）
+  function tipIdOf(c: FakeCook): number | null {
+    if (c.tip === '') {
+      const old = tipIds.get(c.id)
+      if (old !== undefined) {
+        tipIds.delete(c.id)
+        for (const k of [...thanks]) if (k.startsWith(`${old}:`)) thanks.delete(k) // コツが消えるとなるほども消える（ON DELETE CASCADE）
+      }
+      return null
+    }
+    let id = tipIds.get(c.id)
+    if (id === undefined) {
+      id = nextTipId++
+      tipIds.set(c.id, id)
+    }
+    return id
+  }
+  /** いま読めるコツ：本文があり、レシピが消えていない（レシピを消すとコツも消える） */
+  const liveTips = () => {
+    const out: { cook: FakeCook; id: number }[] = []
+    for (const c of cooks) {
+      const id = tipIdOf(c)
+      if (id !== null && recipes.some((r) => r.id === c.recipeId)) out.push({ cook: c, id })
+    }
+    return out
+  }
+  const thanksN = (tipId: number) => [...thanks].filter((k) => k.startsWith(`${tipId}:`)).length
+  /** 札があれば確かめる（正しくなければ 401）。なければ未ログイン（null） */
+  function optionalViewer(req: FakeRequest): FakeUser | null | Response {
+    if ((req.headers['authorization'] ?? '').trim() === '') return null
+    return authed(req)
+  }
+  const notAllowed = (allow: string) =>
+    new Response(JSON.stringify({ code: 'method_not_allowed', detail: 'この方法は使えません' }), {
+      status: 405,
+      headers: { 'Content-Type': 'application/json; charset=utf-8', Allow: allow },
+    })
+
+  /** GET /api/recipes/{id}/tips?before=（本物の listTips と同じ順：メソッド 405 → 札 401 → 目印 400 → レシピ 404） */
+  function listTips(req: FakeRequest, recipeId: number): Response {
+    if (req.method !== 'GET') return notAllowed('GET')
+    const viewer = optionalViewer(req)
+    if (viewer instanceof Response) return viewer
+    const before = new URLSearchParams(req.search).get('before') // 2 つ付いたら最初の値
+    let cut: { n: number; id: number } | null = null
+    if (before !== null) {
+      const m = /^(\d+)-(\d+)$/.exec(before)
+      const MAX64 = 2n ** 63n - 1n
+      if (!m || BigInt(m[1]) > MAX64 || BigInt(m[2]) > MAX64 || BigInt(m[2]) < 1n) return errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
+      cut = { n: Number(m[1]), id: Number(m[2]) }
+    }
+    if (!recipes.some((r) => r.id === recipeId)) return errorResponse(404, 'not_found', MSG.notFound)
+    let rows = liveTips()
+      .filter((t) => t.cook.recipeId === recipeId)
+      .map((t) => ({ ...t, n: thanksN(t.id) }))
+    rows.sort((a, b) => b.n - a.n || b.id - a.id) // なるほどの多い順・同数は番号の大きい順
+    if (cut) rows = rows.filter((t) => t.n < cut!.n || (t.n === cut!.n && t.id < cut!.id))
+    const page = rows.slice(0, TIPS_PAGE)
+    const items = page.map((t) => {
+      const au = users.find((u) => u.id === t.cook.userId)
+      const mine = viewer !== null && t.cook.userId === viewer.id
+      return {
+        id: t.id,
+        author: { id: t.cook.userId, displayName: au?.displayName ?? '不明' },
+        body: t.cook.tip,
+        thanks: t.n,
+        thankedByMe: viewer !== null && thanks.has(`${t.id}:${viewer.id}`),
+        mine,
+        ...(mine ? { cookId: t.cook.id } : {}), // 自分の行にだけ。他人の行にはキーを出さない（2026-11-22 にユーザーが決定）
+      }
+    })
+    const last = page[page.length - 1]
+    return json(200, { items, nextBefore: rows.length > TIPS_PAGE && last ? `${last.n}-${last.id}` : null })
+  }
+
+  /** PUT／DELETE /api/tips/{id}/thanks（本物の changeThanks と同じ順：メソッド 405 → 札 401 → コツがない 404 → 自分のコツ：PUT は 403・DELETE は 204 で何もしない → 付け外し 204） */
+  function changeThanks(req: FakeRequest, tipId: number): Response {
+    if (req.method !== 'PUT' && req.method !== 'DELETE') return notAllowed('PUT, DELETE')
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const t = liveTips().find((x) => x.id === tipId)
+    if (!t) return errorResponse(404, 'not_found', MSG.notFound)
+    if (t.cook.userId === u.id) {
+      if (req.method === 'PUT') return errorResponse(403, 'forbidden', '自分のコツには「なるほど」を付けられません')
+      return json(204)
+    }
+    if (req.method === 'PUT') thanks.add(`${tipId}:${u.id}`)
+    else thanks.delete(`${tipId}:${u.id}`)
+    return json(204)
+  }
+
+  /** DELETE /api/cooks/{id}/tip（本物の deleteCookTip と同じ：札 401 → 本人の記録のコツがない 404（他人・ない・消した・コツなし・2 回目）→ 204。なるほども消える） */
+  function deleteTip(req: FakeRequest, cookId: number): Response {
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const c = cooks.find((x) => x.id === cookId && x.userId === u.id)
+    if (!c || tipIdOf(c) === null) return errorResponse(404, 'not_found', MSG.notFound)
+    c.tip = ''
+    tipIdOf(c) // 番号と、そのなるほどを消す
+    return json(204)
+  }
+
+  /** GET /api/me/received（?recipe={id} つき）：自分のレシピに付いた、ほかの人の good。新しい順・50 件まで */
+  function listReceived(req: FakeRequest): Response {
+    if (req.method !== 'GET') return notAllowed('GET')
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const raw = new URLSearchParams(req.search).get('recipe')
+    let only: number | null = null
+    if (raw !== null) {
+      if (!/^[1-9]\d*$/.test(raw) || BigInt(raw) > 2n ** 63n - 1n) return errorResponse(400, 'invalid', MSG.invalid, { recipe: 'レシピの番号が正しくありません' })
+      only = Number(raw)
+    }
+    const items = cooks
+      .filter((c) => c.result === 'good' && c.userId !== u.id)
+      .filter((c) => {
+        const r = recipes.find((x) => x.id === c.recipeId)
+        return !!r && r.authorId === u.id && (only === null || r.id === only)
+      })
+      .sort((a, b) => b.id - a.id)
+      .slice(0, RECEIVED_MAX)
+      .map((c) => ({
+        cookId: c.id,
+        recipeId: c.recipeId,
+        recipeTitle: recipes.find((x) => x.id === c.recipeId)!.title,
+        cooker: { id: c.userId, displayName: users.find((x) => x.id === c.userId)?.displayName ?? '不明' },
+        createdAt: c.createdAt,
+      }))
+    return json(200, { items })
   }
 
   // 差分・家系図：返事の中身はテストが仕込む（計算しない）。レシピがない・仕込みがない（＝親のないレシピ）は 404
@@ -783,7 +938,16 @@ export function createFakeApi() {
     const cookPost = /^\/api\/recipes\/([1-9]\d*)\/cooks$/.exec(path)
     if (cookPost) return only('POST', () => createCook(req, Number(cookPost[1])))
     const tipPut = /^\/api\/cooks\/([1-9]\d*)\/tip$/.exec(path)
-    if (tipPut) return only('PUT', () => putTip(req, Number(tipPut[1])))
+    if (tipPut) {
+      if (method === 'DELETE') return deleteTip(req, Number(tipPut[1]))
+      if (method === 'PUT') return putTip(req, Number(tipPut[1]))
+      return notAllowed('PUT, DELETE')
+    }
+    const tipsList = /^\/api\/recipes\/([1-9]\d*)\/tips$/.exec(path)
+    if (tipsList) return listTips(req, Number(tipsList[1]))
+    const thanksRoute = /^\/api\/tips\/([1-9]\d*)\/thanks$/.exec(path)
+    if (thanksRoute) return changeThanks(req, Number(thanksRoute[1]))
+    if (path === '/api/me/received') return listReceived(req)
     const sub = /^\/api\/recipes\/([1-9]\d*)\/(diff|family)$/.exec(path)
     if (sub) return readOnlyRoute(req, Number(sub[1]), sub[2] as 'diff' | 'family')
     return errorResponse(404, 'not_found', MSG.notFound)
@@ -1050,6 +1214,7 @@ export function createFakeApi() {
       ...(p.arrange ? { arrange: p.arrange } : {}),
       ...(p.childCount !== undefined ? { childCount: p.childCount } : {}),
       ...(p.isArrangement !== undefined ? { isArrangement: p.isArrangement } : {}),
+      ...('kind' in p ? { kind: p.kind } : {}),
     }
     recipes.push(r)
     return r
@@ -1215,6 +1380,45 @@ export function createFakeApi() {
     /** PUT /api/cooks/:id/tip の呼び出し */
     tipCalls: () => calls.filter(isTipPut),
     /** 前に記録があった状態を作る（別の人の成功など。番号札は使わない）。作った人の数を 12 にしたいときなどに使う */
+    /** DELETE /api/cooks/:id/tip の呼び出し */
+    tipDeleteCalls: () => calls.filter(isTipDelete),
+    /** GET /api/recipes/:id/tips の呼び出し */
+    tipsGets: () => calls.filter(isTipsGet),
+    /** PUT／DELETE /api/tips/:id/thanks の呼び出し */
+    thanksCalls: () => calls.filter(isThanksAny),
+    /** GET /api/me/received の呼び出し */
+    receivedGets: () => calls.filter(isReceivedGet),
+    /** そのコツ（番号）に付いているなるほどの数・付けた人の番号（偽のサーバーの中身。画面が「付いたのは 1 行」を確かめるのに使う） */
+    thanksCount: (tipId: number) => thanksN(tipId),
+    thankedBy: (tipId: number) => [...thanks].filter((k) => k.startsWith(`${tipId}:`)).map((k) => Number(k.split(':')[1])),
+    /** いまのコツの番号（記録に付く。なければ null）。記録の c.tip を直接変えても追いつく */
+    tipIdOf,
+    /** 別のタブ（別の人）がなるほどを付けた・外した状態を作る（番号の確認はしない。コツがあれば足す） */
+    thankBehindTheScenes(tipId: number, user: FakeUser, on = true) {
+      if (on) thanks.add(`${tipId}:${user.id}`)
+      else thanks.delete(`${tipId}:${user.id}`)
+    },
+    /** 別のタブ（本人）がコツを消した状態を作る（記録は残る。なるほども消える） */
+    removeTipBehindTheScenes(cookId: number) {
+      const c = cooks.find((x) => x.id === cookId)
+      if (!c) throw new Error(`cook ${cookId} がない`)
+      c.tip = ''
+      tipIdOf(c)
+    },
+    /**
+     * コツのある成功の記録を仕込む（記録と同時にコツが付いた形）。thankedBy の人のなるほども付ける。戻り値の tipId は、いまのコツの番号。
+     * 作者本人以外が付けるなるほどだけを入れられる（自分のコツへのなるほどは本物にない）
+     */
+    seedTip(p: { user: FakeUser; recipe: FakeRecipe; body: string; thankedBy?: FakeUser[] }): { cook: FakeCook; tipId: number } {
+      const c = this.seedCook({ user: p.user, recipe: p.recipe, result: 'good' })
+      c.tip = p.body
+      const tipId = tipIdOf(c)!
+      for (const u of p.thankedBy ?? []) {
+        if (u.id === p.user.id) throw new Error('自分のコツへのなるほどは仕込めない')
+        thanks.add(`${tipId}:${u.id}`)
+      }
+      return { cook: c, tipId }
+    },
     seedCook(p: { user: FakeUser; recipe: FakeRecipe; result?: 'good' | 'fail'; reasons?: string[]; note?: string }): FakeCook {
       const c: FakeCook = {
         id: nextCookId++,

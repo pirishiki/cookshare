@@ -15,6 +15,7 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -117,9 +118,14 @@ func tipListOf(t *testing.T, rec *httptest.ResponseRecorder) (items []map[string
 // {id, author: {id, displayName}, body, thanks, thankedByMe, mine} だけ。メール・記録の番号などを足さない
 func assertTipRowShape(t *testing.T, row map[string]any) {
 	t.Helper()
+	// 2026-11-22：mine が真の行にだけ cookId が付く（api-design-stage3.md の 4 節「一覧」）。ここでは「あってもよい」だけを許す
+	// （付くこと・他人の行に付かないことは tips_cookid_test.go が確かめる。ここで必須にすると、付ける前の実装で既存のテストが全部落ちる）
 	want := []string{"author", "body", "id", "mine", "thankedByMe", "thanks"}
 	var got []string
 	for k := range row {
+		if k == "cookId" && row["mine"] == true {
+			continue
+		}
 		got = append(got, k)
 	}
 	sort.Strings(got)
@@ -837,12 +843,40 @@ func TestTips_TP17_ListShapeAndViewers(t *testing.T) {
 		}
 	}
 	// メール・パスワードが出ない
-	body := e.listTips(b.access, "").Body.String()
-	for _, secret := range []string{"@example.com", "password1", "user_2", "cook"} {
-		if strings.Contains(body, secret) {
-			t.Errorf("一覧の返事に %q が出た（メール・ユーザー名・記録の番号を返さない）: %s", secret, body)
+	// 2026-11-23（最初のレビューの推奨 1）：見る人 2 人で確かめる。
+	// - 作者 O（コツを書いていない）：自分の行がないので cookId も出ない。返事そのままに同じ語を当てる
+	// - B（コツを書いた）：B 自身の行（mine が真）にだけ cookId が付く（許された 1 つ）。それを取りのぞいた返事に、同じ語を当てる
+	//   （取りのぞく前に、取りのぞく相手が mine の行のちょうど 1 つだけであることを確かめる＝何でも消して通さない）
+	secrets := []string{"@example.com", "password1", "user_2", "cook"}
+	checkSecrets := func(who, body string) {
+		t.Helper()
+		for _, secret := range secrets {
+			if strings.Contains(body, secret) {
+				t.Errorf("%s が見る一覧の返事に %q が出た（メール・ユーザー名・記録の番号を返さない）: %s", who, secret, body)
+			}
 		}
 	}
+	checkSecrets("O", e.listTips(e.o.access, "").Body.String())
+	var bResp map[string]any
+	if err := json.Unmarshal(e.listTips(b.access, "").Body.Bytes(), &bResp); err != nil {
+		t.Fatalf("B の一覧の返事が JSON でない: %v", err)
+	}
+	stripped := 0
+	for _, it := range bResp["items"].([]any) {
+		row := it.(map[string]any)
+		if _, has := row["cookId"]; has {
+			if row["mine"] != true {
+				t.Errorf("B から見て、他人の行に cookId がある: %v", row)
+			}
+			delete(row, "cookId")
+			stripped++
+		}
+	}
+	if stripped != 1 {
+		t.Errorf("B から見て cookId が付いた行が %d 個、期待 1（B 自身の行だけ）", stripped)
+	}
+	bBody, _ := json.Marshal(bResp)
+	checkSecrets("B（自分の行の cookId を取りのぞいたあと）", string(bBody))
 	// ほかのレシピのコツは出ない
 	r2 := asInt(e.mustRecipe(t, e.o.access, validRecipe())["id"])
 	_, t2 := e.newTipIn(t, a.access, r2, "ほかのレシピのコツ")

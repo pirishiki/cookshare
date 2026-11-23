@@ -687,6 +687,107 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
         } catch (e) { log(`${T} C ほかの記録のコツの一言 実行`, false, String(e).slice(0, 300)) }
         await ctx.close()
       }
+      // ---- SC93（3-2。docs/screen-design-stage3.md 6 節の SC93）：みんなのコツ・届いたこと・リベンジの印を、暗い色・360px・文字 100%／150%／200% で。
+      //      横スクロールなし・コントラスト 4.5 以上（青紫の印は個別にも測る）・ボタン 44px 以上・押した「なるほど」が色以外（✓ の字・太字）でも分かる・
+      //      長い英数字 200 字のコツが折り返される（横にはみ出さない）
+      {
+        const tipsTarget = await createRecipe(owner.token, `筑前煮${rand}`)
+        const tipper = await register('tipper')
+        const cookOn = (token, body, n) => api('POST', `/api/recipes/${tipsTarget.id}/cooks`, body, token, { 'Idempotency-Key': `e2e-sc93-${rand}-${n}` })
+        const longTip = 'b'.repeat(200) // コツの上限（200 字）ちょうどの長い英数字
+        const mk = await cookOn(maker.token, { result: 'good', tip: longTip }, 'maker')
+        const tp = await cookOn(tipper.token, { result: 'good', tip: '弱火でじっくり煮る' }, 'tipper')
+        if (mk.status !== 201 || tp.status !== 201) throw new Error(`SC93 の準備（記録とコツ）: ${mk.status} ${tp.status}`)
+        // maker が tipper のコツに「なるほど」を付けておく（押した状態の見た目を測るため）
+        const tl = await api('GET', `/api/recipes/${tipsTarget.id}/tips`, null, maker.token)
+        const theirs = (tl.json?.items ?? []).find((i) => !i.mine)
+        if (!theirs) throw new Error('SC93 の準備：他人のコツが一覧にない ' + JSON.stringify(tl.json))
+        await api('PUT', `/api/tips/${theirs.id}/thanks`, null, maker.token)
+        // リベンジ版：maker の失敗の記録から、同じレシピのアレンジとして作る（印だけ。入口は 3-3）
+        const failCook = await cookOn(maker.token, { result: 'fail', reasons: ['moisture'] }, 'fail')
+        const p = (await api('GET', `/api/recipes/${tipsTarget.id}`, null, maker.token)).json.recipe
+        const rev = await createRecipe(maker.token, `筑前煮リベンジ${rand}`, {
+          parentRecipeId: p.id, parentVersion: p.version, parentCopy: { ingredients: p.ingredients, steps: p.steps }, revengeOf: failCook.json?.cook?.id,
+        })
+        for (const scale of ['100%', '150%', '200%']) {
+          const tag = scale.replace('%', '')
+          const big = async (page) => { if (scale !== '100%') await page.addStyleTag({ content: `html{font-size:${scale} !important}` }) }
+          const purple = async (page, sel, label) => {
+            const cr = await page.evaluate(`(${contrastFn})('${sel}')`)
+            log(`${T} SC93 文字 ${scale} ${label}：青紫の印のコントラスト 4.5 以上`, cr !== null && cr >= 4.5, 'ratio=' + cr)
+          }
+          // みんなのコツ（maker から見る：自分のコツ＝「消す」・他人のコツ＝押した「なるほど」）
+          {
+            const { ctx, page } = await newCtx(SCHEME)
+            try {
+              await loginUi(page, maker.email)
+              await page.goto(`${WEB}/recipes/${tipsTarget.id}`)
+              await page.locator('[data-testid^="tip-thanks-"]').first().waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC93 文字 ${scale} みんなのコツ（長い英数字 200 字のコツつき）`)
+              const pressed = await page.evaluate(() => [...document.querySelectorAll('.tip-thanks[aria-pressed="true"]')].map((b) => {
+                const before = getComputedStyle(b, '::before').content
+                return before.includes('✓') && Number(getComputedStyle(b).fontWeight) >= 600
+              }))
+              log(`${T} SC93 文字 ${scale}：押した「なるほど」は ✓ の字と太字でも分かる（色だけに頼らない）`, pressed.length === 1 && pressed.every(Boolean), JSON.stringify(pressed))
+              const wrapped = await page.evaluate(() => {
+                const el = [...document.querySelectorAll('[data-testid^="tip-body-"]')].find((e) => e.textContent.includes('bbbb'))
+                return !!el && el.scrollWidth <= el.clientWidth + 1 && getComputedStyle(el).overflowWrap === 'anywhere'
+              })
+              log(`${T} SC93 文字 ${scale}：長い英数字 200 字のコツが、枠の中で折り返される`, wrapped)
+              // 一覧の下の「先頭から読み直す」（2026-11-23 にユーザーが A で決定）：44px 以上・360px からはみ出さない・押すと読み直して残る
+              const rl = page.locator('[data-testid="tips-reload"]')
+              const rb = await rl.boundingBox()
+              const vw = await page.evaluate(() => document.documentElement.clientWidth)
+              log(`${T} SC93 文字 ${scale}：「先頭から読み直す」は高さ 44px 以上・横にはみ出さない`, !!rb && rb.height >= 44 && rb.x >= 0 && rb.x + rb.width <= vw + 0.5, rb ? `h=${Math.round(rb.height)} x=${Math.round(rb.x)} w=${Math.round(rb.width)} vw=${vw}` : 'なし')
+              await rl.click()
+              await page.waitForFunction(() => document.querySelector('[data-testid="tips-reload"]')?.getAttribute('aria-disabled') !== 'true', null, { timeout: 8000 })
+              await measure(page, `SC93 文字 ${scale} 「先頭から読み直す」を押したあと`)
+              await shot(page, `s12-sc93-tips-${tag}`)
+            } catch (e) { log(`${T} SC93 文字 ${scale} みんなのコツ 実行`, false, String(e).slice(0, 300)) }
+            await ctx.close()
+          }
+          // 届いたこと（作者から見る。見出し「作ってくれた人」）
+          {
+            const { ctx, page } = await newCtx(SCHEME)
+            try {
+              await loginUi(page, owner.email)
+              await page.goto(`${WEB}/recipes/${tipsTarget.id}`)
+              await page.locator('[data-testid="received-section"]').waitFor({ timeout: 8000 })
+              await big(page)
+              log(`${T} SC93 文字 ${scale}：届いたことの見出しは「作ってくれた人」`, (await page.getByRole('heading', { name: '作ってくれた人' }).count()) === 1)
+              await measure(page, `SC93 文字 ${scale} 作者の詳細（みんなのコツ・届いたこと）`)
+              await shot(page, `s12-sc93-received-${tag}`)
+            } catch (e) { log(`${T} SC93 文字 ${scale} 届いたこと 実行`, false, String(e).slice(0, 300)) }
+            await ctx.close()
+          }
+          // リベンジの印（詳細・一覧・家系図）
+          {
+            const { ctx, page } = await newCtx(SCHEME)
+            try {
+              await page.goto(`${WEB}/recipes/${rev.id}`)
+              await page.locator('[data-testid="kind-mark"]').waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC93 文字 ${scale} リベンジ版の詳細`)
+              await purple(page, '.kind-revenge', '詳細')
+              await shot(page, `s12-sc93-revenge-detail-${tag}`)
+              await page.goto(`${WEB}/`)
+              await page.locator('.card-mark-revenge').first().waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC93 文字 ${scale} 一覧（リベンジ版の印）`)
+              await purple(page, '.card-mark-revenge', '一覧')
+              await shot(page, `s12-sc93-revenge-list-${tag}`)
+              await page.goto(`${WEB}/recipes/${rev.id}/family`)
+              await page.locator('.fam-revenge').first().waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC93 文字 ${scale} 家系図（リベンジ版の枝）`)
+              await purple(page, '.fam-revenge', '家系図')
+              await shot(page, `s12-sc93-revenge-family-${tag}`)
+            } catch (e) { log(`${T} SC93 文字 ${scale} リベンジの印 実行`, false, String(e).slice(0, 300)) }
+            await ctx.close()
+          }
+        }
+      }
     }
     }
   } catch (e) {

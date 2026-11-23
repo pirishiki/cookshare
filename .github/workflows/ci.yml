@@ -1,4 +1,10 @@
-# 自動チェック（CI）：PR を出すたび・main に入るたびに、テストと画面のビルドを動かす
+# 自動チェック（CI）：PR を出すたびに全部、main に入るたびに軽い 3 つ（go test・frontend・docs）を動かす。
+# 重い 4 つ（-race・linux-build・infra・scripts-test）は PR のときだけ（2026-11-22 に変えた）。
+# 理由：GitHub Actions の無料枠（月 2,000 分）が 11 月に足りなくなり、main に入るたびの全部の再実行（約 23 分）が
+# 1 本の PR の使用量の半分を占めていたため。PR の CI が全部緑なのを人（ユーザー）が確かめてからマージする運用なので、
+# main の再実行は、軽い 3 つで「マージの順番のずれで壊れていないか」を見る。
+# 注意：GitHub Free の非公開リポジトリでは、ルールセット（必須のチェック）が効かない（2026-11-23 に Settings → Rules で確認）。
+# 赤のままでも、無料枠が切れて動かなくても、マージ自体はできる。緑の確認は人の決まりで、機械は止めない
 name: ci
 
 on:
@@ -46,6 +52,7 @@ jobs:
   # グループを足す・変えるときは、scripts/race-groups.sh と backend/race_groups_test.go も直す
   backend-race-groups:
     name: backend-race-groups（go test -race・${{ matrix.group }}）
+    if: ${{ github.event_name == 'pull_request' }}  # main への push では動かさない（上の説明）
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # 1 つが失敗しても、ほかのグループは最後まで動かす（失敗の全体が 1 回で分かる）
@@ -66,15 +73,18 @@ jobs:
       - name: go test -race（${{ matrix.group }}）
         run: bash scripts/race-groups.sh ${{ matrix.group }}
 
-  # 3 つのグループの「まとめ役」。GitHub のルールセットの必須のチェックは、この 1 つの名前だけにする。
+  # 3 つのグループの「まとめ役」。ルールセットの必須のチェックにするなら、この 1 つの名前だけにする
+  # （いまは GitHub Free の非公開リポジトリでルールセットが効かないので、人が PR の緑を見る 1 つの印として使う）。
   # グループを足しても、登録の変更がいらない（登録し忘れて、赤のまま通る穴を作らない）。
   # if: always() は、どれかのグループが失敗・取り消しでも、この job を必ず動かして失敗にするため
-  # （付けないと、前の job が失敗したとき、この job は「飛ばした」になり、必須のチェックが未報告のまま止まる）。
+  # （付けないと、前の job が失敗したとき、この job は「飛ばした」になり、人が PR で見る印が赤にならず、失敗に気づけない。
+  #  ルールセットは効かないが、作る・有料にしたときに必須のチェックへ登録できるよう、この形と名前を保つ）。
   # 成功したときだけ通す（失敗・取り消し・飛ばしは全部失敗）
   backend-race:
     name: backend-race（go test -race）
     needs: backend-race-groups
-    if: ${{ always() }}
+    # PR のときだけ（main への push ではグループを動かさないので、「飛ばした」を失敗にしないよう、この job も動かさない）
+    if: ${{ always() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -116,6 +126,7 @@ jobs:
   # （docs/scenarios-web.md の B5）。できたファイルはどこにも置かない（置くのはユーザー自身のサインインで手元から）
   linux-build:
     name: linux-build（画面の埋め込み・-trimpath の確認）
+    if: ${{ github.event_name == 'pull_request' }}  # main への push では動かさない
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -143,6 +154,7 @@ jobs:
   # infra/（persist・app）は PR⑩ で作った。infra/ がない状態に戻ると ShellCheck だけが動く（飛ばしたことはログに出る）。
   infra:
     name: infra（ShellCheck・Terraform・TFLint・Trivy）
+    if: ${{ github.event_name == 'pull_request' }}  # main への push では動かさない
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -213,11 +225,12 @@ jobs:
 
   # 戻し・バックアップの script（scripts/restore.sh・backup.sh）のテスト（docs/scenarios-restore.md）と、
   # go test -race を分ける script（scripts/race-groups.sh）のテスト（場面 G1〜G12。docs/scenarios-race-groups.md。偽の go を使う）。
-  # job 名は変えない（必須のチェックの登録に響くため）。
+  # job 名は変えない（人が PR で見る印の名前を保つため。ルールセットは効かないが、作る・有料にしたときに登録できるよう名前を変えない）。
   # 偽の aws コマンドを使うので、AWS には何もしない。終了コードは 0＝全部 PASS／1＝FAIL／2＝道具がなくて飛ばした
   # （2 も失敗として扱う。黙って通さない）。sqlite3・flock・shellcheck（S1。ubuntu の画像に入っている）が要る
   scripts-test:
     name: scripts-test（戻し・バックアップ script のテスト）
+    if: ${{ github.event_name == 'pull_request' }}  # main への push では動かさない
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

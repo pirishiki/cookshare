@@ -40,6 +40,11 @@ const props = defineProps<{
   /** 詳細を読んだ人の、このレシピの直近の記録の番号（myLast.id。なければ・読めなければ null）。預かりのコツを戻す記録（α の A） */
   myLastId: number | null
 }>()
+/**
+ * コツを送った PUT が 204 になった合図（3-2：SC90。詳細がみんなのコツを先頭から読み直す）。成功を知らせる 1 本だけで、
+ * 預かり・送信の作り（cookPlan.ts・cookExec.ts の決まり）には触れない。結果が分からない・失敗では出さない
+ */
+const emit = defineEmits<{ tipSent: [] }>()
 
 const cs = useCookShare()
 let alive = true
@@ -586,6 +591,8 @@ async function sendTip() {
     // 成功：預かりのコツを外す（送った文と、いまの欄の文のどちらか。ページが隠れたあと直して送った場合も、古い文を残さない。レビュー指摘 6b）。
     // 送っている間に直して離れた：直した文は、まだ送っていない書きかけとして預ける（戻ると開き直す。レビュー指摘 5）
     settle('ok', 'now')
+    // 3-2（SC90）：この画面にいて、同じ人のままなら、みんなのコツを読み直させる（離れた・人が変わったときは、読み直す欄がもうない）
+    if (alive && sameUser()) emit('tipSent')
     if (heldTip === sent.cookId && tipText.value === sent.body) heldTip = null
     if (panel.value?.cookId === sent.cookId) sentTipBody = sent.body
     if (!same()) {

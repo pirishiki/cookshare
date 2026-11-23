@@ -131,8 +131,9 @@ func checkRaceMatrix(ci string) []string {
 	return problems
 }
 
-// ci.yml のまとめ役の job（必須のチェックはこの 1 つだけ）：3 つのグループを待ち、成功以外は全部失敗にする。
-// always() がないと、グループが失敗したときこの job は「飛ばした」になり、必須のチェックが未報告のまま止まる
+// ci.yml のまとめ役の job（人が PR で見る -race の印はこの 1 つだけ）：3 つのグループを待ち、成功以外は全部失敗にする。
+// always() がないと、グループが失敗したときこの job は「飛ばした」になり、PR の印が赤にならず失敗に気づけない
+// （ルールセットは効かないが、作る・有料にしたときに必須のチェックへ登録できるよう、この形と名前を保つ）
 // （逆に、結果を success と比べないと、取り消し・飛ばしが緑に見える）
 func checkRaceAggregate(ci string) []string {
 	m := regexp.MustCompile(`(?s)\n  backend-race:\n(.*?)(?:\n  [a-z][a-z-]*:\n|$)`).FindStringSubmatch(ci)
@@ -141,10 +142,10 @@ func checkRaceAggregate(ci string) []string {
 	}
 	var problems []string
 	for _, want := range []string{
-		// ルールセットの必須のチェックに登録する名前そのもの。変わると、必須のチェックが未報告のまま待つ
+		// 人が PR で見る印の名前を保つため（ルールセットは効かないが、作る・有料にしたときに登録できるよう名前を変えない）
 		"name: backend-race（go test -race）\n",
 		"needs: backend-race-groups",
-		"if: ${{ always() }}",
+		"if: ${{ always() && github.event_name == 'pull_request' }}", // main への push ではグループを動かさないので、この job も PR のときだけ
 		"needs.backend-race-groups.result",
 		`!= "success"`,
 		"exit 1",
@@ -319,7 +320,7 @@ const goodAggregateCI = `jobs:
   backend-race:
     name: backend-race（go test -race）
     needs: backend-race-groups
-    if: ${{ always() }}
+    if: ${{ always() && github.event_name == 'pull_request' }}
     steps:
       - run: |
           if [ "${{ needs.backend-race-groups.result }}" != "success" ]; then
@@ -329,6 +330,128 @@ const goodAggregateCI = `jobs:
     name: y
 `
 
+// ci.yml の、どの job を main への push でも動かすか（2026-11-22。GitHub Actions の無料枠を守るため）。
+// 重い 4 つは PR のときだけ（`if: ... github.event_name == 'pull_request'`）、軽い 3 つはいつでも動かす
+// （軽い側に条件が付くと、main に入ったあとの確かめが黙って消える）。名前の一覧のほかに書き写さない
+var raceHeavyJobs = []string{"backend-race-groups", "backend-race", "linux-build", "infra", "scripts-test"}
+var raceLightJobs = []string{"backend", "frontend", "docs"}
+
+// job の本文（`  名前:` から次の job の頭まで）を取り出す
+func ciJobBlock(ci, job string) (string, bool) {
+	m := regexp.MustCompile(`(?s)\n  ` + regexp.QuoteMeta(job) + `:\n(.*?)(?:\n  [a-z][a-z-]*:\n|$)`).FindStringSubmatch(ci)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+func checkCIPushScope(ci string) []string {
+	var problems []string
+	// 条件は行の全文で縛る（2026-11-23。`|| true` を足すと、いつでも真になってすり抜けたため）。行末の # コメントだけは許す。
+	// まとめ役（backend-race）は always() つき、ほかの重い job は event_name だけの形に、ちょうど合うこと
+	prOnly := regexp.MustCompile(`(?m)^    if: \$\{\{ github\.event_name == 'pull_request' \}\}(?: +#.*)?$`)
+	aggOnly := regexp.MustCompile(`(?m)^    if: \$\{\{ always\(\) && github\.event_name == 'pull_request' \}\}(?: +#.*)?$`)
+	anyIf := regexp.MustCompile(`(?m)^    if: `)
+	for _, job := range raceHeavyJobs {
+		block, ok := ciJobBlock(ci, job)
+		want := prOnly
+		if job == "backend-race" {
+			want = aggOnly
+		}
+		switch {
+		case !ok:
+			problems = append(problems, "ci.yml に job「"+job+"」がありません")
+		case !want.MatchString(block) || len(anyIf.FindAllString(block, -1)) != 1:
+			problems = append(problems, "重い job「"+job+"」の条件が、PR のときだけ動かす形（"+want.String()+"）にちょうど合いません")
+		}
+	}
+	for _, job := range raceLightJobs {
+		block, ok := ciJobBlock(ci, job)
+		switch {
+		case !ok:
+			problems = append(problems, "ci.yml に job「"+job+"」がありません")
+		case strings.Contains(block, "github.event_name"):
+			problems = append(problems, "軽い job「"+job+"」に event_name の条件があります（main に入ったあとの確かめが消える）")
+		}
+	}
+	// main への push の取りこぼしを防ぐ：push のきっかけが残っていること
+	if !regexp.MustCompile(`(?m)^  push:\n    branches: \[main\]`).MatchString(ci) {
+		problems = append(problems, "ci.yml の on: に push（branches: [main]）がありません")
+	}
+	return problems
+}
+
+func TestRaceGroups_RealCIPushScope(t *testing.T) {
+	for _, p := range checkCIPushScope(readRepoFile(t, "../.github/workflows/ci.yml")) {
+		t.Error(p)
+	}
+}
+
+const goodPushScopeCI = `on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  backend:
+    name: a
+  backend-race-groups:
+    name: b
+    if: ${{ github.event_name == 'pull_request' }}
+  backend-race:
+    name: c
+    if: ${{ always() && github.event_name == 'pull_request' }}
+  frontend:
+    name: d
+  linux-build:
+    name: e
+    if: ${{ github.event_name == 'pull_request' }}
+  infra:
+    name: f
+    if: ${{ github.event_name == 'pull_request' }}
+  scripts-test:
+    name: g
+    if: ${{ github.event_name == 'pull_request' }}
+  docs:
+    name: h
+`
+
+// 悪い例は止まり、良い例は止まらない：どの job を main への push でも動かすか
+func TestRaceGroups_CheckPushScope_BadAndGood(t *testing.T) {
+	if p := checkCIPushScope(goodPushScopeCI); len(p) != 0 {
+		t.Fatalf("良い例が止まりました：%v", p)
+	}
+	// 良い例：行末の # コメントは許す（本物の ci.yml の形）
+	withComment := strings.Replace(goodPushScopeCI, "  infra:\n    name: f\n    if: ${{ github.event_name == 'pull_request' }}\n", "  infra:\n    name: f\n    if: ${{ github.event_name == 'pull_request' }}  # main への push では動かさない\n", 1)
+	if withComment == goodPushScopeCI {
+		t.Fatal("良い例（コメントつき）を作れていない")
+	}
+	if p := checkCIPushScope(withComment); len(p) != 0 {
+		t.Fatalf("良い例（行末のコメントつき）が止まりました：%v", p)
+	}
+	cond := "    if: ${{ github.event_name == 'pull_request' }}\n"
+	bad := map[string]string{
+		"重い job（infra）の条件が消えた":       strings.Replace(goodPushScopeCI, "  infra:\n    name: f\n"+cond, "  infra:\n    name: f\n", 1),
+		"重い job（linux-build）の条件が消えた": strings.Replace(goodPushScopeCI, "  linux-build:\n    name: e\n"+cond, "  linux-build:\n    name: e\n", 1),
+		"重い job（scripts-test）の条件が消えた": strings.Replace(goodPushScopeCI, "  scripts-test:\n    name: g\n"+cond, "  scripts-test:\n    name: g\n", 1),
+		"グループの job の条件が消えた":          strings.Replace(goodPushScopeCI, "  backend-race-groups:\n    name: b\n"+cond, "  backend-race-groups:\n    name: b\n", 1),
+		"まとめ役が always() だけ":           strings.Replace(goodPushScopeCI, "always() && github.event_name == 'pull_request'", "always()", 1),
+		"軽い job（backend）に条件が付いた":      strings.Replace(goodPushScopeCI, "  backend:\n    name: a\n", "  backend:\n    name: a\n"+cond, 1),
+		"軽い job（docs）に条件が付いた":         strings.Replace(goodPushScopeCI, "  docs:\n    name: h\n", "  docs:\n    name: h\n"+cond, 1),
+		"push のきっかけが消えた":              strings.Replace(goodPushScopeCI, "  push:\n    branches: [main]\n", "", 1),
+		"job の名前が変わった（検査から外れる）":      strings.Replace(goodPushScopeCI, "  infra:\n", "  infra-x:\n", 1),
+		// 2026-11-23（最初のレビューの任意 1）：条件の後ろに足して、いつでも真にする形。行の全文で縛る
+		"重い job（infra）の条件に || true":         strings.Replace(goodPushScopeCI, "  infra:\n    name: f\n"+cond, "  infra:\n    name: f\n    if: ${{ github.event_name == 'pull_request' || true }}\n", 1),
+		"重い job（infra）の条件の前に true ||":      strings.Replace(goodPushScopeCI, "  infra:\n    name: f\n"+cond, "  infra:\n    name: f\n    if: ${{ true || github.event_name == 'pull_request' }}\n", 1),
+		"まとめ役の条件に || true":                  strings.Replace(goodPushScopeCI, "always() && github.event_name == 'pull_request'", "always() && github.event_name == 'pull_request' || true", 1),
+		"重い job（infra）にまとめ役の always() の条件": strings.Replace(goodPushScopeCI, "  infra:\n    name: f\n"+cond, "  infra:\n    name: f\n    if: ${{ always() && github.event_name == 'pull_request' }}\n", 1),
+	}
+	for name, ci := range bad {
+		if len(checkCIPushScope(ci)) == 0 {
+			t.Errorf("悪い例「%s」が止まりませんでした", name)
+		}
+	}
+}
+
 // 悪い例は止まり、良い例は止まらない：まとめ役の job
 func TestRaceGroups_CheckAggregate_BadAndGood(t *testing.T) {
 	if p := checkRaceAggregate(goodAggregateCI); len(p) != 0 {
@@ -337,7 +460,8 @@ func TestRaceGroups_CheckAggregate_BadAndGood(t *testing.T) {
 	bad := map[string]string{
 		"まとめ役がない":           strings.Replace(goodAggregateCI, "  backend-race:\n", "  backend-other:\n", 1),
 		"job の名前が変わった":       strings.Replace(goodAggregateCI, "name: backend-race（go test -race）", "name: backend-race", 1),
-		"always() がない":       strings.Replace(goodAggregateCI, "    if: ${{ always() }}\n", "", 1),
+		"always() がない":       strings.Replace(goodAggregateCI, "    if: ${{ always() && github.event_name == 'pull_request' }}\n", "", 1),
+		"always() だけ（PR の条件がない）": strings.Replace(goodAggregateCI, "always() && github.event_name == 'pull_request'", "always()", 1),
 		"needs がない":          strings.Replace(goodAggregateCI, "    needs: backend-race-groups\n", "", 1),
 		"結果を見ない":            strings.Replace(goodAggregateCI, "needs.backend-race-groups.result", "needs.other.result", 1),
 		"success 以外を失敗にしない": strings.Replace(goodAggregateCI, `!= "success"`, `== "failure"`, 1),
