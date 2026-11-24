@@ -96,6 +96,11 @@ func (a *App) handleMarkRoute(w http.ResponseWriter, r *http.Request, k *markKin
 	case http.MethodDelete:
 		a.deleteMark(w, r, k, id)
 	default:
+		// 番号として読めない id は、メソッドによらず 404（コツ・なるほどの道と同じ。405 と 404 に分けない）
+		if id == 0 {
+			writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+			return
+		}
 		methodNotAllowed(w, "PUT, DELETE")
 	}
 }
@@ -311,6 +316,11 @@ func (a *App) handleDismissRoute(w http.ResponseWriter, r *http.Request, id int6
 		put = true
 	case http.MethodDelete:
 	default:
+		// 番号として読めない id は、メソッドによらず 404（定番・作りたいの道と同じ）
+		if id == 0 {
+			writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+			return
+		}
 		methodNotAllowed(w, "PUT, DELETE")
 		return
 	}

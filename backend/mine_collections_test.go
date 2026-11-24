@@ -479,6 +479,36 @@ func TestMine_MR14_MarkRoutes(t *testing.T) {
 	}
 }
 
+// MR14（レビュー N4）：番号として読めない id は、PUT・DELETE 以外のメソッドでも 404（405 に分けない）。コツ・なるほどの道と同じ。
+// PUT・DELETE は札（401）が先のまま。読める番号で PUT・DELETE 以外のときは今までどおり 405・Allow つき（「ある」の対）
+func TestMine_MR14_UnreadableIdAnyMethodIs404(t *testing.T) {
+	e := newRvEnv(t)
+	paths := []string{"/api/recipes/%s/staple", "/api/recipes/%s/want", "/api/cooks/%s/dismiss"}
+	for _, p := range paths {
+		for _, id := range []string{"abc", "0", "-1", "99999999999999999999", "1.5", "+1", "%00", "%FF"} {
+			for _, m := range []string{"GET", "POST", "PATCH", "HEAD"} {
+				for _, tok := range []string{e.a.access, ""} {
+					rec := e.call(m, fmt.Sprintf(p, id), nil, tok)
+					if rec.Code != 404 {
+						t.Errorf("%s %s（札 %q）= %d、期待 404（読めない番号は、メソッドによらず 404）", m, fmt.Sprintf(p, id), tok, rec.Code)
+					}
+				}
+			}
+			// PUT・DELETE は札が先
+			for _, m := range []string{"PUT", "DELETE"} {
+				assertErr(t, e.call(m, fmt.Sprintf(p, id), nil, ""), 401, "unauthorized")
+				assertErr(t, e.call(m, fmt.Sprintf(p, id), nil, e.a.access), 404, "not_found")
+			}
+		}
+		// ある の対：読める番号なら GET は 405 で、Allow は DELETE と PUT
+		rec := e.call("GET", fmt.Sprintf(p, "1"), nil, e.a.access)
+		assertErr(t, rec, 405, "method_not_allowed")
+		if got := allowSet(rec); got != "DELETE,PUT" {
+			t.Errorf("%s の Allow = %q、期待 DELETE と PUT", p, got)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // MR15：詳細の myWant・myStaple
 // ---------------------------------------------------------------------------
