@@ -224,7 +224,16 @@ void loadHead()
 
 // 人が変わった（別の人でログイン・ログアウト）：先頭から読み直す。読んでいる途中なら、その読み込みの終わりに読み直す
 watch(me, (id) => {
-  if (!alive || headLoading.value || id === listUser) return
+  if (!alive || id === listUser) return
+  // 前の人の行（mine の「消す」・押した状態）を、読み直しの返事が届くまでいまの人に見せない
+  // （見せると、前の人の状態で「付ける・外す」の向きが決まり、いまの人の操作が黙って使われない・前の人のコツへの「消す」が空振りする）。
+  // 読んでいる途中でも、行は先に空にする（途中の読み込みは、その終わりに人の変化を見て読み直す）
+  rows.value = []
+  nextBefore.value = null
+  moreLoading.value = false
+  moreFailed.value = false
+  phase.value = 'loading'
+  if (headLoading.value) return
   void loadHead()
 })
 // コツを送ったあと（SC90）：先頭から読み直す（自分の行が出る・置きかえなら文が変わる）

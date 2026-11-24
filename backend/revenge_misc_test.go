@@ -172,6 +172,7 @@ type planDriver struct {
 	inner driver.Driver
 	mu    *sync.Mutex
 	plans *[]string
+	match string // この文字を含む SQL の計画だけ控える（空なら "revenge_links"。3-3 の mine_misc_test.go は cooks・staples・wants で使う）
 }
 
 func (d planDriver) Open(name string) (driver.Conn, error) {
@@ -195,7 +196,11 @@ func (c *planConn) record(q string, plan string) {
 
 // explain は、q の EXPLAIN QUERY PLAN を、同じ接続で流して 1 つの文字（行を " / " でつなぐ）にする
 func (c *planConn) explain(ctx context.Context, q string, args []driver.NamedValue) {
-	if !strings.Contains(q, "revenge_links") || strings.HasPrefix(strings.TrimSpace(q), "EXPLAIN") {
+	needle := c.d.match
+	if needle == "" {
+		needle = "revenge_links"
+	}
+	if !strings.Contains(q, needle) || strings.HasPrefix(strings.TrimSpace(q), "EXPLAIN") {
 		return
 	}
 	x, ok := c.inner.(driver.QueryerContext)
@@ -279,6 +284,12 @@ var planDriverSeq int64
 // newPlanEnv は、newCountingEnv（arrange_helpers_test.go）と同じ作りで、計画を控える DB の環境を作る
 func newPlanEnv(t *testing.T) (*rvEnv, *[]string, *sync.Mutex) {
 	t.Helper()
+	return newPlanEnvMatching(t, "")
+}
+
+// newPlanEnvMatching は、match を含む SQL の計画を控える環境（match が空なら revenge_links）
+func newPlanEnvMatching(t *testing.T, match string) (*rvEnv, *[]string, *sync.Mutex) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "plan.db")
 	base, err := OpenStore(fileDSN(path))
 	if err != nil {
@@ -296,7 +307,7 @@ func newPlanEnv(t *testing.T) (*rvEnv, *[]string, *sync.Mutex) {
 	var plans []string
 	var mu sync.Mutex
 	name := fmt.Sprintf("sqlite-plan-%d", atomic.AddInt64(&planDriverSeq, 1))
-	sql.Register(name, planDriver{inner: inner, mu: &mu, plans: &plans})
+	sql.Register(name, planDriver{inner: inner, mu: &mu, plans: &plans, match: match})
 	db, err := sql.Open(name, fileDSN(path))
 	if err != nil {
 		t.Fatal(err)

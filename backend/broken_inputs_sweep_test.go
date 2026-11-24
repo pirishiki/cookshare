@@ -137,6 +137,8 @@ func (c *bsCtx) idFor(r *bsRoute) string {
 		return fmt.Sprint(c.ar)
 	case "t":
 		return fmt.Sprint(c.tip)
+	case "f":
+		return fmt.Sprint(c.fail) // A の fail の記録（3-3 の dismiss の相手。本人の fail の記録だけが相手になる）
 	}
 	return ""
 }
@@ -195,6 +197,17 @@ var bsRoutes = []*bsRoute{
 	{name: "received", method: "GET", tmpl: "/api/me/received", source: []string{"/api/me/received"}, queries: []string{"recipe"}, user: "A", readsAuth: true, want: 200},
 	// 3-2 の PR ②：物語を読む（RV32。決まりの本体は api-design-stage3.md の 3 節「物語を読む」。before は半角数字だけ）
 	{name: "stories", method: "GET", tmpl: "/api/me/stories", source: []string{"/api/me/stories"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
+	// 3-3 の ①：定番・作りたい・リベンジ待ち・もう気にしない（MR21。決まりの本体は api-design-stage3.md の 5 節。before は、
+	// リベンジ待ちは半角数字だけ・定番と作りたいは「<秒>-<レシピ番号>」）。並びは、付ける→読む→外す→dismiss（レシピ r は最後に消すので、その前）
+	{name: "put staple", method: "PUT", tmpl: "/api/recipes/{id}/staple", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
+	{name: "put want", method: "PUT", tmpl: "/api/recipes/{id}/want", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
+	{name: "my staples", method: "GET", tmpl: "/api/me/staples", source: []string{"/api/me/staples"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
+	{name: "my wants", method: "GET", tmpl: "/api/me/wants", source: []string{"/api/me/wants"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
+	{name: "delete staple", method: "DELETE", tmpl: "/api/recipes/{id}/staple", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
+	{name: "delete want", method: "DELETE", tmpl: "/api/recipes/{id}/want", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
+	{name: "revenge waiting", method: "GET", tmpl: "/api/me/revenge-waiting", source: []string{"/api/me/revenge-waiting"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
+	{name: "put dismiss", method: "PUT", tmpl: "/api/cooks/{id}/dismiss", idOf: "f", source: []string{"/api/cooks/"}, user: "A", readsAuth: true, want: 204},
+	{name: "delete dismiss", method: "DELETE", tmpl: "/api/cooks/{id}/dismiss", idOf: "f", source: []string{"/api/cooks/"}, user: "A", readsAuth: true, want: 204},
 	{name: "delete tip", method: "DELETE", tmpl: "/api/cooks/{id}/tip", idOf: "c", source: []string{"/api/cooks/"}, user: "B", readsAuth: true, want: 204},
 	{name: "logout", method: "POST", tmpl: "/api/auth/logout", source: []string{"/api/auth/logout"}, body: bsRefresh, want: 204,
 		tolerant: "logout は、知らない札・読めない札・文字でない値でも 204 にする決まり（2 回押しでも 204。api-design-minimum.md の logout の行）"},
@@ -204,13 +217,15 @@ var bsRoutes = []*bsRoute{
 
 // routeSuffixCalls は、ソースの strings.CutSuffix の呼び出し数。/api/recipes/{id}/diff・family（arrange_family.go の recipeSubPath）、
 // /cooks・/cooks/mine（cooks.go の cookRoute）、/api/cooks/{id}/tip（cooks.go の cookTipID）、
-// /api/recipes/{id}/tips（tips.go の recipeTipsID）、/api/tips/{id}/thanks（tips.go の tipThanksID）の 5 つ。
+// /api/recipes/{id}/tips（tips.go の recipeTipsID）、/api/tips/{id}/thanks（tips.go の tipThanksID）、
+// /api/recipes/{id}/staple・want（mine.go の recipeMarkRoute。2 つの末尾を 1 つの繰り返しで読むので、呼び出しは 1 つ）、
+// /api/cooks/{id}/dismiss（mine.go の cookDismissID）の 7 つ。
 // 増えたら、道の読み分けが増えたということなので、bsRoutes に足してこの数を直す
-const routeSuffixCalls = 5
+const routeSuffixCalls = 7
 
 // routeReaderFuncs は、道の後ろの部分・番号を読み分ける関数（それぞれ宣言は 1 つ）。
 // 新しい読み分けの関数が足されたら、bsRoutes と一緒にここへ足す（宣言の数は、足した名前だけ確かめる）
-var routeReaderFuncs = []string{"recipeSubPath", "cookRoute", "cookItemID", "cookTipID", "recipeTipsID", "tipThanksID", "parseRecipeID"}
+var routeReaderFuncs = []string{"recipeSubPath", "cookRoute", "cookItemID", "cookTipID", "recipeTipsID", "tipThanksID", "recipeMarkRoute", "cookDismissID", "parseRecipeID"}
 
 // nonRouteLiterals は、"/api…" の文字列のうち、道ではないもの（画面の道かどうかの判定に使う接頭辞）
 var nonRouteLiterals = map[string]string{
@@ -218,6 +233,9 @@ var nonRouteLiterals = map[string]string{
 	"/api/": "web.go の isAPIPath：/api/ で始まる",
 	// logging.go の routeLabel：ログに書く道の名前（{id} を含む。道そのものではない）
 	"/api/cooks/{id}/tip":          "logging.go のログ用の道の名前",
+	"/api/cooks/{id}/dismiss":      "logging.go のログ用の道の名前（3-3 の ①）",
+	"/api/recipes/{id}/staple":     "mine.go の markStaple.route（ログ用の道の名前。3-3 の ①）",
+	"/api/recipes/{id}/want":       "mine.go の markWant.route（ログ用の道の名前。3-3 の ①）",
 	"/api/tips/{id}/thanks":        "logging.go のログ用の道の名前",
 	"/api/recipes/{id}/tips":       "logging.go のログ用の道の名前",
 	"/api/cooks/{id}":              "logging.go のログ用の道の名前",
@@ -936,14 +954,20 @@ var bsUnknownPaths = []string{
 	"/api/recipes/1/tips/", "/api/recipes/1/tips/x", "/api/recipes/1/Tips", "/api/recipes/%FF/tips", "/api/me", "/api/me/", "/api/me/received/", "/api/me/received/x", "/api/me/Received", "/api/me/%00",
 	// 3-2 の PR ②：物語（RV32）
 	"/api/me/stories/", "/api/me/stories/x", "/api/me/Stories", "/api/me/stories%00", "/api/me/%FFstories",
+	// 3-3 の ①：リベンジ待ち・定番・作りたい・もう気にしない（MR21）
+	"/api/me/revenge-waiting/", "/api/me/revenge-waiting/x", "/api/me/Revenge-waiting", "/api/me/staples/", "/api/me/staples/x", "/api/me/Staples", "/api/me/staple",
+	"/api/me/wants/", "/api/me/wants/x", "/api/me/Wants", "/api/me/want", "/api/me/wants%00", "/api/me/%FFstaples",
+	"/api/recipes/1/staple/", "/api/recipes/1/staples", "/api/recipes/1/Staple", "/api/recipes/1/staple/x", "/api/recipes/%00/staple", "/api/recipes/%FF/staple",
+	"/api/recipes/1/want/", "/api/recipes/1/wants", "/api/recipes/1/Want", "/api/recipes/1/want/x", "/api/recipes/%00/want", "/api/recipes/%FF/want",
+	"/api/cooks/1/dismiss/", "/api/cooks/1/dismissed", "/api/cooks/1/Dismiss", "/api/cooks/1/dismiss/x", "/api/cooks/%00/dismiss", "/api/cooks/%FF/dismiss",
 	"/api/%00", "/api/%FF", "/api/%ED%A0%80", "/api/recipes/%FF/cooks/mine", "/api/cooks/%00/tip",
 	"/api/" + strings.Repeat("a", 100000),
 }
 
-// bsMinCells は、場所ごとの流すマス数の下限（実数。2026-11-21）
-const bsMinUnknown = 182 // 知らない道のマスの下限（実数。パスの一覧が空・短くなったら落ちる）
+// bsMinCells は、場所ごとの流すマス数の下限（実数。2026-11-21 に作り、2026-11-24 に 3-3 の ①の道を足して、そのとき流せた数に合わせ直した）
+const bsMinUnknown = 574 // 知らない道のマスの下限（実数。パスの一覧が空・短くなったら落ちる）
 
-var bsMinCells = map[bsPlace]int{plBody: 150, plField: 1075, plCT: 140, plPath: 130, plQuery: 80, plKey: 77, plAuth: 210, plMethod: 95}
+var bsMinCells = map[bsPlace]int{plBody: 150, plField: 1075, plCT: 140, plPath: 260, plQuery: 140, plKey: 119, plAuth: 420, plMethod: 170}
 
 // 「ある」の対：正しい入力は、全部の道で通る（壊れた入力が断られたのは、壊れていたからで、元の要求が悪いからではない）
 func TestBrokenSweep_ValidBaseRequestsSucceed(t *testing.T) {

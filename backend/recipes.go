@@ -100,6 +100,17 @@ type recipeListItem struct {
 // revenge_links を全部は読まない（TestRevenge_ListKindPlanUsesPrimaryKey が計画を確かめる。別名 rl はそのテストが見分けに使う）
 const listRevengeCol = `EXISTS (SELECT 1 FROM revenge_links rl WHERE rl.recipe_id = r.id)`
 
+// recipeCardColumns は、一覧の 1 件（recipeListItem）の列。レシピの一覧（listRecipes）と、定番・作りたいの一覧（mine.go）が同じ列を使う
+// （別々に書くと、欄が食いちがう。MR18 が「カードと同じ欄＋addedAt」を確かめる）。FROM は `recipes r JOIN users u ON u.id = r.user_id` が前提。
+// 子の数：自分を親にした行（輪。2.5 節で元のレシピ扱い）は数えない（k.id <> r.id）。索引 recipes_parent_id を使う。
+// アレンジ版か：親の番号があり、かつ自分の番号でない（輪は偽。IS NOT NULL だけにしない）。
+// 親が NULL のとき「偽 AND NULL」は偽になるので、値は 0 か 1 で NULL にならない
+const recipeCardColumns = `r.id, r.title, u.display_name,
+		                     (SELECT COUNT(*) FROM recipe_ingredients i WHERE i.recipe_id = r.id), r.created_at, r.updated_at,
+		                     (SELECT COUNT(*) FROM recipes k WHERE k.parent_recipe_id = r.id AND k.id <> r.id),
+		                     (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id),
+		                     ` + listRevengeCol
+
 // queryer は、問い合わせができるもの（*sql.DB と *sql.Tx の両方が当てはまる）。
 // トランザクションの中では tx を渡す（接続が 1 本なので、中で db を使うと止まる）
 type queryer interface {
@@ -1018,11 +1029,7 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 	// 子の数：自分を親にした行（輪。2.5 節で元のレシピ扱い）は数えない（k.id <> r.id）。索引 recipes_parent_id を使う。
 	// アレンジ版か：親の番号があり、かつ自分の番号でない（輪は偽。IS NOT NULL だけにしない）。
 	// 親が NULL のとき「偽 AND NULL」は偽になるので、値は 0 か 1 で NULL にならない
-	const cols = `SELECT r.id, r.title, u.display_name,
-	                     (SELECT COUNT(*) FROM recipe_ingredients i WHERE i.recipe_id = r.id), r.created_at, r.updated_at,
-	                     (SELECT COUNT(*) FROM recipes k WHERE k.parent_recipe_id = r.id AND k.id <> r.id),
-	                     (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id),
-	                     ` + listRevengeCol + `
+	const cols = `SELECT ` + recipeCardColumns + `
 	                FROM recipes r JOIN users u ON u.id = r.user_id`
 	var rows *sql.Rows
 	var err error

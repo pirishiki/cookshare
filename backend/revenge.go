@@ -64,6 +64,21 @@ const storiesQuery = `SELECT f.id, f.recipe_id, f.recipe_title, f.reasons, f.not
  ORDER BY g.id DESC
  LIMIT ?3`
 
+// storyFormedExists は、外側の失敗の記録 c（c.id）について、「物語が成立している」かを答える条件（?1＝自分）。
+// リベンジ待ち（mine.go の waitingWalkQuery・waitingFullQuery）が使う。成立の決まりは storiesQuery と同じ（本体は api-design-stage3.md の 3 節「物語を読む」）：
+//   - その記録を cook_id に持つリベンジ版 V（revenge_links）に、自分の good が付いている（同じレシピの普通の good は成立にしない）
+//   - V が実在するなら、V の作者が自分であること（storiesQuery の呼ぶ側の確認：作者が自分でない壊れた行は、物語に出さない＝成立していない）。
+//     V が消えていれば、物語は残る（V が消えても成立のまま。9 節）
+//
+// 結合の順は CROSS JOIN で sl（revenge_links を索引 revenge_links_cook_id で cook_id から引く）→ sg に固定する。固定しないと、計画が
+// 自分の記録を全部なめて（sg が先）から sl を引く順になり、自分の記録の数に比例して 1 件ごとに遅くなる（MR22 の計画の確かめで見つけた）
+//
+// 物語の成立の判定を変えるときは、storiesQuery・readStoryRows とここを一緒に直す（テストの MR9・RV の全マスが両方を見る）
+const storyFormedExists = `EXISTS (SELECT 1 FROM revenge_links sl
+	  CROSS JOIN cooks sg ON sg.recipe_id = sl.recipe_id AND sg.result = 'good' AND sg.user_id = ?1
+	  LEFT JOIN recipes sv ON sv.id = sl.recipe_id
+	 WHERE sl.cook_id = c.id AND (sv.id IS NULL OR sv.user_id = ?1))`
+
 // listStories は、自分の物語（新しい順＝goodCook.id の大きい順・20 件ずつ）。判定の順：札（401）→ ? の値が URL として読めない（400。fields なし）→
 // before の形（400 fields.before。半角数字だけで 1 以上。2 つ付いたら最初の値）→ 読む
 func (a *App) listStories(w http.ResponseWriter, r *http.Request) {

@@ -257,7 +257,7 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 3. 足し忘れ・2 つの script の食いちがいは、`go test` の `TestScriptTableListsMatchStore`（サーバーが実際に作る表と照らす）と `scripts/test` の S3 が落ちて知らせる。
 4. **`AUTOINCREMENT` の表（番号が外に出る表）を足したら、`scripts/restore.sh` の `SEQ_TABLES`（戻すときに番号を 10 億進める表）にも足す**。足さない表は、`backend/seq_tables_test.go` の「進めない表」に理由を書く（足し忘れると、戻したあとに番号が使い回される。同じ test が、どちらにもない表を見つけて落ちる）。
 5. 表を消すときは、`REQUIRED_TABLES`・`ADDED_LATER_TABLES` からも消す（同じテストが落ちる）。必須の表を消すと、その表を確かめていた意味（空の DB を見分ける）が減らないかを見る。
-5. `programs/restore.sh`・`backup.sh` を置き直す（5.2 の 4）。
+6. `programs/restore.sh`・`backup.sh` を置き直す（5.2 の 4）。
 
 ### 4.6 DB が上限に達したとき（`storage_full`。2026-11-19）
 
