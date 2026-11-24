@@ -148,7 +148,7 @@ done
 #    2026-11-20（3-1 の画面の PR）：第 3 段階の場面（screen-design-stage3.md の SC・scenarios-stage3.md の CK・TP）も足した
 #    （SC21〜 を足したとき、README の表の「SC1〜SC20」が古いままになる形を止める）
 #    2026-11-22（3-2 の PR ②のレビュー）：scenarios-stage3.md の RV も足した（設計書の 14 節が「RV1〜RV7 と RV8 以降」と古い形だったため）
-for pair in docs/scenarios-limits.md:LM docs/scenarios-limits.md:LF docs/screen-design-stage3.md:SC docs/scenarios-stage3.md:CK docs/scenarios-stage3.md:TP docs/scenarios-stage3.md:RV; do
+for pair in docs/scenarios-limits.md:LM docs/scenarios-limits.md:LF docs/screen-design-stage3.md:SC docs/scenarios-stage3.md:CK docs/scenarios-stage3.md:TP docs/scenarios-stage3.md:RV docs/scenarios-stage3.md:MR; do
   table=${pair%%:*}
   pfx=${pair##*:}
   # 場面の行が 1 つもないとき（grep が失敗するとき）も、無言で止まらず、次の接頭辞へ進む

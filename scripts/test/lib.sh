@@ -19,12 +19,12 @@ STORE_GO="$REPO_ROOT/backend/store.go"
 BASH_BIN="$(command -v bash)"
 ORIG_PATH="$PATH"
 
-# アプリの表 16 こ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes・post_log・cooks・cook_keys・tips・write_log・tip_thanks・revenge_links は migrate が作る）。
+# アプリの表 18 こ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes・post_log・cooks・cook_keys・tips・write_log・tip_thanks・revenge_links・wants・staples は migrate が作る）。
 # 増えたら ここ・APP_SCHEMA・script の ADDED_LATER_TABLES を直す（infrastructure.md 4.5）
 # （S3 のテストが store.go と照らして、足し忘れを見つける）
-APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links)
+APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples)
 # 中身を比べる表（refresh_tokens は revoked が変わるので別に比べる）
-PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links)
+PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples)
 
 # 戻した DB の持ち主（C4）。root（Docker）で動くときは nobody にして、持ち主を変える処理が本当に効いたかを見る
 if [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
@@ -146,6 +146,18 @@ CREATE TABLE IF NOT EXISTS tip_thanks (
 CREATE TABLE IF NOT EXISTS revenge_links (
 	recipe_id INTEGER PRIMARY KEY,
 	cook_id   INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wants (
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (user_id, recipe_id)
+);
+CREATE TABLE IF NOT EXISTS staples (
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (user_id, recipe_id)
 );
 "
 
@@ -1067,6 +1079,8 @@ INSERT INTO cook_keys(user_id,key,cook_id) VALUES (2,'ck-$tag',1);
 INSERT INTO tips(id,cook_id,recipe_id,user_id,body,created_at) VALUES (1,1,1,2,'コツ-$tag','2026-11-07T00:00:00Z');
 INSERT INTO tip_thanks(tip_id,user_id) VALUES (1,1);
 INSERT INTO revenge_links(recipe_id,cook_id) VALUES (2,2);
+INSERT INTO wants(user_id,recipe_id,created_at) VALUES (2,1,'2026-11-07T00:00:00Z');
+INSERT INTO staples(user_id,recipe_id,created_at) VALUES (1,2,'2026-11-07T00:00:00Z');
 INSERT INTO write_log(user_id,kind,created_at) VALUES (2,'cook','2026-11-07T00:00:00Z'),(2,'tip','2026-11-07T00:00:00Z');
 SQL
 }

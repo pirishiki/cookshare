@@ -1603,11 +1603,11 @@ DELETE FROM sqlite_sequence WHERE name = 'cooks';"
   assert_restore_success "$FAKE_DB"
   assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000007" "行がなかった cooks の番号"
 
-  CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log・tip_thanks・revenge_links の表がない）"
+  CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log・tip_thanks・revenge_links・wants・staples の表がない）"
   reset_restore_state
   reset_fake_logs
   prep_object
-  db_sql "$FAKE_OBJECT" "DROP TABLE revenge_links; DROP TABLE tip_thanks; DROP TABLE tips; DROP TABLE cook_keys; DROP TABLE cooks; DROP TABLE write_log;"
+  db_sql "$FAKE_OBJECT" "DROP TABLE revenge_links; DROP TABLE tip_thanks; DROP TABLE tips; DROP TABLE cook_keys; DROP TABLE cooks; DROP TABLE write_log; DROP TABLE wants; DROP TABLE staples;"
   assert_eq "$(seq_of "$FAKE_OBJECT" cooks)" "なし" "（準備）cooks の行が消えていない"
   run_script restore
   assert_rc 0
@@ -1641,6 +1641,34 @@ test_R43e_revenge_links_old_and_new_backup() {
   assert_restore_success "$FAKE_DB"
   assert_eq "$(db_sql "$FAKE_DB" "SELECT group_concat(recipe_id || ':' || cook_id, ',') FROM (SELECT * FROM revenge_links ORDER BY recipe_id);")" "2:2,7:1" "revenge_links の行"
   assert_eq "$(seq_of "$FAKE_DB" revenge_links)" "なし" "番号を持たない revenge_links の番号の行ができた"
+}
+
+test_R43f_wants_staples_old_and_new_backup() {
+  describe "R43f（第 3 段階 3-3 の ①。scenarios-stage3.md の MR20）: 古いバックアップに wants・staples の表がなくても戻せる。表がある版は行もそのまま戻る。どちらも番号を持たないので、番号を進める表にはない（sqlite_sequence に行ができない）"
+  new_ws
+  need_script restore || return 0
+  CTX="wants・staples の表がない古いバックアップ"
+  prep_object
+  db_sql "$FAKE_OBJECT" "DROP TABLE wants; DROP TABLE staples;"
+  assert_eq "$(db_sql "$FAKE_OBJECT" "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('wants', 'staples');")" "0" "（準備）wants・staples の表が消えていない"
+  run_script restore
+  # 表がない版は、アプリの表の全部（assert_restore_success の確かめ）がそろわないので、R43e と同じ形で確かめる
+  assert_rc 0
+  assert_exists "$FAKE_DB" "DB が本物の場所に置かれている"
+  assert_eq "$(db_sql "$FAKE_DB" "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('wants', 'staples');")" "0" "表がない版を戻したのに wants・staples ができた（サーバーが起動で作る）"
+  assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000002" "cooks の番号（今までどおり進める）"
+
+  CTX="wants・staples の表に行がある版（行もそのまま戻る）"
+  reset_restore_state
+  reset_fake_logs
+  prep_object
+  db_sql "$FAKE_OBJECT" "INSERT INTO wants (user_id, recipe_id, created_at) VALUES (1, 2, '2026-11-08T00:00:00Z'); INSERT INTO staples (user_id, recipe_id, created_at) VALUES (2, 1, '2026-11-08T00:00:00Z');"
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_eq "$(db_sql "$FAKE_DB" "SELECT group_concat(user_id || ':' || recipe_id, ',') FROM (SELECT * FROM wants ORDER BY user_id, recipe_id);")" "1:2,2:1" "wants の行"
+  assert_eq "$(db_sql "$FAKE_DB" "SELECT group_concat(user_id || ':' || recipe_id, ',') FROM (SELECT * FROM staples ORDER BY user_id, recipe_id);")" "1:2,2:1" "staples の行"
+  assert_eq "$(seq_of "$FAKE_DB" wants)" "なし" "番号を持たない wants の番号の行ができた"
+  assert_eq "$(seq_of "$FAKE_DB" staples)" "なし" "番号を持たない staples の番号の行ができた"
 }
 
 test_R43b_sequence_jump_failures() {
