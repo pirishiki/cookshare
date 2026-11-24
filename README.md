@@ -10,15 +10,54 @@
 
 ## いまの状態
 
-Go ＋ Vue ＋ SQLite で作っています。**第 1 段階（レシピの投稿・編集・削除と、AWS への 1 回目のデプロイ）は済み、第 2 段階（アレンジ・差分・家系図・一覧の「アレンジが多い順」）は、サーバー・画面とも作り終え、手元の通しの確認（e2e）も済んでいます。作成数・DB の大きさの上限（429）は、サーバーも画面（帯に理由を出す・入力を残す）も入りました（見た目は手元の Chrome の e2e で確かめ済み）。第 3 段階（「作ってみた」など）の設計書は書きました（3-5 写真は方針だけ）。3-1「作ってみた」は、サーバーと画面（詳細の「😋 おいしかった」「😅 ちょっと失敗」・成功の画面のコツ・作者への失敗の理由のまとめ）まで作りました。次は、第 3 段階の残り（3-2 から）と、2 回目のデプロイです。**
+Go ＋ Vue ＋ SQLite で作っています。3 つの段階に分けて作っています。
 
-| 部分 | できていること | まだのこと |
+| 段階 | 中身 | 状態 |
 | --- | --- | --- |
-| サーバー（`backend/`） | ユーザー登録・ログイン・ログアウト／レシピの投稿・一覧（並びかえ：新しい順・更新順・アレンジが多い順〈2-7〉。1 件に子の数・アレンジ版かの印）・詳細・編集・削除／アレンジの投稿・差分（`/api/recipes/{id}/diff`）・家系図（`/api/recipes/{id}/family`）／構造化ログ（JSON 1 行）／画面のファイルを埋め込んで配る・生きているかの確認（`/api/healthz`）／「作ってみた」の記録・読む・消す・あとからのコツ（`PUT /api/cooks/{id}/tip`）・詳細の作った人の数（3-1）／みんなのコツの一覧・なるほど・コツを消す・届いたこと（3-2 の PR ①。一覧の自分の行の `cookId` は PR ③）／リベンジ版の投稿（`revengeOf`）・詳細と家系図と一覧の `kind`・物語（`GET /api/me/stories`）（3-2 の PR ②）／リベンジ待ち（`GET /api/me/revenge-waiting`）・もう気にしない（`PUT`／`DELETE /api/cooks/{id}/dismiss`）・自分の定番と作りたい（`GET /api/me/staples`・`/api/me/wants`、`PUT`／`DELETE /api/recipes/{id}/staple`・`/want`）・詳細の `myWant`・`myStaple`（3-3 の PR ①） | マイ記録の画面・リベンジ版を作る入口（3-3 の PR ②）・お気に入り・コメント・フォロー・写真（第 3 段階の残り） |
-| 画面（`frontend/`） | 登録・ログイン・一覧・詳細・削除・投稿・編集／同時編集（409）の画面・「新しいレシピとして投稿し直す」／PWA（ホーム画面に追加できる）／詳細の「アレンジ元」・差分・家系図／「アレンジして作る」画面（親の中身を入れて書き換え、投稿できる）／一覧の「アレンジが多い順」のチップと「🌱 アレンジ N 件」「🌱 アレンジ版」の印・読み進める間の帯（2-7。通しの確認〈e2e の E1〜E6〉・上限の 429 の帯〈L1・L2〉も済み：235 OK）／詳細の「作ってみた」（3-1：😋・😅 と理由・自分だけのメモ・成功の画面のコツ・前回の一言・作者への失敗の理由のまとめ。通しの確認〈e2e の C〉も済み：全体で 353 OK・0 NG、2026-11-20）／詳細の「みんなのコツ」（なるほど・自分のコツを消す・もっと見る・先頭から読み直す）・作者の「作ってくれた人」（届いたこと）・一覧／詳細／家系図の「🔁 リベンジ版」の印（3-2 の PR ③。通しの確認〈e2e の C の SC93〉も済み：全体で 547 OK・0 NG、2026-11-23） | マイ記録・お気に入り・コメント・フォローなどの第 3 段階の残り |
-| バックアップ | SQLite を S3 へ取る・戻す script（`scripts/backup.sh`・`scripts/restore.sh`）。本物の AWS でも動かして確かめた | - |
-| AWS（`infra/`） | Terraform の設計図。1 回目のデプロイは本物の AWS（シドニー）で動かして確かめ、確認のあと片づけた（**いまは作っていない**） | 2 回目のデプロイ（提出の前） |
-| テスト | サーバー（Go）・画面（vitest）・バックアップ script・Terraform の各テスト。**件数は書かない**（書くと、テストを足すたびに文書が古くなる。件数は CI の結果と、手元の `go test`・`npm test` の出力で見る。2026-11-19 の上限の PR で、件数の食いちがいが再レビューで出たため） | - |
+| 第 1 段階 | レシピの投稿・編集・削除、画面、AWS への 1 回目のデプロイ | ✅ 済み |
+| 第 2 段階 | アレンジ・差分・家系図・一覧の「アレンジが多い順」。作成数・DB の大きさの上限（429）。手元の通しの確認（e2e）も済み | ✅ 済み |
+| 第 3 段階 | 「作ってみた」・みんなのコツ・リベンジ版・マイ記録・お気に入り・コメント・フォロー・写真（3-5 写真は方針だけ） | 🔧 作っている最中（3-3 のサーバーまで） |
+| 2 回目のデプロイ | 完成した全部を AWS に出す | ⏳ これから（提出の前） |
+
+### できていること
+
+**サーバー（`backend/`）**
+
+- ユーザー登録・ログイン・ログアウト
+- レシピ：投稿・一覧・詳細・編集・削除
+  - 一覧の並びかえ（新しい順・更新順・アレンジが多い順）。1 件ごとに、子の数とアレンジ版かの印
+- アレンジ：投稿・差分（`/api/recipes/{id}/diff`）・家系図（`/api/recipes/{id}/family`）
+- 作ってみた（3-1）：記録・読む・消す・あとからのコツ・詳細の「作った人の数」
+- みんなのコツ（3-2）：一覧・なるほど・コツを消す・作者への「届いたこと」
+- リベンジ版（3-2）：投稿（`revengeOf`）・詳細／家系図／一覧の印（`kind`）・物語（`GET /api/me/stories`）
+- マイ記録（3-3 の①）
+  - リベンジ待ち（`GET /api/me/revenge-waiting`）と「もう気にしない」（`PUT`／`DELETE /api/cooks/{id}/dismiss`）
+  - 自分の定番と作りたい（`GET /api/me/staples`・`/api/me/wants`、`PUT`／`DELETE /api/recipes/{id}/staple`・`/want`）
+  - 詳細に `myWant`・`myStaple`
+- 構造化ログ（JSON 1 行）・画面のファイルを埋め込んで配る・生きているかの確認（`/api/healthz`）
+
+**画面（`frontend/`）**
+
+- 登録・ログイン・一覧・詳細・削除・投稿・編集
+- 同時編集（409）の画面と、「新しいレシピとして投稿し直す」
+- PWA（ホーム画面に追加できる）
+- アレンジ：詳細の「アレンジ元」・差分・家系図・「アレンジして作る」画面
+- 一覧：「アレンジが多い順」のチップと、「🌱 アレンジ N 件」「🌱 アレンジ版」の印
+- 詳細の「作ってみた」：😋・😅 と理由・自分だけのメモ・成功の画面のコツ・前回の一言・作者への失敗の理由のまとめ
+- 詳細の「みんなのコツ」：なるほど・自分のコツを消す・もっと見る・先頭から読み直す
+- 作者の「作ってくれた人」と、一覧／詳細／家系図の「🔁 リベンジ版」の印
+- 通しの確認（手元の Chrome の e2e）：547 OK・0 NG（2026-11-23）
+
+**そのほか**
+
+- バックアップ：SQLite を S3 へ取る・戻す script（`scripts/backup.sh`・`scripts/restore.sh`）。本物の AWS でも動かして確かめた
+- AWS（`infra/`）：Terraform の設計図。1 回目のデプロイは本物の AWS（シドニー）で確かめ、片づけた（**いまは作っていない**）
+- テスト：サーバー（Go）・画面（vitest）・バックアップ script・Terraform の各テスト。**件数は書かない**（書くと、テストを足すたびに文書が古くなる。件数は CI の結果と、手元の `go test`・`npm test` の出力で見る）
+
+### まだのこと
+
+- 第 3 段階の残り：マイ記録の画面とリベンジ版を作る入口（3-3 の②）・お気に入りとコメント（3-4）・写真（3-5）・フォロー（3-6）
+- 2 回目のデプロイ（提出の前）
 
 ## 技術スタック
 
@@ -59,7 +98,21 @@ Go ＋ Vue ＋ SQLite で作っています。**第 1 段階（レシピの投�
 | --- | --- | --- |
 | バージョン管理 | Git・GitHub（今は private。提出前に public にする） | Git 2.56.0 |
 | コンテナー | Docker（PostgreSQL に切りかえる場合などに使う） | 29.9.2 |
-| 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。PR のたびに全部、main に入るたびには軽い 3 つ（`go test`・画面・`docs`）だけ（2026-11-22 から。GitHub Actions の無料枠を守るため。重い 4 つ〔-race・linux-build・infra・scripts-test〕は PR のときだけ。`backend/race_groups_test.go` が止める）、サーバーの `go test` と `go test -race`（`-race` は重いテストを別の job に出して 3 つに分け、同時に動かす。`scripts/race-groups.sh`）、画面の `npm ci`・`npm run lint`（テストの品質の検査。[docs/test-quality-lint.md](docs/test-quality-lint.md)）・ビルド・`npm test`、`scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている）を動かす。ほかに、`infra`（シェルの台本を ShellCheck で検査。Terraform の設計図 `infra/` に fmt・validate・`terraform test`（偽の provider）・`scripts/test/infra-static.sh`・TFLint・Trivy）と、`scripts-test`（バックアップを取る・戻す script のテストと、`go test -race` の分け方の script〔`scripts/race-groups.sh`。場面 G1〜G12〕のテスト。偽の `aws` を使い、AWS には何もしない。root で動かし、SKIP が 1 つでもあれば失敗）、`docs`（`scripts/check-docs.sh`：文書〔`docs/*.md` と `CLAUDE.md`〕が README の一覧表に載っているか・相対リンクの先があるか・コードの枠が閉じているか・行番号で文書の中を指す参照がないか・「X.md の N 節」の題が参照先にあるか・場面の番号の範囲が表と合うか・本体の言い切りが同じ行に 2 つないか。検査の中身の本体は、script の冒頭の説明） | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
+| 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。中身は下の「自動チェック（CI）」の表 | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
+
+### 自動チェック（CI）
+
+コードを変えるたびに、GitHub Actions（`.github/workflows/ci.yml`）が自動で確かめます。**PR のときは全部、`main` に入ったときは軽い 3 つだけ**動きます（2026-11-22 から。GitHub Actions の無料枠を守るため。この分け方が崩れていないかは、`backend/race_groups_test.go` が確かめます）。
+
+| job | 何を確かめるか | いつ動くか |
+| --- | --- | --- |
+| backend | サーバーの `go test` | いつも |
+| frontend | 画面の `npm ci`・`npm run lint`（テストの品質の検査。[docs/test-quality-lint.md](docs/test-quality-lint.md)）・ビルド・`npm test` | いつも |
+| docs | `scripts/check-docs.sh`。文書（`docs/*.md` と `CLAUDE.md`）が、README の一覧表に載っているか・リンク先があるか・コードの枠が閉じているか・「X.md の N 節」の題が参照先にあるか・場面の番号の範囲が表と合うか、など。くわしくは script の冒頭の説明 | いつも |
+| backend-race（まとめ役）と backend-race-groups（3 つ） | `go test -race`。重いテストを別の job に出して 3 つに分け、同時に動かす（`scripts/race-groups.sh`）。まとめ役が 3 つの結果をまとめる | PR のときだけ |
+| linux-build | `scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている） | PR のときだけ |
+| infra | シェルの台本を ShellCheck で検査。Terraform の設計図（`infra/`）に fmt・validate・`terraform test`（偽の provider）・`scripts/test/infra-static.sh`・TFLint・Trivy | PR のときだけ |
+| scripts-test | バックアップを取る・戻す script のテストと、`go test -race` の分け方の script（`scripts/race-groups.sh`。場面 G1〜G12）のテスト。偽の `aws` を使い、AWS には何もしない。root で動かし、SKIP が 1 つでもあれば失敗 | PR のときだけ |
 
 ## 起動方法
 
