@@ -464,6 +464,34 @@ describe('SC88：自分のコツ・人が変わる・403', () => {
     expect(alertText(ctx), '前の人の「分かりません」を出さない').toBe('')
   })
 
+  // 2026-11-24（3-3 の最初の見直し・宿題）：同じ画面のまま人が変わったあと、読み直しの返事が届くまでの間、前の人の行
+  // （前の人の mine の「消す」・前の人の押した状態）をいまの人に見せて押させない（押すと、前の人の状態で向きが決まり、いまの人の操作が黙って使われない）
+  it.each([['ログアウト'], ['別の人でログイン']])('同じ画面のまま人が変わった（%s）：読み直しの返事が届くまで、前の人の行を出さない', async (how) => {
+    const w = tipsWorld()
+    const mine = w.api.seedTip({ user: w.me, recipe: w.r1, body: '自分の' })
+    const theirs = w.api.seedTip({ user: w.other, recipe: w.r1, body: '他人の', thankedBy: [w.me] })
+    const ctx = await open(w)
+    expect(isPressed(ctx, theirs.tipId), '前の人は付けている').toBe(true)
+    expect(deleteBtn(ctx, mine.tipId), '前の人の自分のコツには「消す」がある').not.toBeNull()
+    const gate = w.api.hold(isTipsGet) // 読み直しの返事を止める
+    if (how === 'ログアウト') await logoutInPlace(ctx)
+    else {
+      await ctx.openMenu()
+      await ctx.press('ログアウト')
+      await settle(4)
+      await csOf(ctx).session.login(w.third.email, w.third.password)
+      await settle(6)
+    }
+    expect(gate.pending, '読み直しの要求が本当に止まっている').toBeGreaterThanOrEqual(1)
+    expect(thanksBtn(ctx, theirs.tipId), '返事が届くまで、前の人の押した状態のボタンを出さない').toBeNull()
+    expect(deleteBtn(ctx, mine.tipId), '返事が届くまで、前の人の「消す」を出さない').toBeNull()
+    gate.releaseAll()
+    await settle(8)
+    expect(isPressed(ctx, theirs.tipId), '届いたら、いまの人の状態で出る（ある の対）').toBe(false)
+    expect(deleteBtn(ctx, mine.tipId), '前の人のコツは、いまの人には他人のコツ').toBeNull()
+    expect(thanksBtn(ctx, mine.tipId)).not.toBeNull()
+  })
+
   it('送っている間に人が変わったら、返事（成功も失敗も）は、いまの行に混ぜない', async () => {
     const w = tipsWorld()
     const t = oneTip(w, false)
