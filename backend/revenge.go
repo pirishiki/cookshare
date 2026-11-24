@@ -65,7 +65,7 @@ const storiesQuery = `SELECT f.id, f.recipe_id, f.recipe_title, f.reasons, f.not
  LIMIT ?3`
 
 // storyFormedExists は、外側の失敗の記録 c（c.id）について、「物語が成立している」かを答える条件（?1＝自分）。
-// リベンジ待ち（mine.go の waitingQuery）が使う。成立の決まりは storiesQuery と同じ（本体は api-design-stage3.md の 3 節「物語を読む」）：
+// リベンジ待ち（mine.go の waitingWalkQuery・waitingFullQuery）が使う。成立の決まりは storiesQuery と同じ（本体は api-design-stage3.md の 3 節「物語を読む」）：
 //   - その記録を cook_id に持つリベンジ版 V（revenge_links）に、自分の good が付いている（同じレシピの普通の good は成立にしない）
 //   - V が実在するなら、V の作者が自分であること（storiesQuery の呼ぶ側の確認：作者が自分でない壊れた行は、物語に出さない＝成立していない）。
 //     V が消えていれば、物語は残る（V が消えても成立のまま。9 節）

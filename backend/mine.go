@@ -385,15 +385,44 @@ type waitingJSON struct {
 	CanRevenge bool            `json:"canRevenge"`
 }
 
-// waitingQuery は、自分（?1）のリベンジ待ちを、記録の番号が ?2 より小さいものから、大きい順に ?3 件読む。
-// 順番が決まり：
-//  1. latest＝自分の fail の記録を、レシピごとに最新の 1 件（cooks.id が最大）に絞る。**ここが先**。
-//     before や「外されていない」を先にかけると、最新の失敗が外されたとき・目印より後ろのとき、古い失敗が「最新」として戻ってくる（MR2・MR8）
+// リベンジ待ちの決まり（結果の意味。本体は api-design-stage3.md の 5 節「リベンジ待ちの決まり」）：
+//  1. 自分の fail の記録のうち「そのレシピの最新の fail（cooks.id が最大）」だけが候補。**最新かどうかは、before・外し済みに関係なく全部の記録で決める**。
+//     before や「外されていない」を先にかけると、最新の失敗が外されたとき・目印より後ろのとき、古い失敗が「最新」として戻ってくる（MR2・MR8・MR17）
 //  2. その 1 件が、外されていない（dismissed_at なし）・物語が成立していない（storyFormedExists）ものだけ
 //  3. 新しい順（cook.id の大きい順）・before（cook.id より前）・LIMIT
 //
-// 自分の fail の記録を user_id の索引（cooks_user_recipe）で引いて集計するので、表を全部は読まない（測った数は api-design-stage3.md の 4 節）
-const waitingQuery = `WITH latest AS (
+// 読み方は 2 通り（結果は同じ。速さだけがちがう。測った数は api-design-stage3.md の 4 節「速さ（測った数）」）：
+//   - 歩く形（waitingWalkQuery）：自分の fail の記録を、新しい順に索引でたどり、1 行ずつ「最新か」「外されていないか」「成立していないか」を確かめて、
+//     20 件（余裕を持って 21 件）で止まる。**読む行は番号の範囲（窓。waitingWindow 件ぶん）の中だけ**で、全部を集計しない。20 件に届かなければ窓を下へ進める（最大 waitingMaxRounds 枚）。
+//     「最新か」は、同じレシピにもっと新しい fail が 1 件でもあるかを、索引で 1 回引いて確かめる（NOT EXISTS）。
+//   - 全部集計する形（waitingFullQuery）：レシピごとの最新を全部作ってから絞る。歩く形が窓の中で 20 件に届かず、窓の外にも続きがありうるときだけ使う
+//     （同じレシピに fail が何万件も重なって、新しい行がほとんど「最新でない」ときは、歩くより集計のほうが速い）。
+//
+// 窓の使い方・切りかえは readWaitingPage を見る。
+var waitingWindow = 5000 // 歩く形が 1 回に調べる「外されていない fail の記録」の数の上限（テストが小さい数に差しかえて、窓の端の場面を確かめる）
+
+// waitingWindowQuery は、歩く形の窓：自分（?1）の「外されていない」fail の記録のうち、番号が ?2 より小さい新しいほうから ?3 件の数（n）と、
+// その中の最小の番号（lo）。外された記録は数えない（歩くとき索引の中の dismissed_at を見るだけで飛ばせて安いので、窓の数に入れない。
+// 数に入れると、外した記録が窓の数より多い人が、いつも全部集計する形に落ちる）。
+// 索引 cooks_user_fail_id だけで数えられる（表を読まない）。n が ?3 より少なければ、自分の外されていない記録は全部この窓の中（窓の外はない）
+const waitingWindowQuery = `SELECT COUNT(*), COALESCE(MIN(id), 0)
+	  FROM (SELECT w.id FROM cooks w WHERE w.user_id = ?1 AND w.result = 'fail' AND w.dismissed_at IS NULL AND w.id < ?2 ORDER BY w.id DESC LIMIT ?3)`
+
+// waitingWalkQuery は、自分（?1）のリベンジ待ちを、記録の番号が ?2 より小さく ?4 以上の窓の中から、大きい順に ?3 件読む（歩く形）。
+// 索引 cooks_user_fail_id（user_id, id, recipe_id, dismissed_at。result='fail' の行だけ）を、番号の大きい順にたどる（並べ直さない）
+const waitingWalkQuery = `SELECT c.id, c.recipe_id, c.recipe_title, c.reasons, c.note, c.created_at, r.title
+	  FROM cooks c
+	  LEFT JOIN recipes r ON r.id = c.recipe_id
+	 WHERE c.user_id = ?1 AND c.result = 'fail' AND c.id < ?2 AND c.id >= ?4
+	   AND c.dismissed_at IS NULL
+	   AND NOT EXISTS (SELECT 1 FROM cooks k WHERE k.user_id = ?1 AND k.recipe_id = c.recipe_id AND k.result = 'fail' AND k.id > c.id)
+	   AND NOT ` + storyFormedExists + `
+	 ORDER BY c.id DESC
+	 LIMIT ?3`
+
+// waitingFullQuery は、自分（?1）のリベンジ待ちを、記録の番号が ?2 より小さいものから、大きい順に ?3 件読む（全部集計する形）。
+// latest＝自分の fail の記録を、レシピごとに最新の 1 件（cooks.id が最大）に絞る。**ここが先**（上の 1）
+const waitingFullQuery = `WITH latest AS (
 	SELECT MAX(k.id) AS id FROM cooks k WHERE k.user_id = ?1 AND k.result = 'fail' GROUP BY k.recipe_id)
 	SELECT c.id, c.recipe_id, c.recipe_title, c.reasons, c.note, c.created_at, r.title
 	  FROM latest
@@ -403,6 +432,71 @@ const waitingQuery = `WITH latest AS (
 	   AND NOT ` + storyFormedExists + `
 	 ORDER BY c.id DESC
 	 LIMIT ?3`
+
+// readWaiting は、リベンジ待ちの問い合わせ 1 つを流して、行を全部読んで（rows を閉じて）返す。0 件でも nil でなく空の配列（JSON で [] にするため）
+func readWaiting(tx *sql.Tx, query string, args ...any) ([]waitingJSON, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []waitingJSON{}
+	for rows.Next() {
+		var it waitingJSON
+		var reasons string
+		var title sql.NullString
+		if err := rows.Scan(&it.Cook.ID, &it.Recipe.ID, &it.Recipe.Title, &reasons, &it.Cook.Note, &it.Cook.CreatedAt, &title); err != nil {
+			return nil, err
+		}
+		it.Cook.Reasons = splitReasons(reasons) // 保存した順のまま
+		// レシピが残っていれば今の題・リベンジ版を作れる。消えていれば記録の写しの題（scan で入れた recipe_title）のまま・作れない
+		if title.Valid {
+			it.Recipe.Title = title.String
+			it.CanRevenge = true
+		} else {
+			it.Recipe.Deleted = true
+		}
+		items = append(items, it)
+	}
+	return items, rows.Err()
+}
+
+// waitingMaxRounds は、歩く形が窓を何枚まで進めるか（1 枚 = waitingWindow 件）。これで 20 件に届かず、まだ続きがありうるときは、全部集計する形に切りかえる
+const waitingMaxRounds = 3
+
+// readWaitingPage は、番号が before より小さいリベンジ待ちを、大きい順に limit 件まで読む（呼ぶ側が limit に pageSize+1 を渡して、続きの有無を見る）。
+// 歩く形で窓を 1 枚ずつ下へ進め（最大 waitingMaxRounds 枚）、limit 件そろえば止める。そろわず、窓の外にも続きがありうるときだけ、全部集計する形で読み直す。
+// どの読み方でも結果は同じ（上の「リベンジ待ちの決まり」）。窓の枚数・大きさは、速さだけを変える
+func readWaitingPage(tx *sql.Tx, userID, before int64, limit int) ([]waitingJSON, error) {
+	items := []waitingJSON{}
+	cursor := before // 次の窓は、番号が cursor より小さいところから
+	for round := 0; round < waitingMaxRounds; round++ {
+		// 1. 窓を決める：番号が cursor より小さい新しいほうから、外されていない fail の記録を waitingWindow 件（lo は窓の中で最小の番号）。
+		//    n が窓の数に届かなければ、自分の外されていない記録はここで全部（窓の外はない）。下限なし（lo=0）で歩く
+		var n int
+		var lo int64
+		if err := tx.QueryRow(waitingWindowQuery, userID, cursor, waitingWindow).Scan(&n, &lo); err != nil {
+			return nil, err
+		}
+		windowFull := n >= waitingWindow
+		if !windowFull {
+			lo = 0
+		}
+		// 2. 窓の中を新しい順に歩く。「最新か」は、窓の外も含めた全部の記録で確かめる（NOT EXISTS）ので、窓で区切っても結果は変わらない
+		got, err := readWaiting(tx, waitingWalkQuery, userID, cursor, limit-len(items), lo)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, got...)
+		// 3. そろった・自分の記録の全部を見終わった：終わり。窓の中で limit 件そろえば、それより古い記録は limit 件のあとなので読まなくてよい
+		if len(items) >= limit || !windowFull {
+			return items, nil
+		}
+		cursor = lo // 次の窓へ（この窓の最小の番号より前）
+	}
+	// 窓を waitingMaxRounds 枚進めても limit 件にならず、まだ古い記録が残りうる：全部集計する形で、最初から読み直す
+	return readWaiting(tx, waitingFullQuery, userID, before, limit)
+}
 
 // listRevengeWaiting は、自分のリベンジ待ち（20 件ずつ・cook.id の大きい順）。判定の順：札（401）→ ? の値が URL として読めない（400。fields なし）→
 // before の形（400 fields.before。物語の before と同じ：半角数字だけで 1 以上）→ 読む
@@ -425,33 +519,17 @@ func (a *App) listRevengeWaiting(w http.ResponseWriter, r *http.Request) {
 		}
 		before = id
 	}
-	rows, err := a.store.db.Query(waitingQuery, user.ID, before, pageSize+1)
+	// 窓の数・歩く形・全部集計する形は、同じ時点の DB を見る（1 つの読み取りのトランザクション。途中で別の人が書いても、1 ページの中でずれない）。
+	// 接続は 1 本なので、tx の中の問い合わせは、前の rows を閉じてから次を流す（readWaiting が閉じる）
+	tx, err := a.store.db.Begin()
 	if err != nil {
 		serverError(w, "リベンジ待ちの読み出しに失敗", err)
 		return
 	}
-	defer rows.Close()
-	items := []waitingJSON{} // 空でも null にせず []
-	for rows.Next() {
-		var it waitingJSON
-		var reasons string
-		var title sql.NullString
-		if err := rows.Scan(&it.Cook.ID, &it.Recipe.ID, &it.Recipe.Title, &reasons, &it.Cook.Note, &it.Cook.CreatedAt, &title); err != nil {
-			serverError(w, "リベンジ待ちの行の読み出しに失敗", err)
-			return
-		}
-		it.Cook.Reasons = splitReasons(reasons) // 保存した順のまま
-		// レシピが残っていれば今の題・リベンジ版を作れる。消えていれば記録の写しの題（scan で入れた recipe_title）のまま・作れない
-		if title.Valid {
-			it.Recipe.Title = title.String
-			it.CanRevenge = true
-		} else {
-			it.Recipe.Deleted = true
-		}
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
-		serverError(w, "リベンジ待ちの途中でエラー", err)
+	defer tx.Rollback() //nolint:errcheck // 読み取りだけ。Rollback の失敗は結果に影響しない
+	items, err := readWaitingPage(tx, user.ID, before, pageSize+1)
+	if err != nil {
+		serverError(w, "リベンジ待ちの読み出しに失敗", err)
 		return
 	}
 	var next any // 続きがなければ null。あれば数（そのページの最後の cook.id）

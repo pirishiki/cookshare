@@ -205,6 +205,10 @@ var cookTableSteps = []string{
 	cooksTable,
 	"CREATE INDEX IF NOT EXISTS cooks_recipe_result ON cooks (recipe_id, result, user_id)",
 	"CREATE INDEX IF NOT EXISTS cooks_user_recipe ON cooks (user_id, recipe_id, id)",
+	// 3-3：リベンジ待ち（mine.go の waitingWalkQuery）が、自分の fail の記録を番号の大きい順に、並べ直さず・表を読まずにたどる索引
+	// （result='fail' の行だけの部分索引。recipe_id と dismissed_at まで入れて、「外されていないか」を索引の中で見る。
+	// good の行は入らないので、good の記録を足すときの書き込みは増えない。測った数は docs/api-design-stage3.md の 4 節の「速さ（測った数）」の箇条）
+	"CREATE INDEX IF NOT EXISTS cooks_user_fail_id ON cooks (user_id, id, recipe_id, dismissed_at) WHERE result = 'fail'",
 	cookKeysTable,
 	// 3-2：届いたこと（tips.go の receivedAllQuery・receivedOneQuery）が、レシピごとの新しい good を番号の順に、
 	// 表を読まずに索引だけで引く索引（user_id まで入れて、ほかの人の記録かを索引の中で見る。測った数は docs/api-design-stage3.md の 4 節の「速さ（測った数）」の箇条）

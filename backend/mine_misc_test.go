@@ -457,6 +457,215 @@ func TestMine_MR22_MarkListPlansHaveNoFullScan(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// MR22：リベンジ待ちが、自分の fail の記録を「全部集計してから」絞らないこと（読む行数の上限）
+// ---------------------------------------------------------------------------
+
+// mrWalkBounded は、計画 1 つ（行を " / " でつないだ文字）に、「自分の fail の記録を新しい順に索引でたどる」行があり、
+// その読む範囲が番号の両側で区切られている（user_id=? AND id>? AND id<?）か。片側だけ（id<? のみ）は、古いほうへ際限なく読める形なので false
+func mrWalkBounded(plan string) bool {
+	for _, l := range strings.Split(plan, " / ") {
+		l = strings.TrimSpace(l)
+		if strings.HasPrefix(l, "SEARCH") && strings.Contains(l, "cooks_user_fail_id") &&
+			strings.Contains(l, "user_id=?") && strings.Contains(l, "id>") && strings.Contains(l, "id<") {
+			return true
+		}
+	}
+	return false
+}
+
+// mrAggregatesAll は、計画 1 つに、自分の記録を全部集める形（GROUP BY の一時の表・レシピごとの最新を先に作る WITH・並べ直しの一時の表）があるか。
+// 索引の並びのまま 20 件で止まれる形には、並べ直しの一時の表（USE TEMP B-TREE FOR ORDER BY）は出ない
+func mrAggregatesAll(plan string) bool {
+	return strings.Contains(plan, "GROUP BY") || strings.Contains(plan, "CO-ROUTINE latest") || strings.Contains(plan, "USE TEMP B-TREE FOR ORDER BY")
+}
+
+// 見分ける道具の確かめ（悪い例は止まる・良い例は止まらない）
+func TestMine_MR22_WaitingPlanDetectors(t *testing.T) {
+	for name, c := range map[string]struct {
+		plan             string
+		bounded, aggrAll bool
+	}{
+		"両側を区切った索引の走査": {"SEARCH c USING INDEX cooks_user_fail_id (user_id=? AND id>? AND id<?) / CORRELATED SCALAR SUBQUERY 1", true, false},
+		"片側だけ（際限なく読める）": {"SEARCH c USING INDEX cooks_user_fail_id (user_id=? AND id<?)", false, false},
+		"別の索引":          {"SEARCH c USING INDEX cooks_user_recipe (user_id=? AND id>? AND id<?)", false, false},
+		"全部読む":          {"SCAN cooks", false, false},
+		"GROUP BY の一時の表": {"CO-ROUTINE x / SEARCH cooks USING INDEX cooks_user_recipe (user_id=?) / USE TEMP B-TREE FOR GROUP BY", false, true},
+		"WITH latest":   {"CO-ROUTINE latest / SCAN latest", false, true},
+		"並べ直しの一時の表":     {"SEARCH c USING INDEX cooks_user_recipe (user_id=?) / USE TEMP B-TREE FOR ORDER BY", false, true},
+		"空":             {"", false, false},
+	} {
+		if got := mrWalkBounded(c.plan); got != c.bounded {
+			t.Errorf("%s：mrWalkBounded(%q) = %v、期待 %v", name, c.plan, got, c.bounded)
+		}
+		if got := mrAggregatesAll(c.plan); got != c.aggrAll {
+			t.Errorf("%s：mrAggregatesAll(%q) = %v、期待 %v", name, c.plan, got, c.aggrAll)
+		}
+	}
+}
+
+// MR22：リベンジ待ちの索引 cooks_user_fail_id が、前の版の DB にも足され（2 回開いても同じ）、列の並びが user_id, id, recipe_id, dismissed_at で、
+// result='fail' の行だけの部分索引であること（並びを変える・部分索引でなくすと、歩く形が並べ直し・good の行まで読む形になる）
+func TestMine_MR22_FailIndexShape(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	makeOldDB(t, path, `INSERT INTO recipes (id, user_id, title, created_at) VALUES (1, 1, '一', '2026-11-01T00:00:01Z')`)
+	for round := 1; round <= 2; round++ {
+		e := openTestEnvAt(t, path)
+		rows, err := e.store.DB().Query("SELECT name FROM pragma_index_info('cooks_user_fail_id') ORDER BY seqno")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cols []string
+		for rows.Next() {
+			var c string
+			if err := rows.Scan(&c); err != nil {
+				t.Fatal(err)
+			}
+			cols = append(cols, c)
+		}
+		rows.Close()
+		if got := strings.Join(cols, ","); got != "user_id,id,recipe_id,dismissed_at" {
+			t.Errorf("%d 回目：索引 cooks_user_fail_id の列 = %q、期待 user_id,id,recipe_id,dismissed_at", round, got)
+		}
+		if def := e.queryString(t, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'cooks_user_fail_id'"); !strings.Contains(def, "WHERE result = 'fail'") {
+			t.Errorf("%d 回目：索引 cooks_user_fail_id が result='fail' の部分索引でない: %q", round, def)
+		}
+		e.store.Close()
+	}
+}
+
+// MR22：窓（waitingWindow）の大きさをどう変えても、リベンジ待ちの結果は同じ（歩く形・全部集計する形・その切りかえ）。
+// A の fail の記録 80 件を 9 つのレシピに散らす（古い失敗が多く「最新でない」）・good をはさむ・最新の一部を外す・古い失敗の一部も外す・
+// B の記録をまぜる・物語が成立したもの 1 件。期待は、DB の行から Go で作る（レシピごとの最新・外されていない・成立していない・番号の大きい順）。
+// 窓は 1・2・3・7・25・1000 件（窓より記録が多い・少ない・ちょうどの場面）で、全ページを読んで、期待と完全に同じ並び・同じ区切りか
+func TestMine_MR22_WaitingSameResultForAnyWindow(t *testing.T) {
+	e := newRvEnv(t)
+	cFormed := e.failCook(t, e.a.access, e.r)
+	v := e.mustRevenge(t, e.a.access, e.r, cFormed)
+	e.goodCook(t, e.a.access, v) // 物語が成立 → リベンジ待ちから外れる
+	for i := 0; i < 200; i++ {
+		recipe := 2000 + (i*7)%37 // 37 のレシピに散らす（7 と 37 は互いに素なので、200 件のあいだに 37 全部が出る）
+		e.exec(t, `INSERT INTO cooks (user_id, recipe_id, recipe_title, result, reasons, note, created_at)
+			VALUES (?, ?, 'x', 'fail', 'taste', '', '2026-11-01T00:00:00Z')`, e.a.id, recipe)
+		if i%5 == 0 { // good をはさむ（fail の最新の判定には数えない）
+			e.exec(t, `INSERT INTO cooks (user_id, recipe_id, recipe_title, result, reasons, note, created_at)
+				VALUES (?, ?, 'x', 'good', '', '', '2026-11-01T00:00:00Z')`, e.a.id, recipe)
+		}
+		if i%4 == 0 { // B の記録をまぜる
+			e.exec(t, `INSERT INTO cooks (user_id, recipe_id, recipe_title, result, reasons, note, created_at)
+				VALUES (?, ?, 'x', 'fail', 'taste', '', '2026-11-01T00:00:00Z')`, e.b.id, recipe)
+		}
+	}
+	// 外す：番号が 5 の倍数の fail（最新も古いものも）
+	e.exec(t, `UPDATE cooks SET dismissed_at = '2026-11-02T00:00:00Z' WHERE user_id = ? AND result = 'fail' AND id % 5 = 0 AND id <> ?`, e.a.id, cFormed)
+
+	// 期待：DB の行から作る
+	type row struct {
+		id, recipe int64
+		dismissed  bool
+	}
+	var rows []row
+	q, err := e.store.db.Query(`SELECT id, recipe_id, dismissed_at IS NOT NULL FROM cooks WHERE user_id = ? AND result = 'fail' ORDER BY id`, e.a.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for q.Next() {
+		var r row
+		if err := q.Scan(&r.id, &r.recipe, &r.dismissed); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, r)
+	}
+	q.Close()
+	latest := map[int64]int64{}
+	for _, r := range rows {
+		latest[r.recipe] = r.id // 番号の昇順に読むので、最後に入るのが最新
+	}
+	var want []int64
+	for i := len(rows) - 1; i >= 0; i-- {
+		r := rows[i]
+		if latest[r.recipe] == r.id && !r.dismissed && r.id != cFormed {
+			want = append(want, r.id)
+		}
+	}
+	if len(want) < 22 || len(want) > 37 {
+		t.Fatalf("（準備の失敗）期待の件数 = %d（20 件の区切りをまたぐ 22 件以上・レシピの数 37 以下のはず）", len(want))
+	}
+	for _, w := range []int{1, 2, 3, 7, 25, 1000} {
+		swapVar(t, &waitingWindow, w)
+		for _, query := range []string{"", fmt.Sprintf("?before=%d", want[2])} {
+			expect := want
+			if query != "" {
+				expect = want[3:] // before は番号より前だけ
+			}
+			var got []int64
+			next := query
+			for page := 0; page < 20 && next != "-"; page++ {
+				items, nb := storyPage(t, e.mrWaiting(e.a.access, next))
+				for _, it := range items {
+					got = append(got, asInt(dig(it, "cook", "id")))
+				}
+				if nb == nil {
+					next = "-"
+				} else {
+					next = "?before=" + cursorString(nb)
+				}
+			}
+			if !idsEqual(got, expect) {
+				t.Errorf("窓 %d・query=%q：cook.id = %v、期待 %v", w, query, got, expect)
+			}
+		}
+	}
+	// 20 件ずつの区切りも同じ（窓が小さくても、1 ページは 20 件・目印は 20 件目の番号）
+	swapVar(t, &waitingWindow, 2)
+	if items, nb := storyPage(t, e.mrWaiting(e.a.access, "")); len(items) != 20 || nb == nil || cursorString(nb) != fmt.Sprint(want[19]) {
+		t.Errorf("窓 2：%d 件・nextBefore = %v、期待 20 件・%d", len(items), nb, want[19])
+	}
+}
+
+// MR22：自分の fail の記録が別々のレシピに 6 万件あっても、1 ページ目も before つきも、全部を集計する計画を使わず（計画に GROUP BY がない）、
+// 番号の両側を区切った索引の走査で 20 件を読む（前の形は、レシピごとの最新を全レシピぶん作ってから絞り、6 万件で目安の 100 ms を超えた）。
+// 結果は、番号の大きい順の 20 件（どれも別々のレシピの最新）で、nextBefore は最後の番号
+func TestMine_MR22_WaitingDoesNotAggregateAllRows(t *testing.T) {
+	e, plans, mu := newPlanEnvMatching(t, "cooks")
+	noRates(t)
+	e.exec(t, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60000)
+		INSERT INTO cooks (user_id, recipe_id, recipe_title, result, reasons, note, created_at)
+		SELECT ?, 1000000 + i, 'x', 'fail', 'taste', '', '2026-11-01T00:00:00Z' FROM n`, e.a.id)
+	top := int64(e.count(t, "SELECT MAX(id) FROM cooks WHERE user_id = ?", e.a.id))
+	for _, query := range []string{"", fmt.Sprintf("?before=%d", top-30000)} {
+		mrResetPlans(plans, mu)
+		items, next := storyPage(t, e.mrWaiting(e.a.access, query))
+		if len(items) != 20 || next == nil {
+			t.Fatalf("query=%q：%d 件・nextBefore = %v、期待 20 件と目印", query, len(items), next)
+		}
+		first := top
+		if query != "" {
+			first = top - 30001
+		}
+		for i, it := range items {
+			if got := asInt(dig(it, "cook", "id")); got != first-int64(i) {
+				t.Fatalf("query=%q：%d 件目の cook.id = %d、期待 %d（番号の大きい順）", query, i+1, got, first-int64(i))
+			}
+		}
+		mu.Lock()
+		got := append([]string{}, *plans...)
+		mu.Unlock()
+		bounded := false
+		for _, p := range got {
+			if mrAggregatesAll(p) {
+				t.Errorf("query=%q：自分の記録を全部集計する計画: %s", query, p)
+			}
+			if mrWalkBounded(p) {
+				bounded = true
+			}
+		}
+		if !bounded {
+			t.Errorf("query=%q：番号の両側を区切った索引の走査（cooks_user_fail_id (user_id=? AND id>? AND id<?)）がない: %v", query, got)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
 // 文言：設計書 8 節の表と、本物のサーバーの detail
 // ---------------------------------------------------------------------------
 

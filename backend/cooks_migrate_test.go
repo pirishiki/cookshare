@@ -22,7 +22,7 @@ func TestCooks_GL8_OldDatabaseGetsTables(t *testing.T) {
 				t.Errorf("%d 回目：表 %s が %d 個、期待 1", round, tb, n)
 			}
 		}
-		for _, ix := range []string{"cooks_recipe_result", "cooks_user_recipe", "write_log_user_kind_created"} {
+		for _, ix := range []string{"cooks_recipe_result", "cooks_user_recipe", "cooks_user_fail_id", "write_log_user_kind_created"} {
 			if n := e.count(t, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?", ix); n != 1 {
 				t.Errorf("%d 回目：索引 %s が %d 個、期待 1", round, ix, n)
 			}

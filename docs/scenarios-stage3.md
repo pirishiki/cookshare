@@ -229,7 +229,7 @@ api-design-stage3.md の 3 節「作ってみた（3-1）とリベンジ版（3-
 | MR19 | 付けたレシピを、作者が編集した | 一覧に今の題が出る（保存した写しを出さない。リベンジ待ちだけは `recipe_title` の写しで、レシピが残っていれば今の題） |
 | MR20 | 戻し：古いバックアップに `wants`・`staples` が無い・ある | 無くても戻せる（`ADDED_LATER_TABLES` に足す）。ある場合は行も戻る。**番号を持たない表なので、番号を進める表には入れない**（`scripts/test` の `R43e` の系列。期待の細部は scenarios-restore.md） |
 | MR21 | 壊れた入力の一括テストと、ログの道の名前 | `bsRoutes` に 5 つの道（`revenge-waiting`・`staples`・`wants`・`PUT`／`DELETE .../staple`・`.../want`・`.../dismiss`）を足す。足さないとソースとの突き合わせで落ちる。`routeOf` にも足す（足さないと「unmatched」） |
-| MR22 | 速さ：A の `fail` の記録 10 万件・`revenge_links` 数千行・ほかの人の行 10 万行で `revenge-waiting`。定番 200・作りたい 200 の一覧 | 自分の分だけを引く計画（全表の走査にならない）。測った数は api-design-stage3.md の 4 節の「速さ（測った数）」の箇条に足す |
+| MR22 | 速さ：A の `fail` の記録 10 万件・`revenge_links` 数千行・ほかの人の行 10 万行で `revenge-waiting`。定番 200・作りたい 200 の一覧 | 自分の分だけを引く計画（全表の走査にならない）。測った数は api-design-stage3.md の 4 節の「速さ（測った数）」の箇条のとおり。**`revenge-waiting` はさらに**：別々のレシピに `fail` が 6 万件でも、計画に全部集計する形がなく、番号の両側を区切った索引 `cooks_user_fail_id` の走査で 20 件を読む／窓の大きさ（1・2・3・7・25・1000）をどう変えても結果は同じ／索引は前の版の DB にも足され、部分索引（`result='fail'`）で列の並びも決まっている（`backend/mine_misc_test.go`） |
 | MR23 | 書き込みの途中で DB が失敗 | 何も残らない・500。`dismissed_at` が半端に入らない |
 | MR24 | 満杯（L1）のとき | 付ける・外す・`dismiss` は**断らない**（行が増えるのは 1 人 200 件までの上限の中。数の本体は api-design-stage3.md の 8 節）。読むのも通る |
 
