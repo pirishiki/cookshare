@@ -202,6 +202,15 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/me/stories":
 		// 物語（自分の失敗 → リベンジ版 → 成功。revenge.go）
 		a.only(w, r, http.MethodGet, a.listStories)
+	case path == "/api/me/revenge-waiting":
+		// リベンジ待ち（自分の失敗のうち、まだリベンジ版の成功になっていないもの。mine.go）
+		a.only(w, r, http.MethodGet, a.listRevengeWaiting)
+	case path == "/api/me/staples":
+		// 自分の定番（mine.go）
+		a.only(w, r, http.MethodGet, func(w http.ResponseWriter, r *http.Request) { a.listMarked(w, r, markStaple) })
+	case path == "/api/me/wants":
+		// 自分の作りたい（mine.go）
+		a.only(w, r, http.MethodGet, func(w http.ResponseWriter, r *http.Request) { a.listMarked(w, r, markWant) })
 	case strings.HasPrefix(path, "/api/tips/"):
 		// なるほど：/api/tips/{id}/thanks（PUT・DELETE。tips.go）。ほかの下の道・読めない番号は、メソッドによらず 404
 		a.handleTipsRoute(w, r)
@@ -220,6 +229,11 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			default:
 				methodNotAllowed(w, "PUT, DELETE")
 			}
+			return
+		}
+		// もう気にしない：/api/cooks/{id}/dismiss（PUT・DELETE。mine.go）。札の確認が番号の形より先（5 節の「判定の順」）
+		if id, ok := cookDismissID(path); ok {
+			a.handleDismissRoute(w, r, id)
 			return
 		}
 		// 記録の削除（本人だけ）。番号として読めなければ、メソッドによらず 404
@@ -241,6 +255,11 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			a.only(w, r, http.MethodGet, func(w http.ResponseWriter, r *http.Request) { a.listTips(w, r, id) })
+			return
+		}
+		// 定番・作りたい：/api/recipes/{id}/staple・want（PUT・DELETE。mine.go）。札の確認が番号の形より先（番号として読めなくても、ここで受ける）
+		if k, id, ok := recipeMarkRoute(path); ok {
+			a.handleMarkRoute(w, r, k, id)
 			return
 		}
 		// 差分 /api/recipes/{id}/diff・家系図 /api/recipes/{id}/family（GET だけ。札は不要）。

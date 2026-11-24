@@ -272,8 +272,15 @@ func withAccessLogRoute(logger *slog.Logger, next http.HandlerFunc, route func(s
 // routeOf は、道を集計しやすい型にする（レシピの番号は {id}）。serve の振り分けと同じ決まりで判定する
 func routeOf(path string) string {
 	switch path {
-	case "/api/auth/register", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout", "/api/auth/me", "/api/recipes", "/api/me/received", "/api/me/stories":
+	case "/api/auth/register", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout", "/api/auth/me", "/api/recipes", "/api/me/received", "/api/me/stories",
+		"/api/me/revenge-waiting", "/api/me/staples", "/api/me/wants":
 		return path
+	}
+	if k, id, ok := recipeMarkRoute(path); ok && id != 0 {
+		return k.route // /api/recipes/{id}/staple・/api/recipes/{id}/want
+	}
+	if id, ok := cookDismissID(path); ok && id != 0 {
+		return "/api/cooks/{id}/dismiss"
 	}
 	if id, ok := tipThanksID(path); ok && id != 0 {
 		return "/api/tips/{id}/thanks"

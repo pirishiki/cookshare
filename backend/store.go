@@ -183,6 +183,21 @@ const (
 	recipe_id INTEGER PRIMARY KEY,
 	cook_id   INTEGER NOT NULL
 )`
+	// 作りたい・定番（3-3 の PR ①。docs/api-design-stage3.md の 2 節の表・5 節「定番・作りたいの決まり」）。1 人 1 回を複合の主キー
+	// (user_id, recipe_id) で守る（2 回押し・2 つのタブでも 1 行）。番号（id）は持たない（戻しで番号を進める表にも入らない。12 節）。
+	// 利用者・レシピが消えたら行も消える（ON DELETE CASCADE。レシピの削除は 9 節のとおり）
+	wantsTable = `CREATE TABLE IF NOT EXISTS wants (
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (user_id, recipe_id)
+)`
+	staplesTable = `CREATE TABLE IF NOT EXISTS staples (
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (user_id, recipe_id)
+)`
 )
 
 // cookTableSteps は、migrate が作る表と索引（数える問い合わせを、表を全部読まずに答えるための索引つき）
@@ -205,6 +220,15 @@ var cookTableSteps = []string{
 	// 測った数は docs/api-design-stage3.md の 4 節の「速さ（測った数）」の箇条）。write_log の索引より前に作る（tip_thanks と同じ理由）
 	revengeLinksTable,
 	"CREATE INDEX IF NOT EXISTS revenge_links_cook_id ON revenge_links (cook_id)",
+	// 3-3 の PR ①：作りたい・定番。write_log の索引より前に作る（途中で失敗したとき、この 2 表も残らないことを MR20 が確かめられるように）。
+	// 索引は 2 種類（5 節の「索引」の箇条）：recipe_id の索引（レシピを消すときの ON DELETE CASCADE が表全体を読まないため。主キーは
+	// user_id が先頭なので recipe_id では引けない）と、一覧の並び用 (user_id, created_at, recipe_id)（付けた日時の新しい順・同じ秒は番号の大きい順を、並べ直さず引く）
+	wantsTable,
+	"CREATE INDEX IF NOT EXISTS wants_recipe_id ON wants (recipe_id)",
+	"CREATE INDEX IF NOT EXISTS wants_user_created ON wants (user_id, created_at, recipe_id)",
+	staplesTable,
+	"CREATE INDEX IF NOT EXISTS staples_recipe_id ON staples (recipe_id)",
+	"CREATE INDEX IF NOT EXISTS staples_user_created ON staples (user_id, created_at, recipe_id)",
 	writeLogTable,
 	"CREATE INDEX IF NOT EXISTS write_log_user_kind_created ON write_log (user_id, kind, created_at)",
 }

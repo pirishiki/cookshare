@@ -734,6 +734,19 @@ func (a *App) cookDetailExtras(recipe recipeJSON, viewer int64) (map[string]any,
 		}
 		extras["failReasons"] = fr
 	}
+	// 自分が作りたい・定番にしているか（3-3。ログイン中だけ。ほかの人が付けたかは返さない。5 節「定番・作りたいの決まり」）
+	for _, m := range []struct{ key, table string }{{"myWant", "wants"}, {"myStaple", "staples"}} {
+		var one int
+		err := a.store.db.QueryRow("SELECT 1 FROM "+m.table+" WHERE user_id = ? AND recipe_id = ?", viewer, recipe.ID).Scan(&one)
+		switch {
+		case err == nil:
+			extras[m.key] = true
+		case errors.Is(err, sql.ErrNoRows):
+			extras[m.key] = false
+		default:
+			return nil, err
+		}
+	}
 	var id int64
 	err = a.store.db.QueryRow("SELECT id FROM cooks WHERE user_id = ? AND recipe_id = ? ORDER BY id DESC LIMIT 1", viewer, recipe.ID).Scan(&id)
 	if err == nil {

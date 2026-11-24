@@ -217,13 +217,15 @@ var bsRoutes = []*bsRoute{
 
 // routeSuffixCalls は、ソースの strings.CutSuffix の呼び出し数。/api/recipes/{id}/diff・family（arrange_family.go の recipeSubPath）、
 // /cooks・/cooks/mine（cooks.go の cookRoute）、/api/cooks/{id}/tip（cooks.go の cookTipID）、
-// /api/recipes/{id}/tips（tips.go の recipeTipsID）、/api/tips/{id}/thanks（tips.go の tipThanksID）の 5 つ。
+// /api/recipes/{id}/tips（tips.go の recipeTipsID）、/api/tips/{id}/thanks（tips.go の tipThanksID）、
+// /api/recipes/{id}/staple・want（mine.go の recipeMarkRoute。2 つの末尾を 1 つの繰り返しで読むので、呼び出しは 1 つ）、
+// /api/cooks/{id}/dismiss（mine.go の cookDismissID）の 7 つ。
 // 増えたら、道の読み分けが増えたということなので、bsRoutes に足してこの数を直す
-const routeSuffixCalls = 5
+const routeSuffixCalls = 7
 
 // routeReaderFuncs は、道の後ろの部分・番号を読み分ける関数（それぞれ宣言は 1 つ）。
 // 新しい読み分けの関数が足されたら、bsRoutes と一緒にここへ足す（宣言の数は、足した名前だけ確かめる）
-var routeReaderFuncs = []string{"recipeSubPath", "cookRoute", "cookItemID", "cookTipID", "recipeTipsID", "tipThanksID", "parseRecipeID"}
+var routeReaderFuncs = []string{"recipeSubPath", "cookRoute", "cookItemID", "cookTipID", "recipeTipsID", "tipThanksID", "recipeMarkRoute", "cookDismissID", "parseRecipeID"}
 
 // nonRouteLiterals は、"/api…" の文字列のうち、道ではないもの（画面の道かどうかの判定に使う接頭辞）
 var nonRouteLiterals = map[string]string{
@@ -231,6 +233,9 @@ var nonRouteLiterals = map[string]string{
 	"/api/": "web.go の isAPIPath：/api/ で始まる",
 	// logging.go の routeLabel：ログに書く道の名前（{id} を含む。道そのものではない）
 	"/api/cooks/{id}/tip":          "logging.go のログ用の道の名前",
+	"/api/cooks/{id}/dismiss":      "logging.go のログ用の道の名前（3-3 の ①）",
+	"/api/recipes/{id}/staple":     "mine.go の markStaple.route（ログ用の道の名前。3-3 の ①）",
+	"/api/recipes/{id}/want":       "mine.go の markWant.route（ログ用の道の名前。3-3 の ①）",
 	"/api/tips/{id}/thanks":        "logging.go のログ用の道の名前",
 	"/api/recipes/{id}/tips":       "logging.go のログ用の道の名前",
 	"/api/cooks/{id}":              "logging.go のログ用の道の名前",
