@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest'
 import { mountAt, settle, click, squash } from './testing/harness'
 import { MSG, isThanksPut, isThanksDelete, isTipsGet, isTipDelete, type FakeUser } from './testing/fakeApi'
 import { tipsWorld, needThanksBtn, deleteBtn, isPressed, thanksCountOf, alertText, urlOf, byTestId, rowIds, TP } from './testing/tipsScenes'
-import { thanksUnsure, TIP_DELETE_UNSURE, TIPS_LOAD_FAIL, TIPS_MORE_FAIL } from './tipText'
+import { THANKS_CHECK_FAIL, thanksUnsure, thanksLeftMessage, deleteLeftMessage, TIP_DELETE_UNSURE, TIPS_LOAD_FAIL, TIPS_MORE_FAIL } from './tipText'
 import { judgeExpiry } from './tipsLoadGuard'
 import { COOKSHARE, type CookShare } from './context'
 import type { Ctx } from './testing/harness'
@@ -35,11 +35,15 @@ describe('judgeExpiry の悪い例の行（みんなのコツが使う形。ロ�
 })
 
 // ---------------------------------------------------------------- 返事の状況
-type Who = 'same' | 'none' | 'other' | 'window' | 'after' | 'relogin' | 'leftNone'
-const WHOS: readonly Who[] = ['same', 'none', 'other', 'window', 'after', 'relogin', 'leftNone']
-/** unsure＝「分かりません」の一言／login＝ログイン画面へ／quiet＝何も混ぜない・ログイン画面へ動かさない・一言を出さない */
-type Expect = 'unsure' | 'login' | 'quiet'
-const SPEC: Record<Who, Expect> = { same: 'unsure', none: 'login', other: 'quiet', window: 'quiet', after: 'quiet', relogin: 'quiet', leftNone: 'quiet' }
+type Who = 'same' | 'none' | 'other' | 'window' | 'after' | 'relogin' | 'leftNone' | 'leftSame'
+const WHOS: readonly Who[] = ['same', 'none', 'other', 'window', 'after', 'relogin', 'leftNone', 'leftSame']
+/**
+ * unsure＝「分かりません」の一言／login＝ログイン画面へ／quiet＝何も混ぜない・ログイン画面へ動かさない・一言を出さない／
+ * leftUnsure＝別のレシピへ移ったあと、同じ人が入り直していた：移った先に「できたか確かめられませんでした」の一言（ログイン画面へは動かさない）
+ */
+type Expect = 'unsure' | 'login' | 'quiet' | 'leftUnsure'
+const SPEC: Record<Who, Expect> = { same: 'unsure', none: 'login', other: 'quiet', window: 'quiet', after: 'quiet', relogin: 'quiet', leftNone: 'quiet', leftSame: 'leftUnsure' }
+const TITLE_R1 = '肉じゃが'
 
 type World = ReturnType<typeof tipsWorld>
 /** 返事（401）を届ける前に、状況をつくる。あとで（返事のあと）後片づけする関数を返す */
@@ -48,10 +52,11 @@ async function applyWho(who: Who, ctx: Ctx, w: World): Promise<() => Promise<voi
   if (who === 'same') await loginInPlace(ctx, w.me)
   else if (who === 'other') await loginInPlace(ctx, w.third)
   else if (who === 'none') w.api.revokeAllSessions()
-  else if (who === 'leftNone') {
+  else if (who === 'leftNone' || who === 'leftSame') {
     await ctx.router.push(urlOf(w.r2))
     await settle(6)
-    w.api.revokeAllSessions()
+    if (who === 'leftNone') w.api.revokeAllSessions()
+    else await loginInPlace(ctx, w.me) // 離れたあとに、同じ人が入り直した（世代が進む）
   } else {
     const logoutGate = w.api.hold('POST /api/auth/logout')
     await ctx.openMenu()
@@ -71,15 +76,19 @@ async function applyWho(who: Who, ctx: Ctx, w: World): Promise<() => Promise<voi
   return noop
 }
 /** 返事のあとの、画面の期待のうち、状況だけで決まる共通の部分（login・quiet） */
-function expectCommon(who: Who, ctx: Ctx, w: World) {
+function expectCommon(who: Who, ctx: Ctx, w: World, exit: Exit | 'put' | 'unput') {
   const want = SPEC[who]
   if (want === 'login') {
     expect(ctx.pathname()).toBe('/login')
     return
   }
-  expect(ctx.pathname(), 'ログイン画面へ動かない').toBe(who === 'leftNone' ? urlOf(w.r2) : urlOf(w.r1))
+  expect(ctx.pathname(), 'ログイン画面へ動かない').toBe(who === 'leftNone' || who === 'leftSame' ? urlOf(w.r2) : urlOf(w.r1))
   expect(ctx.has(LOGIN_AGAIN), '「もう一度ログインしてください」を出さない').toBe(false)
   if (want === 'quiet') expect(alertText(ctx), '何も混ぜない').toBe('')
+  if (want === 'leftUnsure') {
+    // 移った先に、できたか確かめられなかった旨の一言（なるほど＝thanksLeftMessage・消す＝deleteLeftMessage）
+    expect(ctx.has(exit === 'remove' ? deleteLeftMessage(TITLE_R1) : thanksLeftMessage('unsure', exit === 'put', TITLE_R1))).toBe(true)
+  }
 }
 
 // ====================================================================== 表 A：なるほど・外す・消す
@@ -104,11 +113,12 @@ async function armA(exit: Exit) {
 }
 
 describe('表 A：なるほど・消す：札切れの返事の行き先（全マスの表）', () => {
-  it('マスは 3 × 7 = 21 ちょうど。期待の表は 7 行で、unsure 1・login 1・quiet 5', () => {
-    expect(CELLS_A).toHaveLength(21)
+  it('マスは 3 × 8 = 24 ちょうど。期待の表は 8 行で、unsure 1・login 1・leftUnsure 1・quiet 5', () => {
+    expect(CELLS_A).toHaveLength(24)
     expect(Object.keys(SPEC).sort()).toEqual([...WHOS].sort())
     expect(Object.values(SPEC).filter((v) => v === 'unsure')).toHaveLength(1)
     expect(Object.values(SPEC).filter((v) => v === 'login')).toHaveLength(1)
+    expect(Object.values(SPEC).filter((v) => v === 'leftUnsure')).toHaveLength(1)
     expect(Object.values(SPEC).filter((v) => v === 'quiet')).toHaveLength(5)
   })
 
@@ -122,7 +132,7 @@ describe('表 A：なるほど・消す：札切れの返事の行き先（全�
     await after()
     const sent = o.w.api.calls.filter((r) => r.method === (c.exit === 'put' ? 'PUT' : 'DELETE') && (/thanks$/.test(r.path) || /\/tip$/.test(r.path))).length
     expect(sent, '送り直さない').toBe(1)
-    expectCommon(c.who, o.ctx, o.w)
+    expectCommon(c.who, o.ctx, o.w, c.exit)
     if (SPEC[c.who] === 'unsure') {
       const text = c.exit === 'remove' ? TIP_DELETE_UNSURE : thanksUnsure(c.exit === 'put')
       expect(alertText(o.ctx)).toContain(squash(text))
@@ -140,12 +150,12 @@ describe('表 A：なるほど・消す：札切れの返事の行き先（全�
 })
 
 // ====================================================================== 表 B：なるほどの 404 のあとの判定の読み直しが 401 になる
-const WHOS_B: readonly Who[] = ['same', 'none', 'other', 'window']
+const WHOS_B: readonly Who[] = WHOS // 表 A と同じ 8 つの状況（判定の読み直しの返事も、同じ行き先に従う）
 const CELLS_B = (['put', 'unput'] as const).flatMap((exit) => WHOS_B.map((who) => ({ exit, who })))
 describe('表 B：なるほどが 404 → 判定の読み直しが 401（札切れ）になる：握りつぶさず、表 A と同じ行き先に従う', () => {
-  it('マスは 2 × 4 = 8 ちょうど。期待は表 A の行（same・none・other・window）と同じ', () => {
-    expect(CELLS_B).toHaveLength(8)
-    expect(WHOS_B.map((x) => SPEC[x])).toEqual(['unsure', 'login', 'quiet', 'quiet'])
+  it('マスは 2 × 8 = 16 ちょうど。期待は表 A の行（8 つの状況）と同じ（消すは 404 の判定の読み直しをしないので、出口は付ける・外すの 2 つ）', () => {
+    expect(CELLS_B).toHaveLength(16)
+    expect(WHOS_B.map((x) => SPEC[x])).toEqual(['unsure', 'login', 'quiet', 'quiet', 'quiet', 'quiet', 'quiet', 'leftUnsure'])
   })
   it.each(CELLS_B.map((c) => [`${c.exit}／${c.who}`, c] as const))('%s', async (_n, c) => {
     const o = await armA(c.exit)
@@ -157,19 +167,26 @@ describe('表 B：なるほどが 404 → 判定の読み直しが 401（札切�
     judge.respond(401, UNAUTH)
     await settle(10)
     await after()
-    expectCommon(c.who, o.ctx, o.w)
+    expectCommon(c.who, o.ctx, o.w, c.exit)
     if (SPEC[c.who] === 'unsure') expect(alertText(o.ctx)).toContain(squash(thanksUnsure(c.exit === 'put')))
-    expect(alertText(o.ctx), '「確かめられませんでした」に握りつぶさない').not.toContain(squash('確かめられませんでした'))
+    // 判定が札切れだったのに、判定そのものの失敗（THANKS_CHECK_FAIL）に握りつぶさない（離れた先の「できたか確かめられませんでした」は、別の文）
+    // （leftSame は、離れた先の一言の文言が THANKS_CHECK_FAIL の語を含むので、expectCommon の「その一言がある」で確かめる）
+    if (c.who !== 'leftSame') expect(alertText(o.ctx), '判定の失敗の一言に握りつぶさない').not.toContain(squash(THANKS_CHECK_FAIL))
+  })
+  it('（最後に）期待の表の行（8 つの状況）は、全部の出口で使われた', () => {
+    expect(new Set(CELLS_B.map((c) => c.who))).toEqual(new Set(WHOS))
   })
 })
 
 // ====================================================================== 表 C：先頭の読み・続き
-type Sit = 'window' | 'after' | 'none'
-const SITS: readonly Sit[] = ['window', 'after', 'none']
+// 状況：窓・済んだあと・本物の札切れ・離れた（別のレシピへ移っただけ）・離れて人がいない（本物の札切れ）・離れて同じ人が入り直した
+type Sit = 'window' | 'after' | 'none' | 'left' | 'leftNone' | 'leftSame'
+const SITS: readonly Sit[] = ['window', 'after', 'none', 'left', 'leftNone', 'leftSame']
 const CELLS_C = (['head', 'more'] as const).flatMap((exit) => SITS.map((sit) => ({ exit, sit })))
-describe('表 C：先頭からの読み直し・続きの読み込みが札切れの 401：ログイン画面へは動かさず、ログアウトの窓・済んだあとは一言も出さない', () => {
-  it('マスは 2 × 3 = 6 ちょうど', () => {
-    expect(CELLS_C).toHaveLength(6)
+describe('表 C：先頭からの読み直し・続きの読み込みが札切れの 401：ログイン画面へは動かさず、ログアウトの窓・済んだあとは一言も出さない。離れたあとは、移った先の一覧を触らず一言も出さない', () => {
+  it('マスは 2 × 6 = 12 ちょうど', () => {
+    expect(CELLS_C).toHaveLength(12)
+    expect(new Set(CELLS_C.map((c) => c.sit))).toEqual(new Set(SITS))
   })
   it.each(CELLS_C.map((c) => [`${c.exit}／${c.sit}`, c] as const))('%s', async (_n, c) => {
     const w = tipsWorld()
@@ -180,11 +197,26 @@ describe('表 C：先頭からの読み直し・続きの読み込みが札切�
     click(byTestId(ctx, c.exit === 'head' ? TP.RELOAD : TP.MORE))
     await settle(6)
     expect(gate.pending, '前提：読み込みが止まっている').toBe(1)
-    const who: Who = c.sit === 'none' ? 'none' : c.sit
-    const after = await applyWho(who, ctx, w)
+    let after = async () => undefined as void
+    if (c.sit === 'left') {
+      await ctx.router.push(urlOf(w.r2)) // 別のレシピへ移っただけ（札は有効。取り直せる）
+      await settle(6)
+    } else {
+      after = await applyWho(c.sit, ctx, w)
+    }
     gate.respond(401, UNAUTH)
     await settle(12)
     await after()
+    if (c.sit === 'left' || c.sit === 'leftNone' || c.sit === 'leftSame') {
+      // 離れたあとの返事：移った先の画面（別のレシピ）に何も混ぜない。ログイン画面へ動かさず、一言も出さない（一覧の読み込みは「離れた」の枝）
+      expect(ctx.pathname()).toBe(urlOf(w.r2))
+      expect(ctx.has(LOGIN_AGAIN)).toBe(false)
+      expect(ctx.has(TIPS_LOAD_FAIL)).toBe(false)
+      expect(ctx.has(TIPS_MORE_FAIL)).toBe(false)
+      expect(rowIds(ctx), '前のレシピのコツを、移った先に混ぜない').toEqual([])
+      expect(alertText(ctx)).toBe('')
+      return
+    }
     expect(ctx.pathname(), 'ログイン画面へは動かさない').toBe(urlOf(w.r1))
     if (c.sit !== 'none') {
       expect(ctx.has(LOGIN_AGAIN)).toBe(false)

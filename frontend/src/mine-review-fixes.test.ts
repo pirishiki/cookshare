@@ -465,6 +465,8 @@ describe('同じ形の既存の画面：ログアウトの窓に届いた札切�
       if ((s.real ?? 'login') === 'login') {
         expect(o.ctx.pathname()).toBe('/login')
         expect(o.ctx.query().redirect).toBe(o.path)
+        // ログイン画面へ移る画面（記録・コツ送り・投稿・編集）は、入力の預かりを残して移る（ログインし直したあとに戻せる）
+        if (o.kept) expect(o.kept(), '本物の札切れでも、入力の預かりが残っている').toBe(true)
       } else {
         expect(o.ctx.pathname(), '動かさず').toBe(o.path)
         expect(o.ctx.has(LOGIN_AGAIN), '一言を出す').toBe(true)

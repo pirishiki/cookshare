@@ -18,12 +18,16 @@ const UNAUTH = { code: 'unauthorized', detail: MSG.unauthorized }
 const LOGIN_AGAIN = 'もう一度ログインしてください'
 
 // ====================================================================== 推奨 1：ログインが要る画面を開くときのガード
-type Sit = 'window' | 'after' | 'none'
-const SITS: readonly Sit[] = ['window', 'after', 'none']
+// windowOk＝確かめの返事が 200（成功）のまま、ログアウトの通信が窓の中。ガードは「確かめたあとにログイン中か」を見て、いまの人がいないのでログイン画面へ移す
+// （一言は出さない。ログアウトを押した人に「もう一度ログインしてください」とは言わない）。ここでは「ログイン画面へ移り・一言なし」だけを確かめ、
+// ログアウトが済んだあとの最終的な行き先（ログイン画面のまま）は、ガードの決める範囲ではないので、見ない
+type Sit = 'window' | 'windowOk' | 'after' | 'none'
+const SITS: readonly Sit[] = ['window', 'windowOk', 'after', 'none']
 /** 期待：login＝ログイン画面へ移り、一言を出す（本物の札切れ）／quiet＝ログイン画面へ移すが、一言は出さない（ログアウトを押したあと） */
-const GUARD_SPEC: Record<Sit, 'login' | 'quiet'> = { window: 'quiet', after: 'quiet', none: 'login' }
-describe('ログインが要る画面を開くときのガード：窓・済んだあとの 401 は、ログイン画面へ移すが一言を出さない（状況 3 マス）', () => {
-  it('期待の表は状況 3 行ちょうど（login 1・quiet 2）', () => {
+const GUARD_SPEC: Record<Sit, 'login' | 'quiet'> = { window: 'quiet', windowOk: 'quiet', after: 'quiet', none: 'login' }
+describe('ログインが要る画面を開くときのガード：窓・済んだあとの返事（401・成功）は、ログイン画面へ移すが一言を出さない（状況 4 マス）', () => {
+  it('期待の表は状況 4 行ちょうど（login 1・quiet 3）', () => {
+    expect(SITS).toHaveLength(4)
     expect(Object.keys(GUARD_SPEC).sort()).toEqual([...SITS].sort())
     expect(Object.values(GUARD_SPEC).filter((v) => v === 'login')).toHaveLength(1)
   })
@@ -47,7 +51,8 @@ describe('ログインが要る画面を開くときのガード：窓・済ん�
     } else {
       w.api.revokeAllSessions()
     }
-    verify.respond(401, UNAUTH)
+    if (sit === 'windowOk') verify.releaseAll() // 確かめの返事は 200（サーバーでは札がまだ生きている）
+    else verify.respond(401, UNAUTH)
     await settle(10)
     expect(ctx.pathname(), 'ログイン画面へ移す').toBe('/login')
     expect(ctx.query().redirect).toBe('/me')
@@ -68,7 +73,12 @@ describe('ログアウトの窓の「入力を預かれませんでした」の�
       realSet(k, v)
     }
   }
-  it.each(['投稿', '編集'] as const)('%s：窓に届いた 401 → ログアウトが済んで一覧へ移った先に一言が出る。もう 1 回移ると消える（navs は 1）', async (kind) => {
+  // 全マス：画面 2（投稿・編集）× 状況 2（窓・済んだあと）= 4 マス
+  const NAV_CELLS = (['投稿', '編集'] as const).flatMap((kind) => (['window', 'after'] as const).map((when) => ({ kind, when })))
+  it('マスは 2 × 2 = 4 ちょうど', () => {
+    expect(NAV_CELLS).toHaveLength(4)
+  })
+  it.each(NAV_CELLS.map((c) => [`${c.kind}／${c.when}`, c] as const))('%s：401 が届く → ログアウトが済んで一覧へ移った先に一言が出る。もう 1 回移ると消える（navs は 1）', async (_n, { kind, when }) => {
     const w = mineWorld()
     const mine = w.api.seedRecipe({ author: w.me, title: '自分のレシピ' })
     const ctx = await mountAt(kind === '投稿' ? '/recipes/new' : `/recipes/${mine.id}/edit`, { api: w.api, user: w.me })
@@ -82,10 +92,17 @@ describe('ログアウトの窓の「入力を預かれませんでした」の�
     await ctx.openMenu()
     click(ctx.get('ログアウト'))
     await settle(6)
+    if (when === 'after') {
+      // ログアウトの通信が済んでから 401 が届く（ヘッダーの一覧への移動は、書きかけの確認で待たされることがある）
+      logoutGate.releaseAll()
+      await settle(10)
+    }
     gate.respond(401, UNAUTH)
     await settle(10)
     logoutGate.releaseAll()
     await settle(12)
+    if (ctx.find('移る')) await ctx.press('移る') // 書きかけの確認が残っていれば「移る」を選んで、ログアウトのあとの一覧への移動を終える
+    await settle(8)
     expect(ctx.pathname(), 'ログイン画面へは動かない・ログアウトのあとは一覧').toBe('/')
     expect(ctx.has(PENDING_NOT_STORED), '移った先に一言が出ている').toBe(true)
     await ctx.router.push(urlOf(w.r1))

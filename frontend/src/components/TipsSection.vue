@@ -287,6 +287,9 @@ async function more() {
     } else if (v === 'redo') redo = true
     // userChanged（一覧は人が変わったので読み直している）・left・superseded：混ぜない
   } catch {
+    // 札切れ：続きの読み込みが札切れ（SessionExpiredError）になると、session がログアウトの状態にして、いまの人が null になる。すると下の judgeReply は
+    // 「人が変わった」（userChanged）を返し、ここでは何も混ぜない。先頭からの読み直しは watch(me) が行う（ログインなしで読み直す。2.1 節の「読み進め」の札切れ）。
+    // ログアウトの窓（ログアウトを押したあと）に届いた札切れも同じ
     const v = judgeReply(ticket, loadNow())
     if (v === 'use') moreFailed.value = true // すでに出した行は消さない
     else if (v === 'redo') redo = true

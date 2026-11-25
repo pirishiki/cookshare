@@ -255,7 +255,8 @@ async function refreshChildCount() {
       knownChildCount.value = n // 閉じて開き直したとき、開いた時点の数にする
     }
   } catch {
-    // 読み直せなくても、いまの数のまま（黙って枠を壊さない。帯も出さない）
+    // 札切れ：読み直しが札切れ（SessionExpiredError）でも、いまの数のまま（黙って枠を壊さない。帯も出さない。ログイン画面へも動かさない。削除そのものは送っていない）
+    // 読み直せなくても、いまの数のまま
   }
 }
 function closeConfirm() {
