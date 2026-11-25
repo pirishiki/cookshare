@@ -154,6 +154,29 @@ export const isReceivedGet = (r: FakeRequest) => r.method === 'GET' && r.path ==
 /** 1 回のコツの一覧・届いたことの大きさ（api-design-stage3.md の 8 節の末尾） */
 export const TIPS_PAGE = 20
 export const RECEIVED_MAX = 50
+// 3-3 ②-1：作りたい・定番の道（api-design-stage3.md の 5 節「定番・作りたいの決まり」・8 節の `collection_limit`）
+export type MineKind = 'want' | 'staple'
+export const MINE_KINDS: readonly MineKind[] = ['want', 'staple']
+/** 1 人の持てる数（作りたい 200・定番 200。別々に数える。api-design-stage3.md の 8 節の表） */
+export const MINE_LIMIT = 200
+/** 一覧は 20 件ずつ（api-design-stage3.md の 5 節・8 節の末尾） */
+export const MINE_PAGE = 20
+/** 429 `collection_limit` の `detail`（api-design-stage3.md の 8 節の表と同じ文言。fakeApi-mine.test.ts が設計書と突き合わせる） */
+export const MINE_LIMIT_DETAIL: Record<MineKind, string> = {
+  want: '作りたいに入れられるレシピは 200 件までです。いらないものを外してから、もう一度入れてください',
+  staple: '定番にできるレシピは 200 件までです。いらないものを外してから、もう一度入れてください',
+}
+/** PUT／DELETE /api/recipes/{id}/want・/staple（kind を渡すとその種類だけ。method を渡すとその方法だけ） */
+export const isMineChange = (kind?: MineKind, method?: 'PUT' | 'DELETE') => (r: FakeRequest) =>
+  (r.method === 'PUT' || r.method === 'DELETE') &&
+  (method === undefined || r.method === method) &&
+  new RegExp(`^/api/recipes/[^/]+/${kind ?? '(want|staple)'}$`).test(r.path)
+export const isWantPut = isMineChange('want', 'PUT')
+export const isWantDelete = isMineChange('want', 'DELETE')
+export const isStaplePut = isMineChange('staple', 'PUT')
+export const isStapleDelete = isMineChange('staple', 'DELETE')
+/** GET /api/me/wants・/api/me/staples */
+export const isMineGet = (kind: MineKind) => (r: FakeRequest) => r.method === 'GET' && r.path === (kind === 'want' ? '/api/me/wants' : '/api/me/staples')
 // 使えない字（U+0000・対でないサロゲート）。本物は validate.go の hasBadText
 const BAD_TEXT_RE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
@@ -620,7 +643,7 @@ export function createFakeApi() {
         if (v instanceof Response) return v
         viewer = v
       }
-      return json(200, { recipe: detail(r), ...cookExtras(r, viewer) })
+      return json(200, { recipe: detail(r), ...cookExtras(r, viewer), ...mineExtras(r, viewer) })
     }
     if (req.method !== 'PUT'&& req.method !== 'DELETE') return errorResponse(405, 'method_not_allowed', 'この方法は使えません')
     const u = authed(req)
@@ -905,6 +928,68 @@ export function createFakeApi() {
     return json(200, { items })
   }
 
+  // ---------- 作りたい・定番（3-3 ②-1。api-design-stage3.md の 5 節「定番・作りたいの決まり」・8 節） ----------
+  // 本物の `wants`・`staples` 表（主キー (user_id, recipe_id)・レシピへ ON DELETE CASCADE）に当たる。付けた日時は秒の単位で比べる（同じ秒は番号の大きい順）。
+  type MineRow = { userId: number; recipeId: number; atMs: number }
+  const mineRows: Record<MineKind, MineRow[]> = { want: [], staple: [] }
+  /** いま生きている行：レシピが残っているもの（レシピを消すと行も消える＝CASCADE。数にも一覧にも入れない） */
+  const liveMine = (kind: MineKind, userId: number) => mineRows[kind].filter((m) => m.userId === userId && recipes.some((r) => r.id === m.recipeId))
+  const mineSec = (m: MineRow) => Math.floor(m.atMs / 1000)
+  const mineHasRow = (kind: MineKind, userId: number, recipeId: number) =>
+    liveMine(kind, userId).some((m) => m.recipeId === recipeId)
+  /** 詳細の返事の最上段に足す欄：ログイン中だけ myWant・myStaple（真偽。ログインなしはキーを出さない。ほかの人が付けたかは返さない） */
+  const mineExtras = (r: FakeRecipe, viewer: FakeUser | null) =>
+    viewer ? { myWant: mineHasRow('want', viewer.id, r.id), myStaple: mineHasRow('staple', viewer.id, r.id) } : {}
+
+  /** GET /api/me/wants・/api/me/staples（判定の順：メソッド 405 → 札 401 → 目印 400） */
+  function listMine(req: FakeRequest, kind: MineKind): Response {
+    if (req.method !== 'GET') return notAllowed('GET')
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const before = new URLSearchParams(req.search).get('before') // 2 つ付いたら最初の値
+    let cut: { sec: number; id: number } | null = null
+    if (before !== null) {
+      const m = /^(\d+)-([1-9]\d*)$/.exec(before)
+      const MAX64 = 2n ** 63n - 1n
+      if (!m || BigInt(m[1]) > MAX64 || BigInt(m[2]) > MAX64) return errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
+      cut = { sec: Number(m[1]), id: Number(m[2]) }
+    }
+    return json(200, mineBodyFor(kind, u.id, cut))
+  }
+  /** 一覧の返事の本文（20 件ずつ。cut があれば、その目印の「あと」から）。listMine と mineBody（テストが「いまの中身」を控えるための道具）が同じ作りを使う */
+  function mineBodyFor(kind: MineKind, userId: number, cut: { sec: number; id: number } | null) {
+    let rows = liveMine(kind, userId)
+    rows.sort((a, b) => mineSec(b) - mineSec(a) || b.recipeId - a.recipeId) // 付けた日時（秒）の新しい順・同じ秒は番号の大きい順
+    if (cut) rows = rows.filter((m) => mineSec(m) < cut.sec || (mineSec(m) === cut.sec && m.recipeId < cut.id))
+    const page = rows.slice(0, MINE_PAGE)
+    const items = page.map((m) => ({ ...listItem(recipes.find((r) => r.id === m.recipeId)!), addedAt: isoSec(m.atMs) }))
+    const last = page[page.length - 1]
+    return { items, nextBefore: rows.length > MINE_PAGE && last ? `${mineSec(last)}-${last.recipeId}` : null }
+  }
+
+  /**
+   * PUT／DELETE /api/recipes/{id}/want・/staple。判定の順：メソッド 405（Allow: DELETE, PUT。ただし番号として読めない id は 404）→ 札 401 →
+   * 番号の形・存在 404 → 付け外し 204。新しく付けるときだけ、200 件の上限で 429 `collection_limit`（すでに付いていれば 204。外すは常に通る）
+   */
+  function changeMine(req: FakeRequest, kind: MineKind, rawId: string): Response {
+    const readable = /^[1-9]\d*$/.test(rawId) && BigInt(rawId) <= 2n ** 63n - 1n
+    if (req.method !== 'PUT' && req.method !== 'DELETE') return readable ? notAllowed('DELETE, PUT') : errorResponse(404, 'not_found', MSG.notFound)
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const recipeId = readable ? Number(rawId) : -1
+    if (!readable || !recipes.some((r) => r.id === recipeId)) return errorResponse(404, 'not_found', MSG.notFound)
+    const rows = mineRows[kind]
+    const have = rows.find((m) => m.userId === u.id && m.recipeId === recipeId)
+    if (req.method === 'DELETE') {
+      if (have) rows.splice(rows.indexOf(have), 1)
+      return json(204)
+    }
+    if (have) return json(204) // すでに付いている：上限に当たっていても 204（2 回押し・別のタブで帯が出ない）。日時は変えない
+    if (liveMine(kind, u.id).length >= MINE_LIMIT) return errorResponse(429, 'collection_limit', MINE_LIMIT_DETAIL[kind])
+    rows.push({ userId: u.id, recipeId, atMs: nowMs })
+    return json(204)
+  }
+
   // 差分・家系図：返事の中身はテストが仕込む（計算しない）。レシピがない・仕込みがない（＝親のないレシピ）は 404
   const diffs = new Map<number, unknown>()
   const families = new Map<number, unknown>()
@@ -948,6 +1033,10 @@ export function createFakeApi() {
     const thanksRoute = /^\/api\/tips\/([1-9]\d*)\/thanks$/.exec(path)
     if (thanksRoute) return changeThanks(req, Number(thanksRoute[1]))
     if (path === '/api/me/received') return listReceived(req)
+    if (path === '/api/me/wants') return listMine(req, 'want')
+    if (path === '/api/me/staples') return listMine(req, 'staple')
+    const mineRoute = /^\/api\/recipes\/([^/]+)\/(want|staple)$/.exec(path)
+    if (mineRoute) return changeMine(req, mineRoute[2] as MineKind, mineRoute[1])
     const sub = /^\/api\/recipes\/([1-9]\d*)\/(diff|family)$/.exec(path)
     if (sub) return readOnlyRoute(req, Number(sub[1]), sub[2] as 'diff' | 'family')
     return errorResponse(404, 'not_found', MSG.notFound)
@@ -1393,6 +1482,47 @@ export function createFakeApi() {
     thankedBy: (tipId: number) => [...thanks].filter((k) => k.startsWith(`${tipId}:`)).map((k) => Number(k.split(':')[1])),
     /** いまのコツの番号（記録に付く。なければ null）。記録の c.tip を直接変えても追いつく */
     tipIdOf,
+    // ---- 作りたい・定番（3-3 ②-1）----
+    /** PUT／DELETE /api/recipes/:id/want・/staple の呼び出し（kind を渡すとその種類だけ） */
+    mineCalls: (kind?: MineKind) => calls.filter(isMineChange(kind)),
+    /** GET /api/me/wants・/api/me/staples の呼び出し */
+    mineGets: (kind: MineKind) => calls.filter(isMineGet(kind)),
+    /** その人がそのレシピに付けているか（偽のサーバーの中身。画面が「付いたのは 1 行」を確かめるのに使う。レシピが消えていれば偽） */
+    mineHas: (kind: MineKind, user: FakeUser, recipe: FakeRecipe) => mineHasRow(kind, user.id, recipe.id),
+    /** その人が付けている数（レシピが残っているものだけ。上限の数え方と同じ） */
+    mineCount: (kind: MineKind, user: FakeUser) => liveMine(kind, user.id).length,
+    /**
+     * いまの時点で、その人の一覧（GET /api/me/wants・/staples）が返す本文（{ items, nextBefore }）。before は前の返事の nextBefore。
+     * 呼び出しの記録には残らない・札は要らない。「成功より古い中身」の返事を、あとで届けるために控えるのに使う（形の合わない before は例外）
+     */
+    mineBody: (kind: MineKind, user: FakeUser, before?: string) => {
+      const m = before === undefined ? null : /^(\d+)-([1-9]\d*)$/.exec(before)
+      if (before !== undefined && !m) throw new Error(`目印の形がちがう：${before}`)
+      return mineBodyFor(kind, user.id, m ? { sec: Number(m[1]), id: Number(m[2]) } : null)
+    },
+    /**
+     * その人の全件のレシピの番号を、一覧（GET /api/me/wants・/staples）が返す順（付けた日時＝秒の新しい順・同じ秒は番号の大きい順）で返す。
+     * 画面の一覧と「いまのサーバーの正しい並び」を比べるのに使う（呼び出しの記録には残らない・札は要らない）
+     */
+    mineIds: (kind: MineKind, user: FakeUser) =>
+      liveMine(kind, user.id)
+        .sort((a, b) => mineSec(b) - mineSec(a) || b.recipeId - a.recipeId)
+        .map((m) => m.recipeId),
+    /**
+     * 前から付いていた状態を作る（別のタブ・前の画面の出来事。上限・確認はしない）。付けた日時は atMs（既定はいまの時計）。
+     * 同じ組がすでにあれば何もしない。呼ぶたびに時計を 1 秒進める（続けて仕込んだ行の日時が、秒で別になる）
+     */
+    seedMine(kind: MineKind, user: FakeUser, recipe: FakeRecipe, p: { atMs?: number } = {}) {
+      if (!mineRows[kind].some((m) => m.userId === user.id && m.recipeId === recipe.id)) {
+        mineRows[kind].push({ userId: user.id, recipeId: recipe.id, atMs: p.atMs ?? nowMs })
+      }
+      tick()
+    },
+    /** 別のタブ（本人）が外した状態を作る */
+    removeMineBehindTheScenes(kind: MineKind, user: FakeUser, recipe: FakeRecipe) {
+      const i = mineRows[kind].findIndex((m) => m.userId === user.id && m.recipeId === recipe.id)
+      if (i >= 0) mineRows[kind].splice(i, 1)
+    },
     /** 別のタブ（別の人）がなるほどを付けた・外した状態を作る（番号の確認はしない。コツがあれば足す） */
     thankBehindTheScenes(tipId: number, user: FakeUser, on = true) {
       if (on) thanks.add(`${tipId}:${user.id}`)

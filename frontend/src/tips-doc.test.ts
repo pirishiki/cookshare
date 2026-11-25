@@ -51,7 +51,10 @@ describe('scRows', () => {
     const doc = readFileSync(`${__dirname}/../../docs/screen-design-stage3.md`, 'utf8')
     const rows = scRows(doc)
     for (let n = 82; n <= 93; n++) expect(rows.has(`SC${n}`), `SC${n}`).toBe(true)
-    expect(rows.has('SC94'), '対：SC94 はまだない').toBe(false)
+    // 対：SC94 以降は 3-3 の範囲（2026-11-25 に設計書へ足した。mine-toggle.test.ts が見る）。3-2 の範囲は、ちょうど 12 行
+    const in32 = [...rows.keys()].filter((k) => Number(k.slice(2)) >= 82 && Number(k.slice(2)) <= 93)
+    expect(in32, 'SC82〜SC93 の行は、ちょうど 12 行').toHaveLength(12)
+    expect(rows.has('SC94'), '対：SC94 は 3-3 の範囲として、別にある').toBe(true)
   })
 })
 
