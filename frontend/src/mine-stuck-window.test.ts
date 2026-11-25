@@ -172,6 +172,7 @@ describe('自動読みの最中 × タブ替え（別のタブへ替えて、戻
 })
 
 // 再レビュー 2 回目の任意 4：上の「人が変わる」は同じ人の再ログインだけ。別の人 B が入る場面（B の先頭が 0 件・続きあり）を足す。
+// `userChanged`・`phase` を外しても、`superseded`（B の loadHead が上げる listGen）が止める。三層とも外すと落ちる（変異で確認済み）。
 describe('自動読みの最中 × 別の人 B が入る（ログアウト → 同じ画面のまま B がログイン）：B の先頭が 0 件・続きありなら、また 1 回だけ読む。A の古い返事は B の画面に出さない（4 つのタブ）', () => {
   it.each(ALL_ME_TABS.map((t) => [t] as const))('%s', async (tab) => {
     const s = await reachInFlight(tab)

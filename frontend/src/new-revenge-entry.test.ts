@@ -446,6 +446,73 @@ describe('穴 a：draft を戻す → 結果が分からない失敗で pending 
   })
 })
 
+describe('穴 a の別の連鎖：「新しいレシピとして投稿する」（detached）の pending・draft を戻したあと 401。再読み込みの URL は同じ番号（7）か別の番号（8）', () => {
+  // 決め：pending は revengeOf も revengeDropped も読まない（detached の pending は revengeOf を持たない）。よって戻した画面は revengeDropped を持たず、
+  // そこからの 401（draft）に revengeDropped は書かれない。revengeOf は detached では書かれも読まれもしないので、G9（revengeOf があるときだけ）は URL の番号によらず出ない。出るのは G4 だけ
+  /** 「新しいレシピとして投稿する」→ 結果が分からない：detached の pending（revengeDropped=7 つき） */
+  async function detachedPending(w: ReturnType<typeof world>) {
+    const ctx = await openAt(w, urlFor('ok', w.parent.id), 'ok')
+    await ctx.fill(EDITED)
+    w.api.replyCreate(404, 'not_found', MSG.notFound, { parentRecipeId: ARR.NOT_FOUND })
+    await ctx.press('投稿する')
+    await settle(4)
+    await ctx.press(ctx.get(REV.AS_NEW))
+    w.api.networkDown(isCreateCall)
+    await ctx.press('投稿する')
+    await settle(6)
+    const pend = ctx.sessionStorage.getItem(PENDING_KEY)
+    expect(pend, '前提：detached の pending がある（確かめが空振りでない）').toContain('"detached":true')
+    expect(pend!, '前提：pending に revengeDropped=7 が書かれている').toContain(`"revengeDropped":${REVENGE_ID}`)
+    return ctx
+  }
+  it.each([
+    ['pending 起点・再読み込みも同じ番号（7）', 'pending', REVENGE_ID],
+    ['pending 起点・再読み込みは別の番号（8）', 'pending', REVENGE_ID_2],
+    ['draft（detached）起点 → ログインして戻る → pending → 再読み込みは別の番号（8）', 'draft', REVENGE_ID_2],
+  ] as const)('%s', async (_name, start, reloadNum) => {
+    const w = world()
+    const reloadUrl = `/recipes/new?parent=${w.parent.id}&revenge=${reloadNum}`
+    let ctx
+    if (start === 'pending') {
+      ctx = await detachedPending(w)
+    } else {
+      ctx = await droppedByDraft(w)
+      await ctx.logIn(w.me)
+      await settle(6)
+      w.api.networkDown(isCreateCall)
+      await ctx.press('投稿する')
+      await settle(6)
+      expect(ctx.sessionStorage.getItem(PENDING_KEY), '前提：draft から戻した画面が書いた pending がある').toContain('"detached":true')
+    }
+    // 再読み込み：detached の pending は revengeOf も revengeDropped も読まない → G4 が 1 つ。G9 は 0（revengeOf がない）。ふつうの投稿として入力が戻る
+    await ctx.reload(reloadUrl)
+    await settle(6)
+    expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
+    expect(noteCount(ctx), 'G4 が 1 つ（pending は revengeDropped を使わない）').toBe(1)
+    expect(draftOtherCount(ctx) + draftRestoredCount(ctx), 'G9 は 0（detached に revengeOf はない。URL の番号が別でも出ない）').toBe(0)
+    expect(hasMark(ctx), 'revengeOf は戻らない').toBe(false)
+    // さらに 401（draft）：読まなかった revengeDropped は draft に書かれない（持ち回らない）。revengeOf も書かれない。detached は残る
+    w.api.revokeAllSessions()
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(ctx.pathname(), 'ログイン画面').toBe('/login')
+    const draft = ctx.sessionStorage.getItem(DRAFT_KEY)
+    expect(draft, 'draft がある').not.toBeNull()
+    expect(draft!, 'draft に revengeDropped は書かれない').not.toContain('revengeDropped')
+    expect(draft!, 'draft に revengeOf は書かれない').not.toContain('"revengeOf"')
+    expect(draft!, 'detached は残る（親なしの投稿として戻る）').toContain('"detached":true')
+    expect(draft!, '入力は draft に残る（空振りでない）').toContain('カレー粉')
+    // ログインして戻る：G4 が 1 つ。G9 は 0。入力は戻り、revengeOf は付かない
+    await ctx.logIn(w.me)
+    await settle(6)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
+    expect(noteCount(ctx), 'ログイン後も G4 が 1 つ').toBe(1)
+    expect(draftOtherCount(ctx) + draftRestoredCount(ctx), 'ログイン後も G9 は 0').toBe(0)
+    expect(hasMark(ctx), 'revengeOf は付かない').toBe(false)
+  })
+})
+
 describe('G9 の一言の文言：URL に revenge がない・読めない・別の番号の 3 通りで分かれる（再レビュー 2 回目の推奨 3）', () => {
   it.each([
     ['URL に revenge がない', (pid: number) => `/recipes/new?parent=${pid}`, { draftOther: 0, draftRestored: 1 }],
