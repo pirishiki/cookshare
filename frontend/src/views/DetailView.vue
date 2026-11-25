@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 詳細（画面設計書 4 節）：材料・手順の表示、本人だけの「編集する」「削除する」、削除の確認の枠
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { focusAfter, focusQuietly, takeFocusTicket } from '../focus'
 import type { FocusTicket } from '../focus'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -13,6 +13,8 @@ import CookSection from '../components/CookSection.vue'
 import TipsSection from '../components/TipsSection.vue'
 import ReceivedSection from '../components/ReceivedSection.vue'
 import UserText from '../components/UserText.vue'
+import MineToggle from '../components/MineToggle.vue'
+import { createMineToggle, type MineToggle as MineToggleState } from '../mineToggle'
 import { KIND_REVENGE_MARK, kindOf } from '../tipText'
 import { COOK_REASONS } from '../cookStore'
 import { DETAIL_MINE_UNSURE, REASON_NAMES, lastLine } from '../cookText'
@@ -68,12 +70,23 @@ const banner = ref('')
  * 作ってみた（3-1）の、詳細の返事の最上段の欄（api-design-stage3.md の 3 節「詳細の返事の形」）。
  * viewerId：札を付けて読んだ人（ログインなしなら null）。いまの人とちがえば、その人向けの欄（前回の一言・メモ・失敗の理由のまとめ）を出さない
  */
-const cookExtras = ref<{ cookers: number | null; failReasons: unknown; myLast: unknown; viewerId: number | null }>({
+const cookExtras = ref<{ cookers: number | null; failReasons: unknown; myLast: unknown; myStaple: unknown; viewerId: number | null }>({
   cookers: null,
   failReasons: undefined,
   myLast: undefined,
+  myStaple: undefined,
   viewerId: null,
 })
+/**
+ * 「📌 作りたい」の状態と動き（3-3 の ②-1。src/mineToggle.ts）。レシピを読むたびに作り直す（読み直しで、前の押した状態を引き継がない）。
+ * 別のレシピへ移る・画面を離れるときは dispose する（送っている間に離れたあとの返事は、移った先に一言だけ出す）。
+ * 「⭐ 定番にする」は成功の画面の中なので、CookSection が自分で持つ
+ */
+const wantToggle = shallowRef<MineToggleState | null>(null)
+function dropWantToggle() {
+  wantToggle.value?.dispose()
+  wantToggle.value = null
+}
 
 // 返事が来たとき「いま開いているレシピの番号と同じか」を確かめるための番号。
 // 番号を変えて続けて開いたとき、前のレシピの内容を別のレシピの画面に入れない
@@ -89,12 +102,14 @@ let closeTicket: FocusTicket | null = null
 onBeforeUnmount(() => {
   alive = false
   loadId++
+  dropWantToggle()
 })
 
 async function load() {
   const id = ++loadId
   const wanted = idParam.value
   recipe.value = null
+  dropWantToggle()
   freshChildCount.value = null
   knownChildCount.value = null
   topRowKept.value = false
@@ -114,7 +129,7 @@ async function load() {
     await cs.session.whenReady()
     if (!alive || id !== loadId || wanted !== idParam.value) return
     const viewerId = cs.session.state.user?.id ?? null
-    type DetailReply = { recipe: Recipe; cookers?: unknown; failReasons?: unknown; myLast?: unknown }
+    type DetailReply = { recipe: Recipe; cookers?: unknown; failReasons?: unknown; myLast?: unknown; myWant?: unknown; myStaple?: unknown }
     let res: { data: DetailReply }
     let readAs = viewerId
     try {
@@ -144,8 +159,19 @@ async function load() {
       cookers: typeof c === 'number' && Number.isInteger(c) && c >= 0 ? c : null,
       failReasons: readAs !== null ? data.failReasons : undefined,
       myLast: readAs !== null ? data.myLast : undefined,
+      myStaple: readAs !== null ? data.myStaple : undefined,
       viewerId: readAs,
     }
+    // 最初の状態は、詳細の myWant がちょうど true のときだけ「押している」（false・null・文字・数・配列・キーなしは「押していない」）。
+    // 詳細を読んだ人がいまもログインしている人のときだけ使う（readAs が null なら使わない）
+    wantToggle.value = createMineToggle({
+      cs,
+      recipeId: data.recipe.id,
+      title: data.recipe.title,
+      kind: 'want',
+      viewerId: readAs,
+      loadedOn: readAs !== null && data.myWant === true,
+    })
     recipe.value = data.recipe
     phase.value = 'ready'
   } catch (e) {
@@ -430,6 +456,8 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
     <p class="muted">
       投稿日 {{ localDate(recipe.createdAt) }}<template v-if="edited">／更新日 {{ localDate(recipe.updatedAt) }}</template>
     </p>
+    <!-- 上の段（3-3）：「📌 作りたい」。本文より上・「作ってみた」の欄の外。ログインなしでも出す（押すとログイン画面へ） -->
+    <div v-if="wantToggle" class="detail-top-actions"><MineToggle kind="want" :toggle="wantToggle" /></div>
     <!-- 元の作者本人にだけ。通知で急かさない（開いたとき静かに出るだけ）ので、赤の alert にはしない -->
     <p v-if="arrangeAuthors !== null" class="arrange-band" role="status">{{ arrangeAuthors }} 人がアレンジしました</p>
     <!-- 前回の一言：静かに 1 行（強調・色の帯・role にしない）。メモは本人にだけ、閉じた折りたたみで -->
@@ -477,6 +505,7 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
       :fail-reasons="cookExtras.failReasons"
       :viewer-id="cookExtras.viewerId"
       :my-last-id="myLast?.id ?? null"
+      :my-staple="cookExtras.myStaple === true"
       @tip-sent="tipsReload++"
     />
     <!-- みんなのコツ（3-2）：「作ってみた」の下。レシピごとに作り直す（別のレシピの返事を混ぜない） -->

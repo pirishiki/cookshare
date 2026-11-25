@@ -20,6 +20,7 @@ import LoginView from './views/LoginView.vue'
 import RegisterView from './views/RegisterView.vue'
 import DiffView from './views/DiffView.vue'
 import FamilyView from './views/FamilyView.vue'
+import MineView from './views/MineView.vue'
 import { parseRecipeId } from './recipeId'
 import { isTimeout } from './saveError'
 import { emptySignal, raiseSignal } from './listSignal'
@@ -119,6 +120,8 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
       { path: '/recipes/:id/diff', component: DiffView },
       { path: '/recipes/:id/family', component: FamilyView },
       { path: '/recipes/:id/edit', component: EditView, meta: { requiresAuth: true, recipeIdParam: true } },
+      // マイ記録（3-3）：ログインが要る。?tab=staples|wants（既定は自分の定番）。ログインなしは /login?redirect=<同じ fullPath>
+      { path: '/me', component: MineView, meta: { requiresAuth: true } },
       { path: '/register', component: RegisterView },
       { path: '/login', component: LoginView },
       // 知らない URL は一覧へ

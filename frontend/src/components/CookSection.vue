@@ -13,6 +13,8 @@ import { planCook, planTip, type CookPlan, type FormNow, type TipNow, type TipPl
 import { applyCookPlan } from '../cookExec'
 import { DRAFT_UNREADABLE, PENDING_NOT_STORED, PENDING_RESTORED } from '../draft'
 import { focusAfter, takeFocusTicket } from '../focus'
+import MineToggle from './MineToggle.vue'
+import { createMineToggle } from '../mineToggle'
 import {
   COOK_DIFFERENT,
   COOK_GONE,
@@ -39,6 +41,8 @@ const props = defineProps<{
   viewerId: number | null
   /** 詳細を読んだ人の、このレシピの直近の記録の番号（myLast.id。なければ・読めなければ null）。預かりのコツを戻す記録（α の A） */
   myLastId: number | null
+  /** 詳細の返事の myStaple がちょうど true だったか（読んだ人がログインしていたときだけ true にして渡す。「⭐ 定番にする」の最初の状態） */
+  myStaple: boolean
 }>()
 /**
  * コツを送った PUT が 204 になった合図（3-2：SC90。詳細がみんなのコツを先頭から読み直す）。成功を知らせる 1 本だけで、
@@ -50,6 +54,7 @@ const cs = useCookShare()
 let alive = true
 onBeforeUnmount(() => {
   alive = false
+  stapleToggle.dispose() // 送っている間に離れたあとの返事は、移った先に一言だけ出す
   // 送る前に離れる（別の画面へ移る・ログアウトでログイン画面へ・開き直し）：書きかけを黙って預かりに書く（2026-11-20 に決定＝B）
   stashUnsent(true)
   window.removeEventListener('pagehide', onPageHide)
@@ -70,6 +75,12 @@ const ids = { memo: `cook-memo-${uid}`, tip: `cook-tip-${uid}`, reasons: `cook-r
 
 const rid = props.recipe.id
 const title = props.recipe.title
+/**
+ * 「⭐ 定番にする」の状態と動き（3-3 の ②-1。src/mineToggle.ts）。成功の画面は、記録 → 失敗 → また成功 などで作り直される箱なので、
+ * 状態は箱の中ではなくここ（レシピごとに 1 つ）に持つ（押した結果が、作り直しで最初の状態に戻って食いちがわないように）。
+ * 最初の状態は、詳細の myStaple がちょうど true のときだけ「押している」（詳細を読んだ人がいまもログインしている人のときだけ）
+ */
+const stapleToggle = createMineToggle({ cs, recipeId: rid, title, kind: 'staple', viewerId: props.viewerId, loadedOn: props.myStaple })
 /** いまログインしている人の番号 */
 const me = () => cs.session.state.user?.id ?? null
 /**
@@ -707,6 +718,8 @@ const reached = computed(() => `${props.recipe.author.displayName}さんに届�
         </div>
         <p class="muted">コツは公開されます（ほかの人にも見えます）</p>
         <p v-if="tipOk">コツを公開しました</p>
+        <!-- 定番にする（3-3）：成功（good）の画面にだけ。失敗（fail）の画面・記録する前には出さない -->
+        <div class="mine-staple"><MineToggle kind="staple" :toggle="stapleToggle" /></div>
         <RouterLink :to="`/recipes/new?parent=${recipe.id}`" class="btn btn-block btn-arrange"><span aria-hidden="true">🌱</span> 次は変えてみる</RouterLink>
       </template>
       <template v-else>記録しました</template>

@@ -997,6 +997,79 @@ fieldset.plain > .drag-hint + .rows {
 .tip-count {
   color: var(--muted);
 }
+/* ---- 作りたい・定番・マイ記録（第 3 段階 3-3 の ②-1。screen-design-stage3.md 2.2 節） ---- */
+.detail-top-actions,
+.mine-staple {
+  margin: 8px 0;
+}
+.mine-toggle {
+  display: inline-flex;
+  flex-wrap: wrap; /* 帯が出ても、文字 200% でも 360px から横にはみ出さない */
+  gap: 8px;
+  align-items: center;
+  max-width: 100%;
+}
+.mine-band {
+  margin: 0;
+}
+/* 押した「作りたい」「定番」は、色だけでなく ✓ の字（::before。ボタンの名前には入らない）と太い枠・太字でも分かるようにする（aria-pressed） */
+.mine-btn[aria-pressed='true'] {
+  border-color: var(--green);
+  border-width: 2px;
+  font-weight: bold;
+}
+.mine-btn[aria-pressed='true']::before {
+  content: '✓ ';
+}
+.mine-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+/* 選んでいるタブは、太い枠・太字（色以外でも分かる） */
+.mine-tab[aria-selected='true'] {
+  border-color: var(--green);
+  border-width: 2px;
+  font-weight: bold;
+}
+.mine-panel > * + * {
+  margin-top: 8px;
+}
+.mine-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mine-row {
+  display: flex;
+  flex-wrap: wrap; /* 長い題・文字 200% でも 360px から横にはみ出さない */
+  gap: 4px 12px;
+  align-items: center;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.mine-title {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.mine-row-msg {
+  flex: 1 1 100%;
+  margin: 0;
+}
+.mine-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+}
+.mine-note > span {
+  min-width: 0;
+}
 .received-list {
   margin: 0;
   padding-left: 1.2em;
