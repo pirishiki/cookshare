@@ -74,6 +74,11 @@ type App struct {
 	// 画面のファイルの入れ物（index.html・assets/ を直下に持つ）。nil は画面なし（NewHandler）。
 	// NewHandlerWithWeb が、index.html があるときだけ入れる
 	web fs.FS
+
+	// 写真の置き場（photo_store.go）。newApp が環境変数から作る。nil は置き場なし（写真を付ける道は 502）
+	photos PhotoStore
+	// 写真の番号札ごとの鍵（photos.go）
+	photoLocks photoKeyLocks
 }
 
 const (
@@ -136,6 +141,13 @@ func newApp(store *Store, clock Clock, jwtSecret string) *App {
 	for i := range a.idemMu {
 		a.idemMu[i] = make(chan struct{}, 1)
 	}
+	// 写真の置き場（環境変数 COOKSHARE_PHOTO_DIR・COOKSHARE_PHOTO_BUCKET と COOKSHARE_PHOTO_REGION）。
+	// 設定のまちがいは、本番では realMain が起動の前に止める。ここに来たときは置き場なしにして ERROR を残す（写真を付ける道は 502）
+	ps, err := photoStoreFromEnv()
+	if err != nil {
+		a.log.Error("写真の置き場の設定がまちがっています", "err", err)
+	}
+	a.photos = ps
 	return a
 }
 
@@ -243,6 +255,11 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		a.only(w, r, http.MethodDelete, a.deleteCook)
 	case strings.HasPrefix(path, "/api/recipes/"):
+		// 写真：/api/recipes/{id}/photo（PUT・DELETE。photos.go）。読めない番号は、メソッドと札のあるなしによらず 404（P12）
+		if id, ok := recipePhotoID(path); ok {
+			a.handlePhotoRoute(w, r, id)
+			return
+		}
 		// 作ってみた：/api/recipes/{id}/cooks（POST）・/cooks/mine（GET）
 		if id, mine, ok := cookRoute(path); ok {
 			a.handleCookRoute(w, r, id, mine)

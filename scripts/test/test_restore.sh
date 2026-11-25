@@ -1671,6 +1671,33 @@ test_R43f_wants_staples_old_and_new_backup() {
   assert_eq "$(seq_of "$FAKE_DB" staples)" "なし" "番号を持たない staples の番号の行ができた"
 }
 
+test_R43g_photos_old_and_new_backup() {
+  describe "R43g（第 3 段階 3-5。docs/photo-design.md の 9 節）: 古いバックアップに photos・photo_keys の表がなくても戻せる。表がある版は行もそのまま戻る。どちらも番号を進める表にはない（photos は AUTOINCREMENT でない・photo_keys は主キーが (user_id, key)。sqlite_sequence に行ができない）"
+  new_ws
+  need_script restore || return 0
+  CTX="photos・photo_keys の表がない古いバックアップ"
+  prep_object
+  db_sql "$FAKE_OBJECT" "DROP TABLE photos; DROP TABLE photo_keys;"
+  assert_eq "$(db_sql "$FAKE_OBJECT" "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('photos', 'photo_keys');")" "0" "（準備）photos・photo_keys の表が消えていない"
+  run_script restore
+  # 表がない版は、アプリの表の全部（assert_restore_success の確かめ）がそろわないので、R43f と同じ形で確かめる
+  assert_rc 0
+  assert_exists "$FAKE_DB" "DB が本物の場所に置かれている"
+  assert_eq "$(db_sql "$FAKE_DB" "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('photos', 'photo_keys');")" "0" "表がない版を戻したのに photos・photo_keys ができた（サーバーが起動で作る）"
+  assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000002" "cooks の番号（今までどおり進める）"
+
+  CTX="photos・photo_keys の表に行がある版（make_db の 1 行ずつが、そのまま戻る）"
+  reset_restore_state
+  reset_fake_logs
+  prep_object
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_eq "$(db_sql "$FAKE_DB" "SELECT group_concat(recipe_id || ':' || key || ':' || bytes, ',') FROM photos;")" "1:photos/0123456789abcdef0123456789abcdef.jpg:1234" "photos の行"
+  assert_eq "$(db_sql "$FAKE_DB" "SELECT COUNT(*) FROM photo_keys WHERE user_id = 1 AND recipe_id = 1;")" "1" "photo_keys の行"
+  assert_eq "$(seq_of "$FAKE_DB" photos)" "なし" "番号を進めない photos の番号の行ができた"
+  assert_eq "$(seq_of "$FAKE_DB" photo_keys)" "なし" "番号を持たない photo_keys の番号の行ができた"
+}
+
 test_R43b_sequence_jump_failures() {
   describe "R43b: 番号を進めると 64 ビットの上限を超える・進める更新が失敗する、のどちらでも、本物に置かず止まる（印も DB も作らない・鍵も作り直さない）"
   new_ws

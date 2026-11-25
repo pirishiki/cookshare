@@ -67,6 +67,9 @@ type bsRoute struct {
 	source []string
 	// body は、正しい本文（nil なら本文を読まない道）
 	body func(c *bsCtx) map[string]any
+	// multipart は、JSON でない正しい本文（写真の道。3-5）。本文・Content-Type を返す。JSON の本文を壊す場所（plBody・plField・plCT）は
+	// 流さない（body が nil なので bsCells が飛ばす）。壊れた multipart・形式・大きさは photos_input_test.go と全マスの表（photos_matrix_test.go）が見る
+	multipart func(c *bsCtx) (body, ctype string)
 	// user は札の持ち主（"A"・"B"・"C"。空なら札なし）。readsAuth が true なら、札の確認がある道
 	user      string
 	readsAuth bool
@@ -93,6 +96,7 @@ type bsCtx struct {
 
 func newBsCtx(t *testing.T) *bsCtx {
 	t.Helper()
+	t.Setenv(envPhotoDir, t.TempDir()) // 写真の道（3-5）の置き場。newApp が読む（photo_store.go）
 	e, buf := lgEnv(t)
 	c := &bsCtx{testEnv: e, buf: buf}
 	c.a, c.b, c.c = e.signup(t, 1), e.signup(t, 2), e.signup(t, 3)
@@ -171,6 +175,12 @@ func bsCookFail(c *bsCtx) map[string]any {
 }
 func bsTip(c *bsCtx) map[string]any { return map[string]any{"body": "弱火でじっくり"} }
 
+// 写真（3-5）：欄 file に、本物の小さな JPEG を 1 枚
+func bsPhoto(c *bsCtx) (string, string) {
+	b, ct := phBody(phAuto(phJPEG(16, 16)))
+	return string(b), ct
+}
+
 // bsRoutes は、道の全部（表の本体。道を足したら、ここに足す）。並びは「正しい入力」を順に通せる順（壊す前に DELETE が来ない）。
 var bsRoutes = []*bsRoute{
 	{name: "healthz", method: "GET", tmpl: "/api/healthz", source: []string{"/api/healthz"}, want: 200},
@@ -209,6 +219,10 @@ var bsRoutes = []*bsRoute{
 	{name: "put dismiss", method: "PUT", tmpl: "/api/cooks/{id}/dismiss", idOf: "f", source: []string{"/api/cooks/"}, user: "A", readsAuth: true, want: 204},
 	{name: "delete dismiss", method: "DELETE", tmpl: "/api/cooks/{id}/dismiss", idOf: "f", source: []string{"/api/cooks/"}, user: "A", readsAuth: true, want: 204},
 	{name: "delete tip", method: "DELETE", tmpl: "/api/cooks/{id}/tip", idOf: "c", source: []string{"/api/cooks/"}, user: "B", readsAuth: true, want: 204},
+	// 3-5：写真を付ける・消す（決まりの本体は docs/photo-design.md の 3 節。判定の順は P12：読めない番号 404 → 札 401 → … → 番号札 400）。
+	// 付けるは番号札が要る（keyed）。消すは番号札を読まない。並びは付ける→消す（レシピ r は最後に消すので、その前）
+	{name: "put photo", method: "PUT", tmpl: "/api/recipes/{id}/photo", idOf: "r", source: []string{"/api/recipes/"}, multipart: bsPhoto, user: "A", readsAuth: true, keyed: true, want: 201},
+	{name: "delete photo", method: "DELETE", tmpl: "/api/recipes/{id}/photo", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
 	{name: "logout", method: "POST", tmpl: "/api/auth/logout", source: []string{"/api/auth/logout"}, body: bsRefresh, want: 204,
 		tolerant: "logout は、知らない札・読めない札・文字でない値でも 204 にする決まり（2 回押しでも 204。api-design-minimum.md の logout の行）"},
 	{name: "delete cook", method: "DELETE", tmpl: "/api/cooks/{id}", idOf: "c", source: []string{"/api/cooks/"}, user: "B", readsAuth: true, want: 204},
@@ -219,13 +233,13 @@ var bsRoutes = []*bsRoute{
 // /cooks・/cooks/mine（cooks.go の cookRoute）、/api/cooks/{id}/tip（cooks.go の cookTipID）、
 // /api/recipes/{id}/tips（tips.go の recipeTipsID）、/api/tips/{id}/thanks（tips.go の tipThanksID）、
 // /api/recipes/{id}/staple・want（mine.go の recipeMarkRoute。2 つの末尾を 1 つの繰り返しで読むので、呼び出しは 1 つ）、
-// /api/cooks/{id}/dismiss（mine.go の cookDismissID）の 7 つ。
+// /api/cooks/{id}/dismiss（mine.go の cookDismissID）、/api/recipes/{id}/photo（photos.go の recipePhotoID。3-5）の 8 つ。
 // 増えたら、道の読み分けが増えたということなので、bsRoutes に足してこの数を直す
-const routeSuffixCalls = 7
+const routeSuffixCalls = 8
 
 // routeReaderFuncs は、道の後ろの部分・番号を読み分ける関数（それぞれ宣言は 1 つ）。
 // 新しい読み分けの関数が足されたら、bsRoutes と一緒にここへ足す（宣言の数は、足した名前だけ確かめる）
-var routeReaderFuncs = []string{"recipeSubPath", "cookRoute", "cookItemID", "cookTipID", "recipeTipsID", "tipThanksID", "recipeMarkRoute", "cookDismissID", "parseRecipeID"}
+var routeReaderFuncs = []string{"recipeSubPath", "cookRoute", "cookItemID", "cookTipID", "recipeTipsID", "tipThanksID", "recipeMarkRoute", "cookDismissID", "recipePhotoID", "parseRecipeID"}
 
 // nonRouteLiterals は、"/api…" の文字列のうち、道ではないもの（画面の道かどうかの判定に使う接頭辞）
 var nonRouteLiterals = map[string]string{
@@ -236,6 +250,7 @@ var nonRouteLiterals = map[string]string{
 	"/api/cooks/{id}/dismiss":      "logging.go のログ用の道の名前（3-3 の ①）",
 	"/api/recipes/{id}/staple":     "mine.go の markStaple.route（ログ用の道の名前。3-3 の ①）",
 	"/api/recipes/{id}/want":       "mine.go の markWant.route（ログ用の道の名前。3-3 の ①）",
+	"/api/recipes/{id}/photo":      "photos.go の routePhoto（ログ用の道の名前。3-5）",
 	"/api/tips/{id}/thanks":        "logging.go のログ用の道の名前",
 	"/api/recipes/{id}/tips":       "logging.go のログ用の道の名前",
 	"/api/cooks/{id}":              "logging.go のログ用の道の名前",
@@ -396,6 +411,13 @@ func (c *bsCtx) base(r *bsRoute) bsReq {
 	if r.body != nil {
 		buf, _ := json.Marshal(r.body(c))
 		req.body = string(buf)
+	}
+	if r.multipart != nil {
+		// 写真の道は、multipart の本文と、番号札（ないと 400）を付ける。壊す場所が hdr を置きかえると、両方とも外れる
+		// （そのマスは、札・番号札・道の確認で、本文より先に断られる）
+		b, ct := r.multipart(c)
+		req.body = b
+		req.hdr = []string{"Content-Type", ct, "Idempotency-Key", "bs-photo"}
 	}
 	return req
 }
@@ -960,6 +982,8 @@ var bsUnknownPaths = []string{
 	"/api/recipes/1/staple/", "/api/recipes/1/staples", "/api/recipes/1/Staple", "/api/recipes/1/staple/x", "/api/recipes/%00/staple", "/api/recipes/%FF/staple",
 	"/api/recipes/1/want/", "/api/recipes/1/wants", "/api/recipes/1/Want", "/api/recipes/1/want/x", "/api/recipes/%00/want", "/api/recipes/%FF/want",
 	"/api/cooks/1/dismiss/", "/api/cooks/1/dismissed", "/api/cooks/1/Dismiss", "/api/cooks/1/dismiss/x", "/api/cooks/%00/dismiss", "/api/cooks/%FF/dismiss",
+	// 3-5：写真
+	"/api/recipes/1/photo/", "/api/recipes/1/photos", "/api/recipes/1/Photo", "/api/recipes/1/photo/x", "/api/recipes/%00/photo", "/api/recipes/%FF/photo", "/api/recipes/1/cooks/photo",
 	"/api/%00", "/api/%FF", "/api/%ED%A0%80", "/api/recipes/%FF/cooks/mine", "/api/cooks/%00/tip",
 	"/api/" + strings.Repeat("a", 100000),
 }

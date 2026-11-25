@@ -66,6 +66,14 @@ func realMain() int {
 	if addr == "" {
 		addr = ":8080"
 	}
+	// 写真の置き場の設定（photo_store.go）。まちがっていれば起動しない（DB を開く前）。
+	// どちらも設定がないときは起動する（写真を付ける道は 502 になり、その要求ごとに ERROR が出る）。起動の行は INFO で残す
+	if ps, err := photoStoreFromEnv(); err != nil {
+		slog.Error("写真の置き場の設定がまちがっています", "err", err)
+		return 1
+	} else if ps == nil {
+		slog.Info("写真の置き場が設定されていません（写真を付けられません）", "env", envPhotoDir+"・"+envPhotoBucket+"・"+envPhotoRegion)
+	}
 
 	store, err := OpenStore(fileDSN(dbPath))
 	if err != nil {

@@ -30,7 +30,9 @@
 | `comment_keys` | **(user_id, key)**・comment_id | コメントの番号札 |
 | `follows` | **(follower_id, followee_id)**・created_at | フォロー。`CHECK (follower_id <> followee_id)`（自分自身は不可。データベースで守る） |
 | `revenge_links` | **recipe_id**・cook_id | このレシピは、この失敗の記録へのリベンジ版（3 節の「リベンジ版」） |
-| `write_log` | **id**・user_id・kind（`cook`／`tip`／`comment`）・created_at | 書き足しの速さの上限用（`post_log` と同じ考え方。削除しても減らない。8 節） |
+| `write_log` | **id**・user_id・kind（`cook`／`tip`／`comment`／`photo`）・created_at | 書き足しの速さの上限用（`post_log` と同じ考え方。削除しても減らない。8 節。`photo` は 3-5 の写真を付ける・替えるの回数） |
+| `photos` | **id**・user_id・recipe_id（一意）・key・bytes・width・height・content_type・created_at | レシピの写真 1 枚（3-5。列と決まりの本体は [photo-design.md](photo-design.md) の 2 節）。`id` は外に出さないので AUTOINCREMENT にしない（12 節の番号を進める表に入らない） |
+| `photo_keys` | **(user_id, key)**・recipe_id・photo_json・created_at | 写真の道の番号札（photo-design.md の 4 節の 4。期限は投稿の番号札と同じ） |
 
 - 利用者・レシピとの外部キー：`user_id` は `users(id) ON DELETE CASCADE`（利用者を消す機能はないが、手で消されても壊れない）。`recipe_id`（`cooks` と `revenge_links` 以外）は `recipes(id) ON DELETE CASCADE`。
 - 反応（なるほど・コツ・お気に入りなど）が付いたレシピを編集しても、これらは消えない（`recipes` の行は更新するだけ。版〔version〕が進むのみ）。
@@ -145,6 +147,7 @@
 | 作ってみた・コツ・コメントの速さ | 1 人が 1 時間に、`cook` 30 件・`tip` 20 件・`comment` 30 件（`write_log` で数える。削除しても減らない） | 429 `write_rate`（`Retry-After` 付き。同じ `kind` の古い順から計算） |
 | 1 人の持てる数 | お気に入り 1,000・作りたい 200・定番 200・フォロー 500 | 429 `collection_limit`（`detail` に何の上限かを入れる）。外す（DELETE）は常に通る |
 | 1 つのレシピのコメント | 1,000 件まで | 429 `collection_limit` |
+| 写真（3-5。photo-design.md の 9 節の P11・P14・P15） | 1 人が 1 時間に `photo` 20 回（付ける・替える。保存できた分だけ `write_log` で数える。消しても減らない）・1 人の写真 200 枚（`photos` の user_id の行数）・全体の合計 2 GiB（`photos.bytes` の合計。替える道は古い写真の分を引いた「替えたあとの合計」） | 合計は 429 `storage_full`（Retry-After なし）→ 枚数は 429 `collection_limit`（新しく付けるときだけ）→ 回数は 429 `write_rate`（`Retry-After` 付き）の順。消す道は断らない。DB の大きさ（L1）では断らない（付ける道で、書き足す道ではないため） |
 
 - **`write_rate` の返事の文言**（`detail`。数は上の表と同じ。`backend/cooks_docs_test.go` がコードと突き合わせる）：
 
@@ -152,6 +155,14 @@
 | --- | --- |
 | `cook` | 短い間に、たくさん記録されました。1 時間に「作ってみた」を記録できるのは 30 件までです。しばらくしてから、もう一度記録してください |
 | `tip` | 短い間に、たくさんのコツが書かれました。1 時間に書けるコツは 20 件までです。しばらくしてから、もう一度書いてください |
+| `photo` | 短い間に、たくさんの写真が付けられました。1 時間に付けられる写真は 20 回までです。しばらくしてから、もう一度付けてください |
+
+- **写真の `collection_limit`・`storage_full` の返事の文言**（`detail`。数は上の表と同じ。`backend/photos_docs_test.go` がコードと突き合わせる）：
+
+| 種類 | detail |
+| --- | --- |
+| 写真の枚数 | 1 人が付けられる写真は 200 枚までです。いらない写真を消してから、もう一度付けてください |
+| 写真の合計 | いま、写真の置き場がいっぱいで、新しい写真を付けられません。運営が対応するまで、しばらくお待ちください |
 
 - **`collection_limit` の返事の文言（3-3 の定番・作りたい）**（`detail`。数は上の表と同じ。コードと突き合わせるテストは 3-3 で足す）：
 
@@ -170,7 +181,7 @@
 
 | 消すもの | 消えるもの | 残るもの |
 | --- | --- | --- |
-| レシピ | `tips`・`tip_thanks`・`favorites`・`wants`・`staples`・`comments`（`ON DELETE CASCADE`） | **`cooks`（本人の記録。題は `recipe_title`）**・`revenge_links`（リベンジ版は子として残る。親は「削除されたレシピ」。api-design-arrange.md）・`cook_keys` |
+| レシピ | `tips`・`tip_thanks`・`favorites`・`wants`・`staples`・`comments`・`photos`（`ON DELETE CASCADE`） | **`cooks`（本人の記録。題は `recipe_title`）**・`revenge_links`（リベンジ版は子として残る。親は「削除されたレシピ」。api-design-arrange.md）・`cook_keys`・`photo_keys`（同じ札の送り直しは、レシピがないので 404）・置き場の写真の物（掃除が 24 時間たってから消す。photo-design.md の P10） |
 | 記録（`DELETE /api/cooks/{id}`） | その記録の `tips`・`tip_thanks`（3 節のとおり） | `revenge_links`（リベンジ版のレシピは消えない。`cook_id` が指す記録がなくなるので、物語は「失敗の記録がない」＝成立しない扱い）・`cook_keys`（同じ番号札の送り直しで、消した記録を生き返らせない） |
 | コメント・コツ | そのコメント・コツ（`tip_thanks` も） | - |
 
@@ -184,18 +195,18 @@
 - 作ってみたの統計の割合（「約 4 割が直した」）。データが貯まるまで出さない。
 - コメント・コツの編集（消して書き直す）。
 
-## 11. 写真（3-5。**方針だけ。実装の前に、細部を決め直す**）
+## 11. 写真（3-5。**方針だけ。細部の本体は photo-design.md**）
 
-要件定義書の後回しのとおり、**EC2 で SQLite を確かめたあと**（2 回目のデプロイ）に作る。この節は、今わかる決まりだけ。
+要件定義書の後回しのとおり、**EC2 で SQLite を確かめたあと**（2 回目のデプロイ）に作る。この節は、方針の決まりだけ（サーバーは 3-5 のサーバーの PR で作った。2026-11-26。画面・Terraform は別の PR）。
 
 - 置き場：S3（バケットは `infra/persist/` の側）。配るのは、CloudFront の別のパス（`/photos/*`）から S3（OAC）へ。アプリ（Go）は S3 の `PutObject` だけ持ち、公開の読み取りは持たない。
 - 受け取り：Go が `multipart` で受け（1 枚 2 MB まで・JPEG／PNG／WebP。**先頭のバイトで形式を確かめる**。拡張子・`Content-Type` は信じない）、キーはこちらで作る（`photos/<ランダム>`。利用者の入力をキーにしない）。表 `photos(id, user_id, recipe_id?, cook_id?, key, bytes, created_at)`。レシピの写真・作った一皿のどちらにも付く。
-- 上限：1 人 1 時間に 20 枚・1 人の合計 200 枚・全体の合計の大きさ（L1 と同じ見張りを、S3 の合計バイトで）。費用は要件定義書 8 節に足す。
+- 上限：数と文言の本体は 8 節「上限（api-design-limits.md の続き）」の写真の行（1 時間の回数・1 人の枚数・全体の合計の大きさ。全体の合計は DB の L1 ではなく `photos.bytes` の合計で数える）。費用は要件定義書 8 節に足す。
 - **細部は [photo-design.md](photo-design.md) が本体**（2026-11-25 に下書き：ブラウザで縮める・サーバーは 2 MB と形式・縦横を確かめる・メタ情報を読み飛ばす・孤児の掃除・Terraform。上の置き場・受け取り・上限の箇条は方針で、食いちがえば photo-design.md が先）。以下は、決める前のメモ：リサイズをするか（サーバーで縮めると CPU を使う）・EXIF（位置情報）を消すか（**消す方向**。プライバシー）・削除したときの S3 の掃除（孤児の扱い）・Terraform（バケット・OAC・EC2 の権限。D3 の既定値を全部書き出す）。投稿画面に写真の欄は作らない（要件定義書の後回しのとおり。結果のあとの「📸 写真を足す」から）。
 
 ## 12. 戻したとき（バックアップから戻す）
 
-- バックアップ・戻しの表の一覧（scripts の `ADDED_LATER_TABLES` など）に、2 節の表を全部足す（3-1 では `cooks`・`cook_keys`・`tips`・`write_log`、3-2 の PR ①では `tip_thanks`、②では `revenge_links`、3-3 の①では `wants`・`staples`〔どちらも番号を持たないので、番号を進める表には入れない。MR20〕。ほかの表は、作る PR で足す）。足す前に取った古いバックアップには、これらの表がない：その場合も、`cooks`・`tips` の番号を「0 から」10 億進めた行を書く（サーバーが起動で表を作ると、番号がその行から始まる。戻す前に付いた番号を使い回さない）。表の数を書いた文書（scenarios-restore.md など）も同じ変更で揃える。
+- バックアップ・戻しの表の一覧（scripts の `ADDED_LATER_TABLES` など）に、2 節の表を全部足す（3-1 では `cooks`・`cook_keys`・`tips`・`write_log`、3-2 の PR ①では `tip_thanks`、②では `revenge_links`、3-3 の①では `wants`・`staples`〔どちらも番号を持たないので、番号を進める表には入れない。MR20〕、3-5 のサーバーでは `photos`・`photo_keys`〔`photos` の番号は外に出さず AUTOINCREMENT でない・`photo_keys` は番号を持たないので、どちらも番号を進める表には入れない。scripts/test の R43g〕。ほかの表は、作る PR で足す）。足す前に取った古いバックアップには、これらの表がない：その場合も、`cooks`・`tips` の番号を「0 から」10 億進めた行を書く（サーバーが起動で表を作ると、番号がその行から始まる。戻す前に付いた番号を使い回さない）。表の数を書いた文書（scenarios-restore.md など）も同じ変更で揃える。
 - **戻しで番号を 10 億進める表に、`cooks`・`tips`・`comments` を足す**（`tip_thanks`・`revenge_links` は番号を持たないので入れない。`recipes`・`users` と同じ理由。infrastructure.md の 4.2 節の「番号を 10 億進める」の箇条）。画面の預かり・送り直しは、記録の番号（`revengeOf`）やコツ・コメントの対象を持つので、戻したあとに同じ番号が別の人のものにならないようにする。
 - 10 億で足りる根拠（14 日で発行されうる最大。api-design-limits.md の「戻しで進める番号の幅」の続き）：登録 6,720 人が、14 日（336 時間）のあいだ、毎時間、上限いっぱいに書いたとして、`cooks` は 6,720 × 336 × 30 ＝ 67,737,600（約 6,800 万）、`tips` は 6,720 × 336 × 20 ＝ 45,158,400（約 4,500 万）、`comments` は 6,720 × 336 × 30 ＝ 67,737,600。**どれも 10 億より小さい**（約 15〜22 分の 1）。上限（8 節）が前提で、速さの上限がなければ根拠がない。
 

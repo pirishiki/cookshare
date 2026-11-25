@@ -198,6 +198,30 @@ const (
 	created_at TEXT NOT NULL,
 	PRIMARY KEY (user_id, recipe_id)
 )`
+	// 写真（3-5。docs/photo-design.md の 2 節）。1 つのレシピに 1 枚（recipe_id が一意）。画像のバイトは入れない（置き場に置く）。
+	// 利用者・レシピが消えたら行も消える（ON DELETE CASCADE。置き場の物は、掃除が 24 時間後に消す＝P10）。
+	// 番号（id）は外に出さない（返事は url・縦横だけ）ので AUTOINCREMENT にしない（戻しで番号を進める表に入らない。12 節）
+	photosTable = `CREATE TABLE IF NOT EXISTS photos (
+	id           INTEGER PRIMARY KEY,
+	user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id    INTEGER NOT NULL UNIQUE REFERENCES recipes(id) ON DELETE CASCADE,
+	key          TEXT NOT NULL,
+	bytes        INTEGER NOT NULL,
+	width        INTEGER NOT NULL,
+	height       INTEGER NOT NULL,
+	content_type TEXT NOT NULL,
+	created_at   TEXT NOT NULL
+)`
+	// 写真の道の番号札（docs/photo-design.md の 4 節の 4）。最初の返事の photo を photo_json に持つ。(user_id, key) で 1 行。
+	// recipe_id には外部キーを付けない（idempotency_keys と同じ：レシピを消しても札の行は残る）。期限は idempotencyKeyTTL（Cleanup が消す）
+	photoKeysTable = `CREATE TABLE IF NOT EXISTS photo_keys (
+	key        TEXT NOT NULL,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL,
+	photo_json TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (user_id, key)
+)`
 )
 
 // cookTableSteps は、migrate が作る表と索引（数える問い合わせを、表を全部読まずに答えるための索引つき）
@@ -233,6 +257,12 @@ var cookTableSteps = []string{
 	staplesTable,
 	"CREATE INDEX IF NOT EXISTS staples_recipe_id ON staples (recipe_id)",
 	"CREATE INDEX IF NOT EXISTS staples_user_created ON staples (user_id, created_at, recipe_id)",
+	// 3-5：写真。write_log の索引より前に作る（移行の最後の文が失敗したとき、この 2 表も残らないように）。
+	// photos_user_id は 1 人の枚数（P14）を表を全部読まずに数える索引（recipe_id は UNIQUE の索引で引く。
+	// key は、ランダム 128 ビットで重ならないので UNIQUE にしない。掃除はキーを全部読むので索引は要らない）
+	photosTable,
+	"CREATE INDEX IF NOT EXISTS photos_user_id ON photos (user_id)",
+	photoKeysTable,
 	writeLogTable,
 	"CREATE INDEX IF NOT EXISTS write_log_user_kind_created ON write_log (user_id, kind, created_at)",
 }

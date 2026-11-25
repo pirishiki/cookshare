@@ -277,11 +277,13 @@ func (a *App) listMarked(w http.ResponseWriter, r *http.Request, k *markKind) {
 	for rows.Next() {
 		var it markedItemJSON
 		var revenge bool
+		var ph listPhoto
 		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
-			&it.ChildCount, &it.IsArrangement, &revenge, &it.AddedAt); err != nil {
+			&it.ChildCount, &it.IsArrangement, &revenge, &ph.key, &ph.w, &ph.h, &it.AddedAt); err != nil {
 			serverError(w, k.what+"の一覧の行の読み出しに失敗", err)
 			return
 		}
+		it.Photo = ph.json() // 一覧のカードと同じ欄（MR18。3-5 の写真も）
 		it.Kind = arrangeKind(it.IsArrangement, revenge)
 		items = append(items, it)
 	}

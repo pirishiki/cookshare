@@ -74,6 +74,8 @@ type recipeJSON struct {
 	UpdatedAt      string           `json:"updatedAt"`
 	Version        int64            `json:"version"`
 	Arrange        arrangeJSON      `json:"arrange"` // アレンジの情報（docs/api-design-arrange.md 4 節）。一覧の 1 件には入れない
+	// 写真（3-5。docs/photo-design.md の 3 節）。なければ null。詳細・作成・編集の返事で同じ形（D12）
+	Photo *photoJSON `json:"photo"`
 
 	// 壊れた行（親の番号が自分の番号）を読んだ印。返事の JSON には出さない（小文字で始まる欄は JSON に入らない）。
 	// 詳細などの道が、ERROR のログを 1 行出すために使う（api-design-arrange.md 2.5 節）
@@ -94,6 +96,8 @@ type recipeListItem struct {
 	// 詳細の arrange.kind と同じ決まりの kind（"arrange"・"revenge"・null。arrangeKind が決める）。
 	// 一覧の 1 件にも入れる（2026-11-22 にユーザーが決定。docs/api-design-stage3.md の 3 節「`arrange.kind`（詳細）と枝の `kind`（家系図）」）
 	Kind *string `json:"kind"`
+	// 写真（3-5）。一覧のカードにも出す。なければ null
+	Photo *photoJSON `json:"photo"`
 }
 
 // listRevengeCol は、一覧の 1 件が revenge_links に行を持つか（0/1）。行ごとに主キー（recipe_id）で 1 行だけ見るので、
@@ -109,7 +113,26 @@ const recipeCardColumns = `r.id, r.title, u.display_name,
 		                     (SELECT COUNT(*) FROM recipe_ingredients i WHERE i.recipe_id = r.id), r.created_at, r.updated_at,
 		                     (SELECT COUNT(*) FROM recipes k WHERE k.parent_recipe_id = r.id AND k.id <> r.id),
 		                     (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id),
-		                     ` + listRevengeCol
+		                     ` + listRevengeCol + `,
+		                     ` + listPhotoCols
+
+// listPhotoCols は、一覧の 1 件の写真（キー・幅・高さ。なければ NULL）。行ごとに photos の recipe_id の一意の索引で 1 行だけ引く
+const listPhotoCols = `(SELECT p.key FROM photos p WHERE p.recipe_id = r.id),
+		                     (SELECT p.width FROM photos p WHERE p.recipe_id = r.id),
+		                     (SELECT p.height FROM photos p WHERE p.recipe_id = r.id)`
+
+// listPhoto は、一覧の 1 件・詳細の写真の列を、返事の photo にする（キーがなければ nil＝null）
+type listPhoto struct {
+	key  sql.NullString
+	w, h sql.NullInt64
+}
+
+func (p listPhoto) json() *photoJSON {
+	if !p.key.Valid {
+		return nil
+	}
+	return photoOf(p.key.String, int(p.w.Int64), int(p.h.Int64))
+}
 
 // queryer は、問い合わせができるもの（*sql.DB と *sql.Tx の両方が当てはまる）。
 // トランザクションの中では tx を渡す（接続が 1 本なので、中で db を使うと止まる）
@@ -963,7 +986,8 @@ const arrangedListQuery = `SELECT r.id, r.title, u.display_name,
        (SELECT COUNT(*) FROM recipe_ingredients i WHERE i.recipe_id = r.id), r.created_at, r.updated_at,
        s.cnt,
        (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id),
-       ` + listRevengeCol + `
+       ` + listRevengeCol + `,
+       ` + listPhotoCols + `
   FROM (
     SELECT * FROM (
       SELECT p.id AS id, c.cnt AS cnt
@@ -1089,11 +1113,13 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var it recipeListItem
 		var revenge bool
+		var ph listPhoto
 		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
-			&it.ChildCount, &it.IsArrangement, &revenge); err != nil {
+			&it.ChildCount, &it.IsArrangement, &revenge, &ph.key, &ph.w, &ph.h); err != nil {
 			serverError(w, "一覧の行の読み出しに失敗", err)
 			return
 		}
+		it.Photo = ph.json()
 		// アレンジ版か（isArrangement。親が自分の壊れた行は偽）は、詳細の「親があるか」と同じ決め方なので、そのまま使う
 		it.Kind = arrangeKind(it.IsArrangement, revenge)
 		items = append(items, it)
@@ -1172,13 +1198,18 @@ func loadRecipeFrom(q queryer, id int64) (recipeJSON, bool, error) {
 	var rc recipeJSON
 	var minutes, servings sql.NullInt64
 	row := arrangeRow{}
+	var ph listPhoto
+	// 写真（3-5）は同じ 1 回の問い合わせで読む（LEFT JOIN。recipe_id は一意なので行は増えない）
 	err := q.QueryRow(
 		`SELECT r.id, r.title, r.description, r.cooking_minutes, r.servings, r.created_at, r.updated_at, r.version,
-		        u.id, u.username, u.display_name, r.parent_recipe_id, r.root_recipe_id, r.generation
+		        u.id, u.username, u.display_name, r.parent_recipe_id, r.root_recipe_id, r.generation,
+		        p.key, p.width, p.height
 		   FROM recipes r JOIN users u ON u.id = r.user_id
+		   LEFT JOIN photos p ON p.recipe_id = r.id
 		  WHERE r.id = ?`, id).
 		Scan(&rc.ID, &rc.Title, &rc.Description, &minutes, &servings, &rc.CreatedAt, &rc.UpdatedAt, &rc.Version,
-			&rc.Author.ID, &rc.Author.Username, &rc.Author.DisplayName, &row.parent, &row.root, &row.generation)
+			&rc.Author.ID, &rc.Author.Username, &rc.Author.DisplayName, &row.parent, &row.root, &row.generation,
+			&ph.key, &ph.w, &ph.h)
 	if errors.Is(err, sql.ErrNoRows) {
 		return recipeJSON{}, false, nil
 	}
@@ -1186,6 +1217,7 @@ func loadRecipeFrom(q queryer, id int64) (recipeJSON, bool, error) {
 		return recipeJSON{}, false, err
 	}
 	row.id = rc.ID
+	rc.Photo = ph.json()
 	if minutes.Valid {
 		v := int(minutes.Int64)
 		rc.CookingMinutes = &v

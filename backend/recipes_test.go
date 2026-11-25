@@ -787,7 +787,8 @@ func TestV03_ListItemShape(t *testing.T) {
 	first := items[0].(map[string]any) // 新しい順なので B
 	second := items[1].(map[string]any)
 	// childCount・isArrangement は 2-7 で足した欄（docs/api-design-arrange.md 9 節。どの並びでも入る）
-	wantKeys := []string{"id", "title", "authorDisplayName", "ingredientCount", "createdAt", "updatedAt", "childCount", "isArrangement", "kind"}
+	// photo は 3-5 で足した欄（docs/photo-design.md の 3 節。一覧のカードにも出す。写真がなければ null）
+	wantKeys := []string{"id", "title", "authorDisplayName", "ingredientCount", "createdAt", "updatedAt", "childCount", "isArrangement", "kind", "photo"}
 	for _, it := range []map[string]any{first, second} {
 		if len(it) != len(wantKeys) {
 			t.Errorf("一覧の 1 件のキー = %v、期待 %v だけ（手順の全文は入れない）", it, wantKeys)
@@ -818,7 +819,8 @@ func TestV04_Detail(t *testing.T) {
 		t.Fatalf("recipe がない: %v", m)
 	}
 	// arrange はアレンジ（第 2 段階）で足した欄（docs/api-design-arrange.md 4 節。中身は arrange_detail_test.go が確かめる）
-	wantKeys := []string{"id", "title", "description", "ingredients", "steps", "cookingMinutes", "servings", "author", "createdAt", "updatedAt", "version", "arrange"}
+	// photo は 3-5 で足した欄（docs/photo-design.md の 3 節。写真がなければ null）
+	wantKeys := []string{"id", "title", "description", "ingredients", "steps", "cookingMinutes", "servings", "author", "createdAt", "updatedAt", "version", "arrange", "photo"}
 	if len(r) != len(wantKeys) {
 		t.Errorf("recipe のキー = %v、期待 %v", r, wantKeys)
 	}

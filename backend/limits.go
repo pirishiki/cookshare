@@ -53,6 +53,8 @@ type limitHit struct {
 
 	// storage_full のときだけ、ERROR の行に入れる（使っている大きさ・上限）
 	used, max int64
+	// storage_full の ERROR の行の文。空なら DB の大きさ（L1）の文。写真の置き場の合計（P11）は別の文にする（運営が、どちらが満杯か分かるように）
+	logMsg string
 }
 
 // measureDBUsedBytes は、使っている大きさ ＝ (page_count − freelist_count) × page_size を測る。
@@ -184,7 +186,11 @@ func recordPost(tx *sql.Tx, userID int64, now time.Time) error {
 func writeLimit(w http.ResponseWriter, route string, userID int64, hit *limitHit) {
 	logger := reqLogger(w)
 	if hit.code == limitStorageFull {
-		logger.Error("DB の大きさが上限に達したため断った", "limit", hit.code, "used_bytes", hit.used, "max_bytes", hit.max, "route", route)
+		msg := "DB の大きさが上限に達したため断った"
+		if hit.logMsg != "" {
+			msg = hit.logMsg
+		}
+		logger.Error(msg, "limit", hit.code, "used_bytes", hit.used, "max_bytes", hit.max, "route", route)
 	} else {
 		attrs := []any{"limit", hit.code, "route", route}
 		if userID != 0 {

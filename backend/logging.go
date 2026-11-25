@@ -276,6 +276,9 @@ func routeOf(path string) string {
 		"/api/me/revenge-waiting", "/api/me/staples", "/api/me/wants":
 		return path
 	}
+	if id, ok := recipePhotoID(path); ok && id != 0 {
+		return routePhoto // /api/recipes/{id}/photo
+	}
 	if k, id, ok := recipeMarkRoute(path); ok && id != 0 {
 		return k.route // /api/recipes/{id}/staple・/api/recipes/{id}/want
 	}

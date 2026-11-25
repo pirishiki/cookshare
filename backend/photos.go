@@ -1,0 +1,689 @@
+package main
+
+// 第 3 段階 3-5「写真」（サーバー）。決まりの本体は docs/photo-design.md（2〜4 節・9 節の P11〜P15）と
+// docs/api-design-stage3.md（1 節・8 節「上限」・9 節・12 節）。番号札は docs/api-design-arrange.md と同じ期限。
+//   - 付ける・替える PUT /api/recipes/{id}/photo（multipart・欄 file の 1 つ・番号札つき・作者だけ）：201（初めて）／200（替えた・同じ札の 2 回目）
+//   - 消す DELETE /api/recipes/{id}/photo（作者だけ・204。写真がなくても 204）
+//   - 判定の順（P12）：読めない番号 404 → 札 401 → レシピがない 404 → 他人 403 → メソッド 405 → 番号札の形 400 →
+//     番号札が済み 200 → 大きさ 413 → 欄 400 → 形式 415 → 壊れた・縦横 400 → 上限 429 → 置く（失敗 502）→ DB（失敗 500）
+//   - 保存の順番（P5）：置き場に先に置き、DB の行は後。DB が失敗したら、今置いた物を消す。替えたら、古いキーの物を消す
+// 上限の数と文言は、このファイルの上にだけ置く（数と文言の本体は api-design-stage3.md の 8 節。backend/photos_docs_test.go が突き合わせる）
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// 上限（P9・P11。テストが小さい値に差しかえられるよう package 変数）
+var (
+	maxPhotosPerHour   = 20               // 1 人が 1 時間に付けられる・替えられる回数（保存できた分だけ write_log の kind=photo で数える。消しても減らない）
+	maxPhotosPerUser   = 200              // 1 人の写真の枚数（photos の user_id の行数）
+	maxPhotoTotalBytes = int64(2) << 30   // 全体の合計の大きさ（photos.bytes の合計。2 GiB）
+	photoMaxFileBytes  = int64(2) << 20   // 1 枚のファイルの大きさ（2 MB。D1）
+	photoBodySlack     = int64(64) << 10  // 本文の上限は、ファイル + この余裕（multipart の枠の分。D1）
+	photoPutTimeout    = 20 * time.Second // 置き場に置く時間切れ（返事の書き出しの時間切れ 30 秒より短く）
+	photoDeleteTimeout = 10 * time.Second // 置き場の物を消す時間切れ
+)
+
+const (
+	writeKindPhoto = "photo"
+	routePhoto     = "/api/recipes/{id}/photo" // アクセスログ・上限のログの道の名前
+
+	textPhotoRate        = "短い間に、たくさんの写真が付けられました。1 時間に付けられる写真は 20 回までです。しばらくしてから、もう一度付けてください"
+	textPhotoCollection  = "1 人が付けられる写真は 200 枚までです。いらない写真を消してから、もう一度付けてください"
+	textPhotoStorageFull = "いま、写真の置き場がいっぱいで、新しい写真を付けられません。運営が対応するまで、しばらくお待ちください"
+	textPhotoFormat      = "JPEG・PNG・WebP の写真だけ付けられます"
+	textPhotoSaveFail    = "写真を保存できませんでした"
+	textPhotoNoFile      = "写真を 1 枚選んでください"
+	textPhotoTwoFiles    = "写真は 1 枚だけ送ってください"
+	textPhotoEmpty       = "写真のファイルが空です"
+	textPhotoReadFail    = "写真を最後まで受け取れませんでした"
+	textPhotoNoKey       = "番号札を付けてください"
+)
+
+// photoJSON は、返事の photo（{url, width, height}）。url は「/」＋キー（キーが photos/<hex>.<ext> なので /photos/<hex>.<ext>）
+type photoJSON struct {
+	URL    string `json:"url"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+func photoOf(key string, w, h int) *photoJSON { return &photoJSON{URL: "/" + key, Width: w, Height: h} }
+
+// recipePhotoID は、/api/recipes/{id}/photo の道か調べる。この形でなければ ok=false。
+// 形は合うが番号として読めないときは id=0（メソッドと札のあるなしによらず 404 にするため ok=true で返す。P12）
+func recipePhotoID(path string) (id int64, ok bool) {
+	rest, found := strings.CutPrefix(path, "/api/recipes/")
+	if !found {
+		return 0, false
+	}
+	idPart, hit := strings.CutSuffix(rest, "/photo")
+	if !hit {
+		return 0, false
+	}
+	n, valid := parseRecipeID(idPart)
+	if !valid {
+		return 0, true
+	}
+	return n, true
+}
+
+// handlePhotoRoute は、写真の道を判定の順（P12）に振り分ける
+func (a *App) handlePhotoRoute(w http.ResponseWriter, r *http.Request, id int64) {
+	if id == 0 {
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+		return
+	}
+	user, ok := a.requireUser(w, r)
+	if !ok {
+		return
+	}
+	owner, found, err := recipeOwner(a.store.db, id)
+	if err != nil {
+		serverError(w, "レシピの持ち主の確認に失敗", err)
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
+		return
+	}
+	if owner != user.ID {
+		writeError(w, http.StatusForbidden, "forbidden", textForbidden, nil)
+		return
+	}
+	switch r.Method {
+	case http.MethodPut:
+		a.putPhoto(w, r, user.ID, id)
+	case http.MethodDelete:
+		a.deletePhoto(w, user.ID, id)
+	default:
+		methodNotAllowed(w, "PUT, DELETE")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 番号札ごとの鍵
+// ---------------------------------------------------------------------------
+
+// photoKeyLocks は、同じ人・同じ番号札の写真の要求を 1 本ずつ順番にする鍵（置き場に置いてから DB に書くまで持つ）。
+// 投稿の idemSlot（決まった数の鍵に割りふる）は使わない：置いている間は時間がかかり、別の札が同じ鍵に当たると待たされるうえ、
+// 「替えている間に別の替え」のように、同じ鍵に当たった 2 つの要求が互いを待つと止まるため。札ごとに鍵を作り、使い終わったら消す（増え続けない）
+type photoKeyLocks struct {
+	mu    sync.Mutex
+	locks map[string]*photoKeyLock
+}
+
+type photoKeyLock struct {
+	ch    chan struct{} // 容量 1 の入れ物：入れられたら鍵を持っている
+	users int           // この鍵を待っている・持っている要求の数（0 になったら map から消す）
+}
+
+// acquire は、その札の鍵を取る。待っている間に相手が切断したら false（鍵は持たない）。
+// 取れたら、返した release を必ず呼ぶ
+func (l *photoKeyLocks) acquire(ctx context.Context, name string) (release func(), ok bool) {
+	l.mu.Lock()
+	if l.locks == nil {
+		l.locks = map[string]*photoKeyLock{}
+	}
+	k := l.locks[name]
+	if k == nil {
+		k = &photoKeyLock{ch: make(chan struct{}, 1)}
+		l.locks[name] = k
+	}
+	k.users++
+	l.mu.Unlock()
+
+	done := func() {
+		l.mu.Lock()
+		k.users--
+		if k.users == 0 {
+			delete(l.locks, name)
+		}
+		l.mu.Unlock()
+	}
+	release = func() { <-k.ch; done() }
+	// 空いていれば、すぐ取る（相手が切断済みでも、空いている鍵は取れる。acquireSlot と同じ形）
+	select {
+	case k.ch <- struct{}{}:
+		return release, true
+	default:
+	}
+	select {
+	case k.ch <- struct{}{}:
+		return release, true
+	case <-ctx.Done():
+		done()
+		return nil, false
+	}
+}
+
+// size は、いま鍵の表にある札の数（テストが「使い終わったら消える」を確かめる）
+func (l *photoKeyLocks) size() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.locks)
+}
+
+// ---------------------------------------------------------------------------
+// 付ける・替える（PUT）
+// ---------------------------------------------------------------------------
+
+// photoInputError は、受け取りの検査で断る理由（まだ返事に書き出していないもの）
+type photoInputError struct {
+	status       int
+	code, detail string
+	field        string // fields.file に入れる文（空なら fields を付けない）
+}
+
+func (e *photoInputError) write(w http.ResponseWriter) {
+	var fields map[string]string
+	if e.field != "" {
+		fields = map[string]string{"file": e.field}
+	}
+	writeError(w, e.status, e.code, e.detail, fields)
+}
+
+func photoFileError(msg string) *photoInputError {
+	return &photoInputError{http.StatusBadRequest, "invalid", textInvalid, msg}
+}
+
+func photoTooLarge() *photoInputError {
+	return &photoInputError{status: http.StatusRequestEntityTooLarge, code: "payload_too_large", detail: photoSizeText()}
+}
+
+// readPhotoFile は、multipart の本文から、欄 file の 1 つだけを読む（2 MB を超えたら、そこで読むのをやめて 413）。
+// 本文の上限は、ファイル + photoBodySlack。Content-Length がそれより大きければ、1 バイトも読まずに 413
+func readPhotoFile(w http.ResponseWriter, r *http.Request) ([]byte, *photoInputError) {
+	limit := photoMaxFileBytes + photoBodySlack
+	if r.ContentLength > limit {
+		return nil, photoTooLarge()
+	}
+	mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "multipart/form-data" || params["boundary"] == "" {
+		return nil, photoFileError(textPhotoNoFile)
+	}
+	// 包む前の ResponseWriter を渡す（上限を超えたとき、net/http が残りを読まずに接続を閉じるように。readBodyPendingMax と同じ）
+	body := http.MaxBytesReader(unwrapWriter(w), r.Body, limit)
+	mr := multipart.NewReader(body, params["boundary"])
+	var file []byte
+	files := 0
+	for {
+		// NextRawPart：送られた中身をそのまま読む（quoted-printable などを勝手に解かない）
+		part, err := mr.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, photoReadError(err)
+		}
+		if part.FormName() != "file" {
+			continue // ほかの欄は読み飛ばす（大きさは本文の上限で守る）
+		}
+		files++
+		if files > 1 {
+			return nil, photoFileError(textPhotoTwoFiles)
+		}
+		b, err := io.ReadAll(io.LimitReader(part, photoMaxFileBytes+1))
+		if err != nil {
+			return nil, photoReadError(err)
+		}
+		if int64(len(b)) > photoMaxFileBytes {
+			return nil, photoTooLarge() // 2 MB + 1 バイト目で、読むのをやめる
+		}
+		file = b
+	}
+	if files == 0 {
+		return nil, photoFileError(textPhotoNoFile)
+	}
+	if len(file) == 0 {
+		return nil, photoFileError(textPhotoEmpty)
+	}
+	return file, nil
+}
+
+// photoReadError は、本文の読み取りの失敗を分ける：上限を超えた（413）・それ以外（途中で切れた・枠が壊れた＝400）
+func photoReadError(err error) *photoInputError {
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		return photoTooLarge()
+	}
+	return photoFileError(textPhotoReadFail)
+}
+
+// checkPhotoInput は、読んだファイルの形式・中身・縦横を確かめ、メタ情報を読み飛ばしたものを返す
+func checkPhotoInput(file []byte) (cleanPhoto, *photoInputError) {
+	clean, err := inspectPhoto(file)
+	var bad *photoBadError
+	switch {
+	case errors.Is(err, errPhotoUnsupported):
+		return cleanPhoto{}, &photoInputError{status: http.StatusUnsupportedMediaType, code: "unsupported_media_type", detail: textPhotoFormat}
+	case errors.As(err, &bad):
+		return cleanPhoto{}, photoFileError(bad.msg)
+	case err != nil:
+		return cleanPhoto{}, photoFileError(textPhotoBroken)
+	}
+	return clean, nil
+}
+
+// newPhotoKey は、置き場のキー（photos/<ランダム 128 ビットの 16 進>.<拡張子>）。利用者の入力は入れない
+func newPhotoKey(ext string) (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return photoKeyPrefix + hex.EncodeToString(b[:]) + "." + ext, nil
+}
+
+func (a *App) putPhoto(w http.ResponseWriter, r *http.Request, userID, recipeID int64) {
+	key, keyMsg := readIdempotencyKey(r)
+	if keyMsg == "" && key == "" {
+		keyMsg = textPhotoNoKey // 写真の道は番号札が要る（D2。2 枚にしないため）
+	}
+	if keyMsg != "" {
+		writeError(w, http.StatusBadRequest, "invalid", textInvalid, map[string]string{"idempotencyKey": keyMsg})
+		return
+	}
+	// 番号札が済んでいれば、本文を見ずに最初の返事（D2）。鍵なしでまず見る（済んでいる送り直しを、ほかの要求の後ろで待たせない）
+	if !a.replayPhotoIfDone(w, userID, key) {
+		return
+	}
+	// 本文を読み、検査する（鍵を持つ前。遅い相手に鍵を持たせたままにしない）。まちがいは、鍵の中で番号札を見たあとに返す
+	file, inErr := readPhotoFile(w, r)
+	var clean cleanPhoto
+	if inErr == nil {
+		clean, inErr = checkPhotoInput(file)
+	}
+	release, ok := a.photoLocks.acquire(r.Context(), userKeyName(userID, key))
+	if !ok {
+		return // 待っている間に相手が切断した。何も保存しない
+	}
+	defer release()
+	if !a.replayPhotoIfDone(w, userID, key) {
+		return
+	}
+	if inErr != nil {
+		inErr.write(w) // 断った番号札は記録しない（直して、同じ札で送れる）
+		return
+	}
+
+	// 上限の前確認（置き場に置く前。断る要求のために置き場を使わない）。決めるのは DB のトランザクションの中の確認
+	if hit, err := checkPhotoLimits(a.store.db, userID, recipeID, int64(len(clean.data)), a.clock.Now()); err != nil {
+		serverError(w, "写真の上限の確認に失敗", err)
+		return
+	} else if hit != nil {
+		writeLimit(w, "PUT "+routePhoto, userID, hit)
+		return
+	}
+	if a.photos == nil {
+		reqLogger(w).Error("写真の置き場が設定されていないため、写真を保存できない", "env", envPhotoDir+"・"+envPhotoBucket)
+		writeError(w, http.StatusBadGateway, "bad_gateway", textPhotoSaveFail, nil)
+		return
+	}
+	objKey, err := newPhotoKey(clean.kind.ext)
+	if err != nil {
+		serverError(w, "写真のキーを作れない", err)
+		return
+	}
+	putCtx, cancel := context.WithTimeout(r.Context(), photoPutTimeout)
+	err = a.photos.Put(putCtx, objKey, clean.data, clean.kind.contentType)
+	cancel()
+	if err != nil {
+		// 置き場の失敗。DB は変えない・番号札も記録しない（同じ札で、もう一度押せる。D9）
+		reqLogger(w).Error("写真を置き場に置けない", "err", err)
+		writeError(w, http.StatusBadGateway, "bad_gateway", textPhotoSaveFail, nil)
+		// 途中まで置かれた物が残っていれば、掃除が 24 時間後に消す
+		return
+	}
+	a.runBeforeTxHook("photo")
+	res, err := a.savePhotoRow(userID, recipeID, key, objKey, clean)
+	if err != nil || res.noRecipe || res.limit != nil || res.replay != nil {
+		// 行を作らなかった：今置いた物を消す（消せなければ孤児として残り、掃除が消す）
+		a.removeObject(w, r, objKey, "DB に書かなかった写真")
+	}
+	switch {
+	case err != nil:
+		serverError(w, "写真の保存に失敗", err) // DB の失敗（D8）：番号札も記録していない
+		return
+	case res.noRecipe:
+		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil) // 送っている間にレシピが消えた（D8）
+		return
+	case res.limit != nil:
+		writeLimit(w, "PUT "+routePhoto, userID, res.limit)
+		return
+	case res.replay != nil:
+		writePhotoReplay(w, res.replay)
+		return
+	}
+	// 替えたとき：DB が新しいキーになったあとで、古いキーの物を消す（消せなければ孤児→掃除。返事は成功のまま）
+	if res.oldKey != "" && res.oldKey != objKey {
+		a.removeObject(w, r, res.oldKey, "替える前の写真")
+	}
+	status := http.StatusCreated
+	if res.replaced {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, map[string]any{"photo": res.photo})
+}
+
+// userKeyName は、番号札の鍵の名前（同じ人・同じ札で 1 つ）。人の番号は数字だけなので、最初の NUL までが人の番号
+// （区切りがないと、人 1 の札「2x」と人 12 の札「x」が同じ名前になる。idemSlot と同じ形）
+func userKeyName(userID int64, key string) string {
+	return strconv.FormatInt(userID, 10) + "\x00" + key
+}
+
+// removeObject は、置き場の物を消す。要求の相手が切断していても消す（切断で後始末をやめない）。失敗は WARN（孤児は掃除が消す）
+func (a *App) removeObject(w http.ResponseWriter, r *http.Request, key, what string) {
+	if a.photos == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), photoDeleteTimeout)
+	defer cancel()
+	if err := a.photos.Delete(ctx, key); err != nil {
+		reqLogger(w).Warn("置き場の写真を消せない（孤児として残り、掃除が消す）", "what", what, "err", err)
+	}
+}
+
+// replayPhotoIfDone は、その番号札の写真がすでに済んでいれば、最初の返事を 200 で返す（返事を書いたら false）
+func (a *App) replayPhotoIfDone(w http.ResponseWriter, userID int64, key string) (notDone bool) {
+	raw, found, err := findPhotoKey(a.store.db, userID, key)
+	if err != nil {
+		serverError(w, "写真の番号札の確認に失敗", err)
+		return false
+	}
+	if found {
+		writePhotoReplay(w, raw)
+		return false
+	}
+	return true
+}
+
+// findPhotoKey は、番号札の記録（最初の返事の photo）を読む。読めない記録（手で壊した行）は err（500。黙って新しい保存にしない）
+func findPhotoKey(q queryer, userID int64, key string) (json.RawMessage, bool, error) {
+	var s string
+	err := q.QueryRow("SELECT photo_json FROM photo_keys WHERE user_id = ? AND key = ?", userID, key).Scan(&s)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var p photoJSON
+	if err := json.Unmarshal([]byte(s), &p); err != nil {
+		return nil, false, err
+	}
+	return json.RawMessage(s), true, nil
+}
+
+func writePhotoReplay(w http.ResponseWriter, raw json.RawMessage) {
+	writeJSON(w, http.StatusOK, map[string]any{"photo": raw})
+}
+
+// photoSaveResult は、DB の保存（savePhotoRow）の結果
+type photoSaveResult struct {
+	photo    *photoJSON
+	replaced bool   // すでに写真があった（200）
+	oldKey   string // 替える前のキー（あとで置き場から消す）
+	noRecipe bool   // 送っている間にレシピが消えた
+	limit    *limitHit
+	replay   json.RawMessage // 同じ番号札が先に済んでいた（鍵で守っているので普通は起きない）
+}
+
+// savePhotoRow は、1 つのトランザクションで、レシピがまだあるか・上限を確かめ、photos の行を作る／キーを替え、
+// 番号札（photo_keys）と速さの記録（write_log の photo）を足す。途中で失敗したら全部なかったことになる。
+// 古いキーは、このトランザクションの中で読む（替えている間に別の替えが入っても、その別の替えの物を「古い物」として消す）
+func (a *App) savePhotoRow(userID, recipeID int64, key, objKey string, c cleanPhoto) (photoSaveResult, error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return photoSaveResult{}, err
+	}
+	defer tx.Rollback()
+
+	if raw, found, err := findPhotoKey(tx, userID, key); err != nil {
+		return photoSaveResult{}, err
+	} else if found {
+		return photoSaveResult{replay: raw}, nil
+	}
+	if _, found, err := recipeOwner(tx, recipeID); err != nil {
+		return photoSaveResult{}, err
+	} else if !found {
+		return photoSaveResult{noRecipe: true}, nil
+	}
+	nowT := a.clock.Now()
+	if hit, err := checkPhotoLimits(tx, userID, recipeID, int64(len(c.data)), nowT); err != nil || hit != nil {
+		return photoSaveResult{limit: hit}, err
+	}
+	var oldKey string
+	err = tx.QueryRow("SELECT key FROM photos WHERE recipe_id = ?", recipeID).Scan(&oldKey)
+	replaced := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return photoSaveResult{}, err
+	}
+	now := formatTS(nowT)
+	if replaced {
+		_, err = tx.Exec(`UPDATE photos SET key = ?, bytes = ?, width = ?, height = ?, content_type = ?, created_at = ? WHERE recipe_id = ?`,
+			objKey, len(c.data), c.width, c.height, c.kind.contentType, now, recipeID)
+	} else {
+		_, err = tx.Exec(`INSERT INTO photos (user_id, recipe_id, key, bytes, width, height, content_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			userID, recipeID, objKey, len(c.data), c.width, c.height, c.kind.contentType, now)
+	}
+	if err != nil {
+		return photoSaveResult{}, err
+	}
+	photo := photoOf(objKey, c.width, c.height)
+	pj, err := json.Marshal(photo)
+	if err != nil {
+		return photoSaveResult{}, err
+	}
+	if _, err := tx.Exec("INSERT INTO photo_keys (key, user_id, recipe_id, photo_json, created_at) VALUES (?, ?, ?, ?, ?)",
+		key, userID, recipeID, string(pj), now); err != nil {
+		return photoSaveResult{}, err
+	}
+	// 速さの上限の記録。保存できたときだけ、同じトランザクションで 1 行（断った・番号札の 2 回目は数えない。D5）
+	if _, err := tx.Exec("INSERT INTO write_log (user_id, kind, created_at) VALUES (?, ?, ?)", userID, writeKindPhoto, now); err != nil {
+		return photoSaveResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return photoSaveResult{}, err
+	}
+	return photoSaveResult{photo: photo, replaced: replaced, oldKey: oldKey}, nil
+}
+
+// checkPhotoLimits は、写真の上限を「全体の合計の大きさ → 1 人の枚数 → 1 時間の回数」の順に確かめる
+// （待っても人の力で直らないものを先に言う。8 節の「L1 → 持てる数 → 速さ」と同じ考え方）。
+//   - 合計は、替えるなら古い写真の分を引いた「保存したあとの合計」で数え、2 GiB ちょうどまでは通す（P11・P15）
+//   - 枚数は、新しく付けるときだけ（替えるのは枚数が増えない）
+//   - 回数は、保存できた分（write_log の photo）。替えるのも 1 回
+func checkPhotoLimits(q queryer, userID, recipeID, newBytes int64, now time.Time) (*limitHit, error) {
+	var oldBytes sql.NullInt64
+	err := q.QueryRow("SELECT bytes FROM photos WHERE recipe_id = ?", recipeID).Scan(&oldBytes)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	hasOld := err == nil
+	var total int64
+	if err := q.QueryRow("SELECT COALESCE(SUM(bytes), 0) FROM photos").Scan(&total); err != nil {
+		return nil, err
+	}
+	after := total - oldBytes.Int64 + newBytes
+	if after > maxPhotoTotalBytes {
+		return &limitHit{code: limitStorageFull, detail: textPhotoStorageFull, used: total, max: maxPhotoTotalBytes,
+			logMsg: "写真の置き場の合計が上限に達したため断った"}, nil
+	}
+	if !hasOld {
+		var n int64
+		if err := q.QueryRow("SELECT COUNT(*) FROM photos WHERE user_id = ?", userID).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n >= int64(maxPhotosPerUser) {
+			return &limitHit{code: limitCollection, detail: textPhotoCollection}, nil
+		}
+	}
+	return checkWriteRate(q, userID, writeKindPhoto, maxPhotosPerHour, now, textPhotoRate)
+}
+
+// ---------------------------------------------------------------------------
+// 消す（DELETE）
+// ---------------------------------------------------------------------------
+
+// deletePhoto は、DB の行を先に消し、そのあと置き場の物を消す（P13・D7）。置き場の削除に失敗しても 204（孤児→掃除）。
+// 番号札は要らず、付いていても見ない。上限でも断らない
+func (a *App) deletePhoto(w http.ResponseWriter, userID, recipeID int64) {
+	key, err := a.removePhotoRow(recipeID)
+	if err != nil {
+		serverError(w, "写真の削除に失敗", err)
+		return
+	}
+	if key != "" && a.photos != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), photoDeleteTimeout)
+		if err := a.photos.Delete(ctx, key); err != nil {
+			reqLogger(w).Warn("置き場の写真を消せない（孤児として残り、掃除が消す）", "what", "消した写真", "user_id", userID, "err", err)
+		}
+		cancel()
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// removePhotoRow は、レシピの写真の行を消し、そのキーを返す（行がなければ ""）。読むのと消すのは同じトランザクション
+func (a *App) removePhotoRow(recipeID int64) (string, error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var key string
+	err = tx.QueryRow("SELECT key FROM photos WHERE recipe_id = ?", recipeID).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec("DELETE FROM photos WHERE recipe_id = ?", recipeID); err != nil {
+		return "", err
+	}
+	return key, tx.Commit()
+}
+
+// ---------------------------------------------------------------------------
+// 掃除（孤児）
+// ---------------------------------------------------------------------------
+
+const (
+	photoOrphanAge   = 24 * time.Hour  // 作ってからこれだけたった孤児だけを消す（置いている途中の物を消さない）
+	photoRestoreWait = 24 * time.Hour  // 戻した直後のこの間は、何も消さない
+	photoListTimeout = 5 * time.Minute // 置き場の一覧を読む時間切れ（全部のページで）
+	restoreMarker    = ".restore-done" // 戻しの印（scripts/restore.sh の MARKER。DB と同じフォルダ）
+)
+
+// sweepPhotos は、置き場の photos/ のうち、DB の photos.key にない物（孤児）で、作ってから 24 時間以上たった物を消す。
+// 戻しの印（.restore-done）が 24 時間より新しい（・読めない）あいだは、何も消さない（D10）。結果は 1 行のログ。
+// 置いている最中の物（行がまだない）は「できたて」なので、24 時間の条件で消さない（D10・P5）
+func sweepPhotos(ctx context.Context, store *Store, photos PhotoStore, clock Clock) {
+	now := clock.Now()
+	if wait, at, err := restoreWaiting(store, now); err != nil {
+		slog.Warn("写真の掃除をやめた（戻しの印を読めない）", "deleted", 0, "failed", 0, "err", err)
+		return
+	} else if wait {
+		slog.Info("写真の掃除（戻した直後なので、何も消さない）", "deleted", 0, "failed", 0, "restored_at", formatTS(at))
+		return
+	}
+	listCtx, cancel := context.WithTimeout(ctx, photoListTimeout)
+	objs, err := photos.List(listCtx)
+	cancel()
+	if err != nil {
+		slog.Warn("写真の掃除をやめた（置き場の一覧を読めない）", "deleted", 0, "failed", 0, "err", err)
+		return
+	}
+	referenced, err := photoKeysInDB(store)
+	if err != nil {
+		slog.Warn("写真の掃除をやめた（DB の写真のキーを読めない）", "deleted", 0, "failed", 0, "err", err)
+		return
+	}
+	deleted, failed := 0, 0
+	var lastErr error
+	for _, o := range objs {
+		if referenced[o.key] || now.Sub(o.modified) < photoOrphanAge {
+			continue // DB が指している・まだ若い（時計より新しい物も若い側）
+		}
+		dctx, dcancel := context.WithTimeout(ctx, photoDeleteTimeout)
+		err := photos.Delete(dctx, o.key)
+		dcancel()
+		if err != nil {
+			failed++
+			lastErr = err
+			continue
+		}
+		deleted++
+	}
+	if failed > 0 {
+		slog.Warn("写真の掃除で、消せない孤児があった", "deleted", deleted, "failed", failed, "err", lastErr)
+		return
+	}
+	slog.Info("写真の掃除", "deleted", deleted, "failed", failed)
+}
+
+// restoreWaiting は、戻しの印が 24 時間より新しいか（時計より新しい印も「新しい」側＝消さない）。印がなければ false
+func restoreWaiting(store *Store, now time.Time) (wait bool, at time.Time, err error) {
+	var file string
+	if err := store.db.QueryRow("SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&file); err != nil {
+		return false, time.Time{}, err
+	}
+	if file == "" {
+		return false, time.Time{}, nil // メモリの DB（テスト）。戻しはない
+	}
+	info, err := statMarker(filepath.Join(filepath.Dir(file), restoreMarker))
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	if info == nil {
+		return false, time.Time{}, nil
+	}
+	at = info.ModTime()
+	return now.Sub(at) < photoRestoreWait, at, nil
+}
+
+// statMarker は、戻しの印を読む関数（テストが「読めない」を作るために差しかえる。本番は statFile）
+var statMarker = statFile
+
+// statFile は、ファイルの情報を読む。ないときは (nil, nil)。ほかの失敗（読めない）は err（「ない」と「読めない」を分ける）
+func statFile(p string) (fs.FileInfo, error) {
+	info, err := os.Stat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return info, err
+}
+
+// photoKeysInDB は、DB の photos が指しているキーの全部
+func photoKeysInDB(store *Store) (map[string]bool, error) {
+	rows, err := store.db.Query("SELECT key FROM photos")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, err
+		}
+		out[k] = true
+	}
+	return out, rows.Err()
+}

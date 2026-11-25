@@ -37,6 +37,8 @@ func (s *Store) Cleanup(now time.Time) error {
 		  WHERE (locked_until IS NOT NULL AND locked_until <= ?)
 		     OR (locked_until IS NULL AND updated_at <= ?)`, []any{nowTS, formatTS(now.Add(-failureMemoryTTL))}},
 		{"DELETE FROM idempotency_keys WHERE created_at <= ?", []any{formatTS(now.Add(-idempotencyKeyTTL))}},
+		// 写真の番号札（3-5）も、投稿の番号札と同じ期限・同じ境目
+		{"DELETE FROM photo_keys WHERE created_at <= ?", []any{formatTS(now.Add(-idempotencyKeyTTL))}},
 		{"DELETE FROM post_log WHERE created_at <= ?", []any{formatTS(now.Add(-limitWindow))}},
 		{"DELETE FROM write_log WHERE created_at <= ?", []any{formatTS(now.Add(-limitWindow))}},
 	}
@@ -48,12 +50,22 @@ func (s *Store) Cleanup(now time.Time) error {
 	return nil
 }
 
-// cleanupLoop は、起動時に 1 回、そのあとは interval ごとに掃除する。ctx が終わったら止まる
+// cleanupLoop は、起動時に 1 回、そのあとは interval ごとに掃除する。ctx が終わったら止まる。
+// 写真の置き場（環境変数。photo_store.go）があれば、写真の孤児の掃除（photos.go の sweepPhotos）も同じ回に行う
 func cleanupLoop(ctx context.Context, store *Store, clock Clock, interval time.Duration) {
+	photos, err := photoStoreFromEnv()
+	if err != nil {
+		slog.Warn("写真の置き場の設定がまちがっているため、写真の掃除をしません", "err", err)
+	}
 	run := func() {
 		if err := store.Cleanup(clock.Now()); err != nil {
 			// 次の回にまたやるので、止めずに WARN で知らせる
 			slog.Warn("古い行の掃除に失敗", "err", err)
+		}
+		if photos != nil {
+			// 止める合図（ctx の終わり）で、S3 との通信は途中でやめる（止めるのを、一覧の時間切れまで待たせない）。
+			// やめた回は WARN の 1 行になり、孤児は次に起動したときの掃除が消す
+			sweepPhotos(ctx, store, photos, clock)
 		}
 	}
 	run()
