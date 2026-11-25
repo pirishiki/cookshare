@@ -27,7 +27,7 @@ import { useLeaveGuard } from '../leaveGuard'
 import { focusAfter, moveFocusToSubmit, takeFocusTicket } from '../focus'
 import type { FocusTicket } from '../focus'
 import { parseRecipeId } from '../recipeId'
-import { ARRANGE_MSG as M, GEN_LIMIT, PARENT_BODY_FIELDS, REVENGE_MSG, bodyParentFields, readParentDetail, readParentFields, readRevengeOf, screenFieldsOf, screenOf } from '../arrangeForm'
+import { ARRANGE_MSG as M, GEN_LIMIT, PARENT_BODY_FIELDS, REVENGE_MSG, bodyParentFields, readParentDetail, readParentFields, readRevengeDropped, readRevengeOf, screenFieldsOf, screenOf } from '../arrangeForm'
 import { KIND_REVENGE_MARK } from '../tipText'
 import type { ParentInfo } from '../arrangeForm'
 import RecipeFields from '../components/RecipeFields.vue'
@@ -68,6 +68,11 @@ const arranging = ref(arrangeOpen && parentId !== null)
 const urlRevenge = parseRecipeId(Array.isArray(props.revengeParam) ? props.revengeParam[0] : props.revengeParam)
 const revengeOf = ref<number | null>(arrangeOpen && parentId !== null ? urlRevenge : null)
 const RV = REVENGE_MSG
+/**
+ * 利用者が自分で外したリベンジ版の記録の番号（「アレンジ版として投稿する」「新しいレシピとして投稿する」で revengeOf を外したとき。外していなければ null）。
+ * 預かりに持たせ、ログイン画面へ移って URL の ?revenge= が残ったまま戻っても、自分で外したのに「リベンジ版としては開けませんでした」（G4）を出さない
+ */
+const revengeDropped = ref<number | null>(null)
 /** 持っている親の情報（番号・読んだ version・写し・タイトル）。4 つはいつもそろって入れかえる（FA5b） */
 const parent = ref<ParentInfo | null>(null)
 /** 赤の帯の種類：409（親が先に更新）・404（投稿で親が見つからない）・400（親の情報の形のまちがい） */
@@ -149,6 +154,7 @@ if (d && d.kind === 'new' && ownerId !== null) {
     if (typeof d.idempotencyKey === 'string' && d.idempotencyKey !== '') key = d.idempotencyKey
     // revengeOf も親の欄と同じ組として、預かりのとおりに戻す（URL の revenge より預かりを優先。ない・形がちがう・「新しいレシピとして」のあとは付けない）
     revengeOf.value = parentId !== null && !screenOf(d).detached ? readRevengeOf(d) : null
+    revengeDropped.value = parentId !== null ? readRevengeDropped(d) : null
     if (screenOf(d).detached) {
       // ふつうの投稿に切りかえたあとの預かり：親の欄は読まない（親なしで開く）
       restoredDetached = true
@@ -192,6 +198,7 @@ if (ownerId !== null && canRestore) {
       if (!restored) restoredDetached = screenOf(p).detached
       // revengeOf も親の欄と同じ組として、預かりのとおりに戻す（URL の revenge より預かりを優先。ない・形がちがう・「新しいレシピとして」のあとは付けない）
       if (!restored) revengeOf.value = parentId !== null && !restoredDetached ? readRevengeOf(p) : null
+      if (!restored) revengeDropped.value = parentId !== null ? readRevengeDropped(p) : null
       // 親の欄は ① のものを先に使い、なければ預かりのもの（期限切れでも、親の欄は預かりのまま使う。決めたこと 10）
       if (parentId !== null && !restoredParent && !restoredDetached) restoredParent = readParentFields(p, parentId)
       if (isPendingExpired(p.savedAt, cs.now())) {
@@ -225,12 +232,15 @@ if (arrangeOpen && restored) restoredScreen = true
 // 画面の上の 2 つの一言は、画面を開いたとき（預かりの復元のあと）に 1 回だけ決める。あとで revengeOf が変わっても（「アレンジ版として投稿する」「新しいレシピとして投稿する」を押したあと）、
 // 変えない：押したあとに、事実でない「リベンジ版としては開けませんでした」が出ないように（設計書 2.3 節「リベンジ版を作る入口」。2026-11-25 のレビューの指摘 1）
 /** URL に revenge があるのに、リベンジ版として開けなかった（読めない・parent がない・預かりがリベンジ版でなかった）：一言を出す（G4） */
-const revengeIgnored = props.revengeParam !== undefined && revengeOf.value === null
+// ただし、利用者が自分で外した記録（預かりの revengeDropped）が URL の記録と同じときは出さない（自分で外したのに「開けなかった」と言わない）。
+// 外した記録と URL の記録がちがう（別の記録の入口で開いた）ときは、使われなかったことを伝える
+const revengeIgnored = props.revengeParam !== undefined && revengeOf.value === null && !(revengeDropped.value !== null && revengeDropped.value === urlRevenge)
 /**
- * 預かりの revengeOf と URL の revenge が両方あって、番号がちがう：預かりのまま戻した（番号札の本文を変えない）ことを、一言で伝える（G9。決め＝A）。
- * 同じ番号・URL に revenge がない（読めない・ない）ときは出さない。ログイン画面へ移るときの預かり・結果が分からないときの預かりの両方で同じ
+ * 預かりに revengeOf があり、URL の revenge と番号がちがう（URL に revenge がない・読めない場合を含む）：預かりのまま戻した（番号札の本文を変えない）ことを、
+ * 一言で伝える（G9。決め＝A）。同じ番号のとき・預かりに revengeOf がないときは出さない（revengeOf が null なら G4 の側。この 2 つは同時に出ない）。
+ * ログイン画面へ移るときの預かり・結果が分からないときの預かりの両方で同じ
  */
-const draftOtherRevenge = urlRevenge !== null && revengeOf.value !== null && urlRevenge !== revengeOf.value
+const draftOtherRevenge = revengeOf.value !== null && urlRevenge !== revengeOf.value
 if (restoredDetached) {
   // 「新しいレシピとして投稿する」のあとの預かり：同じ URL のまま、親なしの投稿として開く（親を読まない。決めたこと 8）
   arranging.value = false
@@ -240,7 +250,7 @@ if (restoredDetached) {
 /** いまの画面の親の欄（アレンジでなければ null） */
 const currentParent = () => (arranging.value ? parent.value : null)
 /** いまの画面の状態から作った、預かりに入れる欄（どの画面の預かりか。arrangeForm.ts の screenFieldsOf の 1 か所） */
-const currentFields = (): ArrangeFields => screenFieldsOf(parentId, arranging.value, parent.value, revengeOf.value)
+const currentFields = (): ArrangeFields => screenFieldsOf(parentId, arranging.value, parent.value, revengeOf.value, revengeDropped.value)
 
 /**
  * いまの入力と番号札を、投稿の預かりに書く（結果が分からない失敗の「その場」と、そのあと入力を直したとき）。
@@ -396,7 +406,7 @@ function handOverKeptInput() {
   const f = plainForm(form)
   if (restoredPending) {
     // 番号札・預けた時刻・入力はそのまま。どの画面かの印と親の欄を外す（ふつうの投稿画面 /recipes/new が戻せる形にする）
-    const { arrangeOf: _a, detached: _d, parentRecipeId: _r, parentVersion: _v, parentCopy: _c, parentTitle: _t, revengeOf: _rv, ...plain } = restoredPending
+    const { arrangeOf: _a, detached: _d, parentRecipeId: _r, parentVersion: _v, parentCopy: _c, parentTitle: _t, revengeOf: _rv, revengeDropped: _rd, ...plain } = restoredPending
     // 一覧の末尾（いちばん新しい側）に回す：ほかのふつうの投稿の預かりより先に戻り、「開くと戻ります」が確実に当たるように
     cs.pendingPost.remove(plain.idempotencyKey)
     const { stored } = cs.pendingPost.upsert({ ...plain, form: f })
@@ -630,7 +640,8 @@ async function postAsNew() {
   if (heldSince !== null) dropPending(key)
   arranging.value = false
   parent.value = null
-  // 親を外すので revengeOf も外す（親なしの投稿に revengeOf だけが残ると、サーバーが 400 にする）
+  // 親を外すので revengeOf も外す（親なしの投稿に revengeOf だけが残ると、サーバーが 400 にする）。自分で外した記録の番号は預かりに残す（戻ったときに G4 を出さない）
+  if (revengeOf.value !== null) revengeDropped.value = revengeOf.value
   revengeOf.value = null
   revengeBand.value = null
   conflictParent = null
@@ -679,6 +690,7 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
     moveFocusToSubmit(revengeBandEl.value, submitBtn.value)
     // 前の番号札は 400・404 で断られた（サーバーは使い切っていない）ので、その札の預かりは外してよい。入力は画面に残っている
     if (heldSince !== null) dropPending(key)
+    if (revengeOf.value !== null) revengeDropped.value = revengeOf.value // 自分で外した記録の番号を預かりに残す（戻ったときに G4 を出さない）
     revengeOf.value = null
     key = cs.randomId()
     heldSince = null
@@ -878,7 +890,7 @@ const bandText = computed(() =>
     <p v-if="arranging && parent && revengeOf !== null"><span class="kind-revenge">{{ KIND_REVENGE_MARK }}</span></p>
     <!-- revenge を使えなかった（parent がない・読めない・預かりが revengeOf なしだった）：一言を 1 つ（G4） -->
     <p v-if="revengeIgnored" class="banner banner-notice" role="status">{{ RV.ignored }}</p>
-    <!-- 預かりの revengeOf と URL の revenge が両方あって番号がちがう：預かりのまま戻したことを一言（静的な帯。G9） -->
+    <!-- 預かりに revengeOf があり、URL の revenge と番号がちがう（URL にない・読めない場合を含む）：預かりのまま戻したことを一言（静的な帯。G9） -->
     <p v-if="draftOtherRevenge" class="banner banner-notice" role="status">{{ RV.draftOther }}</p>
     <p v-if="arranging && parent && revengeOf === null" class="arrange-band" role="status">🌱「{{ parent.title }}」をアレンジして作ります</p>
     <!-- 409・404・400（親の情報）の赤の帯。ボタンは帯の中（押す場所の近く） -->

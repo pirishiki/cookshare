@@ -132,8 +132,8 @@ describe('預かりを作ったときの開き方と、開き直したときの�
   }
   it('revenge つきで預けた → revenge なし（?parent= だけ）で開き直す：revengeOf つきのまま戻り、印も出る', async () => {
     const { w, ctx, first } = await pendingAt('ok')
-    // URL に revenge がないときは、番号のちがいを言わない・無視の一言も出さない（比べる相手がない）
-    await assertReplay(w, ctx, first, urlFor('parentOnly', w.parent.id), { noteIgnored: 0, draftOther: 0 })
+    // URL に revenge がない：押した記録がないので G4（無視の一言）は出さない。でも預かりの記録で戻るので、番号がちがうとして G9 の一言を 1 つ出す（再レビュー 1 回目の推奨 2・決め＝A）
+    await assertReplay(w, ctx, first, urlFor('parentOnly', w.parent.id), { noteIgnored: 0, draftOther: 1 })
     expect(first.body.revengeOf).toBe(REVENGE_ID)
     expect(hasMark(ctx)).toBe(true)
   })
@@ -203,5 +203,63 @@ describe('青紫の印の見た目の決まり（色だけで区別しない）'
     expect(mark, '印の要素').toBeTruthy()
     const form = ctx.container.querySelector('form')!
     expect(!!(mark.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING), '印がフォームより前にある').toBe(true)
+  })
+})
+
+describe('自分でリベンジ版を外したあと、ログイン画面へ移って戻っても、事実でない無視の一言を出さない（再レビュー 1 回目の任意 2。表 C にないマス：URL に revenge が残ったまま戻る）', () => {
+  // 外したのは利用者自身。URL にはまだ ?revenge= が残るので、預かりに「自分で外した」印がないと、「リベンジ版としては開けませんでした」（G4）が出てしまう
+  it('「新しいレシピとして投稿する」を押したあと 401 → ログインして戻る：G4 は 0・入力は戻る・revengeOf は付かない', async () => {
+    const w = world()
+    const ctx = await openAt(w, urlFor('ok', w.parent.id), 'ok')
+    await ctx.fill(EDITED)
+    w.api.replyCreate(404, 'not_found', MSG.notFound, { parentRecipeId: ARR.NOT_FOUND })
+    await ctx.press('投稿する')
+    await settle(4)
+    await ctx.press(ctx.get(REV.AS_NEW))
+    w.api.revokeAllSessions()
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(ctx.pathname()).toBe('/login')
+    await ctx.logIn(w.me)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(String(ctx.query().revenge), '戻った URL にはまだ revenge がある').toBe(String(REVENGE_ID))
+    expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
+    expect(hasMark(ctx)).toBe(false)
+    expect(noteCount(ctx), '自分で外したので、G4 の一言を出さない').toBe(0)
+    expect(draftOtherCount(ctx)).toBe(0)
+  })
+  it('対：外していない（revenge なしで預けた）まま ?revenge=7 で戻ると、G4 は 1 つ出る', async () => {
+    const w = world()
+    const ctx = await openAt(w, urlFor('parentOnly', w.parent.id), 'ok')
+    await ctx.fill(EDITED)
+    w.api.networkDown(isCreateCall)
+    await ctx.press('投稿する')
+    await settle(6)
+    await ctx.reload(urlFor('ok', w.parent.id))
+    await settle(6)
+    expect(noteCount(ctx), '利用者は外していない。押した記録が使われなかったことを伝える').toBe(1)
+  })
+})
+
+describe('自分で外した記録（7）と、戻った URL の記録（8）がちがうとき（任意 2 の対。外した印は番号つき）', () => {
+  it('「新しいレシピとして投稿する」で記録 7 を外したあと 401 → ログイン画面で ?revenge=8 を開いて戻る：8 は使われないので G4 を 1 つ出す', async () => {
+    const w = world()
+    const ctx = await openAt(w, urlFor('ok', w.parent.id), 'ok')
+    await ctx.fill(EDITED)
+    w.api.replyCreate(404, 'not_found', MSG.notFound, { parentRecipeId: ARR.NOT_FOUND })
+    await ctx.press('投稿する')
+    await settle(4)
+    await ctx.press(ctx.get(REV.AS_NEW))
+    w.api.revokeAllSessions()
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(ctx.pathname()).toBe('/login')
+    await ctx.router.push(`/recipes/new?parent=${w.parent.id}&revenge=${REVENGE_ID_2}`)
+    await settle(4)
+    await ctx.logIn(w.me)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
+    expect(hasMark(ctx)).toBe(false)
+    expect(noteCount(ctx), '外したのは 7。押した 8 は使われなかったので、伝える').toBe(1)
   })
 })

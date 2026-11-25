@@ -111,13 +111,15 @@ export function readParentFields(x: unknown, id: number): ParentInfo | null {
  * - arranging：アレンジとして送る画面か（false＝「新しいレシピとして投稿する」でふつうの投稿にした。detached を付け、親の欄は入れない）
  * - p：持っている親の情報（まだ読めていなければ null。印だけ入れる＝読み込みの途中で預けても、別の画面の預かりと取りちがえない）
  */
-export function screenFieldsOf(urlParent: number | null, arranging: boolean, p: ParentInfo | null, revengeOf: number | null = null): ArrangeFields {
+export function screenFieldsOf(urlParent: number | null, arranging: boolean, p: ParentInfo | null, revengeOf: number | null = null, revengeDropped: number | null = null): ArrangeFields {
   // revengeOf（3-3 ②-2）は、親の欄と同じ組として預かる：アレンジとして送る画面のときだけ。親の欄がまだ読めていなくても、持っている印は捨てない
   const rev = revengeOf !== null && arranging ? { revengeOf } : {}
   if (urlParent === null) return {}
-  if (!arranging) return { arrangeOf: urlParent, detached: true }
-  if (!p) return { arrangeOf: urlParent, ...rev }
-  return { arrangeOf: urlParent, parentRecipeId: p.id, parentVersion: p.version, parentCopy: copyOf(p), parentTitle: p.title, ...rev }
+  // 自分で外した記録の番号（revengeOf が外れているときだけ。「新しいレシピとして」のあと〔detached〕にも付ける）
+  const dropped = revengeDropped !== null && revengeOf === null ? { revengeDropped } : {}
+  if (!arranging) return { arrangeOf: urlParent, detached: true, ...dropped }
+  if (!p) return { arrangeOf: urlParent, ...rev, ...dropped }
+  return { arrangeOf: urlParent, parentRecipeId: p.id, parentVersion: p.version, parentCopy: copyOf(p), parentTitle: p.title, ...rev, ...dropped }
 }
 
 /**
@@ -142,11 +144,18 @@ export function readRevengeOf(x: unknown): number | null {
   return isPosInt(v) ? v : null
 }
 
+/** 預かりの revengeDropped（自分で外した記録の番号）を読む。正の整数のときだけ使い、ない・形がちがうものは null（外していないものとして扱う＝一言を出す側に倒す） */
+export function readRevengeDropped(x: unknown): number | null {
+  if (!x || typeof x !== 'object') return null
+  const v = (x as Record<string, unknown>).revengeDropped
+  return isPosInt(v) ? v : null
+}
+
 /** リベンジ版を作る入口（?parent=&revenge=。screen-design-stage3.md の 2.3 節）の文言 */
 export const REVENGE_MSG = {
   /** revenge を使えなかったとき（parent がない・読めない）に、画面の上に出す一言（G4） */
   ignored: 'リベンジ版としては開けませんでした',
-  /** 預かりの revengeOf と URL の revenge が両方あって番号がちがうとき、預かりのまま戻したことを伝える一言（G9。決め＝A） */
+  /** 預かりに revengeOf があり、URL の revenge と番号がちがうとき（URL に revenge がない・読めない場合を含む）、預かりのまま戻したことを伝える一言（G9。決め＝A） */
   draftOther: '前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました',
   /** 400／404 の fields.revengeOf の赤の帯（G5。サーバーの文言はその下にそのまま出す） */
   band: 'この失敗の記録からは、リベンジ版を作れません',

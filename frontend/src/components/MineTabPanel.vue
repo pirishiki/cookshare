@@ -154,6 +154,13 @@ let successSeq = 0
 let latestHead = 0
 /** いまの一覧を、だれとして読んだか。人が変わったら前の人のものを捨てる */
 let listUser: number | null = me()
+/**
+ * この一覧（このタブ）で、続きを読むのに使った目印。続きの返事の目印がここにあるもの（同じ・一巡して戻ってきた）なら、読めない返事として扱う
+ * （目印が X → Y → X … と返り、各返事が 0 件でも、自動の続き読みが止まらなくなるのを防ぐ。G10「無限に読まない」）。
+ * 先頭から読み直すとき（loadHead）に空にする（新しい一覧は、読んだ目印を忘れる）。人が変わったときは、そのあとの loadHead が空にする
+ * （ログアウトだけのあいだは、続きを読む道がない：nextBefore が null・phase が ready でない）
+ */
+const readCursors = new Set<string>()
 const loadNow = (): LoadNow => ({ alive, listGen, successSeq, user: me(), logoutSeq: cs.session.state.logoutSeq })
 
 // ---------------------------------------------------------------- 返事の形（読めない返事を「0 件」に見せない）
@@ -303,6 +310,7 @@ async function loadHead(focusTicket?: FocusTicket) {
   const gen = ++listGen
   const myHead = ++latestHead
   listUser = me()
+  readCursors.clear() // 新しい一覧：前の一覧で読んだ目印は忘れる
   headLoading.value = true
   moreLoading.value = false
   moreFailed.value = false
@@ -388,11 +396,13 @@ async function more() {
   moreLoading.value = true
   moreFailed.value = false
   const ticket = takeLoadTicket('more', loadNow())
+  readCursors.add(before) // いまから読む目印（同じ目印をもう一度読むのは「もう一度読む」の押し直しだけ）
   let after: 'none' | 'expired' | 'redo' = 'none'
   try {
     const page = await fetchPage(before)
-    // 続きの目印が進まない（同じ目印がまた返った）返事は、読めない返事として扱う：0 件で目印が進まないまま、続きを自動で読み続けて、要求が止まらなくなるのを防ぐ
-    if (page.nextBefore !== null && page.nextBefore === before) throw new Unreadable()
+    // すでに読んだ目印（いま読んだ目印そのものを含む）がまた返った返事は、読めない返事として扱う：0 件で目印が進まない・一巡する（X → Y → X）まま、
+    // 続きを自動で読み続けて、要求が止まらなくなるのを防ぐ
+    if (page.nextBefore !== null && readCursors.has(page.nextBefore)) throw new Unreadable()
     const v = judgeReply(ticket, loadNow())
     if (v === 'use') {
       const seen = new Set(rows.value.map((r) => r.id))
@@ -425,9 +435,11 @@ async function more() {
 
 /**
  * 行が 0 件なのに、続き（nextBefore）が残っていて、いま何も読んでいない・失敗してもいない（20 件を全部外した、など）。
- * 「…はありません」の空の文も「もっと見る」も出さず、続きを自動で 1 回読む（設計書 2.2 節「読み進め」。G10）。
+ * 「…はありません」の空の文も「もっと見る」も出さず、続きを自動で読む（設計書 2.2 節「読み進め」。G10）。
  * 読んでいる間（moreLoading・headLoading）と、失敗したあと（moreFailed。「もう一度読む」を押すまで）は偽：読み続けない。
- * 続きの返事がまた 0 件で目印が進んだときは、また真になって次を読む（目印が進まない返事は more() が失敗として扱う）
+ * headLoading を条件に入れるのは、読み直しの途中に真になると、more() が「読み直し中」で何もせず、読み直しが終わっても真のまま変わらないので、
+ * 続きを読まなくなる（読み込み中の表示が出たまま止まる）のを防ぐため：読み直しが終わった時点で偽 → 真に変わり、そこで次を読む。
+ * 続きの返事がまた 0 件で目印が進んだときは、また真になって次を読む（すでに読んだ目印がまた返る返事は more() が失敗として扱う＝readCursors）
  */
 const stuckEmpty = computed(() => phase.value === 'ready' && rows.value.length === 0 && nextBefore.value !== null && !moreLoading.value && !moreFailed.value && !headLoading.value)
 watch(stuckEmpty, (stuck) => {
@@ -542,9 +554,9 @@ async function restore(id: number) {
     } else if (f.what === 'gone') {
       // 外したレシピ（リベンジ待ちでは記録）が、戻す前に消された：「外しました」の文を置きかえ、戻すは消す
       setNote({ id, title: note.title, base: GONE_TEXT, restorable: false })
-      // 外すの 404 と同じに、成功が確定したと数える（古い一覧の返事を捨てて読み直し直す）。そして、一覧を先頭から読み直す
-      // （記録が消えたあとの先頭の中身で置きかえる。同じレシピの別の記録が代わりに出る・別の画面で付けた行が先頭に出る、など。設計書 2.3 節）
-      successSeq++
+      // 一覧を先頭から読み直す（記録が消えたあとの先頭の中身で置きかえる。同じレシピの別の記録が代わりに出る・別の画面で付けた行が先頭に出る、など。設計書 2.3 節）。
+      // ここで successSeq は進めない（進めても変わらない＝等価）：直後の loadHead が listGen を進めるので、これより前に出した古い読み込みの返事は、
+      // すべて世代ちがい（superseded）で捨てられ、successSeq の比べ（redo）まで届かない。成功した戻すの 204（上の successSeq++）は、読み直しの要求を出したあとに届く返事を捨てるために要る
       void loadHead(focusTicket)
     } else {
       // 429 は detail をそのまま・結果が分からないは「戻せたか分かりません」。一言は残し、8 秒を数え直す（「戻す」は押し直せる）
@@ -637,8 +649,11 @@ const dateOf = (iso: string) => mineAddedOn(localDate(iso))
       </template>
       <!-- 外したあとの一言：レシピごとに別々（外した行が続いても、先の「戻す」をあとの一言で消さない） -->
       <div v-for="n in notes" :key="n.id" :data-testid="`mine-note-${tab}-${n.id}`" class="banner banner-notice mine-note" role="status">
-        <UserText tag="span" :id="noteTextId(n.id)" :text="n.base" />
-        <span v-if="n.extra"> {{ n.extra }}</span>
+        <!-- 一言の全体（外した文 + 戻すの失敗の一言）を 1 つの要素にし、「戻す」の aria-describedby が全体を指すようにする（失敗の一言も読み上げに入る） -->
+        <span :id="noteTextId(n.id)">
+          <UserText tag="span" :text="n.base" />
+          <span v-if="n.extra"> {{ n.extra }}</span>
+        </span>
         <button v-if="n.restorable" type="button" class="btn" :aria-describedby="noteTextId(n.id)" :aria-disabled="sendingOf(n.id) !== null ? 'true' : undefined" @click="restore(n.id)">{{ MINE_RESTORE }}</button>
       </div>
     </template>

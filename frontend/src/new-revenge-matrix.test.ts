@@ -112,7 +112,7 @@ const ROWS: MRow[] = [
     impossible: '`parent` がない画面は、親の欄も revengeOf もなく、預かりの revengeOf と比べる番号も、「アレンジ版として投稿する」の帯もない',
   }),
   row('ありえない：預かりのない結果×番号がちがう', [...ACT1, ...DBL], ALL_P, ['mismatch'], NON_PEND, { impossible: NO_PENDING }),
-  row('ありえない：revenge を使わない×番号がちがう', IGN, ALL_P, ['mismatch'], R_ALL, { impossible: NO_BAND_FOR_REVENGE_OFF }),
+  row('ありえない：revenge を使わない×預かりのない結果×番号がちがう', IGN, ALL_P, ['mismatch'], NON_PEND, { impossible: NO_PENDING }),
   row('ありえない：入力が足りなくて送れなかった×投稿しない以外', [...ACT1, ...DBL], OK, ['asArrangeShort'], without(R_ALL, 'none'), {
     impossible: '入力が足りなくて送れなかったときは、何も送らない（結果は「投稿しない」だけ）',
   }),
@@ -135,6 +135,8 @@ const ROWS: MRow[] = [
   row('同じ：revenge が 2 つ×「アレンジ版として」', DBL, OK, ['asArrange'], ['400rev'], { same: SAME_AS_OK }),
   // ---- ある（1 マスずつ画面で実行する）
   row('預かりの番号と URL の番号がちがう×預かり', ACT1, ALL_P, ['mismatch'], PEND),
+  // 再レビュー 1 回目の推奨 2（決め＝A）：URL に revenge がない・読めないときも、預かりに revengeOf があれば、番号がちがうとして同じ一言を出す（G4 の一言は出さない）
+  row('預かりの番号と URL の番号がちがう（URL に revenge がない・読めない）×預かり', IGN, ALL_P, ['mismatch'], PEND),
   row('入力が足りなくて送れなかった', ACT1, OK, ['asArrangeShort'], ['none']),
   row('「アレンジ版として」のあと×429・分からない・401', ACT1, OK, ['asArrange2'], ['429', 'unsure', '401n']),
   row('開いただけ・親が読めない（revenge を使う・使わないで親あり）', [...ACT1, ...IGN], BAD, ['plain'], ['none']),
@@ -187,15 +189,15 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
     for (const r of imp) expect(r.impossible!.trim(), r.name).not.toBe('')
     for (const r of ROWS.filter((x) => x.same !== undefined)) expect(r.same!.trim(), r.name).not.toBe('')
   })
-  it('数：ありえない 1042・同じ動き（実行しない）50・実行する 123（合わせて 1215）', () => {
-    expect(cellsOf('impossible')).toHaveLength(1042)
+  it('数：ありえない 1030・同じ動き（実行しない）50・実行する 135（合わせて 1215）', () => {
+    expect(cellsOf('impossible')).toHaveLength(1030)
     expect(cellsOf('same')).toHaveLength(50)
-    expect(realCells).toHaveLength(123)
+    expect(realCells).toHaveLength(135)
     expect(cellsOf('impossible').length + cellsOf('same').length + realCells.length).toBe(cells.length)
   })
-  it('実行するマスの数を、軸ごとに分けても合う（クエリ別：ok 24+10+10・double 2・revOnly 15・unreadable 21+10・parentOnly 21+10）', () => {
+  it('実行するマスの数を、軸ごとに分けても合う（クエリ別：ok 24+10+10・double 2・revOnly 15・unreadable 21+10+6・parentOnly 21+10+6）', () => {
     const n = (q: string) => realCells.filter((c) => c.クエリ === q).length
-    expect([n('ok'), n('double'), n('revOnly'), n('unreadable'), n('parentOnly')]).toEqual([44, 2, 15, 31, 31])
+    expect([n('ok'), n('double'), n('revOnly'), n('unreadable'), n('parentOnly')]).toEqual([44, 2, 15, 37, 37])
   })
   it('行の名前から行が引ける（rowByName の確かめ。名前の重複は classify が例外にする）', () => {
     expect(rowByName.size).toBe(ROWS.length)
@@ -556,7 +558,7 @@ async function assertRestored(c: Cell) {
   expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
   if (r === 'unsure') expect(ctx.has(ARR.RESTORED)).toBe(true)
   expect(hasMark(ctx), '親の欄と revengeOf が組で戻る').toBe(act)
-  expect(draftOtherCount(ctx), '同じ番号・URL に revenge がないときは、「別の失敗の記録のリベンジ版として戻しました」を出さない').toBe(0)
+  expect(draftOtherCount(ctx), '同じ番号（URL の revenge と預かりの revengeOf が同じ）・預かりに revengeOf がないときは、「別の失敗の記録のリベンジ版として戻しました」を出さない').toBe(0)
   expect(ctx.has(REV.ORANGE_MARK)).toBe(false)
   await ctx.press('投稿する')
   await settle(6)
@@ -611,6 +613,7 @@ async function assertAsNewOnce(c: Cell, v: Variant) {
   await ctx2.reload(url)
   await settle(6)
   expect(hasMark(ctx2), '開き直しても、リベンジ版に戻らない').toBe(false)
+  expect(noteCount(ctx2), '開き直した画面：自分で外したときは出さない・最初から読めない revenge は開いたときと同じ 1 つ').toBe(q === 'unreadable' ? 1 : 0)
   expect(ctx2.read().title).toBe(EDITED.title)
   await ctx2.press('投稿する')
   await settle(6)
@@ -682,11 +685,14 @@ async function assertMismatch(c: Cell) {
   }
   await settle(6)
   expect(ctx.pathname()).toBe('/recipes/new')
-  expect(String(ctx.query().revenge), '開いた URL は 7').toBe(String(REVENGE_ID))
+  // URL の revenge：正しい（7）・読めない・ない。どれも預かりの番号（8）とちがう
+  if (c.クエリ === 'ok') expect(String(ctx.query().revenge), '開いた URL は 7').toBe(String(REVENGE_ID))
+  else if (c.クエリ === 'parentOnly') expect(ctx.query().revenge, '開いた URL に revenge はない').toBeUndefined()
+  else expect(String(ctx.query().revenge), '開いた URL の revenge は読めない値').toBe('abc')
   expect(w.api.detailGets(w.parent.id), '親を読まず、預かりの値で開く').toHaveLength(0)
   expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
   expect(hasMark(ctx), '預かりのまま、リベンジ版で戻る').toBe(true)
-  expect(draftOtherCount(ctx), '「前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました」を 1 つ出す').toBe(1)
+  expect(draftOtherCount(ctx), '「前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました」を 1 つ出す（URL に revenge がない・読めないときも）').toBe(1)
   expect(noteCount(ctx), '「リベンジ版としては開けませんでした」は出さない（事実でない）').toBe(0)
   expect(ctx.has(REV.ORANGE_MARK)).toBe(false)
   await ctx.press('投稿する')
@@ -770,6 +776,7 @@ async function assertAsArrange2(c: Cell) {
     await settle(6)
     expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
     expect(hasMark(ctx), '外したあとの本文のまま。リベンジ版に戻らない').toBe(false)
+    expect(noteCount(ctx), '自分で外したので、事実でない「リベンジ版としては開けませんでした」を出さない（URL にはまだ revenge がある）').toBe(0)
     await ctx.press('投稿する')
     await settle(6)
     const last = posts(w.api)[posts(w.api).length - 1]
@@ -784,6 +791,7 @@ async function assertAsArrange2(c: Cell) {
     expect(ctx.pathname()).toBe('/recipes/new')
     expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
     expect(hasMark(ctx), '外したあとの本文のまま。リベンジ版に戻らない').toBe(false)
+    expect(noteCount(ctx), '自分で外したので、事実でない「リベンジ版としては開けませんでした」を出さない（ログインのあと戻った URL にはまだ revenge がある）').toBe(0)
     await ctx.press('投稿する')
     await settle(6)
     const last = posts(w.api)[posts(w.api).length - 1]
@@ -822,8 +830,8 @@ async function assertCell(c: Cell) {
 const runs = realCells
 describe('全マスの表：実行するマスを 1 つずつ画面で確かめる（実装がまだ無い間は revenge を使うマスが落ちる）', () => {
   it('実行するマスの数と、ここで回す数が同じ（回し忘れ・余計に回すがない）', () => {
-    expect(runs).toHaveLength(123)
-    expect(new Set(runs.map(label)).size).toBe(123)
+    expect(runs).toHaveLength(135)
+    expect(new Set(runs.map(label)).size).toBe(135)
   })
   it.each(runs.map((c) => [label(c), c] as const))('%s', async (_name, c) => {
     await assertCell(c)

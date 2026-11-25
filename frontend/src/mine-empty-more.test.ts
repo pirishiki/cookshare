@@ -1,14 +1,15 @@
 // マイ記録（`/me`）の 4 つのタブで、「全件外して行が 0 件になったのに、続き（nextBefore）が残っている」とき（3-3 ②-2 のレビュー指摘 4）。
-// 決まり（設計書 2.2 節「読み進め」の末尾・G10）：空の文（「リベンジ待ちはありません」など）と「もっと見る」を同時に出さず、続きを自動で 1 回読む。
+// 決まり（設計書 2.2 節「読み進め」の末尾・G10）：空の文（「リベンジ待ちはありません」など）と「もっと見る」を同時に出さず、続きを自動で読む（返事が 0 件で目印が進んでいれば、また読む。同じ目印・読んだことのある目印・失敗・札切れで止まる）。
+// 目印が一巡する返事（X → Y → X）は mine-cursor-loop.test.ts が確かめる。
 // 表 A・B の「全件外して空」のマスは、一覧の全マスの表（mine-list-matrix.test.ts・mine-revenge-matrix.test.ts）と外す・戻すの全マスの表（mine-dismiss-matrix.test.ts）が確かめる。
 // ここは、4 つのタブ（物語を含む）× 続きの結果（成功・失敗・札切れ）× 離れる、を同じ部品（testing/mineEmptyScenes.ts）で流す。
 // 実装（MineTabPanel.vue）は見ずに、設計書だけから書いた。
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { settle, click } from './testing/harness'
-import { mineWorld, seedTabList, openMe, meRows, needRemoveBtn, panelHas, moreBtn, tabReads, isTabMoreRead, ALL_ME_TABS } from './testing/mineScenes'
+import { mineWorld, seedTabList, openMe, meRows, needRemoveBtn, panelHas, moreBtn, retryBtns, tabReads, isTabMoreRead, ALL_ME_TABS } from './testing/mineScenes'
 import { json } from './testing/fakeApi'
 import { runEmptied, type EmptiedRes } from './testing/mineEmptyScenes'
-import { MINE_LOADING, mineEmpty } from './mineText'
+import { MINE_LOADING, MINE_MORE_FAIL, mineEmpty } from './mineText'
 
 vi.setConfig({ testTimeout: 60000 })
 afterEach(() => {
@@ -17,7 +18,7 @@ afterEach(() => {
 
 const RESULTS: EmptiedRes[] = ['ok', 'fail', 'expired']
 
-describe('全件外して空・続きあり：空の文を出さず、続きを自動で 1 回読む（4 つのタブ）', () => {
+describe('全件外して空・続きあり：空の文を出さず、続きを自動で読む（4 つのタブ。返事に行がある・失敗・札切れの場面なので 1 回で終わる）', () => {
   it.each(ALL_ME_TABS.flatMap((t) => RESULTS.map((r) => [t, r] as const)))('%s：続きの自動読みの結果＝%s', async (tab, res) => {
     // 続きの要求の数：成功・札切れ＝1・失敗＝2（失敗のあと「もう一度読む」を押した 1 回を足す）
     expect(await runEmptied(tab, res, false)).toBe(res === 'fail' ? 2 : 1)
@@ -76,7 +77,10 @@ describe('対：一部だけ外したとき・最後まで読んで本当に 0 �
     }
     await settle(30)
     const n = tabReads(w.api, 'revenge').filter((r) => r.query.before !== undefined).length
-    expect(n, '同じ目印の続きを、繰り返し読まない').toBeLessThanOrEqual(1)
+    expect(n, '同じ目印の続きは、ちょうど 1 回だけ読む（0 回でも、繰り返しでもない）').toBe(1)
+    expect(panelHas(ctx, MINE_MORE_FAIL), '失敗として「つづきを読み込めませんでした」を出す').toBe(true)
+    expect(retryBtns(ctx), '「もう一度読む」がちょうど 1 つ').toHaveLength(1)
+    expect(panelHas(ctx, MINE_LOADING), '読み込み中の表示は消える').toBe(false)
     expect(panelHas(ctx, mineEmpty('revenge')), '空の文は出さない（続きが残っているのに「ない」と言わない）').toBe(false)
   })
 })

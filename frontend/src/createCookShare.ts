@@ -79,7 +79,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
       // 番号札がない預かり（「新しいレシピとして投稿し直す」の引き継ぎ）は、まだ送っていないので新しい札で預ける
       const key = typeof old.idempotencyKey === 'string' && old.idempotencyKey !== '' ? old.idempotencyKey : deps.randomId()
       const cur = pendingPost.find(key)
-      const { arrangeOf, detached, parentRecipeId, parentVersion, parentCopy, parentTitle, revengeOf } = old
+      const { arrangeOf, detached, parentRecipeId, parentVersion, parentCopy, parentTitle, revengeOf, revengeDropped } = old
       const { dropped, stored } = pendingPost.upsert({
         userId: old.userId,
         idempotencyKey: key,
@@ -91,6 +91,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
         ...(parentRecipeId !== undefined ? { parentRecipeId, parentVersion, parentCopy, parentTitle } : {}),
         // revengeOf も親の欄と同じ組として移す（置きかえられた預かりが、リベンジ版でなくなって戻らないように）
         ...(revengeOf !== undefined ? { revengeOf } : {}),
+        ...(revengeDropped !== undefined ? { revengeDropped } : {}),
       })
       if (dropped > 0) flash.show(PENDING_DROPPED, 'notice', MOVING)
       // sessionStorage に書けず、メモリにしか移せなかった：画面を閉じると消えることを伝える

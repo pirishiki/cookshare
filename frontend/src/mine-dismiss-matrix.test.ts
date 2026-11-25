@@ -223,7 +223,7 @@ async function assertLastCell(res: string) {
   await settle(12)
   expect(meRows(ctx, tab), '行が 0 件').toEqual([])
   expect(noteText(ctx, tab, last), '外した一言').toContain(squash(res === '404' ? MINE_RECORD_GONE : mineDismissed(lastTitle)))
-  expect(moreGate.pending, '続きを自動で 1 回読む（要求が止まっている）').toBe(1)
+  expect(moreGate.pending, '続きを自動で読んでいる（要求が止まっている）').toBe(1)
   expect(panelHas(ctx, MINE_LOADING), '読み込み中の表示').toBe(true)
   expect(panelHas(ctx, mineEmpty(tab)), '空の文を出さない（続きが残っているのに「ない」と言わない）').toBe(false)
   expect(moreBtn(ctx), '「もっと見る」と同時に出さない').toBeNull()

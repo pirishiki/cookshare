@@ -249,7 +249,7 @@ const unauthorized = { code: 'unauthorized', detail: MSG.unauthorized }
 /** del404＝順番「あと」の外すが 204 でなく 404（レシピが消えていた）で終わる変種。404 も成功に数えるので、結果は 204 のときと同じ（外した行を古い返事で戻さない） */
 async function assertListCell(c: Cell, del404 = false) {
   const tab = c.タブ as MineKindTab // 定番・作りたい（種類を持つタブ）
-  // 全件外して空・続きあり：20 件を全部外し、続きを自動で 1 回読む（部品は testing/mineEmptyScenes.ts。4 つのタブで同じ）
+  // 全件外して空・続きあり：20 件を全部外し、続きを自動で読む（部品は testing/mineEmptyScenes.ts。4 つのタブで同じ）
   if (c.状況 === 'emptied' || c.状況 === 'emptied_left') return runEmptied(tab, c.結果 === 'ok' ? 'ok' : c.結果 === 'fail' ? 'fail' : 'expired', c.状況 === 'emptied_left')
   const kind = kindOfTab(tab)
   const otherTab: MineTab = tab === 'staples' ? 'wants' : 'staples'

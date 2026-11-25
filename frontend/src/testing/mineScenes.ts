@@ -229,7 +229,7 @@ export const UNSURE_WORD = '分かりません'
 //   タブを替えても捨てない（ほかのタブの返事が、見えているタブに混ざらない／見えていないタブへ届いた返事は、そのタブの状態にだけ入る）。状態は部品の中に持つ（画面を離れたら捨てる。人が変わったら前の人のものを出さない）。
 // ■ 一覧の読み込み（SC99・SC100）
 //   GET /api/me/staples・/api/me/wants（札を付ける。401 は session が 1 回だけ取り直す）。続きは nextBefore をそのまま `?before=` に付ける。
-//   最初の読み込み・失敗：パネルの中に mineLoadFail(tab) と、名前が MINE_RETRY のボタンがちょうど 1 つ（0 件の一言は出さない）。0 件（続きもないとき）：mineEmpty(tab)。行が 0 件で続きが残るとき（全件外した、など）は、mineEmpty も MINE_MORE も出さず、MINE_LOADING を出して続きを自動で 1 回読む（設計書 2.2 節の G10。mine-empty-more.test.ts）。
+//   最初の読み込み・失敗：パネルの中に mineLoadFail(tab) と、名前が MINE_RETRY のボタンがちょうど 1 つ（0 件の一言は出さない）。0 件（続きもないとき）：mineEmpty(tab)。行が 0 件で続きが残るとき（全件外した、など）は、mineEmpty も MINE_MORE も出さず、MINE_LOADING を出して続きを自動で読む（返事が 0 件で目印が進んでいれば、また読む。同じ目印・読んだことのある目印・失敗・札切れで止まる。設計書 2.2 節の G10。mine-empty-more.test.ts）。
 //   行は <li>（など）data-testid="mine-row-{staples|wants}-{レシピ番号}"（（決め）タブ名はタブの値）。サーバーの並びのまま・同じ番号は 1 つ。1 行の中身：
 //     data-testid="mine-title-{tab}-{番号}"  題（共通の部品 UserText＝white-space: pre-wrap・overflow-wrap: anywhere）。<a href="/recipes/{番号}"> の中にある
 //     data-testid="mine-author-{tab}-{番号}" 作者の表示名（UserText）

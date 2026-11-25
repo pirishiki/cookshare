@@ -39,6 +39,12 @@ export type ArrangeFields = {
   parentTitle?: unknown
   /** リベンジ版の投稿（3-3 ②-2）：失敗の記録の番号。親の欄と同じ組で預かり・戻し・外す（読む画面が正の整数かを確かめる） */
   revengeOf?: unknown
+  /**
+   * 利用者が自分で外したリベンジ版の記録の番号（「アレンジ版として投稿する」「新しいレシピとして投稿する」を押して revengeOf を外した）。
+   * ログイン画面へ移って URL の ?revenge= が残ったまま戻っても、自分で外したのに「リベンジ版としては開けませんでした」（G4）を出さないための印
+   * （番号つき：別の記録〔?revenge=8〕で開いたときは、使われなかったことを伝える）。読む画面が正の整数かを確かめる
+   */
+  revengeDropped?: unknown
 }
 
 export const DRAFT_KEY = 'cookshare.draft'

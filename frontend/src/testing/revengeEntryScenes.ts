@@ -14,7 +14,7 @@ export const REV = {
   ORANGE_MARK: '🌱 アレンジ版',
   /** `revenge` を無視したときの一言（G4） */
   NOTE_IGNORED: 'リベンジ版としては開けませんでした',
-  /** 預かりの revengeOf と URL の revenge が両方あって番号がちがうとき、預かりのまま戻したことを伝える一言（G9） */
+  /** 預かりに revengeOf があり、URL の revenge と番号がちがうとき（URL に revenge がない・読めない場合を含む）、預かりのまま戻したことを伝える一言（G9） */
   NOTE_DRAFT_OTHER: '前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました',
   /** 400 `fields.revengeOf` の赤の帯（G5） */
   BAND: 'この失敗の記録からは、リベンジ版を作れません',
