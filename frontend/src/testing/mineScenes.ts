@@ -200,7 +200,7 @@ export const UNSURE_WORD = '分かりません'
 // ■ 文言（src/mineText.ts に足す。名前・型・値は src/mineText.test.ts が決める。出す場所は、この関数・定数が返す文だけを使い、画面の中に文言を書かない）
 //   export type MineTab = 'staples' | 'wants'                      … URL の ?tab= の値（定番＝staples・作りたい＝wants）
 //   export const MINE_TABS: readonly MineTab[]                      … タブの並び：['staples', 'wants']（左から）
-//   export const MINE_DEFAULT_TAB: MineTab                          … 'staples'（②-2 で 4 タブにするとき「リベンジ待ち」に替える）
+//   export const MINE_DEFAULT_TAB: MineTab                          … ②-1 では 'staples'（②-2 で 4 タブにしたとき 'revenge' に替わった。下の ②-2 の節）
 //   export function mineTabOf(raw: unknown): MineTab                … ?tab= の値を読む純粋な関数。ちょうど 'staples'・'wants' だけ通し、空・配列・大文字・知らない値・文字でないものは既定
 //   export function tabOfKind(kind: MineKind): MineTab              … want→wants・staple→staples
 //   export function kindOfTab(tab: MineTab): MineKind               … 上の逆
@@ -258,7 +258,7 @@ export const UNSURE_WORD = '分かりません'
 //   人が変わった：新しい人の画面に何も混ぜない。成功も失敗も、行・一言（戻す・失敗）・離れた先の言い方も出さず、新しい人の札で送り直さない（要求は 1 回だけ）。
 //   タブを替えた：返事の結果は、元のタブの行・一言に入る（いま見えているタブに混ぜない）。
 // ■ ヘッダー（SC104）：ログイン中だけ「マイ記録」（<a href="/me">。名前 MINE_HEADER_LINK）。パソコン幅は上の帯（<nav> の中）・スマホ幅はメニュー（☰）を開いた中。
-//   ログインなし・取り直しが終わるまでは、どちらの幅でも出さない。押すと /me（既定のタブ）。
+//   ログインなし・取り直しが終わるまでは、どちらの幅でも出さない。押すと /me（既定のタブ。②-2 で「リベンジ待ち」になった）。
 // ■ 印（フォーカス）（チェックリスト C3。（決め）設計書 2.2 節は行き先を決めていない）：「外す」「戻す」「もう一度読む」「もっと見る」を押して、そのボタンが消えたら、印をページの先頭（body）へ
 //   落とさず、**タブのパネルの中のどこか**へ移す（行き先は問わない。src/focus.ts の takeFocusTicket・focusAfter を使う。パネルを tabindex="-1" にして、そこへ移すのでもよい）。
 //   送っている間（aria-disabled。disabled にしない）は、印は押したボタンにそのまま残る。テストは mine-remove.test.ts の「C3 印の行き先」。

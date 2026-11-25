@@ -606,7 +606,8 @@ export function createFakeApi() {
       updatedAt: now(),
       version: 1,
       ...v.value,
-      ...(typeof pid === 'number' ? { arrange: { parentRecipeId: pid } } : {}),
+      // 3-3 ②-2：revengeOf（正の整数）つきで作ったレシピは、本物のサーバーと同じく arrange.kind が "revenge"（api-design-stage3.md の 3 節。記録・親の一致の確認はしない）
+      ...(typeof pid === 'number' ? { arrange: { parentRecipeId: pid, ...(Number.isSafeInteger(req.body?.revengeOf) && req.body.revengeOf >= 1 ? { kind: 'revenge' } : {}) } } : {}),
     }
     recipes.push(r)
     tick()

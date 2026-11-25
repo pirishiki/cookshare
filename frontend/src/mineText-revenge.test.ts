@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, it, expect } from 'vitest'
 import { sectionOf, quotedTokens, scRows } from './testing/tipsDoc'
-import { subsectionOf } from './testing/mineDoc'
+import { subsectionOf, tokenAccountingProblems } from './testing/mineDoc'
 import { ALL_ME_TABS } from './testing/mineScenes'
 import { lastLine } from './cookText'
 import {
@@ -22,20 +22,8 @@ const storySec = subsectionOf(sec23, '### 物語の 1 行')
 
 /** 1 つの小節の「…」の文を、画面の文言（設計書の文字 → 画面の文）と「文言ではないもの」に分けて、全部を 1 つずつ突き合わせる。実数（合計・画面の文・そうでないもの）で縛る */
 function expectTokensAccounted(sec: string, exact: [string, string][], notMessage: Record<string, string>, total: number) {
-  const tokens = quotedTokens(sec)
-  const exactKeys = new Set(exact.map(([d]) => d))
-  expect(tokens.filter((t) => !exactKeys.has(t) && !(t in notMessage)), '対応のない文（mineText に足すか、NOT_A_MESSAGE に理由つきで書く）').toEqual([])
-  expect(tokens.filter((t) => exactKeys.has(t) && t in notMessage), 'どちらにも入っているもの').toEqual([])
-  expect(tokens, '設計書の「…」の文の数').toHaveLength(total)
-  expect(exact.length + Object.keys(notMessage).length, '画面の文 + 文言ではないもの').toBe(total)
-  for (const [d, shown] of exact) {
-    expect(tokens, `設計書に「${d}」がある`).toContain(d)
-    expect(shown, `画面の文言が設計書と 1 文字も違わない：${d}`).toBe(d)
-  }
-  for (const [k, why] of Object.entries(notMessage)) {
-    expect(tokens, `設計書に「${k}」がある`).toContain(k)
-    expect(why.length, `理由：${k}`).toBeGreaterThan(8)
-  }
+  // 調べる中身は純粋な関数（testing/mineDoc.ts の tokenAccountingProblems）に取り出した。悪い例の表で「止まる」ことは mine-doc.test.ts が確かめる
+  expect(tokenAccountingProblems(quotedTokens(sec), exact, notMessage, total), '設計書の「…」の文と画面の文言のちがい').toEqual([])
 }
 
 describe('タブ（2.3 節「タブ（4 つにする）」）：4 つ・左から リベンジ待ち・自分の定番・作りたい・物語。既定はリベンジ待ち', () => {

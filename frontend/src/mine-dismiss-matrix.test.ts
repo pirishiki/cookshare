@@ -18,7 +18,7 @@ import {
   pressDismissHeld, pressUndoHeld, dismissRow, switchUserTo, everyMeTrace, strayMeMessages, strayRevengeMessages, meTraceCount, selectedTabs, urlOf, alertText, shownRevengeLeft, revengeLeftFor,
   shownTitle, type MineTab,
 } from './testing/mineScenes'
-import { MINE_RECORD_GONE, MINE_RESTORE_UNSURE, MINE_DISMISS_UNSURE, mineDismissed } from './mineText'
+import { MINE_RECORD_GONE, MINE_RESTORE_UNSURE, MINE_DISMISS_UNSURE, MINE_REVENGE_DISABLED_WHY, mineDismissed } from './mineText'
 
 const doc = readFileSync(`${__dirname}/../../docs/screen-design-stage3.md`, 'utf8')
 const sec22 = sectionOf(doc, '## 2.2 ')
@@ -302,7 +302,12 @@ async function assertDismissCell(run: Run) {
   if (st === 'changed') {
     expect(calls(), `${label(c)}：新しい人の札で送り直さない`).toBe(1)
     expect(everyMeTrace(ctx).filter((t) => t.startsWith('mine-note-')), '前の人の一言を出さない').toEqual([])
-    expect([...strayMeMessages(ctx), ...strayRevengeMessages(ctx)], '前の人の失敗の言葉を出さない').toEqual([])
+    // 「元のレシピが削除されたため…」だけは例外：対象が「削除済みのレシピの行」のとき、新しい人（作者）の記録も同じ（消えた）レシピのものなので、
+    // 新しい人自身の行に、その理由が正しく出る（設計書 2.3 節「リベンジ待ちの 1 行」）。前の人の言葉ではないことを、その理由が新しい人の行の中にあることで確かめる
+    const stray = [...strayMeMessages(ctx), ...strayRevengeMessages(ctx)].filter((t) => t !== MINE_REVENGE_DISABLED_WHY)
+    expect(stray, '前の人の失敗の言葉を出さない').toEqual([])
+    expect(ctx.has(MINE_REVENGE_DISABLED_WHY), '押せない理由は、削除済みのレシピの行のときだけ（新しい人の行の中に）出る').toBe(tg === 'deleted')
+    if (tg === 'deleted') expect(rowText(ctx, tab, ownerCook.id), '押せない理由は、新しい人の行の中にある').toContain(squash(MINE_REVENGE_DISABLED_WHY))
     expect(shownRevengeLeft(ctx, [shown]), '前の人の返事の「離れた先の一言」も、新しい人の画面に出さない').toEqual([])
     expect(ctx.has(mineDismissed(shown)), '前の人の「外しました」を出さない').toBe(false)
     expect(alertText(ctx)).toBe('')

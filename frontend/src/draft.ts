@@ -37,6 +37,8 @@ export type ArrangeFields = {
   parentVersion?: unknown
   parentCopy?: unknown
   parentTitle?: unknown
+  /** リベンジ版の投稿（3-3 ②-2）：失敗の記録の番号。親の欄と同じ組で預かり・戻し・外す（読む画面が正の整数かを確かめる） */
+  revengeOf?: unknown
 }
 
 export const DRAFT_KEY = 'cookshare.draft'

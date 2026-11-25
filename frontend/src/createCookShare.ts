@@ -79,7 +79,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
       // 番号札がない預かり（「新しいレシピとして投稿し直す」の引き継ぎ）は、まだ送っていないので新しい札で預ける
       const key = typeof old.idempotencyKey === 'string' && old.idempotencyKey !== '' ? old.idempotencyKey : deps.randomId()
       const cur = pendingPost.find(key)
-      const { arrangeOf, detached, parentRecipeId, parentVersion, parentCopy, parentTitle } = old
+      const { arrangeOf, detached, parentRecipeId, parentVersion, parentCopy, parentTitle, revengeOf } = old
       const { dropped, stored } = pendingPost.upsert({
         userId: old.userId,
         idempotencyKey: key,
@@ -89,6 +89,8 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
         ...(arrangeOf !== undefined ? { arrangeOf } : {}),
         ...(detached !== undefined ? { detached } : {}),
         ...(parentRecipeId !== undefined ? { parentRecipeId, parentVersion, parentCopy, parentTitle } : {}),
+        // revengeOf も親の欄と同じ組として移す（置きかえられた預かりが、リベンジ版でなくなって戻らないように）
+        ...(revengeOf !== undefined ? { revengeOf } : {}),
       })
       if (dropped > 0) flash.show(PENDING_DROPPED, 'notice', MOVING)
       // sessionStorage に書けず、メモリにしか移せなかった：画面を閉じると消えることを伝える
@@ -121,7 +123,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
       { path: '/recipes/:id/diff', component: DiffView },
       { path: '/recipes/:id/family', component: FamilyView },
       { path: '/recipes/:id/edit', component: EditView, meta: { requiresAuth: true, recipeIdParam: true } },
-      // マイ記録（3-3）：ログインが要る。?tab=staples|wants（既定は自分の定番）。ログインなしは /login?redirect=<同じ fullPath>
+      // マイ記録（3-3）：ログインが要る。?tab=revenge|staples|wants|stories（既定はリベンジ待ち。②-2 で 4 タブにした）。ログインなしは /login?redirect=<同じ fullPath>
       { path: '/me', component: MineView, meta: { requiresAuth: true } },
       { path: '/register', component: RegisterView },
       { path: '/login', component: LoginView },

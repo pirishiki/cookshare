@@ -70,6 +70,8 @@ async function arm(exit: Exit) {
   const list = seedTabList(w, tab, op === 'more' ? 45 : 3)
   const ctx = await openMe(w, tab)
   const target = list.ids[0]
+  // 開いたときの最初の読み込みを数えない（②-1 の mine-review-fixes.test.ts の arm と同じ。読み直し・続きの道は最初の読み込みと同じなので、消さないと sent() が 1 つ多い）
+  w.api.clearCalls()
   let gate
   if (op === 'head') {
     gate = w.api.hold(isTabHeadRead(tab))

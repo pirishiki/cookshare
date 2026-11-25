@@ -1057,6 +1057,11 @@ fieldset.plain > .drag-hint + .rows {
   flex: 1 1 100%;
   min-width: 0;
 }
+/* リベンジ待ち・物語の行（②-2）：前回の一言・メモ・押せない理由は、1 行ずつ全幅で（長い文は折り返す。文字 200% でも 360px から横にはみ出さない） */
+.mine-row > p {
+  flex: 1 1 100%;
+  margin: 0;
+}
 .mine-row-msg {
   flex: 1 1 100%;
   margin: 0;

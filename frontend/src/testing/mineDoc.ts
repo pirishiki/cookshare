@@ -54,3 +54,26 @@ export function phraseTable(md: string): Map<string, string> {
   if (out.size === 0) throw new Error('「| 出来事 | 一言 |」の表に行がない')
   return out
 }
+
+/**
+ * 設計書の小節の「…」の文（tokens）が、画面の文言（exact：設計書の文字 → 画面の文）と、理由つきの「文言ではないもの」（notMessage：文 → 理由）の
+ * どちらかに、ちょうど 1 つずつ入っているかを調べる。ちがいの一覧を返す（空なら全部合っている。mineText-revenge.test.ts の expectTokensAccounted が使う）。
+ * 実数（total）でも縛る：設計書の「…」の数・「画面の文 + 文言ではないもの」の数のどちらも total と同じでなければ出る。悪い例の表で「止まる」ことは mine-doc.test.ts が確かめる
+ */
+export function tokenAccountingProblems(tokens: readonly string[], exact: readonly (readonly [string, string])[], notMessage: Readonly<Record<string, string>>, total: number): string[] {
+  const out: string[] = []
+  const exactKeys = new Set(exact.map(([d]) => d))
+  for (const t of tokens) if (!exactKeys.has(t) && !(t in notMessage)) out.push(`対応のない文（mineText に足すか、NOT_A_MESSAGE に理由つきで書く）：${t}`)
+  for (const t of tokens) if (exactKeys.has(t) && t in notMessage) out.push(`画面の文と文言ではないものの両方に入っている：${t}`)
+  if (tokens.length !== total) out.push(`設計書の「…」の文の数：${tokens.length}（ちょうど ${total} のはず）`)
+  if (exact.length + Object.keys(notMessage).length !== total) out.push(`画面の文 + 文言ではないもの：${exact.length + Object.keys(notMessage).length}（ちょうど ${total} のはず）`)
+  for (const [d, shown] of exact) {
+    if (!tokens.includes(d)) out.push(`設計書に「${d}」がない`)
+    if (shown !== d) out.push(`画面の文言が設計書とちがう：${d}（画面「${shown}」）`)
+  }
+  for (const [k, why] of Object.entries(notMessage)) {
+    if (!tokens.includes(k)) out.push(`設計書に「${k}」がない（文言ではないもの）`)
+    if (why.length <= 8) out.push(`理由が短すぎる（9 字以上）：${k}`)
+  }
+  return out
+}

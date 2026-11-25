@@ -27,7 +27,8 @@ import { useLeaveGuard } from '../leaveGuard'
 import { focusAfter, moveFocusToSubmit, takeFocusTicket } from '../focus'
 import type { FocusTicket } from '../focus'
 import { parseRecipeId } from '../recipeId'
-import { ARRANGE_MSG as M, GEN_LIMIT, PARENT_BODY_FIELDS, bodyParentFields, readParentDetail, readParentFields, screenFieldsOf, screenOf } from '../arrangeForm'
+import { ARRANGE_MSG as M, GEN_LIMIT, PARENT_BODY_FIELDS, REVENGE_MSG, bodyParentFields, readParentDetail, readParentFields, readRevengeOf, screenFieldsOf, screenOf } from '../arrangeForm'
+import { KIND_REVENGE_MARK } from '../tipText'
 import type { ParentInfo } from '../arrangeForm'
 import RecipeFields from '../components/RecipeFields.vue'
 import LeaveConfirm from '../components/LeaveConfirm.vue'
@@ -37,6 +38,8 @@ const props = defineProps<{
   arrange?: boolean
   /** URL の ?parent= の値そのまま（文字・配列・空のこともある。番号として読めなければ「見つかりませんでした」） */
   parentParam?: unknown
+  /** URL の ?revenge= の値そのまま（リベンジ版を作る入口。正の整数のときだけ使う。2 つ付いたら配列で来る） */
+  revengeParam?: unknown
 }>()
 
 const cs = useCookShare()
@@ -57,10 +60,22 @@ const parentId = arrangeOpen ? parseRecipeId(props.parentParam) : null
 const phase = ref<'loading' | 'error' | 'notfound' | 'ready'>(arrangeOpen ? (parentId === null ? 'notfound' : 'loading') : 'ready')
 /** アレンジとして送る画面か（「新しいレシピとして投稿する」で false になり、ふつうの投稿画面になる。URL は変えない＝決めたこと 8） */
 const arranging = ref(arrangeOpen && parentId !== null)
+/**
+ * リベンジ版の投稿が付ける revengeOf（失敗の記録の番号。screen-design-stage3.md の 2.3 節「リベンジ版を作る入口」）。null＝リベンジ版でない。
+ * URL の ?revenge= は正の整数のときだけ使い（2 つ付いたら最初の値）、parent がない・読めないときは使わない。
+ * 預かりを戻したときは、預かりのとおりにする（親の欄と同じ組）。「新しいレシピとして投稿する」「アレンジ版として投稿する」で外れる
+ */
+const urlRevenge = parseRecipeId(Array.isArray(props.revengeParam) ? props.revengeParam[0] : props.revengeParam)
+const revengeOf = ref<number | null>(arrangeOpen && parentId !== null ? urlRevenge : null)
+/** URL に revenge があるのに、リベンジ版として開けなかった（読めない・parent がない・預かりがリベンジ版でなかった）：一言を出す（G4） */
+const revengeIgnored = computed(() => props.revengeParam !== undefined && revengeOf.value === null)
+const RV = REVENGE_MSG
 /** 持っている親の情報（番号・読んだ version・写し・タイトル）。4 つはいつもそろって入れかえる（FA5b） */
 const parent = ref<ParentInfo | null>(null)
 /** 赤の帯の種類：409（親が先に更新）・404（投稿で親が見つからない）・400（親の情報の形のまちがい） */
 const arrangeBand = ref<'conflict' | 'notfound' | 'badinfo' | null>(null)
+/** 400／404 の fields.revengeOf の赤の帯（null＝出さない・文字＝サーバーの文言。空のこともある）。「アレンジ版として投稿する」で外す */
+const revengeBand = ref<string | null>(null)
 /** 409 の返事の parent（親のいまの詳細）。「最新の元に合わせて書き直す」で使う */
 let conflictParent: unknown = null
 /** 世代の上限の 400 の文言（「投稿する」のすぐ上に出す。決めたこと 2） */
@@ -133,6 +148,8 @@ if (d && d.kind === 'new' && ownerId !== null) {
     Object.assign(form, fromPlain(saved))
     restored = true
     if (typeof d.idempotencyKey === 'string' && d.idempotencyKey !== '') key = d.idempotencyKey
+    // revengeOf も親の欄と同じ組として、預かりのとおりに戻す（URL の revenge より預かりを優先。ない・形がちがう・「新しいレシピとして」のあとは付けない）
+    revengeOf.value = parentId !== null && !screenOf(d).detached ? readRevengeOf(d) : null
     if (screenOf(d).detached) {
       // ふつうの投稿に切りかえたあとの預かり：親の欄は読まない（親なしで開く）
       restoredDetached = true
@@ -174,6 +191,8 @@ if (ownerId !== null && canRestore) {
       restoredPending = p
       // ① で入力を戻していないときは、この預かりが「ふつうの投稿に切りかえたあと」かで開き方を決める
       if (!restored) restoredDetached = screenOf(p).detached
+      // revengeOf も親の欄と同じ組として、預かりのとおりに戻す（URL の revenge より預かりを優先。ない・形がちがう・「新しいレシピとして」のあとは付けない）
+      if (!restored) revengeOf.value = parentId !== null && !restoredDetached ? readRevengeOf(p) : null
       // 親の欄は ① のものを先に使い、なければ預かりのもの（期限切れでも、親の欄は預かりのまま使う。決めたこと 10）
       if (parentId !== null && !restoredParent && !restoredDetached) restoredParent = readParentFields(p, parentId)
       if (isPendingExpired(p.savedAt, cs.now())) {
@@ -213,7 +232,7 @@ if (restoredDetached) {
 /** いまの画面の親の欄（アレンジでなければ null） */
 const currentParent = () => (arranging.value ? parent.value : null)
 /** いまの画面の状態から作った、預かりに入れる欄（どの画面の預かりか。arrangeForm.ts の screenFieldsOf の 1 か所） */
-const currentFields = (): ArrangeFields => screenFieldsOf(parentId, arranging.value, parent.value)
+const currentFields = (): ArrangeFields => screenFieldsOf(parentId, arranging.value, parent.value, revengeOf.value)
 
 /**
  * いまの入力と番号札を、投稿の預かりに書く（結果が分からない失敗の「その場」と、そのあと入力を直したとき）。
@@ -369,7 +388,7 @@ function handOverKeptInput() {
   const f = plainForm(form)
   if (restoredPending) {
     // 番号札・預けた時刻・入力はそのまま。どの画面かの印と親の欄を外す（ふつうの投稿画面 /recipes/new が戻せる形にする）
-    const { arrangeOf: _a, detached: _d, parentRecipeId: _r, parentVersion: _v, parentCopy: _c, parentTitle: _t, ...plain } = restoredPending
+    const { arrangeOf: _a, detached: _d, parentRecipeId: _r, parentVersion: _v, parentCopy: _c, parentTitle: _t, revengeOf: _rv, ...plain } = restoredPending
     // 一覧の末尾（いちばん新しい側）に回す：ほかのふつうの投稿の預かりより先に戻り、「開くと戻ります」が確実に当たるように
     cs.pendingPost.remove(plain.idempotencyKey)
     const { stored } = cs.pendingPost.upsert({ ...plain, form: f })
@@ -603,6 +622,9 @@ async function postAsNew() {
   if (heldSince !== null) dropPending(key)
   arranging.value = false
   parent.value = null
+  // 親を外すので revengeOf も外す（親なしの投稿に revengeOf だけが残ると、サーバーが 400 にする）
+  revengeOf.value = null
+  revengeBand.value = null
   conflictParent = null
   arrangeBand.value = null
   reloadFail.value = false
@@ -614,6 +636,27 @@ async function postAsNew() {
   await nextTick()
   // 帯が消えるので、印はタイトル欄へ（決めたこと 4）
   focusAfter(ticket, titleInput())
+}
+
+/**
+ * 「アレンジ版として投稿する」（revengeOf の 400／404 の帯）：revengeOf だけを外して、そのまま送る。親の欄（parentRecipeId など）と入力は残す。
+ * 番号札は新しくする（revengeOf を外した本文は、前の本文と中身がちがうため。postAsNew と同じ）
+ */
+async function postAsArrange() {
+  if (sending.value || revengeBand.value === null) return
+  // 押したあと、そのまま送る（設計書 2.3 節：「revengeOf を外して送る」。入力は消さない）
+  const ticket = takeFocusTicket()
+  // 前の番号札は 400・404 で断られた（サーバーは使い切っていない）ので、その札の預かりは外してよい。入力は画面に残っている
+  if (heldSince !== null) dropPending(key)
+  revengeOf.value = null
+  revengeBand.value = null
+  banner.value = null
+  key = cs.randomId()
+  heldSince = null
+  await nextTick()
+  // 帯が消えるので、印はタイトル欄へ（入力に足りない欄があって送れなかったときも、印が行き場を失わない）
+  focusAfter(ticket, titleInput())
+  await submit()
 }
 
 /** 409 の帯の「やめる」・下の「やめる」：アレンジ画面は親の詳細へ（離れる確認の決まりに従う） */
@@ -633,18 +676,22 @@ async function submit() {
   moveFocusToSubmit(formEl.value, submitBtn.value)
   // 送った時点の親（送っている間は帯のボタンが出ないので変わらないが、離れたあとの後始末でも送った値を使う）
   const sentParent = currentParent()
+  // 送った時点の revengeOf（アレンジとして送るときだけ。親がなければ付けない）
+  const sentRevenge = sentParent ? revengeOf.value : null
   // 送った時点の「どの画面の預かりか」の欄（離れたあと・札切れで預けるときも、送った時点の画面の形で預ける）
   const sentFields = currentFields()
   const seq0 = cs.session.state.logoutSeq // 送った時点の明示のログアウトの通し番号（ログアウトを押したあとの窓の札切れを、本物の札切れと見分ける）
   arrangeBand.value = null
   genLimit.value = null
   reloadFail.value = false
+  revengeBand.value = null
   sending.value = true
   const sentKey = key
   // 送った時点の入力（送っている間は入力欄を押せないので、画面の入力と同じ。離れたあとの後始末で比べるのに使う）
   const sentForm = plainForm(form)
   // アレンジは、親の番号・読んだ version・写しを、いつも一緒に送る（親が生きていても。写しは入力欄の写しではない）
-  const sendBody = sentParent ? { ...body, ...bodyParentFields(sentParent) } : body
+  // リベンジ版は、親の欄と一緒に revengeOf（失敗の記録の番号）も送る
+  const sendBody = sentParent ? { ...body, ...bodyParentFields(sentParent), ...(sentRevenge !== null ? { revengeOf: sentRevenge } : {}) } : body
   try {
     const res = await cs.session.call<{ recipe: RecipeDetail & { arrange?: { parentDeleted?: unknown } } }>('POST', '/api/recipes', {
       auth: true,
@@ -740,6 +787,11 @@ async function submit() {
     if (e instanceof SessionExpiredError) {
       // 取り直しもだめ：入力と番号札（アレンジなら親の欄も）を預けて、ログイン画面へ（この強制的な移動では確認を出さない）
       await goLoginKeeping(sentFields, true, false, inLogoutWindow(seq0, cs.session.state))
+    } else if (sentRevenge !== null && e instanceof ApiError && (e.status === 400 || e.status === 404) && 'revengeOf' in fields && !PARENT_BODY_FIELDS.some((k) => k in fields)) {
+      // revengeOf が断られた（400＝その記録がいまの親の失敗の記録でない・形のまちがい／404＝その記録が削除された・他人の記録）：
+      // サーバーの文言をそのまま、赤の帯に出す。入力は消さず、revengeOf も付けたまま（「アレンジ版として投稿する」を押すまで）。
+      // 404 でも「番号札のレシピが削除された」（下の 404）とは取りちがえない（fields.revengeOf で見分ける）
+      revengeBand.value = fields.revengeOf ?? ''
     } else if (sentParent !== null && e instanceof ApiError && e.status === 409) {
       // 親が先に更新された：入力は消さない。黙って最新の親で送り直さない（差分が事実とずれるため）。2 つのボタンで選んでもらう
       conflictParent = e.body && typeof e.body === 'object' ? (e.body as { parent?: unknown }).parent : null
@@ -813,7 +865,11 @@ const bandText = computed(() =>
     <RouterLink :to="backTo">← 戻る</RouterLink>
     <h1>レシピを投稿する</h1>
     <!-- 橙の帯（アレンジのあいだ常に出す）。色だけに頼らず「🌱」と文言で伝える -->
-    <p v-if="arranging && parent" class="arrange-band" role="status">🌱「{{ parent.title }}」をアレンジして作ります</p>
+    <!-- リベンジ版の印（青紫。色だけに頼らず「🔁 リベンジ版」の文字つき）。橙の「アレンジ版」の印・帯は出さない（G8）。いま送る本文に revengeOf があるときだけ -->
+    <p v-if="arranging && parent && revengeOf !== null"><span class="kind-revenge">{{ KIND_REVENGE_MARK }}</span></p>
+    <!-- revenge を使えなかった（parent がない・読めない・預かりが revengeOf なしだった）：一言を 1 つ（G4） -->
+    <p v-if="revengeIgnored" class="banner banner-notice" role="status">{{ RV.ignored }}</p>
+    <p v-if="arranging && parent && revengeOf === null" class="arrange-band" role="status">🌱「{{ parent.title }}」をアレンジして作ります</p>
     <!-- 409・404・400（親の情報）の赤の帯。ボタンは帯の中（押す場所の近く） -->
     <div v-if="arrangeBand" ref="bandEl" class="banner banner-error arrange-fail" role="alert">
       <p class="banner-line">{{ bandText }}</p>
@@ -831,6 +887,14 @@ const bandText = computed(() =>
     </div>
     <!-- 親の読み直しの失敗（赤の帯はそのまま） -->
     <p v-if="reloadFail" class="banner banner-error" role="alert">{{ M.loadFail }}</p>
+    <!-- 400／404 の fields.revengeOf（リベンジ版にできなかった）の赤の帯。サーバーの文言はそのまま出し、ボタンは「アレンジ版として投稿する」（revengeOf だけを外して送る。入力は消さない）。押すまでは、リベンジ版のまま -->
+    <div v-if="revengeBand !== null" class="banner banner-error arrange-fail" role="alert">
+      <p class="banner-line">{{ RV.band }}</p>
+      <p v-if="revengeBand !== ''" class="banner-line">{{ revengeBand }}</p>
+      <div class="arrange-fail-actions">
+        <button type="button" class="btn btn-block" @click="postAsArrange">{{ RV.asArrange }}</button>
+      </div>
+    </div>
     <form ref="formEl" class="form recipe-form" novalidate @submit.prevent="submit">
       <div v-if="banner" class="banner" :class="`banner-${banner.kind}`" :role="banner.kind === 'error' ? 'alert' : 'status'">
         <p v-for="(line, i) in banner.lines" :key="i" class="banner-line">{{ line }}</p>

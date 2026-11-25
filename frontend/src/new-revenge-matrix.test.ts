@@ -38,11 +38,11 @@ const AXES = {
   結果: ['none', '201', '200', '400rev', '400parent', '404', '429', 'unsure', '401n'],
   状況: ['plain', 'left', 'changed', 'restored', 'asNew', 'asArrange'],
 } as const
-/** 設計書の値の頭の文字（設計書の値は、この文字で始まる）。結果の none はテストが足した値なので、設計書の値と比べない */
+/** 設計書の値の頭の文字（設計書の値は、この文字で始まる）。結果の none ＝設計書の「投稿しない」 */
 const DOC_HEAD: Record<keyof typeof AXES, readonly string[]> = {
   クエリ: ['parent と revenge が正しい', 'revenge だけ', 'revenge が読めない', 'revenge が 2 つ', 'parent だけ'],
   親: ['成功', '404', '失敗'],
-  結果: ['201', '200', '400 fields.revengeOf', '400 fields.parentRecipeId', '404', '429', '結果が分からない', '401（取り直せない）'],
+  結果: ['投稿しない', '201', '200', '400／404 fields.revengeOf', '400 fields.parentRecipeId', '404', '429', '結果が分からない', '401（取り直せない）'],
   状況: ['そのまま', '送っている間に離れた', '人が変わった', '預かりから戻した', '「新しいレシピとして投稿する」を選んだ', '「アレンジ版として投稿する」を選んだ'],
 }
 const R_ALL = [...AXES.結果]
@@ -124,20 +124,20 @@ const cellsOf = (kind: 'impossible' | 'same' | 'real') =>
 const realCells = cellsOf('real')
 
 describe('全マスの表：軸と行（検査の部品と表そのものの確かめ）', () => {
-  it('設計書の軸の表（4 つの軸）と、ここの軸の値が、1 つずつ同じ（値が増える・減る・並びがちがうと落ちる）。none だけがテストの足した値', () => {
+  it('設計書の軸の表（4 つの軸）と、ここの軸の値が、1 つずつ同じ（値が増える・減る・並びがちがうと落ちる）。none ＝設計書の「投稿しない」', () => {
     const docAxes = matrixAxesAfter(sec23, 'C. リベンジ版の入口')
     // 設計書の軸の名前（ここの短い名前との対応）
     const DOC_NAME: Record<keyof typeof AXES, string> = { クエリ: 'クエリ', 親: '親の読み込み', 結果: '投稿の結果', 状況: '状況' }
     expect(Object.keys(docAxes), '軸の名前と並び').toEqual(Object.keys(AXES).map((a) => DOC_NAME[a as keyof typeof AXES]))
     for (const axis of Object.keys(AXES) as (keyof typeof AXES)[]) {
-      const mine = AXES[axis].filter((v) => !(axis === '結果' && v === 'none'))
+      const mine = AXES[axis]
       const theirs = docAxes[DOC_NAME[axis]]
       expect(theirs, `軸「${axis}」の値の数`).toHaveLength(mine.length)
       expect(DOC_HEAD[axis], `軸「${axis}」の頭の文字の数`).toHaveLength(mine.length)
       theirs.forEach((v, i) => expect(v.startsWith(DOC_HEAD[axis][i]), `設計書の「${axis}」の ${i + 1} つ目「${v}」は「${DOC_HEAD[axis][i]}」で始まる`).toBe(true))
     }
   })
-  it('全マスの数は 5×3×9×6＝810（テストが足した none を含む）', () => {
+  it('全マスの数は 5×3×9×6＝810', () => {
     expect(cells).toHaveLength(810)
   })
   it('どのマスも、行のちょうど 1 行に当たる（当たらない・2 行に当たる・どのマスにも当たらない行は、1 つでもあれば落ちる）', () => {
@@ -378,7 +378,12 @@ async function assertPlain(c: Cell) {
     expect(bodies(w.api)[0].revengeOf).toBe(REVENGE_ID)
   }
   const variants: Variant[] = c.結果 === '400rev' ? ['p400', 'p404'] : c.結果 === '400parent' ? ['badinfo', 'genLimit'] : [undefined]
-  for (const v of variants) await assertPlainOnce(c, v)
+  for (const v of variants) {
+    await assertPlainOnce(c, v)
+    // 前の variant の画面を document から外す：画面が 2 つあると、ラベルから入力欄を探す部品（harness の fieldByLabel は document.getElementById を使う）が、
+    // 前の画面の入力欄（書いた入力のまま残っている）を返してしまい、次の variant の「親のまま入る」が前の入力で見えてしまう。外した画面は afterEach の dispose が片づける
+    for (const el of Array.from(document.body.children)) el.remove()
+  }
 }
 
 // ---------------------------------------------------------------- 実行：送っている間に離れた

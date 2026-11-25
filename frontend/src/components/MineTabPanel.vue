@@ -16,24 +16,38 @@ import { isLimitError } from '../saveError'
 import { focusAfter, focusLost, focusQuietly, takeFocusTicket, type FocusTicket } from '../focus'
 import { judgeExpiry, judgeReply, takeLoadTicket, type LoadNow, type LoadTicket } from '../tipsLoadGuard'
 import { localDate } from '../format'
+import { REASON_NAMES, lastLine } from '../cookText'
 import UserText from './UserText.vue'
 import {
+  MINE_DELETED_RECIPE,
+  MINE_DISMISS,
+  MINE_DISMISS_UNSURE,
   MINE_MORE,
   MINE_MORE_FAIL,
   MINE_NOTE_MS,
   MINE_RECIPE_GONE,
+  MINE_RECORD_GONE,
   MINE_RELOAD,
   MINE_REMOVE,
   MINE_RESTORE,
   MINE_RESTORE_UNSURE,
   MINE_RETRY,
-  kindOfTab,
+  MINE_REVENGE,
+  MINE_REVENGE_DISABLED_WHY,
+  MINE_STORY_DIFF,
+  MINE_STORY_DIFF_GONE,
   mineAddedOn,
+  mineDismissed,
   mineEmpty,
   mineLeftMessage,
   mineLoadFail,
   mineRemoved,
+  mineRevengeDate,
+  mineRevengeNote,
+  mineStoryFail,
+  mineStorySuccess,
   mineUnsure,
+  type MineKind,
   type MineTab,
 } from '../mineText'
 
@@ -45,7 +59,21 @@ const props = defineProps<{
 
 const cs = useCookShare()
 const tab = props.tab
-const kind = kindOfTab(tab)
+/** リベンジ待ち（もう気にしない・戻す＝/api/cooks/{記録}/dismiss）・物語（読むだけ）・作りたい／定番（付け外し＝/api/recipes/{レシピ}/{want|staple}） */
+const isRevenge = tab === 'revenge'
+const isStories = tab === 'stories'
+/** 作りたい・定番の種類（リベンジ待ち・物語には種類がない。付け外しの道・文言は isRevenge で分ける） */
+const kind: MineKind = tab === 'wants' ? 'want' : 'staple'
+/** 離れた先の一言（mineLeftMessage）の種類 */
+const leftKind: MineKind | 'revenge' = isRevenge ? 'revenge' : kind
+/** 外す・戻すの道と方法（もう気にしない＝PUT・戻す＝DELETE。定番・作りたいは外す＝DELETE・戻す＝PUT）。番号は行の番号（リベンジ待ちは記録の番号） */
+const changePath = (id: number): string => (isRevenge ? `/api/cooks/${id}/dismiss` : `/api/recipes/${id}/${kind}`)
+const REMOVE_METHOD = isRevenge ? 'PUT' : 'DELETE'
+const RESTORE_METHOD = isRevenge ? 'DELETE' : 'PUT'
+/** 文言：外したあとの一言・404（レシピ／記録が消えていた）・外すの結果が分からない（行の中）。リベンジ待ちだけ別の文（②-2） */
+const removedText = (title: string): string => (isRevenge ? mineDismissed(title) : mineRemoved(kind, title))
+const GONE_TEXT = isRevenge ? MINE_RECORD_GONE : MINE_RECIPE_GONE
+const REMOVE_UNSURE = isRevenge ? MINE_DISMISS_UNSURE : mineUnsure(kind, false)
 const me = () => cs.session.state.user?.id ?? null
 let alive = true
 
@@ -53,7 +81,27 @@ const panelId = `mine-panel-${tab}`
 const rootEl = ref<HTMLElement | null>(null)
 
 // ---------------------------------------------------------------- 状態
-type Row = { id: number; title: string; author: string; addedAt: string }
+/**
+ * 1 行。id＝行の番号（定番・作りたい＝レシピの番号・リベンジ待ち＝cook.id・物語＝goodCook.id）。title＝画面に出す題（レシピが消えていれば「削除されたレシピ」。
+ * 写しの題は出さない＝G1）。linked＝題を詳細へのリンクにするか（消えていなければ真）。定番・作りたいはサーバーが消えたレシピを返さないので常に真
+ */
+type Row = {
+  id: number
+  recipeId: number
+  title: string
+  linked: boolean
+  /** 作者の表示名・入れた日（定番・作りたいだけ） */
+  author: string
+  addedAt: string
+  /** リベンジ待ち：記録の日付（ISO）・理由の名前・メモ・リベンジ版を作れるか */
+  createdAt: string
+  reasonNames: string[]
+  note: string
+  canRevenge: boolean
+  /** 物語：成功の日付（ISO）・差分の対象（リベンジ版。消えていれば null） */
+  goodAt: string
+  diffRecipeId: number | null
+}
 /**
  * 外したあとの一言（レシピごとに 1 つ）。base＝「「題」を…から外しました」（題はユーザーが書いた文）・「このレシピは削除されました」、
  * extra＝戻すの失敗の一言（「戻せたか分かりません…」・429 の detail）。失敗を重ねても、base に足さずに extra を置きかえる（同じ一言が何回も並ばない）
@@ -102,23 +150,71 @@ const loadNow = (): LoadNow => ({ alive, listGen, successSeq, user: me(), logout
 // ---------------------------------------------------------------- 返事の形（読めない返事を「0 件」に見せない）
 const isPosInt = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 1
 class Unreadable extends Error {}
+const blankRow: Row = { id: 0, recipeId: 0, title: '', linked: true, author: '', addedAt: '', createdAt: '', reasonNames: [], note: '', canRevenge: false, goodAt: '', diffRecipeId: null }
+const asObj = (x: unknown): Record<string, unknown> => {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) throw new Unreadable()
+  return x as Record<string, unknown>
+}
+const asStr = (x: unknown): string => {
+  if (typeof x !== 'string') throw new Unreadable()
+  return x
+}
+/** 失敗の記録（リベンジ待ちの cook・物語の failCook）：番号・理由の名前・メモ（あれば）・日付。知らない理由の名前・形のちがいは読めない返事（0 件に見せない） */
+function readFailCook(x: unknown): { id: number; reasonNames: string[]; note: string; createdAt: string } {
+  const c = asObj(x)
+  if (!isPosInt(c.id) || !Array.isArray(c.reasons)) throw new Unreadable()
+  const reasonNames = (c.reasons as unknown[]).map((r) => {
+    if (typeof r !== 'string' || !Object.prototype.hasOwnProperty.call(REASON_NAMES, r)) throw new Unreadable()
+    return REASON_NAMES[r as keyof typeof REASON_NAMES]
+  })
+  if (c.note !== undefined && typeof c.note !== 'string') throw new Unreadable()
+  return { id: c.id, reasonNames, note: (c.note as string | undefined) ?? '', createdAt: asStr(c.createdAt) }
+}
+/** レシピの印（recipe.id・recipe.title・recipe.deleted）：消えていれば題は「削除されたレシピ」でリンクなし（写しの題は出さない＝G1） */
+function readRecipeRef(x: unknown): { id: number; title: string; linked: boolean } {
+  const r = asObj(x)
+  if (!isPosInt(r.id) || typeof r.deleted !== 'boolean') throw new Unreadable()
+  const title = asStr(r.title)
+  return r.deleted ? { id: r.id, title: MINE_DELETED_RECIPE, linked: false } : { id: r.id, title, linked: true }
+}
+/** 1 行を読む（タブごとの返事の形。api-design-stage3.md の 3 節・5 節）。形が外れていれば Unreadable */
+function readRow(x: unknown): Row {
+  const o = asObj(x)
+  if (isRevenge) {
+    const recipe = readRecipeRef(o.recipe)
+    const cook = readFailCook(o.cook)
+    if (typeof o.canRevenge !== 'boolean') throw new Unreadable()
+    return { ...blankRow, id: cook.id, recipeId: recipe.id, title: recipe.title, linked: recipe.linked, createdAt: cook.createdAt, reasonNames: cook.reasonNames, note: cook.note, canRevenge: o.canRevenge }
+  }
+  if (isStories) {
+    const recipe = readRecipeRef(o.recipe)
+    const fail = readFailCook(o.failCook)
+    const good = asObj(o.goodCook)
+    if (!isPosInt(good.id) || !(o.diffRecipeId === null || isPosInt(o.diffRecipeId))) throw new Unreadable()
+    return {
+      ...blankRow, id: good.id, recipeId: recipe.id, title: recipe.title, linked: recipe.linked,
+      createdAt: fail.createdAt, reasonNames: fail.reasonNames, note: fail.note, goodAt: asStr(good.createdAt), diffRecipeId: o.diffRecipeId,
+    }
+  }
+  if (!isPosInt(o.id) || typeof o.title !== 'string' || typeof o.authorDisplayName !== 'string' || typeof o.addedAt !== 'string') throw new Unreadable()
+  return { ...blankRow, id: o.id, recipeId: o.id, title: o.title, author: o.authorDisplayName, addedAt: o.addedAt }
+}
 function readPage(data: unknown): { items: Row[]; nextBefore: string | null } {
   if (!data || typeof data !== 'object') throw new Unreadable()
   const d = data as Record<string, unknown>
-  if (!Array.isArray(d.items) || !(d.nextBefore === null || typeof d.nextBefore === 'string')) throw new Unreadable()
+  // 続きの目印：定番・作りたいは文字（<秒>-<番号>）、リベンジ待ち・物語は数（記録の番号）。どちらも文字にして、そのまま ?before= に付ける
+  const next = d.nextBefore === null ? null : typeof d.nextBefore === 'string' ? d.nextBefore : isPosInt(d.nextBefore) ? String(d.nextBefore) : undefined
+  if (!Array.isArray(d.items) || next === undefined) throw new Unreadable()
   // 同じ番号が 2 回あっても 1 つにまとめる
   const seen = new Set<number>()
   const items: Row[] = []
   for (const x of d.items as unknown[]) {
-    const o = x as Record<string, unknown> | null
-    if (!o || typeof o !== 'object' || !isPosInt(o.id) || typeof o.title !== 'string' || typeof o.authorDisplayName !== 'string' || typeof o.addedAt !== 'string') {
-      throw new Unreadable()
-    }
-    if (seen.has(o.id)) continue
-    seen.add(o.id)
-    items.push({ id: o.id, title: o.title, author: o.authorDisplayName, addedAt: o.addedAt })
+    const row = readRow(x)
+    if (seen.has(row.id)) continue
+    seen.add(row.id)
+    items.push(row)
   }
-  return { items, nextBefore: d.nextBefore }
+  return { items, nextBefore: next }
 }
 /**
  * 一覧にない番号の「外せたか分かりません」（行の中の一言）を捨てる。読み直しで行が一覧から消えたあと、同じ番号がまた読み直しで戻ったとき
@@ -133,7 +229,8 @@ function pruneRowMsg() {
 /** 1 ページを読む（札を付ける。401 は session が 1 回だけ取り直してやり直す） */
 async function fetchPage(before: string | null) {
   const q = before === null ? '' : `?before=${encodeURIComponent(before)}`
-  const { data } = await cs.session.call('GET', `/api/me/${tab}${q}`, { auth: true })
+  const base = isRevenge ? '/api/me/revenge-waiting' : `/api/me/${tab}` // 定番・作りたい・物語（stories）は、タブの名前がそのまま道
+  const { data } = await cs.session.call('GET', `${base}${q}`, { auth: true })
   return readPage(data)
 }
 
@@ -362,10 +459,10 @@ async function remove(row: Row) {
   const ticket = takeLoadTicket('action', loadNow())
   const focusTicket = takeFocusTicket()
   try {
-    await cs.session.call('DELETE', `/api/recipes/${row.id}/${kind}`, { auth: true })
+    await cs.session.call(REMOVE_METHOD, changePath(row.id), { auth: true })
     // 離れた・人が変わったあとの成功は、いまの画面に混ぜない（離れた先にも一言を出さない。反映は消えない）
     if (judgeReply(ticket, loadNow()) !== 'use') return
-    await dropRow(row, mineRemoved(kind, row.title), true, focusTicket)
+    await dropRow(row, removedText(row.title), true, focusTicket)
   } catch (e) {
     const f = judgeFailure(e, ticket)
     if (f === 'ignore') return
@@ -374,13 +471,13 @@ async function remove(row: Row) {
       return
     }
     if (!f.here) {
-      cs.flash.show(f.what === 'limit' ? f.detail : mineLeftMessage(f.what === 'gone' ? 'gone' : 'unsure', kind, row.title), 'error')
+      cs.flash.show(f.what === 'limit' ? f.detail : mineLeftMessage(f.what === 'gone' ? 'gone' : 'unsure', leftKind, row.title), 'error')
     } else if (f.what === 'gone') {
-      // レシピが消えていた：行を外して一言（戻すは出さない）。404 も「成功が確定した」に数える（古い一覧の返事を捨てて読み直し直す）
-      await dropRow(row, MINE_RECIPE_GONE, false, focusTicket)
+      // レシピ（リベンジ待ちでは記録）が消えていた：行を外して一言（戻すは出さない）。404 も「成功が確定した」に数える（古い一覧の返事を捨てて読み直し直す）
+      await dropRow(row, GONE_TEXT, false, focusTicket)
     } else {
       // 結果が分からない：行は残し（外れたか分からない）、行の中に一言。そのまま押し直せる
-      rowMsg.value[row.id] = f.what === 'limit' ? f.detail : mineUnsure(kind, false)
+      rowMsg.value[row.id] = f.what === 'limit' ? f.detail : REMOVE_UNSURE
     }
   } finally {
     // 送っている印を外す。あとから同じ番号に付いた印（新しい人の送信）は外さない（reactive の Map は値を包んで返すので、元の印 toRaw で比べる）
@@ -404,7 +501,7 @@ async function restore(id: number) {
   const ticket = takeLoadTicket('action', loadNow())
   const focusTicket = takeFocusTicket()
   try {
-    await cs.session.call('PUT', `/api/recipes/${id}/${kind}`, { auth: true })
+    await cs.session.call(RESTORE_METHOD, changePath(id), { auth: true })
     if (judgeReply(ticket, loadNow()) !== 'use') return
     dropNote(id)
     successSeq++
@@ -419,10 +516,10 @@ async function restore(id: number) {
       return
     }
     if (!f.here) {
-      cs.flash.show(f.what === 'limit' ? f.detail : mineLeftMessage(f.what === 'gone' ? 'gone' : 'unsure', kind, note.title), 'error')
+      cs.flash.show(f.what === 'limit' ? f.detail : mineLeftMessage(f.what === 'gone' ? 'gone' : 'unsure', leftKind, note.title), 'error')
     } else if (f.what === 'gone') {
-      // 外したレシピが、戻す前に消された：「外しました」の文を置きかえ、戻すは消す
-      setNote({ id, title: note.title, base: MINE_RECIPE_GONE, restorable: false })
+      // 外したレシピ（リベンジ待ちでは記録）が、戻す前に消された：「外しました」の文を置きかえ、戻すは消す
+      setNote({ id, title: note.title, base: GONE_TEXT, restorable: false })
     } else {
       // 429 は detail をそのまま・結果が分からないは「戻せたか分かりません」。一言は残し、8 秒を数え直す（「戻す」は押し直せる）
       setNote({ id, title: note.title, base: note.base, extra: f.what === 'limit' ? f.detail : MINE_RESTORE_UNSURE, restorable: true })
@@ -464,11 +561,38 @@ const dateOf = (iso: string) => mineAddedOn(localDate(iso))
         <p v-if="rows.length === 0" class="muted">{{ mineEmpty(tab) }}</p>
         <ul v-else class="mine-list">
           <li v-for="r in rows" :key="r.id" :data-testid="`mine-row-${tab}-${r.id}`" class="mine-row">
-            <RouterLink :to="`/recipes/${r.id}`" class="mine-title"><UserText tag="span" :data-testid="`mine-title-${tab}-${r.id}`" :text="r.title" /></RouterLink>
-            <UserText tag="span" class="muted" :data-testid="`mine-author-${tab}-${r.id}`" :text="r.author" />
-            <span class="muted">{{ dateOf(r.addedAt) }}</span>
-            <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。押しても何もしない -->
-            <button type="button" class="btn" :aria-disabled="sendingOf(r.id) !== null ? 'true' : undefined" @click="remove(r)">{{ MINE_REMOVE }}</button>
+            <!-- 題：消えていないレシピは詳細へのリンク。消えたレシピ（リベンジ待ち・物語）は「削除されたレシピ」でリンクにしない（G1） -->
+            <RouterLink v-if="r.linked" :to="`/recipes/${r.recipeId}`" class="mine-title"><UserText tag="span" :data-testid="`mine-title-${tab}-${r.id}`" :text="r.title" /></RouterLink>
+            <UserText v-else tag="span" class="mine-title" :data-testid="`mine-title-${tab}-${r.id}`" :text="r.title" />
+            <!-- 定番・作りたい：作者と入れた日・「外す」 -->
+            <template v-if="!isRevenge && !isStories">
+              <UserText tag="span" class="muted" :data-testid="`mine-author-${tab}-${r.id}`" :text="r.author" />
+              <span class="muted">{{ dateOf(r.addedAt) }}</span>
+              <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。押しても何もしない -->
+              <button type="button" class="btn" :aria-disabled="sendingOf(r.id) !== null ? 'true' : undefined" @click="remove(r)">{{ MINE_REMOVE }}</button>
+            </template>
+            <!-- リベンジ待ち：記録の日付・前回の一言（理由があるとき）・前回のメモ（あるとき）・リベンジ版を作る・もう気にしない。催促・数の強調・期限の表示はしない -->
+            <template v-else-if="isRevenge">
+              <span class="muted">{{ mineRevengeDate(localDate(r.createdAt)) }}</span>
+              <span v-if="r.reasonNames.length > 0">{{ lastLine(r.reasonNames) }}</span>
+              <UserText v-if="r.note !== ''" tag="p" class="muted" :data-testid="`mine-memo-${tab}-${r.id}`" :text="mineRevengeNote(r.note)" />
+              <!-- 元のレシピが消えている行は、リンクにせず aria-disabled のボタン＋押せない理由（aria-describedby）。押しても何も起きない -->
+              <RouterLink v-if="r.canRevenge" :to="`/recipes/new?parent=${r.recipeId}&revenge=${r.id}`" class="btn">{{ MINE_REVENGE }}</RouterLink>
+              <template v-else>
+                <button type="button" class="btn" aria-disabled="true" :aria-describedby="`mine-why-${r.id}`">{{ MINE_REVENGE }}</button>
+                <p :id="`mine-why-${r.id}`" class="muted">{{ MINE_REVENGE_DISABLED_WHY }}</p>
+              </template>
+              <button type="button" class="btn" :aria-disabled="sendingOf(r.id) !== null ? 'true' : undefined" @click="remove(r)">{{ MINE_DISMISS }}</button>
+            </template>
+            <!-- 物語：失敗 → 直した点 → 成功を 1 行に。読むだけ（ボタンなし。G6） -->
+            <template v-else>
+              <span class="muted">{{ mineStoryFail(localDate(r.createdAt), r.reasonNames) }}</span>
+              <UserText v-if="r.note !== ''" tag="p" class="muted" :data-testid="`mine-memo-${tab}-${r.id}`" :text="r.note" />
+              <span class="muted">{{ mineStorySuccess(localDate(r.goodAt)) }}</span>
+              <!-- 差分：リベンジ版が消えていればリンクを出さず一言（行は消さない） -->
+              <RouterLink v-if="r.diffRecipeId !== null" :to="`/recipes/${r.diffRecipeId}/diff`">{{ MINE_STORY_DIFF }}</RouterLink>
+              <span v-else class="muted">{{ MINE_STORY_DIFF_GONE }}</span>
+            </template>
             <p v-if="rowMsg[r.id]" class="banner banner-error mine-row-msg" role="alert">{{ rowMsg[r.id] }}</p>
           </li>
         </ul>

@@ -27,30 +27,50 @@ export function mineUnsure(kind: MineKind, putting: boolean): string {
  * 送っている間に別の画面へ移ったあと、移った先に出す一言（表の「離れた先」）。題はそのまま入れる（加工しない）。
  * 'gone'（404）は種類によらず同じ文。429 は文言を持たず、サーバーの detail をそのまま出す（呼ぶ側）
  */
-export function mineLeftMessage(reason: 'unsure' | 'gone', kind: MineKind, title: string): string {
+export function mineLeftMessage(reason: 'unsure' | 'gone', kind: MineKind | 'revenge', title: string): string {
+  // リベンジ待ち（もう気にしない・戻す。②-2 の G3）。分からない側の文は設計書 2.3 節のとおり。404 側は設計書に文がなく、テストが決めた（mineText-revenge.test.ts）
+  if (kind === 'revenge') {
+    return reason === 'gone' ? `「${title}」の記録は見つからなかったため、リベンジ待ちを変えられませんでした` : `「${title}」を外せたか確かめられませんでした`
+  }
   if (reason === 'gone') return `「${title}」は削除されたため、作りたい・定番を変えられませんでした`
   return `「${title}」の${kind === 'want' ? '作りたい' : '定番'}は、できたか確かめられませんでした`
 }
 
 // ---------------------------------------------------------------- マイ記録（/me）
-/** URL の ?tab= の値。定番＝staples・作りたい＝wants（②-2 で「リベンジ待ち」「物語」を足す） */
-export type MineTab = 'staples' | 'wants'
+/** URL の ?tab= の値。リベンジ待ち＝revenge・定番＝staples・作りたい＝wants・物語＝stories（②-2 で 4 つ） */
+export type MineTab = 'revenge' | 'staples' | 'wants' | 'stories'
+/** 作りたい・定番のタブ（付ける・外すの種類 MineKind と 1 対 1 のタブ） */
+export type MineKindTab = 'staples' | 'wants'
 /** タブの並び（左から） */
-export const MINE_TABS: readonly MineTab[] = ['staples', 'wants']
-/** 既定のタブ（②-2 で 4 タブにするとき「リベンジ待ち」に替える） */
-export const MINE_DEFAULT_TAB: MineTab = 'staples'
-/** ?tab= の値を読む。ちょうど staples・wants だけ通し、空・配列（tab が 2 回）・大文字・前後の空白・知らない値・文字でないものは既定にする */
+export const MINE_TABS: readonly MineTab[] = ['revenge', 'staples', 'wants', 'stories']
+/** 既定のタブ（②-2 で 4 タブにしたとき、②-1 の「自分の定番」から「リベンジ待ち」に替えた。設計書 2.3 節「タブ」） */
+export const MINE_DEFAULT_TAB: MineTab = 'revenge'
+/** ?tab= の値を読む。ちょうど 4 つの値だけ通し、空・配列（tab が 2 回）・大文字・前後の空白・知らない値・文字でないものは既定にする */
 export function mineTabOf(raw: unknown): MineTab {
-  return raw === 'staples' || raw === 'wants' ? raw : MINE_DEFAULT_TAB
+  return raw === 'revenge' || raw === 'staples' || raw === 'wants' || raw === 'stories' ? raw : MINE_DEFAULT_TAB
 }
-export const tabOfKind = (kind: MineKind): MineTab => (kind === 'want' ? 'wants' : 'staples')
+export const tabOfKind = (kind: MineKind): MineKindTab => (kind === 'want' ? 'wants' : 'staples')
+/** 作りたい・定番のタブから種類を引く。リベンジ待ち・物語には種類がないので、呼ぶのは作りたい・定番のタブだけ（ほかのタブを渡しても 'staple' が返るだけで意味はない） */
 export const kindOfTab = (tab: MineTab): MineKind => (tab === 'wants' ? 'want' : 'staple')
 
-export const mineTabName = (tab: MineTab): string => (tab === 'wants' ? '作りたい' : '自分の定番')
+const TAB_NAMES: Record<MineTab, string> = { revenge: 'リベンジ待ち', staples: '自分の定番', wants: '作りたい', stories: '物語' }
+const TAB_EMPTY: Record<MineTab, string> = {
+  revenge: 'リベンジ待ちはありません',
+  staples: 'まだ定番はありません',
+  wants: 'まだ作りたいレシピはありません',
+  stories: 'まだ物語はありません（リベンジ版で成功すると、ここに残ります）',
+}
+const TAB_LOAD_FAIL: Record<MineTab, string> = {
+  revenge: 'リベンジ待ちを読み込めませんでした',
+  staples: '定番を読み込めませんでした',
+  wants: '作りたいを読み込めませんでした',
+  stories: '物語を読み込めませんでした',
+}
+export const mineTabName = (tab: MineTab): string => TAB_NAMES[tab]
 /** 0 件 */
-export const mineEmpty = (tab: MineTab): string => (tab === 'wants' ? 'まだ作りたいレシピはありません' : 'まだ定番はありません')
+export const mineEmpty = (tab: MineTab): string => TAB_EMPTY[tab]
 /** 最初の読み込み・先頭からの読み直しが失敗した（読めなかったのに「ない」と言わない） */
-export const mineLoadFail = (tab: MineTab): string => (tab === 'wants' ? '作りたいを読み込めませんでした' : '定番を読み込めませんでした')
+export const mineLoadFail = (tab: MineTab): string => TAB_LOAD_FAIL[tab]
 /** 読めないとき・続きの失敗のときのボタン */
 export const MINE_RETRY = 'もう一度読む'
 export const MINE_MORE = 'もっと見る'
@@ -70,3 +90,29 @@ export const MINE_RESTORE_UNSURE = '戻せたか分かりません（もう一�
 export const MINE_HEADER_LINK = 'マイ記録'
 /** 外したあとの一言を出す長さ（ミリ秒）。設計書の「8 秒」 */
 export const MINE_NOTE_MS = 8000
+
+// ---------------------------------------------------------------- ②-2：リベンジ待ち・物語・もう気にしない・戻す（設計書 2.3 節。名前の一覧の本体は src/testing/mineScenes.ts の「②-2」の節）
+/** 題が消えたレシピの行の題（リンクにしない。写しの題は出さない＝G1） */
+export const MINE_DELETED_RECIPE = '削除されたレシピ'
+/** リベンジ待ちの 1 行の日付（date は YYYY-MM-DD・端末の日付。cook.createdAt） */
+export const mineRevengeDate = (date: string): string => `${date} の記録`
+/** 前回のメモ（note があるときだけ呼ぶ。加工しない） */
+export const mineRevengeNote = (note: string): string => `前回のメモ：${note}`
+/** 行のリンクの名前（canRevenge が真のとき <a>・偽のとき aria-disabled の <button>） */
+export const MINE_REVENGE = '🔁 リベンジ版を作る'
+/** canRevenge が偽の行の、押せない理由の一言 */
+export const MINE_REVENGE_DISABLED_WHY = '元のレシピが削除されたため、リベンジ版は作れません'
+/** 行のボタンの名前 */
+export const MINE_DISMISS = 'もう気にしない'
+/** 外したあとの一言（題が消えているときは呼ぶ側が MINE_DELETED_RECIPE を渡す） */
+export const mineDismissed = (title: string): string => `「${title}」のリベンジ待ちから外しました`
+/** 外すの結果が分からないとき（行の中。MINE_RESTORE_UNSURE と対） */
+export const MINE_DISMISS_UNSURE = '外せたか分かりません（もう一度押せます）'
+/** 404（外す・戻す）：その記録が削除された・他人の記録・good の記録 */
+export const MINE_RECORD_GONE = 'この記録は見つかりませんでした'
+/** 物語の行：失敗の日付と理由の名前（理由が 0 件なら（）を付けない）・成功の日付 */
+export const mineStoryFail = (date: string, reasonNames: readonly string[]): string => `失敗 ${date}${reasonNames.length > 0 ? `（${reasonNames.join('・')}）` : ''}`
+export const mineStorySuccess = (date: string): string => `成功 ${date}`
+/** 物語の行のリンク（/recipes/{diffRecipeId}/diff）・リベンジ版が消えていたときの一言 */
+export const MINE_STORY_DIFF = '差分を見る'
+export const MINE_STORY_DIFF_GONE = 'リベンジ版は削除されました'

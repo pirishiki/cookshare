@@ -165,7 +165,7 @@ describe('SC98 タブの作り：role="tablist"・"tab"（aria-selected）・"ta
     expect(ctx.query().tab).toBe('wants')
     click(tabBtn(ctx, 'staples'))
     await settle(6)
-    expect(ctx.query().tab, '既定のタブへ替えても、?tab= を置く').toBe('staples')
+    expect(ctx.query().tab, '「自分の定番」へ替えても、?tab= を置く（②-2 で既定は「リベンジ待ち」に変わった。選んだタブは、既定でなくても置く）').toBe('staples')
     click(tabBtn(ctx, 'wants'))
     await settle(6)
     expect(ctx.query().tab).toBe('wants')
