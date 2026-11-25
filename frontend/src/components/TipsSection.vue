@@ -327,12 +327,14 @@ const shownCount = (r: Row) => {
 }
 
 /** なるほどの 404 のあと、コツの一覧を 1 回読み直して、何が消えたかを決める（2026-11-22 にユーザーが A で決定） */
-async function judgeGone(tipId: number): Promise<'tipGone' | 'recipeGone' | 'unknown' | 'alive'> {
+async function judgeGone(tipId: number): Promise<'tipGone' | 'recipeGone' | 'unknown' | 'alive' | 'expired'> {
   try {
     const page = await fetchPage(null)
     return page.items.some((r) => r.id === tipId) ? 'alive' : 'tipGone'
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) return 'recipeGone'
+    // 判定の読み直しが札切れ：「確かめられなかった」に握りつぶさず、呼んだ側が judgeExpiry で行き先を決める（本物の札切れ＝ログイン画面・窓・別の人＝無視・同じ人が残る＝結果が分からない）
+    if (e instanceof SessionExpiredError) return 'expired'
     return 'unknown'
   }
 }
@@ -389,9 +391,8 @@ async function thanksFailed(e: unknown, c: { putting: boolean; tipId: number; ti
     const x = judgeExpiry(c.loadTicket, loadNow())
     if (x === 'ignore') return
     if (x === 'login') {
-      if (alive) {
-        await cs.goLogin() // 戻る先は同じレシピ。ログイン後に自動では付けない
-      } else cs.flash.show('もう一度ログインしてください', 'notice')
+      // 離れた画面の本物の札切れは、動かさず一言も出さない（設計書 2.2 節の作りたい・定番と同じ。移った先の画面を動かさない）
+      if (alive) await cs.goLogin() // 戻る先は同じレシピ。ログイン後に自動では付けない
       return
     }
   }
@@ -410,6 +411,18 @@ async function thanksFailed(e: unknown, c: { putting: boolean; tipId: number; ti
     // コツかレシピがない（返事では見分けられない）：一覧を 1 回読み直して判定する
     const judgeTicket = takeLoadTicket('judge', loadNow())
     const verdict = await judgeGone(c.tipId)
+    if (verdict === 'expired') {
+      // 判定の読み直しが札切れ（なるほどの返事の札切れと同じ行き先。離れた画面で本物の札切れなら、動かさず一言も出さない）
+      const x = judgeExpiry(c.loadTicket, loadNow())
+      if (x === 'ignore') return
+      if (x === 'login') {
+        if (alive) await cs.goLogin()
+        return
+      }
+      if (judgeReply(judgeTicket, loadNow()) === 'left') left('unsure')
+      else alertText.value = thanksUnsure(c.putting) // 同じ人が残る：判定できなかった＝なるほどの結果が分からない（押し直せる）
+      return
+    }
     const jv = judgeReply(judgeTicket, loadNow())
     if (jv === 'userChanged') return
     if (jv === 'left') {
@@ -489,8 +502,7 @@ async function removeTip(row: Row) {
       const x = judgeExpiry(loadTicket, loadNow())
       if (x === 'ignore') return
       if (x === 'login') {
-        if (alive) await cs.goLogin()
-        else cs.flash.show('もう一度ログインしてください', 'notice')
+        if (alive) await cs.goLogin() // 離れた画面の本物の札切れは、動かさず一言も出さない（なるほどと同じ）
         return
       }
     }

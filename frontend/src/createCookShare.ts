@@ -25,6 +25,7 @@ import { parseRecipeId } from './recipeId'
 import { isTimeout } from './saveError'
 import { emptySignal, raiseSignal } from './listSignal'
 import { createCookStore } from './cookStore'
+import { loggedOutSince } from './tipsLoadGuard'
 
 export type Deps = {
   fetch: typeof fetch // API の呼び出し。テストでは偽のサーバーに差しかえる
@@ -140,13 +141,15 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     if (to.meta.recipeIdParam && parseRecipeId(to.params.id) === null) return true
     await session.whenReady()
     const hadUser = !!session.state.user
+    const seq0 = session.state.logoutSeq // 確かめる前の、明示のログアウトの通し番号（確かめている間にログアウトを押したかを見分ける）
     const ok = await session.verify()
     // 確かめている間にログアウト・別の人のログインがあった場合もあるので、確かめたあとにもう一度ログイン中か見る
     if (ok && session.state.user) return true
     // 確かめている間に別の人がログインした：その人をログイン画面へ追い出さず、この移動をやめる（一言も出さない）
     if (!ok && session.state.user) return false
     // 札が使えなくなっていたなら、そのことを伝える（最初からログインしていない・自分でログアウトしたときは、何も言わない）
-    if (hadUser && !ok) flash.show('もう一度ログインしてください', 'notice', { navigating: true })
+    // 確かめている間にログアウトを押した（窓の中・済んだあと）なら、札が切れたのではないので、ログイン画面へは移すが一言は出さない
+    if (hadUser && !ok && !loggedOutSince(seq0, session.state.logoutSeq)) flash.show('もう一度ログインしてください', 'notice', { navigating: true })
     return { path: '/login', query: { redirect: to.fullPath } }
   })
 

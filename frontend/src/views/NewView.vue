@@ -465,7 +465,7 @@ async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = 
   let notStored = false
   if (saving && ownerId !== null && !cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form), ...fields })) {
     // owner：あとで外すときに、別の出来事（前の預かりを移せなかった）の同じ一言まで外さないため
-    cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: 2, owner: 'arrange-login' })
+    cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: byLogout ? 1 : 2, owner: 'arrange-login' })
     notStored = true
   }
   leave.release()

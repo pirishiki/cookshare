@@ -4,7 +4,7 @@
 // 決まりの本体は docs/screen-design-stage3.md の 2.1 節「読み直しの返事と、なるほど・消すの成功の順番」「読み進め」「人が変わったとき」。
 // 画面なしで、悪い例（古い世代・成功のあと・人が変わった・離れた・札切れ・A→B→A）と良い例を表で確かめる。
 import { describe, it, expect } from 'vitest'
-import { takeLoadTicket, judgeReply, LOAD_KINDS, VERDICTS, type LoadKind, type LoadNow, type Verdict } from './tipsLoadGuard'
+import { takeLoadTicket, judgeReply, judgeExpiry, inLogoutWindow, LOAD_KINDS, VERDICTS, type LoadKind, type LoadNow, type Verdict } from './tipsLoadGuard'
 
 const base: LoadNow = { alive: true, listGen: 3, successSeq: 5, user: 7, logoutSeq: 2 }
 type Case = { name: string; kind: LoadKind; now: Partial<LoadNow>; expired?: boolean; want: Verdict }
@@ -71,6 +71,30 @@ describe('judgeReply：ログインなしで札を取り、返事のときに別
   })
   it.each(LOAD_KINDS)('%s：対：ログインなしのままなら use', (kind) => {
     expect(judgeReply(takeLoadTicket(kind, anon), anon)).toBe('use')
+  })
+})
+
+// ログアウトの窓（ログアウトを押してから通信が終わるまで）と、同じ人が残る札切れの悪い例。judgeExpiry（札切れの行き先）・inLogoutWindow（窓の中か）
+describe('judgeExpiry・inLogoutWindow：悪い例の表（ログアウトの窓・同じ人が残る）', () => {
+  const t = { user: 7, logoutSeq: 2 }
+  it.each([
+    ['人がいない・通し番号が同じ（本物の札切れ）', { user: null, logoutSeq: 2 }, 'login', false],
+    ['同じ人が残る・通し番号が同じ', { user: 7, logoutSeq: 2 }, 'unsure', false],
+    ['別の人・通し番号が同じ', { user: 8, logoutSeq: 2 }, 'ignore', false],
+    ['人がいない・通し番号が進んだ（ログアウトの窓）', { user: null, logoutSeq: 3 }, 'ignore', true],
+    ['同じ人が入り直した・通し番号が進んだ', { user: 7, logoutSeq: 3 }, 'ignore', false],
+    ['別の人・通し番号が進んだ', { user: 8, logoutSeq: 3 }, 'ignore', false],
+  ] as const)('%s → %s（窓の中＝%s）', (_n, now, verdict, inWindow) => {
+    expect(judgeExpiry(t, now)).toBe(verdict)
+    expect(inLogoutWindow(t.logoutSeq, now)).toBe(inWindow)
+  })
+  it('judgeReply：札切れでも、ログアウトの窓（通し番号が進んだ）なら人が変わった扱い。同じ通し番号なら札切れ（本物）として使う', () => {
+    const b: LoadNow = { alive: true, listGen: 1, successSeq: 1, user: 7, logoutSeq: 2 }
+    for (const kind of ['head', 'more'] as const) {
+      const ticket = takeLoadTicket(kind, b)
+      expect(judgeReply(ticket, { ...b, user: null, logoutSeq: 3 }, { expired: true })).toBe('userChanged')
+      expect(judgeReply(ticket, { ...b, user: null }, { expired: true })).toBe('use')
+    }
   })
 })
 

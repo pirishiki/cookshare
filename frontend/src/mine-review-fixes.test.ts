@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { settle, click, squash, mountAt } from './testing/harness'
-import { MINE_KINDS, MSG, isMineChange, isThanksPut, type MineKind } from './testing/fakeApi'
+import { MINE_KINDS, MSG, isMineChange, isThanksPut, isTipPut, isDetailGet, type MineKind } from './testing/fakeApi'
 import {
   mineWorld, seedMineList, newestFirst, openMe, mePath, tabOfKind, meRows, meNotes, needRemoveBtn, rowText, noteText, needRestoreBtn, restoreBtn, meNote, needMore, needReload, retryBtns,
   isChangeOf, isHeadRead, isMoreRead, pressRemoveHeld, removeRow, pressRestoreHeld, mePanel, loginInPlace, logoutInPlace, openMine, needMineBtn, isMinePressed, urlOf, alertText,
@@ -316,7 +316,15 @@ describe('T4 ログアウトの窓：すでに出ていた要求の 401・成功
 // 今までの一言の決まり（cooks-pending.test.ts の SC3・cooks-review4.test.ts の SC57・cooks-review6.test.ts の SC64・SC70）がそのまま確かめる。
 describe('同じ形の既存の画面：ログアウトの窓に届いた札切れの 401 は、ログイン画面へ動かさない。本物の札切れだけが、今までどおりログイン画面へ', () => {
   const INPUT = { title: '肉じゃが', description: '説明', minutes: 30, servings: 2, ingredients: [['じゃがいも', '3 個']] as [string, string][], steps: ['切る'] }
-  type Screen = { name: string; start: () => Promise<{ ctx: Ctx; api: ReturnType<typeof mineWorld>['api']; gate: { respond: (s: number, b?: unknown) => void; pending: number }; path: string }> }
+  /**
+   * real：ログアウトしていない本物の札切れで、どうなるか（login＝ログイン画面へ／flash＝画面は動かさず「もう一度ログインしてください」の一言）。
+   * kept：入力の預かりが残っているか（窓・済んだあとでも、預かりを消さない。預かりのない画面は undefined）
+   */
+  type Screen = {
+    name: string
+    real?: 'login' | 'flash'
+    start: () => Promise<{ ctx: Ctx; api: ReturnType<typeof mineWorld>['api']; gate: { respond: (s: number, b?: unknown) => void; pending: number }; path: string; kept?: () => boolean }>
+  }
   const SCREENS: Screen[] = [
     {
       name: '作ってみた（😋 の記録）',
@@ -325,6 +333,32 @@ describe('同じ形の既存の画面：ログアウトの窓に届いた札切�
         const ctx = await openMeAt(w, urlOf(w.r1))
         const gate = w.api.hold((r) => r.method === 'POST' && r.path === `/api/recipes/${w.r1.id}/cooks`)
         click(ctx.get('😋 おいしかった'))
+        await settle(6)
+        return { ctx, api: w.api, gate, path: urlOf(w.r1), kept: () => !!csOf(ctx).cooks.get(w.me.id, w.r1.id)?.cook }
+      },
+    },
+    {
+      name: '作ってみた（コツ送り）',
+      start: async () => {
+        const w = mineWorld()
+        const ctx = await openMeAt(w, urlOf(w.r1))
+        click(ctx.get('😋 おいしかった'))
+        await settle(8)
+        await ctx.type('うまくいったコツ', '弱火でじっくり')
+        const gate = w.api.hold(isTipPut)
+        click(ctx.get('コツを送る'))
+        await settle(6)
+        return { ctx, api: w.api, gate, path: urlOf(w.r1), kept: () => Object.keys(csOf(ctx).cooks.get(w.me.id, w.r1.id)?.tips ?? {}).length > 0 }
+      },
+    },
+    {
+      name: '詳細の読み込み（札つきの GET）',
+      real: 'flash',
+      start: async () => {
+        const w = mineWorld()
+        const ctx = await openMeAt(w, '/')
+        const gate = w.api.hold(isDetailGet(w.r1.id))
+        void ctx.router.push(urlOf(w.r1))
         await settle(6)
         return { ctx, api: w.api, gate, path: urlOf(w.r1) }
       },
@@ -352,7 +386,7 @@ describe('同じ形の既存の画面：ログアウトの窓に届いた札切�
         const gate = w.api.hold((r) => r.method === 'POST' && r.path === '/api/recipes')
         await ctx.press('投稿する')
         await settle(6)
-        return { ctx, api: w.api, gate, path: '/recipes/new' }
+        return { ctx, api: w.api, gate, path: '/recipes/new', kept: () => csOf(ctx).draft.peek() !== null }
       },
     },
     {
@@ -389,38 +423,65 @@ describe('同じ形の既存の画面：ログアウトの窓に届いた札切�
         const gate = w.api.hold((r) => r.method === 'PUT' && r.path === `/api/recipes/${mine.id}`)
         await ctx.press('保存する')
         await settle(6)
-        return { ctx, api: w.api, gate, path: `/recipes/${mine.id}/edit` }
+        return { ctx, api: w.api, gate, path: `/recipes/${mine.id}/edit`, kept: () => csOf(ctx).draft.peek() !== null }
       },
     },
   ]
   /** 見ている人 me でログインして、url を開く */
   const openMeAt = (w: ReturnType<typeof mineWorld>, url: string) => mountAt(url, { api: w.api, user: w.me })
 
-  it.each(SCREENS.map((s) => [s.name, s] as const))('%s：窓の中に届いた 401 は、ログイン画面へ動かさず「もう一度ログインしてください」を出さない（ログアウトの通信は 1 回・送り直さない）', async (_name, s) => {
+  // 全マスの表：画面 8 × 状況 3（窓＝ログアウトの通信が終わる前・済んだあと・ログアウトしていない本物の札切れ）= 24 マス。
+  // 期待：窓・済んだあとは、ログイン画面へ動かさず・一言を出さず・取り直しに行かず・預かりを消さない。本物の札切れは、画面ごとに real のとおり。
+  type Sit = 'window' | 'after' | 'none'
+  const SITS: readonly Sit[] = ['window', 'after', 'none']
+  const CELLS2 = SCREENS.flatMap((s) => SITS.map((sit) => ({ s, sit })))
+  it('表のマスは 8 画面 × 3 状況 = 24 ちょうど。画面の名前に重なりがない。本物の札切れの期待（real）が login・flash の両方を使う', () => {
+    expect(SCREENS).toHaveLength(8)
+    expect(CELLS2).toHaveLength(24)
+    expect(new Set(SCREENS.map((s) => s.name)).size).toBe(8)
+    expect(new Set(SCREENS.map((s) => s.real ?? 'login'))).toEqual(new Set(['login', 'flash']))
+  })
+
+  it.each(CELLS2.map((c) => [`${c.s.name}／${c.sit}`, c] as const))('%s', async (_name, { s, sit }) => {
     const o = await s.start()
     expect(o.gate.pending, '前提：要求が止まっている').toBe(1)
     const logoutGate = o.api.hold('POST /api/auth/logout')
-    await o.ctx.openMenu()
-    click(o.ctx.get('ログアウト'))
-    await settle(6)
-    expect(logoutGate.pending, '前提：ログアウトの通信が止まっている（窓が開いている）').toBe(1)
+    if (sit !== 'none') {
+      await o.ctx.openMenu()
+      click(o.ctx.get('ログアウト'))
+      await settle(6)
+      if (sit === 'window') expect(logoutGate.pending, '前提：ログアウトの通信が止まっている（窓が開いている）').toBe(1)
+      else {
+        logoutGate.releaseAll()
+        await settle(10)
+        expect(o.api.callsTo('POST /api/auth/logout'), 'ログアウトは済んだ').toHaveLength(1)
+      }
+    } else {
+      o.api.revokeAllSessions()
+    }
     o.gate.respond(401, UNAUTH)
     await settle(10)
-    expect(o.ctx.pathname(), '窓の中に届いても、ログイン画面へ動かない').not.toBe('/login')
-    expect(o.ctx.has(LOGIN_AGAIN)).toBe(false)
-    logoutGate.releaseAll()
-    await settle(10)
+    if (sit === 'none') {
+      if ((s.real ?? 'login') === 'login') {
+        expect(o.ctx.pathname()).toBe('/login')
+        expect(o.ctx.query().redirect).toBe(o.path)
+      } else {
+        expect(o.ctx.pathname(), '動かさず').toBe(o.path)
+        expect(o.ctx.has(LOGIN_AGAIN), '一言を出す').toBe(true)
+      }
+      return
+    }
+    expect(o.ctx.pathname(), '窓の中・済んだあとに届いても、ログイン画面へ動かない').not.toBe('/login')
+    expect(o.ctx.has(LOGIN_AGAIN), '「もう一度ログインしてください」を出さない').toBe(false)
+    if (sit === 'window') {
+      logoutGate.releaseAll()
+      await settle(10)
+      expect(o.api.callsTo('POST /api/auth/logout'), 'ログアウトは済んだ').toHaveLength(1)
+    }
     expect(o.ctx.pathname(), 'ログアウトのあとも、ログイン画面へは動かない').not.toBe('/login')
+    expect(o.ctx.has(LOGIN_AGAIN)).toBe(false)
     expect(o.api.callsTo('POST /api/auth/refresh'), '取り直しにも行かない').toHaveLength(0)
-  })
-
-  it.each(SCREENS.map((s) => [s.name, s] as const))('%s：対：ログアウトしていない本物の札切れ（取り直しもだめ）は、今までどおりログイン画面へ', async (_name, s) => {
-    const o = await s.start()
-    o.api.revokeAllSessions()
-    o.gate.respond(401, UNAUTH)
-    await settle(10)
-    expect(o.ctx.pathname()).toBe('/login')
-    expect(o.ctx.query().redirect).toBe(o.path)
+    if (o.kept) expect(o.kept(), '入力の預かりが残っている').toBe(true)
   })
 })
 
