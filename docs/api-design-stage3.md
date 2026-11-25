@@ -124,6 +124,8 @@
 
 ## 6. お気に入り・コメント（3-4）
 
+画面の決まりは [screen-design-social.md](screen-design-social.md)。**画面が前提にしている返事（実装の PR で、ここに決めて足す）**：`POST /api/recipes/{id}/comments` の 201（と、同じ札の 2 回目の 200）は一覧の 1 行と同じ形 `{id, author, body, createdAt, mine}`（`mine` は真）。`GET .../comments` に全件の数は付けない（画面は数を出さない）。
+
 - **お気に入り**：`PUT`／`DELETE /api/recipes/{id}/favorite`、`GET /api/me/favorites`（5 節と同じ形）。詳細・一覧の返事に `favorites`（そのつど数えた数）と `favoritedByMe`。**一覧の並びに「人気」を足すのは後回し**（要件定義書 4 節。並びを足すとカーソル・索引の設計が要る。10 節）。
 - **コメント**：`POST /api/recipes/{id}/comments {body}`（番号札つき。1〜500 字。使えない字・空は 400）、`GET /api/recipes/{id}/comments?before=<id>`（新しい順・20 件。`{id, author, body, createdAt, mine}`）、`DELETE /api/comments/{id}`（**自分のコメントだけ**。他人のものは 403）。編集はしない（直したいときは消して書き直す）。自分のレシピへのコメントも消せるのは**自分のコメントだけ**（要件定義書 4 節のとおり。作者がほかの人のコメントを消す機能は作らない。10 節）。
 
