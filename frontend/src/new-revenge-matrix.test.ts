@@ -135,7 +135,7 @@ const ROWS: MRow[] = [
   row('同じ：revenge が 2 つ×「アレンジ版として」', DBL, OK, ['asArrange'], ['400rev'], { same: SAME_AS_OK }),
   // ---- ある（1 マスずつ画面で実行する）
   row('預かりの番号と URL の番号がちがう×預かり', ACT1, ALL_P, ['mismatch'], PEND),
-  // 再レビュー 1 回目の推奨 2（決め＝A）：URL に revenge がない・読めないときも、預かりに revengeOf があれば、番号がちがうとして同じ一言を出す（G4 の一言は出さない）
+  // 再レビュー 1 回目の推奨 2（決め＝A）：URL に revenge がない・読めないときも、預かりに revengeOf があれば、番号がちがうとして、「別の」と言わない一言（「リベンジ版として戻しました」。再レビュー 2 回目の推奨 3 で文言を分けた）を出す（G4 の一言は出さない）
   row('預かりの番号と URL の番号がちがう（URL に revenge がない・読めない）×預かり', IGN, ALL_P, ['mismatch'], PEND),
   row('入力が足りなくて送れなかった', ACT1, OK, ['asArrangeShort'], ['none']),
   row('「アレンジ版として」のあと×429・分からない・401', ACT1, OK, ['asArrange2'], ['429', 'unsure', '401n']),
@@ -241,7 +241,7 @@ function assertAllBodies(w: World, q: Q) {
   for (const b of bodies(w.api)) assertBody(b, q, w)
 }
 
-/** 開いた直後（親が読めたあと）の印・一言（note＝「リベンジ版としては開けませんでした」を見るか） */
+/** 開いた直後（親が読めたあと）の印・一言（note＝「リベンジ版としては開いていません」を見るか） */
 function assertOpened(ctx: Ctx, q: Q, w: World, opts: { note?: boolean } = {}) {
   const note = opts.note ?? true
   if (isActive(q)) {
@@ -582,7 +582,7 @@ async function assertAsNewOnce(c: Cell, v: Variant) {
   await settle(4)
   const firstKey = posts(w.api)[0].headers['idempotency-key']
   await ctx.press(ctx.get(REV.AS_NEW))
-  // 開いたときに決めた一言のまま：押したあとの操作で、事実でない「リベンジ版としては開けませんでした」を足さない（revenge が読めない開き方だけ、開いたときの 1 つが残る）
+  // 開いたときに決めた一言のまま：押したあとの操作で、事実でない「リベンジ版としては開いていません」を足さない（revenge が読めない開き方だけ、開いたときの 1 つが残る）
   expect(noteCount(ctx), '押したあとに、無視の一言を増やさない（開いたときの数のまま）').toBe(q === 'unreadable' ? 1 : 0)
   expect(hasMark(ctx), '親を外すので revengeOf も外れる（印が消える）').toBe(false)
   expect(ctx.has(REV.ORANGE_MARK)).toBe(false)
@@ -643,7 +643,7 @@ async function assertAsArrange(c: Cell) {
     await ctx.press(ctx.get(REV.AS_ARRANGE))
     await settle(4)
     expect(gate.pending, '2 回目の要求が本当に止まっている').toBe(1)
-    expect(noteCount(ctx), '押したあとに、事実でない「リベンジ版としては開けませんでした」を出さない').toBe(0)
+    expect(noteCount(ctx), '押したあとに、事実でない「リベンジ版としては開いていません」を出さない').toBe(0)
     gate.release()
     await settle(6)
     expect(posts(w.api), '「アレンジ版として投稿する」は revengeOf を外して送る').toHaveLength(2)
@@ -699,7 +699,7 @@ async function assertMismatch(c: Cell) {
   const otherNum = c.クエリ === 'ok'
   expect(draftOtherCount(ctx), '「…別の失敗の記録のリベンジ版として戻しました」は、URL に別の番号の revenge があるときだけ 1 つ').toBe(otherNum ? 1 : 0)
   expect(draftRestoredCount(ctx), '「…リベンジ版として戻しました」は、URL に revenge がない・読めないときだけ 1 つ').toBe(otherNum ? 0 : 1)
-  expect(noteCount(ctx), '「リベンジ版としては開けませんでした」は出さない（事実でない）').toBe(0)
+  expect(noteCount(ctx), '「リベンジ版としては開いていません」は出さない（事実でない）').toBe(0)
   expect(ctx.has(REV.ORANGE_MARK)).toBe(false)
   await ctx.press('投稿する')
   await settle(6)
@@ -798,7 +798,7 @@ async function assertAsArrange2(c: Cell) {
     expect(ctx.pathname()).toBe('/recipes/new')
     expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
     expect(hasMark(ctx), '外したあとの本文のまま。リベンジ版に戻らない').toBe(false)
-    expect(noteCount(ctx), '自分で外したので、事実でない「リベンジ版としては開けませんでした」を出さない（ログインのあと戻った URL にはまだ revenge がある）').toBe(0)
+    expect(noteCount(ctx), '自分で外したので、事実でない「リベンジ版としては開いていません」を出さない（ログインのあと戻った URL にはまだ revenge がある）').toBe(0)
     await ctx.press('投稿する')
     await settle(6)
     const last = posts(w.api)[posts(w.api).length - 1]

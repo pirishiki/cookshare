@@ -14,7 +14,7 @@ describe('文言を設計書の文と突き合わせる部品（phrasesMissingFr
     expect(phrasesMissingFrom('あ', ['い', 'え'])).toHaveLength(2)
   })
   it('悪い例：1 字ちがう文言（句点・全角半角）は、ないものとして出る', () => {
-    expect(phrasesMissingFrom('リベンジ版としては開けませんでした', ['リベンジ版としては開けませんでした。'])).toHaveLength(1)
+    expect(phrasesMissingFrom('リベンジ版としては開いていません', ['リベンジ版としては開いていません。'])).toHaveLength(1)
   })
   it.each([
     ['設計書が空', () => phrasesMissingFrom('  ', ['あ'])],

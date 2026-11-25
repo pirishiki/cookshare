@@ -154,7 +154,7 @@ export function readRevengeDropped(x: unknown): number | null {
 /** リベンジ版を作る入口（?parent=&revenge=。screen-design-stage3.md の 2.3 節）の文言 */
 export const REVENGE_MSG = {
   /** revenge を使えなかったとき（parent がない・読めない）に、画面の上に出す一言（G4） */
-  ignored: 'リベンジ版としては開けませんでした',
+  ignored: 'リベンジ版としては開いていません',
   /** 預かりに revengeOf があり、URL に別の番号の revenge があるとき、預かりのまま戻したことを伝える一言（G9。決め＝A） */
   draftOther: '前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました',
   /** 預かりに revengeOf があり、URL に revenge がない・読めないとき、預かりのまま戻したことを伝える一言（G9。比べる番号がないので「別の」と言わない。再レビュー 2 回目の推奨 3・決め＝A） */

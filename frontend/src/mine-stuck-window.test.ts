@@ -12,7 +12,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { settle, click } from './testing/harness'
 import {
   mineWorld, seedTabList, openMe, meRows, meNotes, needRemoveBtn, needRestoreBtn, needReload, panelHas, moreBtn, tabReads, tabBtn, mePath, isTabMoreRead, isTabHeadRead, logoutInPlace, loginInPlace,
-  ALL_ME_TABS, type MineTab,
+  ALL_ME_TABS, kindOfTab, type MineTab,
 } from './testing/mineScenes'
 import { json } from './testing/fakeApi'
 import { MINE_LOADING, mineEmpty } from './mineText'
@@ -24,6 +24,14 @@ afterEach(() => {
 
 type World = ReturnType<typeof mineWorld>
 const moreReads = (w: World, tab: MineTab) => tabReads(w.api, tab).filter((r) => r.query.before !== undefined)
+
+/** いまの時点の、前の人 A（w.me）の一覧の本文（{ items, nextBefore }）。偽のサーバーから直に取る（札は要らない・呼び出しの記録に残らない） */
+function bodyOfPreviousUser(w: World, tab: MineTab, before?: string): { items: unknown[]; nextBefore: unknown } {
+  // before：止めてある古い要求が持つ目印。先頭ページの本文だと、続きの目印が「すでに読んだ目印」に戻り、読めない返事として捨てられて、行の漏れが見えない
+  if (tab === 'revenge') return w.api.revengeBody(w.me, before)
+  if (tab === 'stories') return w.api.storiesBody(w.me, before)
+  return w.api.mineBody(kindOfTab(tab), w.me, before)
+}
 
 /** 続きを自動で読んでいる最中まで進める（要求は止めておく）。読み直しの返事は「0 件・続きあり」にしておけるよう、openMe の前後で仕掛ける */
 async function reachInFlight(tab: MineTab) {
@@ -54,7 +62,7 @@ const headStuckOnce = (w: World, tab: MineTab) => w.api.intercept(isTabHeadRead(
  * 読み直しが終わって 0 件・続きありになったあと：次の続きの読みがちょうど 1 回だけ出る（古い要求と合わせて 2 回）。
  * 古い要求の返事では読み込み中の表示を消さない・行を出さない。新しい要求の返事（0 件・続きなし）で、読み込み中の表示が消えて空の文が出る
  */
-async function expectReadsAgainOnce({ w, gate, ctx }: InFlight, tab: MineTab) {
+async function expectReadsAgainOnce({ w, gate, ctx }: InFlight, tab: MineTab, oldReply: 'empty' | 'rowsOfPrevious' = 'empty') {
   await settle(10)
   expect(moreReads(w, tab), '続きの要求は、古いもの 1 回 + 読み直しのあとの 1 回＝ちょうど 2 回').toHaveLength(2)
   expect(gate.pending, '古い要求と新しい要求の 2 つが止まっている').toBe(2)
@@ -62,8 +70,16 @@ async function expectReadsAgainOnce({ w, gate, ctx }: InFlight, tab: MineTab) {
   expect(panelHas(ctx, mineEmpty(tab))).toBe(false)
   expect(moreBtn(ctx)).toBeNull()
   // 古い要求（読み直しの前に出したもの）の返事：使わない。読み込み中の表示を消さず、行も出さない
-  gate.respond(200, { items: [], nextBefore: null })
+  if (oldReply === 'empty') gate.respond(200, { items: [], nextBefore: null })
+  else {
+    // 前の人 A の行が入った古い返事（A の札はもう無効なので、ふつうに処理させると 401 になる。A の一覧の本文を偽のサーバーから直に取って返す）。
+    // 前提：本当に A の行が入っている（空の返事だと、行の漏れが見えない）
+    const body = bodyOfPreviousUser(w, tab, String(gate.requests[0].query.before))
+    expect(body.items.length, '前提：古い返事に A の行が入っている').toBeGreaterThan(0)
+    gate.respond(200, body)
+  }
   await settle(8)
+  expect(meRows(ctx, tab), '古い要求の返事の行（前の人 A の行）を、いまの人 B の画面に出さない').toEqual([])
   expect(panelHas(ctx, MINE_LOADING), '古い要求の返事では、読み込み中の表示を消さない').toBe(true)
   expect(panelHas(ctx, mineEmpty(tab)), '古い要求の返事で、空の文を出さない').toBe(false)
   expect(moreReads(w, tab), '古い要求の返事で、要求を増やさない').toHaveLength(2)
@@ -112,13 +128,26 @@ describe('自動読みの最中 × ログアウト（ログインし直さない
     const { w, gate, ctx } = await reachInFlight(tab)
     await logoutInPlace(ctx)
     expect(moreReads(w, tab), 'ログアウトのあと、新しく読まない').toHaveLength(1)
-    gate.releaseAll() // 前の人の古い返事（中身のある返事）が、ログアウトのあとに届く
+    // 前の人 A の行が入った古い返事が、ログアウトのあとに届く。ふつうに処理させると A の札が無効なので 401 になり、行の漏れが見えない
+    // （再レビュー 3 回目の後回し分）。A の一覧の本文を偽のサーバーから直に取って返す。前提：本当に A の行が入っている
+    const body = bodyOfPreviousUser(w, tab, String(gate.requests[0].query.before))
+    expect(body.items.length, '前提：古い返事に A の行が入っている').toBeGreaterThan(0)
+    gate.respond(200, body)
     await settle(10)
     expect(meRows(ctx, tab), '前の人の行を出さない').toEqual([])
     expect(panelHas(ctx, mineEmpty(tab)), '空の文も出さない').toBe(false)
     expect(moreReads(w, tab), '古い返事で、要求を増やさない').toHaveLength(1)
     await settle(20)
     expect(moreReads(w, tab)).toHaveLength(1)
+    // 守りは 2 層：①古い返事の判定（judgeReply）②人が変わったら画面を「読み込み中」に戻して行を描かない（watch(me)）。
+    // ①だけを外しても、②が行を隠すので目に見えない（変異で確かめた：両方を外すと「前の人の行を出さない」で落ち、②だけを外すと「空の文も出さない」で落ちる）。
+    // 次に、次の人 B が入って B の先頭の読み込みを待つ間にも、A の行が出ないことを確かめる（B の先頭の返事を止めておく）
+    const headGate = w.api.hold(isTabHeadRead(tab), { times: 1 })
+    await loginInPlace(ctx, w.other)
+    expect(headGate.pending, '前提：B の先頭の読み込みが止まっている').toBe(1)
+    expect(meRows(ctx, tab), 'B の先頭を待つ間に、窓の間に届いた A の古い返事の行を出さない').toEqual([])
+    headGate.releaseAll()
+    await settle(10)
   })
 })
 
@@ -150,6 +179,6 @@ describe('自動読みの最中 × 別の人 B が入る（ログアウト → �
     expect(moreReads(s.w, tab), 'ログアウトの窓（人がいない）では、新しく読まない').toHaveLength(1)
     headStuckOnce(s.w, tab)
     await loginInPlace(s.ctx, s.w.other)
-    await expectReadsAgainOnce(s, tab)
+    await expectReadsAgainOnce(s, tab, 'rowsOfPrevious')
   })
 })

@@ -13,8 +13,8 @@ export const REV = {
   /** 橙の印（リベンジ版の入口には出さない） */
   ORANGE_MARK: '🌱 アレンジ版',
   /** `revenge` を無視したときの一言（G4） */
-  NOTE_IGNORED: 'リベンジ版としては開けませんでした',
-  /** 預かりに revengeOf があり、URL の revenge と番号がちがうとき（URL に revenge がない・読めない場合を含む）、預かりのまま戻したことを伝える一言（G9） */
+  NOTE_IGNORED: 'リベンジ版としては開いていません',
+  /** 預かりに revengeOf があり、URL に別の番号の revenge があるとき、預かりのまま戻したことを伝える一言（G9。URL に revenge がない・読めないときは、下の NOTE_DRAFT_RESTORED） */
   NOTE_DRAFT_OTHER: '前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました',
   /** 預かりに revengeOf があり、URL に revenge がない（または読めない）とき、預かりのまま戻したことを伝える一言（G9。「別の」と言わない。再レビュー 2 回目の推奨 3） */
   NOTE_DRAFT_RESTORED: '前に書いていた内容を、リベンジ版として戻しました',
