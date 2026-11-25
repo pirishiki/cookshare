@@ -50,21 +50,23 @@ function twoLists() {
 
 // ====================================================================== SC98：入口・タブ
 describe('SC98 入口：ログインなしはログイン画面へ（戻る先は同じ /me?tab=…）。ログインすると同じタブで開く', () => {
+  // ②-2（2026-11-25）で直した：「/me」（?tab= なし）の既定は「リベンジ待ち」（設計書 2.3 節）。リベンジ待ちの一覧は 0 件の世界なので、行は 0 件
   it.each([
-    ['/me?tab=wants', 'wants'],
-    ['/me?tab=staples', 'staples'],
-    ['/me', 'staples'],
-  ] as const)('%s：/login?redirect=<同じ URL>。ログイン前に一覧を読まない。ログインしたら、そのタブの一覧が出る', async (url, tab) => {
+    ['/me?tab=wants', 'wants', 2],
+    ['/me?tab=staples', 'staples', 3],
+    ['/me', 'revenge', 0],
+  ] as const)('%s：/login?redirect=<同じ URL>。ログイン前に一覧を読まない。ログインしたら、そのタブの一覧が出る', async (url, tab, n) => {
     const { w } = twoLists()
     const ctx = await mountAt(url, { api: w.api })
     expect(ctx.pathname()).toBe('/login')
     expect(ctx.query().redirect, '戻る先は同じ URL（?tab= つき）').toBe(url)
     for (const kind of MINE_KINDS) expect(w.api.mineGets(kind), `${kind}：ログイン前に一覧を読まない`).toHaveLength(0)
+    expect(w.api.revengeGets(), 'リベンジ待ちも、ログイン前に読まない').toHaveLength(0)
     await ctx.logIn(w.me)
     await settle(8)
     expect(ctx.path(), 'ログインしたら、同じ URL に戻る').toBe(url)
     expect(selectedTabs(ctx)).toEqual([tab])
-    expect(meRows(ctx, tab)).toHaveLength(tab === 'staples' ? 3 : 2)
+    expect(meRows(ctx, tab)).toHaveLength(n)
   })
 
   it('対：ログイン中なら、ログイン画面を経由せずに /me が開く', async () => {
@@ -75,9 +77,9 @@ describe('SC98 入口：ログインなしはログイン画面へ（戻る先�
   })
 })
 
-describe('SC98 開くタブ：?tab= なし・staples・wants・知らない値（空・配列・大文字）', () => {
+// ②-2（2026-11-25）で直した：?tab= なし・知らない値の既定は「リベンジ待ち」。そちらの確かめは mine-revenge-rows.test.ts の SC106（ここは、自分の定番・作りたいのタブの確かめだけ残す）
+describe('SC98 開くタブ：staples・wants（?tab= なし・知らない値は、リベンジ待ちで開く）', () => {
   it.each([
-    [undefined, 'staples'],
     ['staples', 'staples'],
     ['wants', 'wants'],
   ] as const)('?tab=%s は「%s」のタブで開く。見えているタブの一覧だけを読む（もう一方のタブは、見せるまで読まない）', async (raw, tab) => {
@@ -103,25 +105,27 @@ describe('SC98 開くタブ：?tab= なし・staples・wants・知らない値�
     ['配列（tab が 2 回。先頭は wants）', '/me?tab=wants&tab=staples'],
     ['配列（tab が 2 回。同じ値）', '/me?tab=wants&tab=wants'],
     ['別のキー tab[]', '/me?tab[]=wants'],
-  ] as const)('知らない値は「自分の定番」で開く：%s', async (_name, url) => {
+  ] as const)('知らない値は「リベンジ待ち」で開く（②-2 で既定が変わった）：%s', async (_name, url) => {
     const { w } = twoLists()
     const ctx = await mountAt(url, { api: w.api, user: w.me })
     expect(ctx.pathname(), 'エラーの画面にせず、/me のまま').toBe('/me')
-    expect(selectedTabs(ctx)).toEqual(['staples'])
-    expect(meRows(ctx, 'staples')).toHaveLength(3)
+    expect(selectedTabs(ctx)).toEqual(['revenge'])
+    expect(meRows(ctx, 'staples'), '自分の定番は見えない').toEqual([])
+    expect(w.api.mineGets('staple'), '自分の定番は読まない').toHaveLength(0)
     expect(w.api.mineGets('want'), '作りたいは読まない').toHaveLength(0)
+    expect(w.api.revengeGets(), 'リベンジ待ちを 1 回読む').toHaveLength(1)
   })
 })
 
 describe('SC98 タブの作り：role="tablist"・"tab"（aria-selected）・"tabpanel"', () => {
-  it('tablist は 1 つ・tab は左から「自分の定番」「作りたい」の <button> が 2 つ。aria-selected は "true"／"false" をいつも置き、ちょうど 1 つが "true"。見えている tabpanel はちょうど 1 つ', async () => {
+  it('tablist は 1 つ・tab は左から「リベンジ待ち」「自分の定番」「作りたい」「物語」の <button> が 4 つ（②-2 で 2 つから 4 つに）。aria-selected は "true"／"false" をいつも置き、ちょうど 1 つが "true"。見えている tabpanel はちょうど 1 つ', async () => {
     const { w } = twoLists()
     const ctx = await openMe(w, 'staples')
     expect(tabList(ctx)).not.toBeNull()
     const tabs = tabButtons(ctx)
-    expect(tabs.map((e) => squash(e.textContent ?? ''))).toEqual([squash(mineTabName('staples')), squash(mineTabName('wants'))])
+    expect(tabs.map((e) => squash(e.textContent ?? ''))).toEqual(['revenge', 'staples', 'wants', 'stories'].map((t) => squash(mineTabName(t as MineTab))))
     expect(tabs.every((e) => e.tagName === 'BUTTON')).toBe(true)
-    expect(tabs.map((e) => e.getAttribute('aria-selected'))).toEqual(['true', 'false'])
+    expect(tabs.map((e) => e.getAttribute('aria-selected'))).toEqual(['false', 'true', 'false', 'false'])
     expect(mePanel(ctx), '見えている tabpanel がちょうど 1 つ（ちがえば例外）').not.toBeNull()
     // 一覧の行は、見えているタブパネルの中にある
     for (const id of meRows(ctx, 'staples')) expect(mePanel(ctx).contains(needMeRow(ctx, 'staples', id))).toBe(true)
@@ -130,7 +134,7 @@ describe('SC98 タブの作り：role="tablist"・"tab"（aria-selected）・"ta
   it('対：作りたいのタブで開くと、aria-selected が入れかわり、見えているタブパネルは作りたいの行だけを持つ', async () => {
     const { w, wants } = twoLists()
     const ctx = await openMe(w, 'wants')
-    expect(tabButtons(ctx).map((e) => e.getAttribute('aria-selected'))).toEqual(['false', 'true'])
+    expect(tabButtons(ctx).map((e) => e.getAttribute('aria-selected'))).toEqual(['false', 'false', 'true', 'false'])
     expect(meRows(ctx, 'wants')).toEqual(newestFirst(wants))
     expect(everyMeTrace(ctx).every((t) => t.startsWith('mine-row-wants-')), '見えている行・一言は作りたいのものだけ').toBe(true)
   })
@@ -614,7 +618,7 @@ describe('SC103 念のための守り：同じ画面のまま人が変わる（�
 
 // ====================================================================== SC104：ヘッダーの「マイ記録」
 describe('SC104 ヘッダーの「マイ記録」', () => {
-  it('パソコン幅：ログイン中は上の帯（<nav> の中）に出る。<a href="/me">。押すと /me（既定のタブ＝自分の定番）', async () => {
+  it('パソコン幅：ログイン中は上の帯（<nav> の中）に出る。<a href="/me">。押すと /me（既定のタブ＝リベンジ待ち。②-2 で自分の定番から変わった）', async () => {
     const { w } = twoLists()
     const ctx = await mountAt('/', { api: w.api, user: w.me })
     const link = headerLink(ctx)
@@ -624,8 +628,9 @@ describe('SC104 ヘッダーの「マイ記録」', () => {
     click(link)
     await settle(8)
     expect(ctx.pathname()).toBe('/me')
-    expect(selectedTabs(ctx), '既定のタブ').toEqual(['staples'])
-    expect(meRows(ctx, 'staples')).toHaveLength(3)
+    expect(selectedTabs(ctx), '既定のタブ').toEqual(['revenge'])
+    expect(meRows(ctx, 'revenge'), 'この世界のリベンジ待ちは 0 件').toEqual([])
+    expect(meRows(ctx, 'staples'), '自分の定番は、見せるまで出ない').toEqual([])
   })
 
   it('スマホ幅：上の帯には出ず、メニュー（☰）を開いた中に出る。押すと /me。対：メニューを閉じたままなら見えない', async () => {
@@ -640,7 +645,7 @@ describe('SC104 ヘッダーの「マイ記録」', () => {
     click(link)
     await settle(8)
     expect(ctx.pathname()).toBe('/me')
-    expect(selectedTabs(ctx)).toEqual(['staples'])
+    expect(selectedTabs(ctx)).toEqual(['revenge'])
     expect(headerLink(ctx), '移ったらメニューは閉じる').toBeNull()
   })
 

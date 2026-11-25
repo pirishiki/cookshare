@@ -50,13 +50,15 @@
 import { expect } from 'vitest'
 import { mountAt, settle, click, controls, isHidden, visibleText, squash, localDate, type Ctx, type MountOptions } from './harness'
 import {
-  createFakeApi, isDetailGet, json, MINE_LIMIT_DETAIL, MINE_KINDS, isMineChange, isMineGet, type FakeApi, type FakeRecipe, type FakeRequest, type FakeUser, type MineKind,
+  createFakeApi, isDetailGet, json, MINE_LIMIT_DETAIL, MINE_KINDS, isMineChange, isMineGet, isRevengeGet, isStoriesGet, isDismissChange, DISMISS_429_DETAIL,
+  type FakeApi, type FakeCook, type FakeRecipe, type FakeRequest, type FakeUser, type MineKind,
 } from './fakeApi'
 import { alertText, byTestId, urlOf, CK, switchUser } from './cooksScenes'
 import { COOKSHARE, type CookShare } from '../context'
 import {
   MINE_RECIPE_GONE, mineButtonName, mineUnsure, mineLeftMessage, MINE_REMOVE, MINE_RESTORE, MINE_MORE, MINE_MORE_FAIL, MINE_RELOAD, MINE_RETRY, MINE_RESTORE_UNSURE,
   MINE_HEADER_LINK, mineTabName, mineAddedOn, tabOfKind, kindOfTab, type MineTab,
+  MINE_DISMISS, MINE_REVENGE, MINE_DISMISS_UNSURE, MINE_RECORD_GONE, MINE_DELETED_RECIPE, MINE_STORY_DIFF, MINE_STORY_DIFF_GONE, MINE_REVENGE_DISABLED_WHY,
 } from '../mineText'
 
 export { alertText, byTestId, urlOf, switchUser, MINE_KINDS, isMineChange }
@@ -267,7 +269,10 @@ export const UNSURE_WORD = '分かりません'
 export { type MineTab, tabOfKind, kindOfTab }
 /** 外したあとの一言を出す長さ（設計書 2.2 節の「8 秒」。mineText.test.ts が設計書の文字と突き合わせる） */
 export const NOTE_MS = 8000
+/** 付ける・外すのあるタブ（②-1 の 2 つ。種類 want・staple に対応する）。4 つ全部は ALL_ME_TABS */
 export const ME_TABS: readonly MineTab[] = ['staples', 'wants']
+/** ②-2 で 4 つになったタブ（左から。設計書 2.3 節「タブ（4 つにする）」） */
+export const ALL_ME_TABS: readonly MineTab[] = ['revenge', 'staples', 'wants', 'stories']
 export const mePath = (tab?: string) => (tab === undefined ? '/me' : `/me?tab=${tab}`)
 
 // ---------------------------------------------------------------- 画面の要素の探し方
@@ -291,11 +296,15 @@ export function tabBtn(ctx: Ctx, tab: MineTab): HTMLElement {
 }
 /** aria-selected="true" のタブ（"true"／"false" でなければ例外） */
 export function selectedTabs(ctx: Ctx): MineTab[] {
-  return ME_TABS.filter((t) => {
-    const v = tabBtn(ctx, t).getAttribute('aria-selected')
+  // 見えているタブのボタンを 1 つずつ見て、名前からタブを引く（②-1 の 2 タブの実装でも、②-2 の 4 タブの実装でも読める。探す順は staples・wants が先）
+  const lookup: readonly MineTab[] = ['staples', 'wants', 'revenge', 'stories']
+  const picked = tabButtons(ctx).flatMap((el) => {
+    const v = el.getAttribute('aria-selected')
     if (v !== 'true' && v !== 'false') throw new Error(`aria-selected が "true"／"false" でない：${String(v)}（選んでいないタブにも "false" を置く）`)
-    return v === 'true'
+    const tab = lookup.find((t) => squash(mineTabName(t)) === squash(el.textContent ?? ''))
+    return v === 'true' && tab ? [tab] : []
   })
+  return ALL_ME_TABS.filter((t) => picked.includes(t))
 }
 /** 見えているタブパネル（role="tabpanel"）。ちょうど 1 つでなければ例外 */
 export function mePanel(ctx: Ctx): HTMLElement {
@@ -328,10 +337,12 @@ export function needMeRow(ctx: Ctx, tab: MineTab, id: number): HTMLElement {
   return el
 }
 const buttonsIn = (root: HTMLElement | null, name: string) => (root ? controls(root, name).filter((e) => e.tagName === 'BUTTON') : [])
-export const removeBtn = (ctx: Ctx, tab: MineTab, id: number): HTMLElement | null => buttonsIn(meRow(ctx, tab, id), MINE_REMOVE)[0] ?? null
+/** 行の「外す」ボタンの名前（リベンジ待ちの行は「もう気にしない」。②-2） */
+export const removeName = (tab: MineTab): string => (tab === 'revenge' ? MINE_DISMISS : MINE_REMOVE)
+export const removeBtn = (ctx: Ctx, tab: MineTab, id: number): HTMLElement | null => buttonsIn(meRow(ctx, tab, id), removeName(tab))[0] ?? null
 export function needRemoveBtn(ctx: Ctx, tab: MineTab, id: number): HTMLElement {
-  const els = buttonsIn(needMeRow(ctx, tab, id), MINE_REMOVE)
-  if (els.length !== 1) throw new Error(`行 ${rowTid(tab, id)} の「${MINE_REMOVE}」ボタンが ${els.length} 個ある（ちょうど 1 つのはず）`)
+  const els = buttonsIn(needMeRow(ctx, tab, id), removeName(tab))
+  if (els.length !== 1) throw new Error(`行 ${rowTid(tab, id)} の「${removeName(tab)}」ボタンが ${els.length} 個ある（ちょうど 1 つのはず）`)
   return els[0]
 }
 export const rowText = (ctx: Ctx, tab: MineTab, id: number): string => squash(meRow(ctx, tab, id)?.textContent ?? '')
@@ -474,3 +485,172 @@ export const headerLink = (ctx: Ctx): HTMLElement | null => controls(ctx.contain
 
 /** 一覧の 1 行の日付の一言（addedAt の ISO 文字から。端末の日付） */
 export const addedLine = (iso: string): string => mineAddedOn(localDate(iso))
+
+// ======================================================================================================
+// 実装が守る名前の一覧（②-2：マイ記録の「リベンジ待ち」「物語」・もう気にしない・戻す。第 3 段階 3-3 の ②-2。SC106〜SC110）
+// ======================================================================================================
+// 出どころ：docs/screen-design-stage3.md の 2.3 節（と、同じ部品を使うと書かれた 2.2 節）・4 節・6 節の SC106〜SC110、
+//          docs/api-design-stage3.md の 3 節「物語を読む」・5 節「リベンジ待ちの決まり」・`dismiss`。（決め）＝設計書に名前・置き場がなく、テストが決めたもの（報告の「設計書とあいまいで決めたこと」）。
+// 実装が別の名前にしたいときは、このファイルの探し方（testid・role）と src/mineText.ts の 2 か所を直せば、全部のテストが追いつく。
+//
+// ■ 文言（src/mineText.ts に足す。名前・型・値は src/mineText-revenge.test.ts が、設計書 2.3 節の文字と 1 文字ずつ突き合わせて決める。出す場所は、この関数・定数が返す文だけを使う）
+//   export type MineTab = 'revenge' | 'staples' | 'wants' | 'stories'   … URL の ?tab= の値（②-1 の 2 つに、リベンジ待ち＝revenge・物語＝stories を足す）
+//   export const MINE_TABS: readonly MineTab[]                           … ['revenge', 'staples', 'wants', 'stories']（左から。設計書 2.3 節「タブ」の順）
+//   export const MINE_DEFAULT_TAB: MineTab                               … 'revenge'（②-1 の 'staples' から変わる）
+//   mineTabOf(raw)                                                       … ちょうど 4 つの値だけ通し、ほかは 'revenge'
+//   mineTabName(tab)                                                     … revenge→「リベンジ待ち」・stories→「物語」（staples・wants は②-1 のまま）
+//   mineEmpty(tab)                                                       … revenge→「リベンジ待ちはありません」・stories→「まだ物語はありません（リベンジ版で成功すると、ここに残ります）」
+//   mineLoadFail(tab)                                                    … revenge→「リベンジ待ちを読み込めませんでした」・stories→「物語を読み込めませんでした」
+//   tabOfKind・kindOfTab は②-1 のまま（revenge・stories には種類がない＝kindOfTab は呼ばない）
+//   export const MINE_DELETED_RECIPE = '削除されたレシピ'                 … 題が消えたレシピの行の題（リンクにしない。写しの題は出さない＝G1）
+//   export const mineRevengeDate = (date: string) => `${date} の記録`      … リベンジ待ちの 1 行の日付（date は YYYY-MM-DD・端末の日付。cook.createdAt）
+//   lastLine(names)（cookText.ts。②-1 以前からある。SC25 と同じ関数）      … 「前回は水分・火加減が気になりました」。理由が 0 件の行には出さない（（決め））
+//   export const mineRevengeNote = (note: string) => `前回のメモ：${note}`  … note があるときだけ
+//   export const MINE_REVENGE = '🔁 リベンジ版を作る'                     … 行のボタン（リンク）の名前
+//   export const MINE_DISMISS = 'もう気にしない'                          … 行のボタンの名前
+//   export const MINE_REVENGE_DISABLED_WHY = '元のレシピが削除されたため、リベンジ版は作れません'  … canRevenge が偽の行の、押せない理由の一言
+//   export const mineDismissed = (title: string) => `「${title}」のリベンジ待ちから外しました`  … 外したあとの一言（題が消えているときは呼ぶ側が MINE_DELETED_RECIPE を渡す）
+//   export const MINE_DISMISS_UNSURE = '外せたか分かりません（もう一度押せます）'  … 外すの結果が分からないとき（行の中。MINE_RESTORE_UNSURE と対）
+//   export const MINE_RECORD_GONE = 'この記録は見つかりませんでした'        … 404（外す・戻す）の一言
+//   mineLeftMessage(reason, kind, title)                                 … kind に 'revenge' を足す（G3）：unsure＝「「{題}」を外せたか確かめられませんでした」・
+//                                                                          gone＝「「{題}」の記録は見つからなかったため、リベンジ待ちを変えられませんでした」（（決め）設計書は 1 つ目の文だけ書く）。429 は detail をそのまま
+//   物語の行：mineStoryFail(date, names)＝「失敗 {date}（水分・火加減）」（names が 0 件なら「失敗 {date}」（決め））・mineStorySuccess(date)＝「成功 {date}」
+//   export const MINE_STORY_DIFF = '差分を見る'                           … 物語の行のリンク（/recipes/{diffRecipeId}/diff）
+//   export const MINE_STORY_DIFF_GONE = 'リベンジ版は削除されました'         … diffRecipeId が null の行（リンクを出さない）
+//
+// ■ 行の作り（data-testid。名前と role。タブ名はタブの値）
+//   リベンジ待ちの行  mine-row-revenge-{cook.id}（<li> など）／ mine-title-revenge-{cook.id}（題。UserText。canRevenge が真なら <a href="/recipes/{recipe.id}"> の中・偽なら MINE_DELETED_RECIPE でリンクなし）
+//     行の文字：mineRevengeDate・lastLine（理由があるとき）・mineRevengeNote（note があるとき）。メモは mine-memo-revenge-{cook.id}（（決め）UserText＝white-space: pre-wrap・overflow-wrap: anywhere。中身は mineRevengeNote(note)）。
+//     「🔁 リベンジ版を作る」：行の中に名前 MINE_REVENGE の要素がちょうど 1 つ。canRevenge 真＝<a href="/recipes/new?parent={recipe.id}&revenge={cook.id}">。
+//       偽＝href のない <button type="button" aria-disabled="true" aria-describedby="…">（押しても何も起きない）で、aria-describedby の先の要素の文字が MINE_REVENGE_DISABLED_WHY。
+//     「もう気にしない」：<button type="button"> 名前 MINE_DISMISS。送っている間は aria-disabled="true"（disabled にしない）。
+//   物語の行          mine-row-stories-{goodCook.id}／ mine-title-stories-{goodCook.id}（題。リンクの扱いは上と同じ：recipe.deleted が偽なら <a href="/recipes/{recipe.id}">）
+//     行の文字：mineStoryFail(失敗の日付, 理由の名前)・failCook.note（あれば、そのままの文字）・mineStorySuccess(成功の日付)。ボタンはない（読むだけ）。
+//     差分：diffRecipeId があれば <a href="/recipes/{diffRecipeId}/diff"> 名前 MINE_STORY_DIFF。null なら、リンクなしで MINE_STORY_DIFF_GONE の一言（行は消さない）。
+//   一言（外したあと）  mine-note-revenge-{cook.id}（記録ごとに 1 つ。同じレシピの別の記録の一言を巻き込まない＝G7）。中身・戻す・8 秒・時計の止め方は 2.2 節と同じ。
+//     外した直後：mineDismissed(題) と MINE_RESTORE のボタン／戻すが分からない：MINE_RESTORE_UNSURE を含み、MINE_RESTORE は残る／戻す 429：detail を含む／
+//     404：MINE_RECORD_GONE を含み、MINE_RESTORE はない。外すが分からない：行は残り、行の中に MINE_DISMISS_UNSURE。
+// ■ サーバーとの約束（GET /api/me/revenge-waiting・/api/me/stories・PUT／DELETE /api/cooks/{id}/dismiss）
+//   一覧は 20 件ずつ。続きは返事の nextBefore（数）を `?before=` にそのまま付ける。先頭からの読み直しは目印なし。「もっと見る」「先頭から読み直す」「もう一度読む」・遅れた返事の判定は 2.2 節と同じ部品（tipsLoadGuard.ts）。
+//   外す＝PUT /api/cooks/{cook.id}/dismiss（本文・番号札なし）、戻す＝DELETE 同じ道。204 で外す・戻す。戻すの 204 は一覧を先頭から読み直す。404 も外すでは「成功が確定した」と数える。
+// ■ 設計書にない・曖昧で、テストが決めたもの：上の（決め）・物語に外す・戻すがないので、物語の行は「順番（外す・戻すの成功の前後）」の軸がありえない・戻す 429 の detail（fakeApi の DISMISS_429_DETAIL。本物は未定）。
+// ======================================================================================================
+
+export { DISMISS_429_DETAIL }
+/** リベンジ待ち・物語のタブに、行の番号として使う値：リベンジ待ち＝cook.id・物語＝goodCook.id（（決め）一覧の目印 nextBefore と同じ単位） */
+export const isTabGet = (tab: MineTab) => (r: FakeRequest) =>
+  tab === 'revenge' ? isRevengeGet(r) : tab === 'stories' ? isStoriesGet(r) : isMineGet(kindOfTab(tab))(r)
+/** 先頭からの一覧の GET（目印なし）・続きの GET（目印あり）。4 つのタブのどれでも */
+export const isTabHeadRead = (tab: MineTab) => (r: FakeRequest) => isTabGet(tab)(r) && r.query.before === undefined
+export const isTabMoreRead = (tab: MineTab) => (r: FakeRequest) => isTabGet(tab)(r) && r.query.before !== undefined
+/** そのタブの一覧を読んだ要求 */
+export const tabReads = (api: FakeApi, tab: MineTab): FakeRequest[] => (tab === 'revenge' ? api.revengeGets() : tab === 'stories' ? api.storiesGets() : api.mineGets(kindOfTab(tab)))
+/** いまのサーバーの、そのタブの先頭 n 件の行の番号（先頭から読み直したときの、あるべき並び） */
+export function tabHead(api: FakeApi, tab: MineTab, user: FakeUser, n = 20): number[] {
+  if (tab === 'revenge') return api.revengeIds(user).slice(0, n)
+  if (tab === 'stories') return api.storyIds(user).slice(0, n)
+  return api.mineIds(kindOfTab(tab), user).slice(0, n)
+}
+/** いまのサーバーの、そのタブの返事の本文（成功より古い中身を控えるため。before は返事の目印） */
+export function tabBody(api: FakeApi, tab: MineTab, user: FakeUser, before?: string) {
+  if (tab === 'revenge') return api.revengeBody(user, before)
+  if (tab === 'stories') return api.storiesBody(user, before)
+  return api.mineBody(kindOfTab(tab), user, before)
+}
+
+export type SeededList = { ids: number[]; recipes: FakeRecipe[]; cooks: FakeCook[] }
+/**
+ * 見ている人 me のそのタブの一覧に n 件入れる（先頭が新しい）。ids＝行の番号（revenge＝cook.id・stories＝goodCook.id・staples/wants＝レシピの番号）。
+ * revenge は題「リベンジ01」…（理由は水分・メモなし）、stories は R の題「物語01」…、staples/wants は seedMineList と同じ
+ */
+export function seedTabList(w: MineWorld, tab: MineTab, n: number, o: { user?: FakeUser } = {}): SeededList {
+  const user = o.user ?? w.me
+  if (tab === 'staples' || tab === 'wants') {
+    const rs = seedMineList(w, kindOfTab(tab), n, { user })
+    return { ids: newestFirst(rs), recipes: [...rs].reverse(), cooks: [] }
+  }
+  const made = Array.from({ length: n }, (_v, i) => {
+    const title = `${tab === 'revenge' ? 'リベンジ' : '物語'}${String(i + 1).padStart(2, '0')}`
+    const recipe = w.api.seedRecipe({ author: w.owner, title })
+    if (tab === 'revenge') {
+      const cook = w.api.seedCook({ user, recipe, result: 'fail', reasons: ['moisture'] })
+      return { id: cook.id, recipe, cook }
+    }
+    const s = w.api.seedStory({ user, recipe, reasons: ['moisture'] })
+    return { id: s.goodCook.id, recipe, cook: s.failCook }
+  })
+  const newest = [...made].reverse()
+  return { ids: newest.map((m) => m.id), recipes: newest.map((m) => m.recipe), cooks: newest.map((m) => m.cook) }
+}
+/** そのタブの 1 行を、別のタブ（本人）の出来事で一覧から消す（revenge＝外す・stories＝good を消して物語を成立しなくする。staples/wants は使わない） */
+export function dropRowBehindTheScenes(api: FakeApi, tab: MineTab, id: number) {
+  if (tab === 'revenge') api.dismissBehindTheScenes(id)
+  else if (tab === 'stories') api.removeCookBehindTheScenes(id)
+  else throw new Error('dropRowBehindTheScenes は revenge・stories 用')
+}
+
+// ---------------------------------------------------------------- リベンジ待ちの行の探し方
+/** 行の中の「🔁 リベンジ版を作る」（ちょうど 1 つ。なければ例外） */
+export function needRevengeCtl(ctx: Ctx, id: number): HTMLElement {
+  const els = controls(needMeRow(ctx, 'revenge', id), MINE_REVENGE)
+  if (els.length !== 1) throw new Error(`行 ${rowTid('revenge', id)} の「${MINE_REVENGE}」が ${els.length} 個ある（ちょうど 1 つのはず）`)
+  return els[0]
+}
+/** 押せない理由の一言（aria-describedby の先の文字。なければ null） */
+export function describedBy(ctx: Ctx, el: HTMLElement): string | null {
+  const id = el.getAttribute('aria-describedby')
+  if (!id) return null
+  const target = ctx.container.querySelector<HTMLElement>(`[id="${id}"]`)
+  return target ? squash(target.textContent ?? '') : null
+}
+/** 行の題の要素（mine-title-{tab}-{id}）。なければ例外 */
+export function needTitle(ctx: Ctx, tab: MineTab, id: number): HTMLElement {
+  const el = byTestId(ctx, `mine-title-${tab}-${id}`)
+  if (!el) throw new Error(`題 mine-title-${tab}-${id} が出ていない`)
+  return el
+}
+/** 物語の行の「差分を見る」リンク（あれば）。<a> だけ */
+export const storyDiffLink = (ctx: Ctx, id: number): HTMLElement | null => controls(needMeRow(ctx, 'stories', id), MINE_STORY_DIFF).find((e) => e.tagName === 'A') ?? null
+
+// ---------------------------------------------------------------- もう気にしない・戻す
+/** そのタブの種類の「外す・戻す」の失敗の言葉の置き場：リベンジ待ちの外す・戻すの失敗の一言（画面のどこかに出ているものを探す） */
+export const dismissFailureTexts = (): string[] => [MINE_DISMISS_UNSURE, MINE_RESTORE_UNSURE, MINE_RECORD_GONE, DISMISS_429_DETAIL]
+/** 画面に出ている外す・戻すの失敗の一言（つないだもの。なければ空） */
+export const dismissBanner = (ctx: Ctx): string => dismissFailureTexts().filter((t) => ctx.has(t)).join(' ')
+/** 離れた先・別の人の画面に混ざってはいけない、リベンジ待ち側の固定の一言 */
+export const strayRevengeMessages = (ctx: Ctx): string[] => [...dismissFailureTexts(), MINE_MORE_FAIL, MINE_REVENGE_DISABLED_WHY].filter((t) => ctx.has(t))
+/** 離れた先に出る一言（mineLeftMessage の revenge。429 は detail）のうち、いま画面に出ているもの */
+export function shownRevengeLeft(ctx: Ctx, titles: readonly string[]): string[] {
+  const all = [...titles.flatMap((t) => [mineLeftMessage('unsure', 'revenge', t), mineLeftMessage('gone', 'revenge', t)]), DISMISS_429_DETAIL]
+  return [...new Set(all)].filter((m) => ctx.has(m))
+}
+/** 離れた先で期待する一言：分からない＝unsure・404＝gone・429＝detail・ほかは空 */
+export function revengeLeftFor(res: 'unsure' | '404' | '429' | 'none', title: string): string[] {
+  if (res === 'unsure') return [mineLeftMessage('unsure', 'revenge', title)]
+  if (res === '404') return [mineLeftMessage('gone', 'revenge', title)]
+  if (res === '429') return [DISMISS_429_DETAIL]
+  return []
+}
+/** 「もう気にしない」を押して、要求を止めたまま返す */
+export async function pressDismissHeld(ctx: Ctx, api: FakeApi, cookId: number) {
+  const gate = api.hold(isDismissChange('PUT', cookId))
+  click(needRemoveBtn(ctx, 'revenge', cookId))
+  await settle(4)
+  expect(gate.pending, 'もう気にしないの要求が本当に止まっている').toBe(1)
+  return gate
+}
+/** 「もう気にしない」を押して、返事まで待つ */
+export async function dismissRow(ctx: Ctx, cookId: number) {
+  click(needRemoveBtn(ctx, 'revenge', cookId))
+  await settle(8)
+}
+/** 一言の「戻す」（リベンジ待ち。DELETE /dismiss）を押して、要求を止めたまま返す */
+export async function pressUndoHeld(ctx: Ctx, api: FakeApi, cookId: number) {
+  const gate = api.hold(isDismissChange('DELETE', cookId))
+  click(needRestoreBtn(ctx, 'revenge', cookId))
+  await settle(4)
+  expect(gate.pending, '戻すの要求が本当に止まっている').toBe(1)
+  return gate
+}
+/** 題の表示（題が消えている行は MINE_DELETED_RECIPE） */
+export const shownTitle = (title: string, deleted: boolean): string => (deleted ? MINE_DELETED_RECIPE : title)

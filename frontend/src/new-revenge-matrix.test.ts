@@ -1,0 +1,634 @@
+// 第 3 段階 3-3 の ②-2（画面）：リベンジ版を作る入口（`/recipes/new?parent=<番号>&revenge=<記録の番号>`。NewView.vue）の全マスの表 C（SC111・SC112）。
+// 決まりの本体は docs/screen-design-stage3.md の 2.3 節「リベンジ版を作る入口」と、その「全マスの表」の C。
+// CLAUDE.md の 4 節の 8（状態を持つ作りは、最初に全マスの表を作り、設計書と 1 マスずつ突き合わせ、表にないマスが落ちるテストにする）。
+// 作り（マスの数は describe の toBe がちょうどで縛る。ここには書かない）：
+//  1. 軸の直積を自動で作り、設計書の表（題で matrixAxesAfter が読む）の軸と、1 つずつ突き合わせる。
+//  2. 各マスを、行の表のちょうど 1 行に当てる（どの行にも当たらない・2 行に当たる・どのマスにも当たらない行があれば落ちる）。
+//  3. 「ありえない」の行は理由つき（黙って除かない）。ありえないマスは実行しない。
+//  4. 「ある」マスを、1 つずつ画面で実行して確かめる（assertCell）。待つのは合図（gate）で。
+// 設計書の表にない値（テストが足したもの）：
+//  - 投稿の結果の「none」＝投稿しない（開いただけ・親が読めない画面）。設計書の「投稿の結果」には「投稿しない」がなく、親が読めないマスを置けないため足した。
+//  - 預かり（人が変わった・預かりから戻した）の行の「投稿の結果」は、預かりを作った最初の投稿の結果（結果が分からない・401（取り直せない））。
+// 実装がまだ無い間は、revenge を使うマスが落ちる（落ちるテストを先に）。revenge を使わない開き方のマスの一部は、いまの実装でも通る（新しい一言を除く）。
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { settle, isDisabled } from './testing/harness'
+import type { Ctx } from './testing/harness'
+import { isCreateCall, isDetailGet, MSG, type FakeApi } from './testing/fakeApi'
+import { sectionOf, matrixAxesAfter } from './testing/tipsDoc'
+import { crossProduct, classify, type Cell, type Row } from './testing/matrixRows'
+import {
+  ARR, REV, SERVER, REVENGE_ID, UNREADABLE_VALUES, EDITED, world, urlFor, openAt, posts, bodies, hasMark, noteCount, bandOf, alertText, goTo, storedRaw, orangeBand,
+  isActive, hasParentQ, type Q, type P, type World,
+} from './testing/revengeEntryScenes'
+import { holdCreate, replyRevenge400, replyRevenge404, revenge400Body } from './testing/revengeEntryFake'
+
+const doc = readFileSync(`${__dirname}/../../docs/screen-design-stage3.md`, 'utf8')
+const sec23 = sectionOf(doc, '## 2.3 ')
+
+vi.setConfig({ testTimeout: 30000 })
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+// ---------------------------------------------------------------- 軸
+const AXES = {
+  クエリ: ['ok', 'double', 'revOnly', 'unreadable', 'parentOnly'],
+  親: ['ok', 'notfound', 'failed'],
+  結果: ['none', '201', '200', '400rev', '400parent', '404', '429', 'unsure', '401n'],
+  状況: ['plain', 'left', 'changed', 'restored', 'asNew', 'asArrange'],
+} as const
+/** 設計書の値の頭の文字（設計書の値は、この文字で始まる）。結果の none はテストが足した値なので、設計書の値と比べない */
+const DOC_HEAD: Record<keyof typeof AXES, readonly string[]> = {
+  クエリ: ['parent と revenge が正しい', 'revenge だけ', 'revenge が読めない', 'revenge が 2 つ', 'parent だけ'],
+  親: ['成功', '404', '失敗'],
+  結果: ['201', '200', '400 fields.revengeOf', '400 fields.parentRecipeId', '404', '429', '結果が分からない', '401（取り直せない）'],
+  状況: ['そのまま', '送っている間に離れた', '人が変わった', '預かりから戻した', '「新しいレシピとして投稿する」を選んだ', '「アレンジ版として投稿する」を選んだ'],
+}
+const R_ALL = [...AXES.結果]
+const R_POST = R_ALL.filter((r) => r !== 'none') // 投稿するもの
+const PEND = ['unsure', '401n'] // 預かりができる結果
+const NON_PEND = R_ALL.filter((r) => !PEND.includes(r))
+
+// ---------------------------------------------------------------- 行の表（どのマスも、ちょうど 1 行に当たる）
+/** same＝ほかの行と同じ動き（double は最初の値を使うだけで、あとは ok と同じ）。実行はしない（ok の行で確かめる） */
+type MRow = Row & { same?: string }
+const ACT1 = ['ok']
+const DBL = ['double']
+const IGN = ['unreadable', 'parentOnly']
+const NOP = ['revOnly']
+const PARQ = [...ACT1, ...DBL, ...IGN]
+const BAD = ['notfound', 'failed']
+const OK = ['ok']
+const row = (name: string, クエリ: string[], 親: string[], 状況: string[], 結果: string[], extra: { impossible?: string; same?: string } = {}): MRow => ({
+  name,
+  m: { クエリ, 親, 状況, 結果 },
+  ...extra,
+})
+const without = (xs: string[], ...ys: string[]) => xs.filter((x) => !ys.includes(x))
+const NO_FORM = '親が読めない画面には入力欄がなく、投稿・離れる・「新しいレシピとして投稿する」などの操作がない'
+const NO_PENDING = '預かりを作るのは、結果が分からない失敗と札切れ（401）だけ。ほかの結果には、預かりが無く、人が変わっても・開き直しても戻すものがない'
+const SAME_AS_OK = '`revenge` が 2 つのときは最初の値を使うだけで、あとは「正しい」と同じ動き（「正しい」の行で確かめる）'
+const ROWS: MRow[] = [
+  // ---- ありえない（理由つき。ありえないマスは実行しない）
+  row('ありえない：parent なし×親の読み込み', NOP, BAD, AXES.状況 as unknown as string[], R_ALL, { impossible: '`parent` がないときは親を読まない（ふつうの投稿画面が開く）。親の 404・失敗がない' }),
+  row('ありえない：親が読めない×投稿', PARQ, BAD, ['plain'], R_POST, { impossible: NO_FORM }),
+  row('ありえない：親が読めない×離れる・帯のボタン', PARQ, BAD, ['left', 'asNew', 'asArrange'], R_ALL, { impossible: NO_FORM }),
+  row('ありえない：親が読めない×預かりのない結果', PARQ, BAD, ['changed', 'restored'], NON_PEND, { impossible: NO_PENDING }),
+  row('ありえない：親あり×親が読める×離れる×投稿しない', PARQ, OK, ['left'], ['none'], { impossible: '離れるのは「送っている間」なので、投稿しない結果では起きない' }),
+  row('ありえない：親あり×親が読める×預かりのない結果', PARQ, OK, ['changed', 'restored'], NON_PEND, { impossible: NO_PENDING }),
+  row('ありえない：親あり×親が読める×「新しいレシピとして」の帯が出ない結果', PARQ, OK, ['asNew'], without(R_ALL, '404', '400parent'), {
+    impossible: '「新しいレシピとして投稿する」が出るのは、親の 404 の帯・親の欄の 400 の帯・世代の上限のとき（screen-design-arrange.md の 3 節）。ほかの結果には、押す所がない',
+  }),
+  row('ありえない：親あり×親が読める×「アレンジ版として」の帯が出ない結果', PARQ, OK, ['asArrange'], without(R_ALL, '400rev'), {
+    impossible: '「アレンジ版として投稿する」が出るのは 400 `fields.revengeOf` の帯だけ（G5）。ほかの結果には、押す所がない',
+  }),
+  row('ありえない：revenge を送らない開き方×400 revengeOf・「アレンジ版として」', IGN, OK, ['plain', 'left', 'asArrange'], ['400rev'], {
+    impossible: '`revenge` を無視する開き方は `revengeOf` を送らないので、`fields.revengeOf` の 400 が返らず、その帯も出ない（表の下の注のとおり）',
+  }),
+  row('ありえない：parent なし×親に関する結果', NOP, OK, ['plain', 'left'], ['400rev', '400parent', '404'], {
+    impossible: '`parent` がない投稿は、親の欄も `revengeOf` も送らない。親・記録に関する 400・404 が返らない',
+  }),
+  row('ありえない：parent なし×離れる×投稿しない', NOP, OK, ['left'], ['none'], { impossible: '離れるのは「送っている間」なので、投稿しない結果では起きない' }),
+  row('ありえない：parent なし×預かりのない結果', NOP, OK, ['changed', 'restored'], NON_PEND, { impossible: NO_PENDING }),
+  row('ありえない：parent なし×帯のボタン', NOP, OK, ['asNew', 'asArrange'], R_ALL, { impossible: '`parent` がない画面は、親の欄がなく、親の帯もない（「新しいレシピとして」「アレンジ版として」のボタンがない）' }),
+  // ---- 同じ動き（実行しない）
+  row('同じ：revenge が 2 つ×親が読めない', DBL, BAD, ['plain'], ['none'], { same: SAME_AS_OK }),
+  row('同じ：revenge が 2 つ×親が読めない×預かり', DBL, BAD, ['changed', 'restored'], PEND, { same: SAME_AS_OK }),
+  row('同じ：revenge が 2 つ×そのまま×201 以外', DBL, OK, ['plain'], without(R_ALL, 'none', '201'), { same: SAME_AS_OK }),
+  row('同じ：revenge が 2 つ×離れた', DBL, OK, ['left'], R_POST, { same: SAME_AS_OK }),
+  row('同じ：revenge が 2 つ×預かり', DBL, OK, ['changed', 'restored'], PEND, { same: SAME_AS_OK }),
+  row('同じ：revenge が 2 つ×「新しいレシピとして」', DBL, OK, ['asNew'], ['404', '400parent'], { same: SAME_AS_OK }),
+  row('同じ：revenge が 2 つ×「アレンジ版として」', DBL, OK, ['asArrange'], ['400rev'], { same: SAME_AS_OK }),
+  // ---- ある（1 マスずつ画面で実行する）
+  row('開いただけ・親が読めない（revenge を使う・使わないで親あり）', [...ACT1, ...IGN], BAD, ['plain'], ['none']),
+  row('親が読めない×預かり', [...ACT1, ...IGN], BAD, ['changed', 'restored'], PEND),
+  row('revenge が 2 つ×そのまま（開いた・201）', DBL, OK, ['plain'], ['none', '201']),
+  row('revenge が正しい×そのまま', ACT1, OK, ['plain'], R_ALL),
+  row('revenge を使わない×そのまま', IGN, OK, ['plain'], without(R_ALL, '400rev')),
+  row('revenge が正しい×離れた', ACT1, OK, ['left'], R_POST),
+  row('revenge を使わない×離れた', IGN, OK, ['left'], without(R_POST, '400rev')),
+  row('親あり×預かり', [...ACT1, ...IGN], OK, ['changed', 'restored'], PEND),
+  row('親あり×「新しいレシピとして」', [...ACT1, ...IGN], OK, ['asNew'], ['404', '400parent']),
+  row('revenge が正しい×「アレンジ版として」', ACT1, OK, ['asArrange'], ['400rev']),
+  row('parent なし×そのまま', NOP, OK, ['plain'], ['none', '201', '200', '429', 'unsure', '401n']),
+  row('parent なし×離れた', NOP, OK, ['left'], ['201', '200', '429', 'unsure', '401n']),
+  row('parent なし×預かり', NOP, OK, ['changed', 'restored'], PEND),
+]
+const label = (c: Cell) => `${c.クエリ}×親${c.親}×${c.結果}×${c.状況}`
+const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
+const result = classify(cells, ROWS)
+const rowByName = new Map(ROWS.map((r) => [r.name, r]))
+const cellsOf = (kind: 'impossible' | 'same' | 'real') =>
+  ROWS.filter((r) => (kind === 'impossible' ? !!r.impossible : kind === 'same' ? !!r.same : !r.impossible && !r.same)).flatMap((r) => result.byRow.get(r.name)!)
+const realCells = cellsOf('real')
+
+describe('全マスの表：軸と行（検査の部品と表そのものの確かめ）', () => {
+  it('設計書の軸の表（4 つの軸）と、ここの軸の値が、1 つずつ同じ（値が増える・減る・並びがちがうと落ちる）。none だけがテストの足した値', () => {
+    const docAxes = matrixAxesAfter(sec23, 'C. リベンジ版の入口')
+    // 設計書の軸の名前（ここの短い名前との対応）
+    const DOC_NAME: Record<keyof typeof AXES, string> = { クエリ: 'クエリ', 親: '親の読み込み', 結果: '投稿の結果', 状況: '状況' }
+    expect(Object.keys(docAxes), '軸の名前と並び').toEqual(Object.keys(AXES).map((a) => DOC_NAME[a as keyof typeof AXES]))
+    for (const axis of Object.keys(AXES) as (keyof typeof AXES)[]) {
+      const mine = AXES[axis].filter((v) => !(axis === '結果' && v === 'none'))
+      const theirs = docAxes[DOC_NAME[axis]]
+      expect(theirs, `軸「${axis}」の値の数`).toHaveLength(mine.length)
+      expect(DOC_HEAD[axis], `軸「${axis}」の頭の文字の数`).toHaveLength(mine.length)
+      theirs.forEach((v, i) => expect(v.startsWith(DOC_HEAD[axis][i]), `設計書の「${axis}」の ${i + 1} つ目「${v}」は「${DOC_HEAD[axis][i]}」で始まる`).toBe(true))
+    }
+  })
+  it('全マスの数は 5×3×9×6＝810（テストが足した none を含む）', () => {
+    expect(cells).toHaveLength(810)
+  })
+  it('どのマスも、行のちょうど 1 行に当たる（当たらない・2 行に当たる・どのマスにも当たらない行は、1 つでもあれば落ちる）', () => {
+    expect(result.unmatched.map(label)).toEqual([])
+    expect(result.multi.map((m) => `${label(m.cell)}：${m.rows.join(' / ')}`)).toEqual([])
+    expect(result.unusedRows).toEqual([])
+  })
+  it('「ありえない」の行は、どれも理由つき（空でない）', () => {
+    const imp = ROWS.filter((r) => r.impossible !== undefined)
+    expect(imp.length).toBeGreaterThan(0)
+    for (const r of imp) expect(r.impossible!.trim(), r.name).not.toBe('')
+    for (const r of ROWS.filter((x) => x.same !== undefined)) expect(r.same!.trim(), r.name).not.toBe('')
+  })
+  it('数：ありえない 665・同じ動き（実行しない）32・実行する 113（合わせて 810）', () => {
+    expect(cellsOf('impossible')).toHaveLength(665)
+    expect(cellsOf('same')).toHaveLength(32)
+    expect(realCells).toHaveLength(113)
+    expect(cellsOf('impossible').length + cellsOf('same').length + realCells.length).toBe(cells.length)
+  })
+  it('実行するマスの数を、軸ごとに分けても合う（クエリ別：ok 24+10・double 2・revOnly 15・unreadable 21+10・parentOnly 21+10）', () => {
+    const n = (q: string) => realCells.filter((c) => c.クエリ === q).length
+    expect([n('ok'), n('double'), n('revOnly'), n('unreadable'), n('parentOnly')]).toEqual([34, 2, 15, 31, 31])
+  })
+  it('行の名前から行が引ける（rowByName の確かめ。名前の重複は classify が例外にする）', () => {
+    expect(rowByName.size).toBe(ROWS.length)
+  })
+})
+
+// ---------------------------------------------------------------- 実行：部品
+type Variant = 'p400' | 'p404' | 'badinfo' | 'genLimit' | undefined
+const PARENT_FIELD_KEYS = ['parentRecipeId', 'parentVersion', 'parentCopy']
+
+/** 次の投稿の返事を仕込む */
+function arm(api: FakeApi, r: string, v: Variant) {
+  switch (r) {
+    case '200':
+      return api.lostReply(isCreateCall) // 保存は済み、返事だけが消える（2 回目の同じ札が 200）
+    case '400rev':
+      return v === 'p404' ? replyRevenge404(api) : replyRevenge400(api)
+    case '400parent':
+      return api.replyCreate(400, 'invalid', MSG.invalid, { parentRecipeId: v === 'genLimit' ? ARR.GEN_LIMIT : SERVER.badParent })
+    case '404':
+      return api.replyCreate(404, 'not_found', MSG.notFound, { parentRecipeId: ARR.NOT_FOUND })
+    case '429':
+      return api.replyError(isCreateCall, 429, 'recipe_limit', SERVER.limit)
+    case 'unsure':
+      return api.networkDown(isCreateCall)
+    case '401n':
+      return api.revokeAllSessions()
+    default:
+      return undefined // 201
+  }
+}
+
+/** 送った本文が、開き方どおりか：revenge を使うなら revengeOf つき、使わないなら revengeOf の欄そのものがない。parent なしなら親の欄もない */
+function assertBody(body: Record<string, unknown>, q: Q, w: World) {
+  if (isActive(q)) expect(body.revengeOf, '送った revengeOf').toBe(REVENGE_ID)
+  else expect('revengeOf' in body, 'revenge を使わない開き方は revengeOf を送らない').toBe(false)
+  if (hasParentQ(q)) expect(body.parentRecipeId, '送った親の番号').toBe(w.parent.id)
+  else for (const k of PARENT_FIELD_KEYS) expect(k in body, `parent なしの投稿に ${k} がない`).toBe(false)
+}
+function assertAllBodies(w: World, q: Q) {
+  for (const b of bodies(w.api)) assertBody(b, q, w)
+}
+
+/** 開いた直後（親が読めたあと）の印・一言（note＝「リベンジ版としては開けませんでした」を見るか） */
+function assertOpened(ctx: Ctx, q: Q, w: World, opts: { note?: boolean } = {}) {
+  const note = opts.note ?? true
+  if (isActive(q)) {
+    expect(hasMark(ctx), '青紫の「🔁 リベンジ版」の印').toBe(true)
+    expect(ctx.has(REV.ORANGE_MARK), '橙の「🌱 アレンジ版」は出ない').toBe(false)
+    expect(ctx.has(orangeBand(w.parent.title)), '橙のアレンジの帯は出ない').toBe(false)
+    if (note) expect(noteCount(ctx), 'revenge を使うときは無視の一言を出さない').toBe(0)
+    expect(ctx.read().title, '親のまま入る').toBe(w.parent.title)
+  } else {
+    expect(hasMark(ctx), 'revenge を使わないので印は出ない').toBe(false)
+    if (q === 'revOnly') expect(ctx.has(orangeBand(w.parent.title))).toBe(false)
+    else expect(bandOf(ctx, 'status', orangeBand(w.parent.title)), 'ふつうのアレンジの橙の帯').toBeTruthy()
+    if (note) expect(noteCount(ctx), 'revenge が読めない・parent なしのときだけ、無視の一言を 1 つ').toBe(q === 'parentOnly' ? 0 : 1)
+  }
+}
+
+const newRecipeId = (w: World) => w.api.recipes[w.api.recipes.length - 1].id
+const mineCount = (w: World) => w.api.recipes.filter((r) => r.authorId === w.me.id).length
+
+/** 親が読めない画面（親の読み込みが 404・失敗） */
+async function assertParentGone(ctx: Ctx, w: World, q: Q, p: P) {
+  expect(ctx.find('投稿する'), '親が読めない画面に入力欄・投稿ボタンはない').toBeNull()
+  expect(posts(w.api), '何も送らない').toHaveLength(0)
+  if (p === 'notfound') {
+    expect(ctx.has(ARR.NOT_FOUND)).toBe(true)
+    expect(ctx.find(ARR.NEW_LINK)).not.toBeNull()
+    await ctx.press(ARR.NEW_LINK)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.query().parent, '新しいレシピを書く：親を外す').toBeUndefined()
+    expect(ctx.query().revenge, '新しいレシピを書く：revenge も外す').toBeUndefined()
+    expect(hasMark(ctx)).toBe(false)
+    await ctx.fill(EDITED)
+    await ctx.press('投稿する')
+    await settle(4)
+    const b = bodies(w.api)[0]
+    expect('revengeOf' in b, 'revengeOf が残らない').toBe(false)
+    for (const k of PARENT_FIELD_KEYS) expect(k in b, k).toBe(false)
+  } else {
+    expect(ctx.has(ARR.LOAD_FAIL)).toBe(true)
+    expect(ctx.find(ARR.RETRY)).not.toBeNull()
+    await ctx.press(ARR.RETRY)
+    await settle(4)
+    // 読み込めたあと：revenge は付いたまま（アレンジと同じ）
+    assertOpened(ctx, q, w, { note: false })
+    await ctx.press('投稿する')
+    await settle(4)
+    assertAllBodies(w, q)
+    expect(posts(w.api)).toHaveLength(1)
+  }
+}
+
+// ---------------------------------------------------------------- 実行：そのまま
+async function assertPlainOnce(c: Cell, v: Variant) {
+  const q = c.クエリ as Q
+  const p = c.親 as P
+  const r = c.結果
+  const act = isActive(q)
+  const w = world()
+  const ctx = await openAt(w, urlFor(q, w.parent.id), p)
+  if (p !== 'ok') return assertParentGone(ctx, w, q, p)
+  assertOpened(ctx, q, w)
+  if (r === 'none') {
+    expect(posts(w.api), '開いただけでは送らない').toHaveLength(0)
+    return
+  }
+  await ctx.fill(EDITED)
+  arm(w.api, r, v)
+  await ctx.press('投稿する')
+  await settle(4)
+  if (r === '201') {
+    expect(ctx.pathname()).toBe(`/recipes/${newRecipeId(w)}`)
+    expect(posts(w.api)).toHaveLength(1)
+  } else if (r === '200') {
+    expect(alertText(ctx)).toContain(ARR.UNSURE)
+    await ctx.press('投稿する')
+    await settle(4)
+    expect(posts(w.api)).toHaveLength(2)
+    expect(posts(w.api)[1].headers['idempotency-key'], '同じ番号札').toBe(posts(w.api)[0].headers['idempotency-key'])
+    expect(mineCount(w), '2 回目は 200 で、2 件にならない').toBe(1)
+    expect(ctx.pathname()).toBe(`/recipes/${newRecipeId(w)}`)
+  } else if (r === '400rev') {
+    expect(bandOf(ctx, 'alert', REV.BAND), '赤の帯').toBeTruthy()
+    expect(ctx.has(v === 'p404' ? SERVER.revNotMine : SERVER.revOtherRecipe), 'サーバーの文言をそのまま出す').toBe(true)
+    expect(ctx.find(REV.AS_ARRANGE), 'アレンジ版として投稿する').not.toBeNull()
+    expect(ctx.has(ARR.NOT_FOUND), '親が見つからない帯と取りちがえない').toBe(false)
+    expect(ctx.has('前の投稿は削除されたので'), '番号札のレシピが消えた一言と取りちがえない').toBe(false)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.read().title, '入力は残る').toBe(EDITED.title)
+    expect(hasMark(ctx), 'ボタンを押すまで、リベンジ版のまま').toBe(true)
+    expect(posts(w.api)).toHaveLength(1)
+  } else if (r === '400parent') {
+    if (v === 'genLimit') {
+      expect(ctx.has(ARR.GEN_LIMIT)).toBe(true)
+      expect(ctx.find(REV.AS_NEW)).not.toBeNull()
+    } else {
+      expect(bandOf(ctx, 'alert', ARR.BAD_INFO)).toBeTruthy()
+      expect(ctx.find(ARR.RELOAD_PARENT)).not.toBeNull()
+      expect(ctx.find(REV.AS_NEW)).not.toBeNull()
+    }
+    expect(ctx.read().title).toBe(EDITED.title)
+    if (act) expect(hasMark(ctx), 'revengeOf は付いたまま').toBe(true)
+    if (v !== 'genLimit') {
+      await ctx.press(ARR.RELOAD_PARENT)
+      await settle(4)
+      expect(ctx.has(ARR.BAD_INFO)).toBe(false)
+      expect(ctx.read().title, '読み直しても入力は書き換えない').toBe(EDITED.title)
+      await ctx.press('投稿する')
+      await settle(4)
+      expect(posts(w.api)).toHaveLength(2)
+      expect(ctx.pathname()).toBe(`/recipes/${newRecipeId(w)}`)
+    }
+  } else if (r === '404') {
+    expect(bandOf(ctx, 'alert', ARR.NOT_FOUND)).toBeTruthy()
+    expect(ctx.find(REV.AS_NEW)).not.toBeNull()
+    expect(ctx.read().title).toBe(EDITED.title)
+    if (act) expect(hasMark(ctx), 'revengeOf は付いたまま').toBe(true)
+  } else if (r === '429') {
+    expect(alertText(ctx)).toContain(SERVER.limit.replace(/\s+/g, ''))
+    expect(ctx.read().title).toBe(EDITED.title)
+    expect(isDisabled(ctx.get('投稿する')), '押せる形に戻る').toBe(false)
+    await ctx.press('投稿する')
+    await settle(4)
+    expect(posts(w.api)).toHaveLength(2)
+    expect(ctx.pathname()).toBe(`/recipes/${newRecipeId(w)}`)
+  } else if (r === 'unsure') {
+    expect(alertText(ctx)).toContain(ARR.UNSURE)
+    const raw = storedRaw(ctx)
+    if (act) expect(raw, '預かりに revengeOf が親の欄と組で入る').toContain(`"revengeOf":${REVENGE_ID}`)
+    else expect(raw, 'revenge を使わないので預かりに revengeOf はない').not.toContain('"revengeOf"')
+    await ctx.press('投稿する')
+    await settle(4)
+    expect(posts(w.api)).toHaveLength(2)
+    expect(posts(w.api)[1].headers['idempotency-key']).toBe(posts(w.api)[0].headers['idempotency-key'])
+    expect(posts(w.api)[1].body, '同じ番号札には同じ本文').toEqual(posts(w.api)[0].body)
+    expect(mineCount(w)).toBe(1)
+  } else if (r === '401n') {
+    expect(ctx.pathname()).toBe('/login')
+    const raw = storedRaw(ctx)
+    if (act) expect(raw).toContain(`"revengeOf":${REVENGE_ID}`)
+    else expect(raw).not.toContain('"revengeOf"')
+    await ctx.logIn(w.me)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    if (hasParentQ(q)) expect(ctx.query().parent).toBe(String(w.parent.id))
+    if (act) expect([ctx.query().revenge].flat().map(String)[0], '戻り先に revenge が残る').toBe(String(REVENGE_ID))
+    expect(hasMark(ctx)).toBe(act)
+    expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
+    await ctx.press('投稿する')
+    await settle(4)
+    expect(posts(w.api)[posts(w.api).length - 1].headers['idempotency-key'], '同じ番号札').toBe(ctx.randomIds[0])
+    expect(ctx.pathname()).toBe(`/recipes/${newRecipeId(w)}`)
+  }
+  assertAllBodies(w, q)
+}
+async function assertPlain(c: Cell) {
+  const q = c.クエリ as Q
+  if (q === 'unreadable' && c.親 === 'ok' && c.結果 === 'none') {
+    // 読めない値を全部（文字・小数・0・負・空・桁あふれ）：どれも無視して、一言を 1 つ。本物の一覧の最初は下の assertPlainOnce でも流れる
+    for (const bad of UNREADABLE_VALUES) {
+      const w = world()
+      const ctx = await openAt(w, urlFor('unreadable', w.parent.id, bad), 'ok')
+      expect(hasMark(ctx), `revenge=${JSON.stringify(bad)} は無視`).toBe(false)
+      expect(noteCount(ctx), `revenge=${JSON.stringify(bad)} の一言は 1 つ`).toBe(1)
+      expect(bandOf(ctx, 'status', orangeBand(w.parent.title)), 'ふつうのアレンジとして開く').toBeTruthy()
+    }
+  }
+  if (q === 'double' && c.親 === 'ok' && c.結果 === 'none') {
+    // 2 つの最初の値を使う：投稿の revengeOf は最初の値（7）。2 つ目（8）ではない
+    const w = world()
+    const ctx = await openAt(w, urlFor('double', w.parent.id), 'ok')
+    await ctx.press('投稿する')
+    await settle(4)
+    expect(bodies(w.api)[0].revengeOf).toBe(REVENGE_ID)
+  }
+  const variants: Variant[] = c.結果 === '400rev' ? ['p400', 'p404'] : c.結果 === '400parent' ? ['badinfo', 'genLimit'] : [undefined]
+  for (const v of variants) await assertPlainOnce(c, v)
+}
+
+// ---------------------------------------------------------------- 実行：送っている間に離れた
+async function assertLeft(c: Cell) {
+  const q = c.クエリ as Q
+  const r = c.結果
+  const act = isActive(q)
+  const w = world()
+  const url = urlFor(q, w.parent.id)
+  const ctx = await openAt(w, url, 'ok')
+  await ctx.fill(EDITED)
+  const gate = holdCreate(w.api, { status: r === '200' ? 200 : 201 })
+  void ctx.press('投稿する')
+  await settle()
+  expect(gate.pending, '送った要求が本当に止まっている').toBe(1)
+  if (r === '401n') w.api.revokeAllSessions()
+  await goTo(ctx, '/')
+  expect(ctx.pathname()).toBe('/')
+  if (r === '201' || r === '200') gate.release()
+  else if (r === '400rev') gate.respond(400, revenge400Body())
+  else if (r === '400parent') gate.respond(400, { code: 'invalid', detail: MSG.invalid, fields: { parentRecipeId: SERVER.badParent } })
+  else if (r === '404') gate.respond(404, { code: 'not_found', detail: MSG.notFound, fields: { parentRecipeId: ARR.NOT_FOUND } })
+  else if (r === '429') gate.respond(429, { code: 'recipe_limit', detail: SERVER.limit })
+  else if (r === 'unsure') gate.fail()
+  else gate.respond(401, { code: 'unauthorized', detail: MSG.unauthorized })
+  await settle(8)
+  expect(ctx.pathname(), '離れた画面は動かさない').toBe('/')
+  expect(ctx.has(REV.BAND), '離れた別の画面に、リベンジ版の帯を出さない').toBe(false)
+  expect(ctx.find(REV.AS_ARRANGE)).toBeNull()
+  expect(ctx.find(REV.AS_NEW)).toBeNull()
+  if (r === '201' || r === '200') {
+    expect(ctx.has(`「${EDITED.title}」を投稿しました`)).toBe(true)
+    expect(ctx.sessionStorage.holds('カレー粉'), '預かりは空になる').toBe(false)
+    expect(mineCount(w)).toBe(1)
+  } else if (r === 'unsure') {
+    const first = posts(w.api)[0]
+    const raw = storedRaw(ctx)
+    if (act) expect(raw, '離れたあとの後始末でも、送った中身（revengeOf つき）で預ける').toContain(`"revengeOf":${REVENGE_ID}`)
+    else expect(raw).not.toContain('"revengeOf"')
+    w.api.clearCalls()
+    await ctx.router.push(url)
+    await settle(6)
+    if (hasParentQ(q)) expect(w.api.detailGets(w.parent.id), '親を読まず、預かりの値で開く').toHaveLength(0)
+    expect(ctx.read().title).toBe(EDITED.title)
+    expect(ctx.has(ARR.RESTORED)).toBe(true)
+    expect(hasMark(ctx)).toBe(act)
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(posts(w.api)[0].headers['idempotency-key'], '同じ番号札').toBe(first.headers['idempotency-key'])
+    expect(posts(w.api)[0].body).toEqual(first.body)
+    expect(mineCount(w), '1 件').toBe(1)
+  } else {
+    expect(alertText(ctx)).toContain(`「${EDITED.title}」は保存できませんでした`)
+    expect(ctx.sessionStorage.holds('カレー粉'), '確かな失敗は預かりに入れない').toBe(false)
+    expect(mineCount(w)).toBe(0)
+  }
+  assertAllBodies(w, q)
+}
+
+// ---------------------------------------------------------------- 実行：預かりを作る（結果が分からない失敗・札切れ）
+async function makePending(w: World, q: Q, r: string, url: string) {
+  const ctx = await openAt(w, url, 'ok')
+  await ctx.fill(EDITED)
+  arm(w.api, r, undefined)
+  await ctx.press('投稿する')
+  await settle(6)
+  expect(posts(w.api), '最初の 1 回は送った').toHaveLength(1)
+  assertBody(bodies(w.api)[0], q, w)
+  if (r === '401n') expect(ctx.pathname()).toBe('/login')
+  return ctx
+}
+/** 預かりを作ったあと、親の状態を変える（親の読み込みの軸） */
+function changeParent(w: World, p: string) {
+  if (p === 'notfound') w.api.removeBehindTheScenes(w.parent.id)
+  if (p === 'failed') w.api.replyError(isDetailGet(w.parent.id), 500, 'internal', MSG.server, undefined, { times: 1 })
+}
+
+async function assertChanged(c: Cell) {
+  const q = c.クエリ as Q
+  const p = c.親 as P
+  const r = c.結果
+  const w = world()
+  const url = urlFor(q, w.parent.id)
+  const ctx = await makePending(w, q, r, url)
+  const oldKey = ctx.randomIds[0]
+  changeParent(w, p)
+  if (r === 'unsure') {
+    ctx.localStorage.clear() // 別の人が使う端末になった
+    await ctx.reload(url)
+    expect(ctx.pathname()).toBe('/login')
+  }
+  await ctx.logIn(w.taro)
+  expect(ctx.pathname()).toBe('/recipes/new')
+  expect(ctx.has(ARR.MISMATCH), '捨てたことを一言で伝える').toBe(true)
+  expect(ctx.sessionStorage.holds('カレー粉'), '前の人の入力が残らない').toBe(false)
+  expect(ctx.sessionStorage.holds(oldKey), '前の人の番号札が残らない').toBe(false)
+  expect(storedRaw(ctx), '前の人の預かりの revengeOf が残らない').not.toContain('"revengeOf"')
+  if (p === 'ok') {
+    assertOpened(ctx, q, w, { note: false })
+    // parent なしの画面は空のフォーム（親の中身が入らない）。送れるよう入力する
+    if (!hasParentQ(q)) await ctx.fill(EDITED)
+    await ctx.press('投稿する')
+    await settle(6)
+    const last = posts(w.api)[posts(w.api).length - 1]
+    assertBody(last.body, q, w)
+    expect(last.headers['idempotency-key'], '前の人の番号札は使わない').not.toBe(oldKey)
+  } else if (p === 'notfound') {
+    expect(ctx.has(ARR.NOT_FOUND)).toBe(true)
+    expect(ctx.find('投稿する')).toBeNull()
+    expect(posts(w.api), '前の人の入力を、別の人が送る道がない').toHaveLength(1)
+  } else {
+    expect(ctx.has(ARR.LOAD_FAIL)).toBe(true)
+    expect(ctx.find('投稿する')).toBeNull()
+    expect(posts(w.api)).toHaveLength(1)
+  }
+}
+
+async function assertRestored(c: Cell) {
+  const q = c.クエリ as Q
+  const p = c.親 as P
+  const r = c.結果
+  const act = isActive(q)
+  const w = world()
+  const url = urlFor(q, w.parent.id)
+  const ctx = await makePending(w, q, r, url)
+  const first = posts(w.api)[0]
+  changeParent(w, p)
+  w.api.clearCalls()
+  if (r === 'unsure') await ctx.reload(url)
+  else await ctx.logIn(w.me)
+  await settle(6)
+  expect(ctx.pathname()).toBe('/recipes/new')
+  if (hasParentQ(q)) expect(w.api.detailGets(w.parent.id), '親を読まず、預かりの値で開く（親が消えていても・読み込みが失敗しても開ける）').toHaveLength(0)
+  expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
+  if (r === 'unsure') expect(ctx.has(ARR.RESTORED)).toBe(true)
+  expect(hasMark(ctx), '親の欄と revengeOf が組で戻る').toBe(act)
+  expect(ctx.has(REV.ORANGE_MARK)).toBe(false)
+  await ctx.press('投稿する')
+  await settle(6)
+  const last = posts(w.api)[posts(w.api).length - 1]
+  expect(last.headers['idempotency-key'], '同じ番号札').toBe(first.headers['idempotency-key'])
+  expect(last.body, '同じ本文（revengeOf も同じ）').toEqual(first.body)
+  expect(mineCount(w), '1 件').toBe(1)
+  expect(storedRaw(ctx), '成功したら預かりは空').not.toContain('カレー粉')
+}
+
+// ---------------------------------------------------------------- 実行：帯のボタン
+async function assertAsNewOnce(c: Cell, v: Variant) {
+  const q = c.クエリ as Q
+  const w = world()
+  const url = urlFor(q, w.parent.id)
+  const ctx = await openAt(w, url, 'ok')
+  await ctx.fill(EDITED)
+  arm(w.api, c.結果, v)
+  await ctx.press('投稿する')
+  await settle(4)
+  const firstKey = posts(w.api)[0].headers['idempotency-key']
+  await ctx.press(ctx.get(REV.AS_NEW))
+  expect(hasMark(ctx), '親を外すので revengeOf も外れる（印が消える）').toBe(false)
+  expect(ctx.has(REV.ORANGE_MARK)).toBe(false)
+  expect(ctx.has(orangeBand(w.parent.title))).toBe(false)
+  expect(ctx.read().title, '入力は残る').toBe(EDITED.title)
+  await ctx.press('投稿する')
+  await settle(4)
+  expect(posts(w.api)).toHaveLength(2)
+  const b = bodies(w.api)[1]
+  for (const k of [...PARENT_FIELD_KEYS, 'revengeOf']) expect(k in b, `ふつうの投稿に ${k} が残らない`).toBe(false)
+  expect(posts(w.api)[1].headers['idempotency-key'], '本文がちがうので番号札は新しい').not.toBe(firstKey)
+  expect(ctx.pathname()).toBe(`/recipes/${newRecipeId(w)}`)
+
+  // 外したあとの預かり：親の欄も revengeOf も入らず、開き直すとふつうの投稿として戻る
+  const w2 = world()
+  const ctx2 = await openAt(w2, url, 'ok')
+  await ctx2.fill(EDITED)
+  arm(w2.api, c.結果, v)
+  await ctx2.press('投稿する')
+  await settle(4)
+  await ctx2.press(ctx2.get(REV.AS_NEW))
+  w2.api.networkDown(isCreateCall)
+  await ctx2.press('投稿する')
+  await settle(6)
+  const raw = storedRaw(ctx2)
+  expect(raw, '外したあとの預かりに revengeOf が残らない').not.toContain('"revengeOf"')
+  expect(raw).not.toContain('"parentRecipeId"')
+  await ctx2.reload(url)
+  await settle(6)
+  expect(hasMark(ctx2), '開き直しても、リベンジ版に戻らない').toBe(false)
+  expect(ctx2.read().title).toBe(EDITED.title)
+  await ctx2.press('投稿する')
+  await settle(6)
+  const last = bodies(w2.api)[bodies(w2.api).length - 1]
+  for (const k of [...PARENT_FIELD_KEYS, 'revengeOf']) expect(k in last, k).toBe(false)
+}
+async function assertAsNew(c: Cell) {
+  for (const v of c.結果 === '400parent' ? (['badinfo', 'genLimit'] as Variant[]) : [undefined]) await assertAsNewOnce(c, v)
+}
+
+async function assertAsArrange(c: Cell) {
+  const q = c.クエリ as Q
+  for (const v of ['p400', 'p404'] as Variant[]) {
+    const w = world()
+    const ctx = await openAt(w, urlFor(q, w.parent.id), 'ok')
+    await ctx.fill(EDITED)
+    arm(w.api, '400rev', v)
+    await ctx.press('投稿する')
+    await settle(4)
+    const first = bodies(w.api)[0]
+    await ctx.press(ctx.get(REV.AS_ARRANGE))
+    await settle(6)
+    expect(posts(w.api), '「アレンジ版として投稿する」は revengeOf を外して送る').toHaveLength(2)
+    const second = bodies(w.api)[1]
+    expect('revengeOf' in second, 'revengeOf だけ外れる').toBe(false)
+    expect(second.parentRecipeId, 'parentRecipeId は残る').toBe(w.parent.id)
+    expect(second.parentVersion).toBe(first.parentVersion)
+    expect(second.parentCopy).toEqual(first.parentCopy)
+    expect(second.title, '入力は消えない').toBe(first.title)
+    expect(second.ingredients).toEqual(first.ingredients)
+    expect(second.steps).toEqual(first.steps)
+    expect(ctx.pathname()).toBe(`/recipes/${newRecipeId(w)}`)
+    expect(mineCount(w)).toBe(1)
+  }
+}
+
+async function assertCell(c: Cell) {
+  switch (c.状況) {
+    case 'plain':
+      return assertPlain(c)
+    case 'left':
+      return assertLeft(c)
+    case 'changed':
+      return assertChanged(c)
+    case 'restored':
+      return assertRestored(c)
+    case 'asNew':
+      return assertAsNew(c)
+    case 'asArrange':
+      return assertAsArrange(c)
+    default:
+      throw new Error(`知らない状況：${c.状況}`)
+  }
+}
+
+/** 実行の単位：1 マスが 1 回の実行 */
+const runs = realCells
+describe('全マスの表：実行するマスを 1 つずつ画面で確かめる（実装がまだ無い間は revenge を使うマスが落ちる）', () => {
+  it('実行するマスの数と、ここで回す数が同じ（回し忘れ・余計に回すがない）', () => {
+    expect(runs).toHaveLength(113)
+    expect(new Set(runs.map(label)).size).toBe(113)
+  })
+  it.each(runs.map((c) => [label(c), c] as const))('%s', async (_name, c) => {
+    await assertCell(c)
+  })
+})

@@ -148,7 +148,7 @@ const ME_EXACT: [string, string][] = [
 const ME_SUFFIX = '外せたか分かりません（もう一度押せます）'
 /** 画面に出す文言ではないもの（設計書が名前・状況・節・②-2 の指し示しに使っている）と、その理由 */
 const ME_NOT_A_MESSAGE: Record<string, string> = {
-  リベンジ待ち: '②-2 で足す 3 つ目のタブの名前（②-1 では作らない。4 節）',
+  リベンジ待ち: '②-2 で足したタブの名前の指し示し（2.3 節。4 節の「既定を「リベンジ待ち」にする」。画面の文は mineTabName(\'revenge\') で mineText-revenge.test.ts が確かめる）',
   '{題}': '入れ子の「「{題}」を…から外しました」のいちばん内側（埋め込む題の印。外側の文は mineRemoved が持つ）',
   数秒: '「数秒」を 8 秒と選んだ、という設計書の経緯の引用（元の言い方）',
   '外して、結果が分からない': '2 節の表の出来事の名前（mineUnsure の出どころの指し示し）',
@@ -200,9 +200,10 @@ describe('`/me` 側の文言（設計書 2.2 節の「マイ記録」の箇所�
     expect(meSec).toContain('「{YYYY-MM-DD} に入れました」')
   })
 
-  it('タブ：URL の値は staples・wants（左から）。名前は「自分の定番」「作りたい」。既定は「自分の定番」。種類（want・staple）との対応は逆にもどる', () => {
-    expect([...MINE_TABS]).toEqual(['staples', 'wants'])
-    expect(MINE_DEFAULT_TAB).toBe('staples')
+  // ②-2（2026-11-25）で直した：タブは 4 つ（revenge・staples・wants・stories）になり、既定は「リベンジ待ち」（設計書 2.3 節「タブ（4 つにする）」）。4 つ目までの文言・順番は mineText-revenge.test.ts が確かめる
+  it('タブ：URL の値は revenge・staples・wants・stories（左から）。名前は「リベンジ待ち」「自分の定番」「作りたい」「物語」。既定は「リベンジ待ち」。種類（want・staple）との対応は、定番・作りたいのタブだけ逆にもどる', () => {
+    expect([...MINE_TABS]).toEqual(['revenge', 'staples', 'wants', 'stories'])
+    expect(MINE_DEFAULT_TAB).toBe('revenge')
     expect(mineTabName('staples')).toBe('自分の定番')
     expect(mineTabName('wants')).toBe('作りたい')
     expect(meSec).toContain('`/me?tab=staples|wants`')
@@ -212,16 +213,16 @@ describe('`/me` 側の文言（設計書 2.2 節の「マイ記録」の箇所�
     expect(tabOfKind('staple')).toBe('staples')
     expect(kindOfTab('wants')).toBe('want')
     expect(kindOfTab('staples')).toBe('staple')
-    for (const t of MINE_TABS) expect(tabOfKind(kindOfTab(t))).toBe(t)
+    for (const t of ['staples', 'wants'] as const) expect(tabOfKind(kindOfTab(t))).toBe(t) // 種類を持つのは、定番・作りたいの 2 つだけ（リベンジ待ち・物語には種類がない）
     expect(mineEmpty('staples')).not.toBe(mineEmpty('wants'))
     expect(mineLoadFail('staples')).not.toBe(mineLoadFail('wants'))
   })
 
-  it('mineTabOf（?tab= の値の読み方）：ちょうど staples・wants だけ通す。空・配列・大文字・前後の空白・知らない値・文字でないものは「自分の定番」', () => {
+  it('mineTabOf（?tab= の値の読み方）：ちょうど 4 つの値だけ通す。空・配列・大文字・前後の空白・知らない値・文字でないものは「リベンジ待ち」（②-2 で既定が変わった）', () => {
     expect(mineTabOf('staples')).toBe('staples')
     expect(mineTabOf('wants')).toBe('wants') // 対：既定以外もそのまま通る（常に既定を返す実装を落とす）
     for (const bad of [undefined, null, '', 'Wants', 'WANTS', 'Staples', ' wants', 'wants ', 'want', 'staple', 'foo', ['wants'], ['wants', 'staples'], [], 1, {}, true]) {
-      expect(mineTabOf(bad), JSON.stringify(bad)).toBe('staples')
+      expect(mineTabOf(bad), JSON.stringify(bad)).toBe('revenge')
     }
     expect(meSec).toContain('空・配列・大文字を含む')
   })

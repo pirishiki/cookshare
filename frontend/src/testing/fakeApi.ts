@@ -139,7 +139,11 @@ export type FakeCook = {
   note: string
   tip: string
   createdAt: string
+  /** 3-3 ②-2：リベンジ待ちを外した日時（dismissed_at）。なし・null＝外していない */
+  dismissedAt?: string | null
 }
+/** 3-3 ②-2：リベンジ版の結びつき（revenge_links。失敗の記録 → リベンジ版 V。V が消えても行は残る）。authorId＝V の作者（消えたあとも判定できるよう写しを持つ） */
+export type FakeRevengeLink = { cookId: number; recipeId: number; authorId: number }
 export const COOK_REASON_CODES = ['taste', 'moisture', 'heat', 'other'] as const
 /** 作ってみたの道（偽のサーバー） */
 export const isCookPost = (r: FakeRequest) => r.method === 'POST' && /^\/api\/recipes\/\d+\/cooks$/.test(r.path)
@@ -177,6 +181,23 @@ export const isStaplePut = isMineChange('staple', 'PUT')
 export const isStapleDelete = isMineChange('staple', 'DELETE')
 /** GET /api/me/wants・/api/me/staples */
 export const isMineGet = (kind: MineKind) => (r: FakeRequest) => r.method === 'GET' && r.path === (kind === 'want' ? '/api/me/wants' : '/api/me/staples')
+// 3-3 ②-2：リベンジ待ち・物語・もう気にしない（api-design-stage3.md の 3 節「物語を読む」・5 節「リベンジ待ちの決まり」）
+/** GET /api/me/revenge-waiting */
+export const isRevengeGet = (r: FakeRequest) => r.method === 'GET' && r.path === '/api/me/revenge-waiting'
+/** GET /api/me/stories */
+export const isStoriesGet = (r: FakeRequest) => r.method === 'GET' && r.path === '/api/me/stories'
+/** PUT／DELETE /api/cooks/{id}/dismiss（method を渡すとその方法だけ。id を渡すとその記録だけ） */
+export const isDismissChange = (method?: 'PUT' | 'DELETE', id?: number) => (r: FakeRequest) =>
+  (r.method === 'PUT' || r.method === 'DELETE') &&
+  (method === undefined || r.method === method) &&
+  (id === undefined ? /^\/api\/cooks\/[^/]+\/dismiss$/.test(r.path) : r.path === `/api/cooks/${id}/dismiss`)
+/** 一覧は 20 件ずつ（リベンジ待ち・物語。api-design-stage3.md の 3 節・5 節） */
+export const REVENGE_PAGE = 20
+/**
+ * もう気にしない・戻すが 429 になったときの detail（テストが決めたもの）。api-design-stage3.md の 5 節は、dismiss を L1・上限で断らないと書く
+ * ＝この道の 429 は、画面の設計書（2.3 節の B 表「429（戻すだけ）」）だけにある。本物の文言は未定（報告の「設計書との食いちがい」）
+ */
+export const DISMISS_429_DETAIL = '書きこみが多すぎます。しばらく待ってから、もう一度お試しください'
 // 使えない字（U+0000・対でないサロゲート）。本物は validate.go の hasBadText
 const BAD_TEXT_RE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
@@ -990,6 +1011,82 @@ export function createFakeApi() {
     return json(204)
   }
 
+  // ---------- リベンジ待ち・物語・もう気にしない（3-3 ②-2。api-design-stage3.md の 3 節「物語を読む」・5 節「リベンジ待ちの決まり」） ----------
+  const revengeLinks: FakeRevengeLink[] = []
+  const isLive = (recipeId: number) => recipes.some((r) => r.id === recipeId)
+  const recipeRef = (c: FakeCook) => ({ id: c.recipeId, title: isLive(c.recipeId) ? recipes.find((r) => r.id === c.recipeId)!.title : c.recipeTitle, deleted: !isLive(c.recipeId) })
+  const failJson = (c: FakeCook) => ({ id: c.id, reasons: [...c.reasons], ...(c.note ? { note: c.note } : {}), createdAt: c.createdAt })
+  /** 物語が成立しているか：リンクの失敗の記録が自分の fail で、V の作者が自分で、自分が V に付けた最初の good がある。成立していれば goodCook を返す */
+  function goodOfLink(l: FakeRevengeLink, userId: number): FakeCook | null {
+    const fail = cooks.find((c) => c.id === l.cookId)
+    if (!fail || fail.userId !== userId || fail.result !== 'fail' || l.authorId !== userId) return null
+    return cooks.filter((c) => c.userId === userId && c.recipeId === l.recipeId && c.result === 'good').sort((a, b) => a.id - b.id)[0] ?? null
+  }
+  const storyFormed = (c: FakeCook) => revengeLinks.some((l) => l.cookId === c.id && goodOfLink(l, c.userId) !== null)
+  /** リベンジ待ち：自分の fail をレシピごとに最新 1 件に絞り、その 1 件が外されておらず、物語が成立していないもの。cook.id の大きい順 */
+  function waitingCooks(userId: number): FakeCook[] {
+    const latest = new Map<number, FakeCook>()
+    for (const c of cooks) if (c.userId === userId && c.result === 'fail' && (latest.get(c.recipeId)?.id ?? 0) < c.id) latest.set(c.recipeId, c)
+    return [...latest.values()].filter((c) => !c.dismissedAt && !storyFormed(c)).sort((a, b) => b.id - a.id)
+  }
+  type Story = { link: FakeRevengeLink; fail: FakeCook; good: FakeCook }
+  /** 物語：V ごとに 1 件。goodCook.id の大きい順 */
+  function storiesOf(userId: number): Story[] {
+    const out: Story[] = []
+    for (const link of revengeLinks) {
+      const good = goodOfLink(link, userId)
+      if (good && !out.some((s) => s.link.recipeId === link.recipeId)) out.push({ link, fail: cooks.find((c) => c.id === link.cookId)!, good })
+    }
+    return out.sort((a, b) => b.good.id - a.good.id)
+  }
+  /** before は半角数字だけで 1 以上（int64 まで）。なければ null、形がちがえば 'bad' */
+  function readBeforeNumber(req: FakeRequest): number | null | 'bad' {
+    const raw = new URLSearchParams(req.search).get('before') // 2 つ付いたら最初の値
+    if (raw === null) return null
+    if (!/^[1-9]\d*$/.test(raw) || BigInt(raw) > 2n ** 63n - 1n) return 'bad'
+    return Number(raw)
+  }
+  const badBefore = () => errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
+  function revengeBodyFor(userId: number, before: number | null) {
+    let rows = waitingCooks(userId)
+    if (before !== null) rows = rows.filter((c) => c.id < before)
+    const page = rows.slice(0, REVENGE_PAGE)
+    const items = page.map((c) => ({ recipe: recipeRef(c), cook: failJson(c), canRevenge: isLive(c.recipeId) }))
+    return { items, nextBefore: rows.length > REVENGE_PAGE && page.length > 0 ? page[page.length - 1].id : null }
+  }
+  function storiesBodyFor(userId: number, before: number | null) {
+    let rows = storiesOf(userId)
+    if (before !== null) rows = rows.filter((s) => s.good.id < before)
+    const page = rows.slice(0, REVENGE_PAGE)
+    const items = page.map((s) => ({
+      recipe: recipeRef(s.fail),
+      failCook: failJson(s.fail),
+      goodCook: { id: s.good.id, recipeId: s.good.recipeId, createdAt: s.good.createdAt },
+      diffRecipeId: isLive(s.link.recipeId) ? s.link.recipeId : null,
+    }))
+    return { items, nextBefore: rows.length > REVENGE_PAGE && page.length > 0 ? page[page.length - 1].good.id : null }
+  }
+  /** GET /api/me/revenge-waiting・/api/me/stories（判定の順：メソッド 405 → 札 401 → 目印 400） */
+  function listCooksOf(req: FakeRequest, which: 'revenge' | 'stories'): Response {
+    if (req.method !== 'GET') return notAllowed('GET')
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const before = readBeforeNumber(req)
+    if (before === 'bad') return badBefore()
+    return json(200, which === 'revenge' ? revengeBodyFor(u.id, before) : storiesBodyFor(u.id, before))
+  }
+  /** PUT／DELETE /api/cooks/{id}/dismiss：札 401 → 番号の形・自分の fail の記録 404（他人・good・ない）→ 204。読めない id は、どのメソッドでも 404 */
+  function changeDismiss(req: FakeRequest, rawId: string): Response {
+    const readable = /^[1-9]\d*$/.test(rawId) && BigInt(rawId) <= 2n ** 63n - 1n
+    if (req.method !== 'PUT' && req.method !== 'DELETE') return readable ? notAllowed('DELETE, PUT') : errorResponse(404, 'not_found', MSG.notFound)
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const c = readable ? cooks.find((x) => x.id === Number(rawId) && x.userId === u.id && x.result === 'fail') : undefined
+    if (!c) return errorResponse(404, 'not_found', MSG.notFound)
+    c.dismissedAt = req.method === 'PUT' ? now() : null
+    return json(204)
+  }
+
   // 差分・家系図：返事の中身はテストが仕込む（計算しない）。レシピがない・仕込みがない（＝親のないレシピ）は 404
   const diffs = new Map<number, unknown>()
   const families = new Map<number, unknown>()
@@ -1035,6 +1132,10 @@ export function createFakeApi() {
     if (path === '/api/me/received') return listReceived(req)
     if (path === '/api/me/wants') return listMine(req, 'want')
     if (path === '/api/me/staples') return listMine(req, 'staple')
+    if (path === '/api/me/revenge-waiting') return listCooksOf(req, 'revenge')
+    if (path === '/api/me/stories') return listCooksOf(req, 'stories')
+    const dismissRoute = /^\/api\/cooks\/([^/]+)\/dismiss$/.exec(path)
+    if (dismissRoute) return changeDismiss(req, dismissRoute[1])
     const mineRoute = /^\/api\/recipes\/([^/]+)\/(want|staple)$/.exec(path)
     if (mineRoute) return changeMine(req, mineRoute[2] as MineKind, mineRoute[1])
     const sub = /^\/api\/recipes\/([1-9]\d*)\/(diff|family)$/.exec(path)
@@ -1522,6 +1623,43 @@ export function createFakeApi() {
     removeMineBehindTheScenes(kind: MineKind, user: FakeUser, recipe: FakeRecipe) {
       const i = mineRows[kind].findIndex((m) => m.userId === user.id && m.recipeId === recipe.id)
       if (i >= 0) mineRows[kind].splice(i, 1)
+    },
+    // ---- リベンジ待ち・物語・もう気にしない（3-3 ②-2）----
+    /** GET /api/me/revenge-waiting・/api/me/stories の呼び出し */
+    revengeGets: () => calls.filter(isRevengeGet),
+    storiesGets: () => calls.filter(isStoriesGet),
+    /** PUT／DELETE /api/cooks/:id/dismiss の呼び出し（method・id を渡すとその分だけ） */
+    dismissCalls: (method?: 'PUT' | 'DELETE', id?: number) => calls.filter(isDismissChange(method, id)),
+    /** いまの時点の一覧の本文（{ items, nextBefore }）。呼び出しの記録に残らない・札は要らない。「成功より古い中身」を控えるのに使う。before は前の返事の nextBefore（数）か、その文字 */
+    revengeBody: (user: FakeUser, before?: string | number | null) => revengeBodyFor(user.id, before === undefined || before === null ? null : Number(before)),
+    storiesBody: (user: FakeUser, before?: string | number | null) => storiesBodyFor(user.id, before === undefined || before === null ? null : Number(before)),
+    /** 一覧が返す順の番号（リベンジ待ち＝cook.id・物語＝goodCook.id）。画面の「いまのサーバーの正しい並び」と比べる */
+    revengeIds: (user: FakeUser) => waitingCooks(user.id).map((c) => c.id),
+    storyIds: (user: FakeUser) => storiesOf(user.id).map((s) => s.good.id),
+    /** その記録を外しているか（dismissed_at があるか） */
+    isDismissed: (cookId: number) => !!cooks.find((c) => c.id === cookId)?.dismissedAt,
+    /** 別のタブ（本人）が外した・戻した状態を作る */
+    dismissBehindTheScenes(cookId: number, on = true) {
+      const c = cooks.find((x) => x.id === cookId)
+      if (!c) throw new Error(`cook ${cookId} がない`)
+      c.dismissedAt = on ? now() : null
+    },
+    /** 別のタブ（本人）が記録そのものを消した状態を作る（外す・戻すは 404。物語は good を消すと成立しなくなる） */
+    removeCookBehindTheScenes(cookId: number) {
+      const i = cooks.findIndex((x) => x.id === cookId)
+      if (i >= 0) cooks.splice(i, 1)
+    },
+    /** 失敗の記録 → リベンジ版 V の結びつき（V の作者を写しとして持つ） */
+    seedRevengeLink(p: { failCook: FakeCook; version: FakeRecipe }) {
+      revengeLinks.push({ cookId: p.failCook.id, recipeId: p.version.id, authorId: p.version.authorId })
+    },
+    /** 物語を 1 件仕込む：R への自分の失敗 → リベンジ版 V（自分の作）→ V への自分の最初の good */
+    seedStory(p: { user: FakeUser; recipe: FakeRecipe; versionTitle?: string; reasons?: string[]; note?: string }) {
+      const failCook = this.seedCook({ user: p.user, recipe: p.recipe, result: 'fail', reasons: p.reasons ?? ['moisture'], note: p.note })
+      const version = seedRecipe({ author: p.user, title: p.versionTitle ?? `${p.recipe.title}のリベンジ版` })
+      this.seedRevengeLink({ failCook, version })
+      const goodCook = this.seedCook({ user: p.user, recipe: version, result: 'good' })
+      return { failCook, version, goodCook }
     },
     /** 別のタブ（別の人）がなるほどを付けた・外した状態を作る（番号の確認はしない。コツがあれば足す） */
     thankBehindTheScenes(tipId: number, user: FakeUser, on = true) {
