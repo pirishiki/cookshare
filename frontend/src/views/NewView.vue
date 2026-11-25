@@ -70,7 +70,8 @@ const revengeOf = ref<number | null>(arrangeOpen && parentId !== null ? urlReven
 const RV = REVENGE_MSG
 /**
  * 利用者が自分で外したリベンジ版の記録の番号（「アレンジ版として投稿する」「新しいレシピとして投稿する」で revengeOf を外したとき。外していなければ null）。
- * 預かりに持たせ、ログイン画面へ移って URL の ?revenge= が残ったまま戻っても、自分で外したのに「リベンジ版としては開けませんでした」（G4）を出さない
+ * 預かりに持たせ、ログイン画面へ移って URL の ?revenge= が残ったまま戻っても、自分で外したのに「リベンジ版としては開けませんでした」（G4）を出さない。
+ * 読むのは、ログイン画面を経由して戻る預かり（draft）のときだけ。結果が分からない預かり（pending）で戻すときは読まず null のまま（日をあけて開き直した新しい入口に G4 を出す。設計書 2.3 節の G9 の箇条）
  */
 const revengeDropped = ref<number | null>(null)
 /** 持っている親の情報（番号・読んだ version・写し・タイトル）。4 つはいつもそろって入れかえる（FA5b） */
@@ -198,7 +199,9 @@ if (ownerId !== null && canRestore) {
       if (!restored) restoredDetached = screenOf(p).detached
       // revengeOf も親の欄と同じ組として、預かりのとおりに戻す（URL の revenge より預かりを優先。ない・形がちがう・「新しいレシピとして」のあとは付けない）
       if (!restored) revengeOf.value = parentId !== null && !restoredDetached ? readRevengeOf(p) : null
-      if (!restored) revengeDropped.value = parentId !== null ? readRevengeDropped(p) : null
+      // 結果が分からない預かり（pending）の revengeDropped は読まない（使わない）：自分で外した記録でも、日をあけて同じ記録の入口から開き直したときは、
+      // 押した「リベンジ版」が使われなかった（アレンジ版として戻った）ことを G4 で伝える。G4 を黙らせるのは、ログイン画面を経由して戻る預かり（draft。上の ① の復元）だけ。
+      // 預かりの書き込みは arrangeForm.ts の screenFieldsOf の 1 か所のまま（pending にも revengeDropped は書かれるが、ここでは読まない）
       // 親の欄は ① のものを先に使い、なければ預かりのもの（期限切れでも、親の欄は預かりのまま使う。決めたこと 10）
       if (parentId !== null && !restoredParent && !restoredDetached) restoredParent = readParentFields(p, parentId)
       if (isPendingExpired(p.savedAt, cs.now())) {
@@ -236,11 +239,14 @@ if (arrangeOpen && restored) restoredScreen = true
 // 外した記録と URL の記録がちがう（別の記録の入口で開いた）ときは、使われなかったことを伝える
 const revengeIgnored = props.revengeParam !== undefined && revengeOf.value === null && !(revengeDropped.value !== null && revengeDropped.value === urlRevenge)
 /**
- * 預かりに revengeOf があり、URL の revenge と番号がちがう（URL に revenge がない・読めない場合を含む）：預かりのまま戻した（番号札の本文を変えない）ことを、
- * 一言で伝える（G9。決め＝A）。同じ番号のとき・預かりに revengeOf がないときは出さない（revengeOf が null なら G4 の側。この 2 つは同時に出ない）。
+ * 預かりに revengeOf があり、URL に別の番号の revenge がある：預かりのまま戻した（番号札の本文を変えない）ことを、
+ * 一言で伝える（G9。決め＝A）。URL に revenge がない・読めないとき（下の draftRevengeNoUrl）は、比べる番号がないので「別の」と言わない一言にする。
+ * 同じ番号のとき・預かりに revengeOf がないときは出さない（revengeOf が null なら G4 の側。この 2 つは同時に出ない）。
  * ログイン画面へ移るときの預かり・結果が分からないときの預かりの両方で同じ
  */
-const draftOtherRevenge = revengeOf.value !== null && urlRevenge !== revengeOf.value
+const draftOtherRevenge = revengeOf.value !== null && urlRevenge !== null && urlRevenge !== revengeOf.value
+/** 預かりに revengeOf があり、URL に revenge がない（または読めない）：比べる番号がないので「別の」とは言わず、「リベンジ版として戻しました」（G9。再レビュー 2 回目の推奨 3） */
+const draftRevengeNoUrl = revengeOf.value !== null && urlRevenge === null
 if (restoredDetached) {
   // 「新しいレシピとして投稿する」のあとの預かり：同じ URL のまま、親なしの投稿として開く（親を読まない。決めたこと 8）
   arranging.value = false
@@ -890,8 +896,9 @@ const bandText = computed(() =>
     <p v-if="arranging && parent && revengeOf !== null"><span class="kind-revenge">{{ KIND_REVENGE_MARK }}</span></p>
     <!-- revenge を使えなかった（parent がない・読めない・預かりが revengeOf なしだった）：一言を 1 つ（G4） -->
     <p v-if="revengeIgnored" class="banner banner-notice" role="status">{{ RV.ignored }}</p>
-    <!-- 預かりに revengeOf があり、URL の revenge と番号がちがう（URL にない・読めない場合を含む）：預かりのまま戻したことを一言（静的な帯。G9） -->
+    <!-- 預かりに revengeOf があり、URL に別の番号の revenge がある：預かりのまま戻したことを一言（静的な帯。G9）。URL に revenge がない・読めないときは「別の」と言わない文言（2 つは同時に出ない） -->
     <p v-if="draftOtherRevenge" class="banner banner-notice" role="status">{{ RV.draftOther }}</p>
+    <p v-else-if="draftRevengeNoUrl" class="banner banner-notice" role="status">{{ RV.draftRestored }}</p>
     <p v-if="arranging && parent && revengeOf === null" class="arrange-band" role="status">🌱「{{ parent.title }}」をアレンジして作ります</p>
     <!-- 409・404・400（親の情報）の赤の帯。ボタンは帯の中（押す場所の近く） -->
     <div v-if="arrangeBand" ref="bandEl" class="banner banner-error arrange-fail" role="alert">

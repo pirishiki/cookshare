@@ -30,9 +30,17 @@ describe('リベンジ版の入口の文言は、設計書（screen-design-stage
   it('REV_DOC_PHRASES は全部、2.3 節にそのまま書いてある', () => {
     expect(phrasesMissingFrom(sectionOf(doc, '## 2.3 '), REV_DOC_PHRASES)).toEqual([])
   })
-  it('文言の一覧は 6 つ（足し忘れ・消し忘れがない）。青紫の印は「🔁 リベンジ版」', () => {
-    expect(REV_DOC_PHRASES).toHaveLength(6)
+  it('文言の一覧は 7 つ（足し忘れ・消し忘れがない）。青紫の印は「🔁 リベンジ版」', () => {
+    expect(REV_DOC_PHRASES).toHaveLength(7)
     expect(REV.MARK).toBe('🔁 リベンジ版')
+  })
+  it('表 C-2（自分で外した記録の番号）は、預かりの種類 × URL の番号の 4 マス（draft 2・pending 2）。new-revenge-entry.test.ts の「表 C-2」と同じ数', () => {
+    const sec = sectionOf(doc, '## 2.3 ')
+    expect(sec.split('**C-2. 自分で外した記録の番号').length - 1, '表の題は 1 つ').toBe(1)
+    const rows = sec.split('\n').filter((l) => l.startsWith('| ログイン画面を経由して戻る預かり（draft）') || l.startsWith('| 結果が分からない預かり（pending）'))
+    expect(rows).toHaveLength(4)
+    expect(rows.filter((l) => l.startsWith('| ログイン画面を経由して戻る預かり（draft）'))).toHaveLength(2)
+    expect(rows.filter((l) => l.includes('同じ番号'))).toHaveLength(2)
   })
   it('橙の印の文言は、アレンジの設計書の色の決まり（screen-design-arrange.md）に「🌱 アレンジ」としてある', () => {
     const arr = readFileSync(`${__dirname}/../../docs/screen-design-arrange.md`, 'utf8')

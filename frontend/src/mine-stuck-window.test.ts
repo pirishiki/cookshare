@@ -141,3 +141,15 @@ describe('自動読みの最中 × タブ替え（別のタブへ替えて、戻
     expect(moreReads(w, tab)).toHaveLength(1)
   })
 })
+
+// 再レビュー 2 回目の任意 4：上の「人が変わる」は同じ人の再ログインだけ。別の人 B が入る場面（B の先頭が 0 件・続きあり）を足す。
+describe('自動読みの最中 × 別の人 B が入る（ログアウト → 同じ画面のまま B がログイン）：B の先頭が 0 件・続きありなら、また 1 回だけ読む。A の古い返事は B の画面に出さない（4 つのタブ）', () => {
+  it.each(ALL_ME_TABS.map((t) => [t] as const))('%s', async (tab) => {
+    const s = await reachInFlight(tab)
+    await logoutInPlace(s.ctx)
+    expect(moreReads(s.w, tab), 'ログアウトの窓（人がいない）では、新しく読まない').toHaveLength(1)
+    headStuckOnce(s.w, tab)
+    await loginInPlace(s.ctx, s.w.other)
+    await expectReadsAgainOnce(s, tab)
+  })
+})

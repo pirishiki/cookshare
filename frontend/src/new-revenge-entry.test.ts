@@ -5,8 +5,9 @@ import { describe, it, expect, vi } from 'vitest'
 import { settle } from './testing/harness'
 import { isCreateCall, MSG } from './testing/fakeApi'
 import { holdCreate } from './testing/revengeEntryFake'
+import { readRevengeDropped } from './arrangeForm'
 import {
-  ARR, REV, SERVER, REVENGE_ID, REVENGE_ID_2, EDITED, world, urlFor, openAt, posts, bodies, hasMark, goTo, storedRaw, PENDING_KEY, noteCount, draftOtherCount, bandOf,
+  ARR, REV, SERVER, REVENGE_ID, REVENGE_ID_2, EDITED, world, urlFor, openAt, posts, bodies, hasMark, goTo, storedRaw, PENDING_KEY, DRAFT_KEY, noteCount, draftOtherCount, draftRestoredCount, bandOf,
 } from './testing/revengeEntryScenes'
 
 vi.setConfig({ testTimeout: 30000 })
@@ -115,13 +116,14 @@ describe('預かりを作ったときの開き方と、開き直したときの�
     ctx: Awaited<ReturnType<typeof pendingAt>>['ctx'],
     first: Awaited<ReturnType<typeof pendingAt>>['first'],
     url: string,
-    notes: { noteIgnored: number; draftOther: number },
+    notes: { noteIgnored: number; draftOther: number; draftRestored?: number },
   ) {
     await ctx.reload(url)
     await settle(6)
     expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
     expect(noteCount(ctx), '「リベンジ版としては開けませんでした」の数').toBe(notes.noteIgnored)
     expect(draftOtherCount(ctx), '「前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました」の数').toBe(notes.draftOther)
+    expect(draftRestoredCount(ctx), '「前に書いていた内容を、リベンジ版として戻しました」の数').toBe(notes.draftRestored ?? 0)
     await ctx.press('投稿する')
     await settle(6)
     const last = posts(w.api)[posts(w.api).length - 1]
@@ -132,8 +134,9 @@ describe('預かりを作ったときの開き方と、開き直したときの�
   }
   it('revenge つきで預けた → revenge なし（?parent= だけ）で開き直す：revengeOf つきのまま戻り、印も出る', async () => {
     const { w, ctx, first } = await pendingAt('ok')
-    // URL に revenge がない：押した記録がないので G4（無視の一言）は出さない。でも預かりの記録で戻るので、番号がちがうとして G9 の一言を 1 つ出す（再レビュー 1 回目の推奨 2・決め＝A）
-    await assertReplay(w, ctx, first, urlFor('parentOnly', w.parent.id), { noteIgnored: 0, draftOther: 1 })
+    // URL に revenge がない：押した記録がないので G4（無視の一言）は出さない。でも預かりの記録で戻るので、G9 の一言を 1 つ出す（再レビュー 1 回目の推奨 2・決め＝A）。
+    // 比べる番号がないので「別の」とは言わず、「リベンジ版として戻しました」（再レビュー 2 回目の推奨 3・決め＝A）
+    await assertReplay(w, ctx, first, urlFor('parentOnly', w.parent.id), { noteIgnored: 0, draftOther: 0, draftRestored: 1 })
     expect(first.body.revengeOf).toBe(REVENGE_ID)
     expect(hasMark(ctx)).toBe(true)
   })
@@ -261,5 +264,208 @@ describe('自分で外した記録（7）と、戻った URL の記録（8）が
     expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
     expect(hasMark(ctx)).toBe(false)
     expect(noteCount(ctx), '外したのは 7。押した 8 は使われなかったので、伝える').toBe(1)
+  })
+})
+
+// ---------------------------------------------------------------- 再レビュー 2 回目の推奨 1・2（変異 B・D）・推奨 3
+// 表 C-2（設計書 2.3 節「リベンジ版を作る入口」の表 C の下）：自分で外した記録の番号（revengeDropped）× 預かりの種類 × URL の番号。
+// 決め＝A：revengeDropped は、ログイン画面を経由して戻る預かり（draft）のときだけ G4 を黙らせる。結果が分からない預かり（pending）は使わない（G4 を出す）。
+type Route = 'draft' | 'pending'
+type UrlKind = 'same' | 'other'
+/** 表 C-2 の 4 マス：[預かりの種類, URL の番号, 期待する G4 の数] */
+const TABLE_C2: readonly [Route, UrlKind, number][] = [
+  ['draft', 'same', 0],
+  ['draft', 'other', 1],
+  ['pending', 'same', 1],
+  ['pending', 'other', 1],
+]
+const URL_NUM: Record<UrlKind, number> = { same: REVENGE_ID, other: REVENGE_ID_2 }
+
+/** 「新しいレシピとして投稿する」→ 401：ログイン画面にいる（預かりは draft）。revengeDropped=7 が入っている */
+async function droppedByDraft(w: ReturnType<typeof world>) {
+  const ctx = await openAt(w, urlFor('ok', w.parent.id), 'ok')
+  await ctx.fill(EDITED)
+  w.api.replyCreate(404, 'not_found', MSG.notFound, { parentRecipeId: ARR.NOT_FOUND })
+  await ctx.press('投稿する')
+  await settle(4)
+  await ctx.press(ctx.get(REV.AS_NEW))
+  w.api.revokeAllSessions()
+  await ctx.press('投稿する')
+  await settle(6)
+  expect(ctx.pathname()).toBe('/login')
+  expect(storedRaw(ctx), '前提：預かりに外した記録の番号が入っている（確かめが空振りでない）').toContain(`"revengeDropped":${REVENGE_ID}`)
+  return ctx
+}
+/** 「アレンジ版として投稿する」→ 結果が分からない：預かりは pending。書かれた revengeDropped=7 を、戻すときは使わない */
+async function droppedByPending(w: ReturnType<typeof world>) {
+  const ctx = await openAt(w, urlFor('ok', w.parent.id), 'ok')
+  await ctx.fill(EDITED)
+  w.api.replyCreate(400, 'invalid', MSG.invalid, { revengeOf: SERVER.revOtherRecipe })
+  await ctx.press('投稿する')
+  await settle(4)
+  w.api.networkDown(isCreateCall)
+  await ctx.press(ctx.get(REV.AS_ARRANGE))
+  await settle(6)
+  expect(storedRaw(ctx), '前提：預かりに外した記録の番号が入っている（確かめが空振りでない）').toContain(`"revengeDropped":${REVENGE_ID}`)
+  expect(storedRaw(ctx), '前提：revengeOf は外れている').not.toContain('"revengeOf"')
+  return ctx
+}
+
+describe('表 C-2：自分で外した記録の番号 × 預かりの種類 × URL の番号（draft のときだけ G4 を黙らせる。pending は使わない）', () => {
+  it.each(TABLE_C2.map(([route, url, n]) => [`${route}×番号が${url === 'same' ? '同じ' : 'ちがう'}`, route, url, n] as const))('%s', async (_name, route, url, expected) => {
+    const w = world()
+    const target = `/recipes/new?parent=${w.parent.id}&revenge=${URL_NUM[url]}`
+    let ctx
+    if (route === 'draft') {
+      ctx = await droppedByDraft(w)
+      await ctx.router.push(target)
+      await settle(4)
+      await ctx.logIn(w.me)
+    } else {
+      ctx = await droppedByPending(w)
+      await ctx.reload(target) // 日をあけて、マイ記録の同じ記録から開き直した
+    }
+    await settle(6)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
+    expect(hasMark(ctx), '自分で外したので、リベンジ版には戻らない').toBe(false)
+    expect(noteCount(ctx), 'G4 の一言の数').toBe(expected)
+    expect(draftOtherCount(ctx)).toBe(0)
+    expect(draftRestoredCount(ctx)).toBe(0)
+  })
+  it('pending で外して開き直すと G4 が出ても、そのまま送ると預かりの本文（revengeOf なし）で送る（押した「リベンジ版」は使われないことを伝えただけ）', async () => {
+    const w = world()
+    const ctx = await droppedByPending(w)
+    const first = posts(w.api)[posts(w.api).length - 1]
+    await ctx.reload(urlFor('ok', w.parent.id))
+    await settle(6)
+    expect(noteCount(ctx)).toBe(1)
+    await ctx.press('投稿する')
+    await settle(6)
+    const last = posts(w.api)[posts(w.api).length - 1]
+    expect(last.headers['idempotency-key'], '同じ番号札').toBe(first.headers['idempotency-key'])
+    expect(last.body, '同じ本文').toEqual(first.body)
+    expect('revengeOf' in last.body).toBe(false)
+  })
+})
+
+describe('G9 の一言の文言：URL に revenge がない・読めない・別の番号の 3 通りで分かれる（再レビュー 2 回目の推奨 3）', () => {
+  it.each([
+    ['URL に revenge がない', (pid: number) => `/recipes/new?parent=${pid}`, { draftOther: 0, draftRestored: 1 }],
+    ['URL の revenge が読めない（abc）', (pid: number) => `/recipes/new?parent=${pid}&revenge=abc`, { draftOther: 0, draftRestored: 1 }],
+    ['URL の revenge が別の番号（8）', (pid: number) => `/recipes/new?parent=${pid}&revenge=${REVENGE_ID_2}`, { draftOther: 1, draftRestored: 0 }],
+  ] as const)('%s', async (_name, urlOf, want) => {
+    const w = world()
+    const ctx = await openAt(w, urlFor('ok', w.parent.id), 'ok')
+    await ctx.fill(EDITED)
+    w.api.networkDown(isCreateCall)
+    await ctx.press('投稿する')
+    await settle(6)
+    await ctx.reload(urlOf(w.parent.id))
+    await settle(6)
+    expect(draftOtherCount(ctx), '「別の失敗の記録の…」').toBe(want.draftOther)
+    expect(draftRestoredCount(ctx), '「リベンジ版として戻しました」（「別の」なし）').toBe(want.draftRestored)
+    expect(noteCount(ctx), 'G4 は出さない（預かりに revengeOf がある）').toBe(0)
+    expect(hasMark(ctx)).toBe(true)
+  })
+  it('文言どうしは取りちがえない（「別の」あり・なしは、互いの部分文字列でない）', () => {
+    expect(REV.NOTE_DRAFT_OTHER.includes(REV.NOTE_DRAFT_RESTORED)).toBe(false)
+    expect(REV.NOTE_DRAFT_RESTORED.includes(REV.NOTE_DRAFT_OTHER)).toBe(false)
+    expect(REV.NOTE_DRAFT_RESTORED).not.toContain('別の')
+  })
+})
+
+describe('readRevengeDropped の読み方（変異 D：形のちがい・古い版の預かり）', () => {
+  it.each([
+    ['正の整数', 7, 7],
+    ['最大の安全な整数', Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
+    ['0', 0, null],
+    ['負', -3, null],
+    ['小数', 1.5, null],
+    ['文字の数', '7', null],
+    ['文字', 'abc', null],
+    ['null', null, null],
+    ['真偽', true, null],
+    ['配列', [7], null],
+    ['安全でない大きな数', 1e21, null],
+    ['NaN', NaN, null],
+  ] as const)('%s → %s', (_n, v, want) => {
+    expect(readRevengeDropped({ revengeDropped: v })).toBe(want)
+  })
+  it('欄がない（古い版の預かり）・オブジェクトでない・null は null（壊れない）', () => {
+    expect(readRevengeDropped({ revengeOf: 7 })).toBeNull()
+    expect(readRevengeDropped({})).toBeNull()
+    expect(readRevengeDropped(null)).toBeNull()
+    expect(readRevengeDropped(undefined)).toBeNull()
+    expect(readRevengeDropped('7')).toBeNull()
+    expect(readRevengeDropped(7)).toBeNull()
+  })
+})
+
+/** 保存された預かりの revengeDropped を、入れ子のどこにあっても書きかえる（value が undefined なら欄ごと消す＝古い版の預かり） */
+function setDropped(v: unknown, value: unknown): unknown {
+  if (Array.isArray(v)) return v.map((x) => setDropped(x, value))
+  if (v && typeof v === 'object') {
+    const o: Record<string, unknown> = {}
+    for (const [k, x] of Object.entries(v)) {
+      if (k === 'revengeDropped') {
+        if (value !== undefined) o[k] = value
+      } else o[k] = setDropped(x, value)
+    }
+    return o
+  }
+  return v
+}
+
+describe('壊れた・古い版の revengeDropped を持つ預かり（draft）が戻っても、画面は壊れず、G4 を出す側に倒れる', () => {
+  it.each([
+    ['欄がない（古い版の預かり）', undefined],
+    ['文字', 'abc'],
+    ['0', 0],
+    ['負', -7],
+    ['小数', 7.5],
+    ['文字の 7', '7'],
+    ['null', null],
+  ] as const)('%s：入力は戻り、自分で外したとは見なさず G4 を 1 つ出す', async (_n, value) => {
+    const w = world()
+    const ctx = await droppedByDraft(w)
+    const raw = ctx.sessionStorage.getItem(DRAFT_KEY)
+    expect(raw).not.toBeNull()
+    ctx.sessionStorage.setItem(DRAFT_KEY, JSON.stringify(setDropped(JSON.parse(raw!), value)))
+    await ctx.logIn(w.me)
+    await settle(6)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.read().title, '壊れずに入力が戻る').toBe(EDITED.title)
+    expect(hasMark(ctx)).toBe(false)
+    expect(noteCount(ctx), '外した記録の番号が読めないので、G4 を出す側（黙らせない）').toBe(1)
+  })
+  it('対：正しい番号（7）のままなら、G4 は 0（上の 7 つが「読めないから出た」ことの確かめ）', async () => {
+    const w = world()
+    const ctx = await droppedByDraft(w)
+    await ctx.logIn(w.me)
+    await settle(6)
+    expect(noteCount(ctx)).toBe(0)
+  })
+})
+
+describe('revengeDropped は親の欄と同じ組として扱われる（変異 B）：親を外す一覧から漏れると、ふつうの投稿の預かりに残る', () => {
+  it('親が見つからず「新しいレシピを書く」へ移す：ふつうの投稿の預かりに revengeDropped が残らない（対：移す前の預かりには入っている）', async () => {
+    const w = world()
+    const url = urlFor('ok', w.parent.id)
+    const ctx = await droppedByPending(w)
+    // 預かりの親の写しだけを壊す（親を読み直す道に入る）。親はもう無い
+    const raw = ctx.sessionStorage.getItem(PENDING_KEY)
+    expect(raw).not.toBeNull()
+    expect(raw!, '対：移す前の預かりには revengeDropped がある').toContain('"revengeDropped"')
+    ctx.sessionStorage.setItem(PENDING_KEY, JSON.stringify(dropDeep(JSON.parse(raw!), ['parentCopy'])))
+    w.api.removeBehindTheScenes(w.parent.id)
+    await ctx.reload(url)
+    expect(ctx.has(ARR.NOT_FOUND), '親が見つからない画面').toBe(true)
+    await ctx.press(ARR.NEW_LINK)
+    await settle(4)
+    expect(ctx.pathname()).toBe('/recipes/new')
+    expect(ctx.read().title, '預かりの入力が、ふつうの投稿に戻る').toBe(EDITED.title)
+    expect(storedRaw(ctx), 'ふつうの投稿の預かりに、親の欄と一緒に revengeDropped も残らない').not.toContain('revengeDropped')
+    expect(storedRaw(ctx), '入力は預かりに残っている（空振りでない）').toContain('カレー粉')
   })
 })

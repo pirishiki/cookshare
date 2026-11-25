@@ -155,8 +155,10 @@ export function readRevengeDropped(x: unknown): number | null {
 export const REVENGE_MSG = {
   /** revenge を使えなかったとき（parent がない・読めない）に、画面の上に出す一言（G4） */
   ignored: 'リベンジ版としては開けませんでした',
-  /** 預かりに revengeOf があり、URL の revenge と番号がちがうとき（URL に revenge がない・読めない場合を含む）、預かりのまま戻したことを伝える一言（G9。決め＝A） */
+  /** 預かりに revengeOf があり、URL に別の番号の revenge があるとき、預かりのまま戻したことを伝える一言（G9。決め＝A） */
   draftOther: '前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました',
+  /** 預かりに revengeOf があり、URL に revenge がない・読めないとき、預かりのまま戻したことを伝える一言（G9。比べる番号がないので「別の」と言わない。再レビュー 2 回目の推奨 3・決め＝A） */
+  draftRestored: '前に書いていた内容を、リベンジ版として戻しました',
   /** 400／404 の fields.revengeOf の赤の帯（G5。サーバーの文言はその下にそのまま出す） */
   band: 'この失敗の記録からは、リベンジ版を作れません',
   /** 帯のボタン：revengeOf を外して送る（入力と親の欄は残す） */

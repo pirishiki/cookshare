@@ -55,6 +55,23 @@ describe('決めたこと 21：別の画面の預かりで上書きするとき'
     expect(p.revengeOf, 'revengeOf が一緒に移る').toBe(12)
   })
 
+  it('自分で外した記録の番号（revengeDropped）つきの預かり → 一覧へ。番号もそのまま移る（変異 B：keepDisplaced の移し替えから漏れない。移した先でも預かりの中身は変えない）', () => {
+    const { cs } = make()
+    cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('外した'), arrangeOf: 7, parentRecipeId: 7, parentVersion: 3, parentCopy: { ingredients: [], steps: [] }, parentTitle: '親', revengeDropped: 12 })
+    cs.draft.save({ userId: 1, kind: 'edit', recipeId: 9, version: 2, form: FORM('編集') })
+    const p = cs.pendingPost.find('k1') as any
+    expect(p.form.title).toBe('外した')
+    expect(p.revengeDropped, 'revengeDropped が一緒に移る').toBe(12)
+    expect('revengeOf' in p, '外した記録は revengeOf ではない').toBe(false)
+  })
+
+  it('revengeDropped のない預かりを移したあとの一覧の預かりにも、revengeDropped は付かない（対）', () => {
+    const { cs } = make()
+    cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('アレンジ'), arrangeOf: 7, parentRecipeId: 7, parentVersion: 3, parentCopy: { ingredients: [], steps: [] }, parentTitle: '親' })
+    cs.draft.save({ userId: 1, kind: 'edit', recipeId: 9, version: 2, form: FORM('編集') })
+    expect('revengeDropped' in (cs.pendingPost.find('k1') as any)).toBe(false)
+  })
+
   it('revengeOf のない投稿の預かりを移したあとの一覧の預かりにも、revengeOf は付かない（対）', () => {
     const { cs } = make()
     cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('アレンジ'), arrangeOf: 7, parentRecipeId: 7, parentVersion: 3, parentCopy: { ingredients: [], steps: [] }, parentTitle: '親' })

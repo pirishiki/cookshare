@@ -18,7 +18,7 @@ import { isCreateCall, isDetailGet, MSG, type FakeApi } from './testing/fakeApi'
 import { sectionOf, matrixAxesAfter } from './testing/tipsDoc'
 import { crossProduct, classify, type Cell, type Row } from './testing/matrixRows'
 import {
-  ARR, REV, SERVER, REVENGE_ID, REVENGE_ID_2, UNREADABLE_VALUES, EDITED, world, urlFor, openAt, posts, bodies, hasMark, noteCount, draftOtherCount, bandOf, alertText, goTo, storedRaw, orangeBand,
+  ARR, REV, SERVER, REVENGE_ID, REVENGE_ID_2, UNREADABLE_VALUES, EDITED, world, urlFor, openAt, posts, bodies, hasMark, noteCount, draftOtherCount, draftRestoredCount, bandOf, alertText, goTo, storedRaw, orangeBand,
   isActive, hasParentQ, type Q, type P, type World,
 } from './testing/revengeEntryScenes'
 import { holdCreate, replyRevenge400, replyRevenge404, revenge400Body } from './testing/revengeEntryFake'
@@ -559,6 +559,7 @@ async function assertRestored(c: Cell) {
   if (r === 'unsure') expect(ctx.has(ARR.RESTORED)).toBe(true)
   expect(hasMark(ctx), '親の欄と revengeOf が組で戻る').toBe(act)
   expect(draftOtherCount(ctx), '同じ番号（URL の revenge と預かりの revengeOf が同じ）・預かりに revengeOf がないときは、「別の失敗の記録のリベンジ版として戻しました」を出さない').toBe(0)
+  expect(draftRestoredCount(ctx), '同じ番号・預かりに revengeOf がないときは、「…リベンジ版として戻しました」も出さない').toBe(0)
   expect(ctx.has(REV.ORANGE_MARK)).toBe(false)
   await ctx.press('投稿する')
   await settle(6)
@@ -613,7 +614,9 @@ async function assertAsNewOnce(c: Cell, v: Variant) {
   await ctx2.reload(url)
   await settle(6)
   expect(hasMark(ctx2), '開き直しても、リベンジ版に戻らない').toBe(false)
-  expect(noteCount(ctx2), '開き直した画面：自分で外したときは出さない・最初から読めない revenge は開いたときと同じ 1 つ').toBe(q === 'unreadable' ? 1 : 0)
+  // 結果が分からない預かり（pending）で戻る：自分で外した記録の番号（revengeDropped）は使わない（表 C-2。再レビュー 2 回目の推奨 1・決め＝A）。
+  // URL に revenge があれば（正しい・読めない）G4 を 1 つ出す（日をあけた新しい入口に、押した「リベンジ版」が使われなかったことを伝える）。URL に revenge がなければ 0
+  expect(noteCount(ctx2), '開き直した画面（pending）：URL に revenge があれば G4 を 1 つ出す（自分で外した番号は使わない）').toBe(q === 'parentOnly' ? 0 : 1)
   expect(ctx2.read().title).toBe(EDITED.title)
   await ctx2.press('投稿する')
   await settle(6)
@@ -692,7 +695,10 @@ async function assertMismatch(c: Cell) {
   expect(w.api.detailGets(w.parent.id), '親を読まず、預かりの値で開く').toHaveLength(0)
   expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
   expect(hasMark(ctx), '預かりのまま、リベンジ版で戻る').toBe(true)
-  expect(draftOtherCount(ctx), '「前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました」を 1 つ出す（URL に revenge がない・読めないときも）').toBe(1)
+  // URL に別の番号の revenge がある：「別の失敗の記録の…」。URL に revenge がない・読めない：「別の」と言わず「リベンジ版として戻しました」（推奨 3・決め＝A）
+  const otherNum = c.クエリ === 'ok'
+  expect(draftOtherCount(ctx), '「…別の失敗の記録のリベンジ版として戻しました」は、URL に別の番号の revenge があるときだけ 1 つ').toBe(otherNum ? 1 : 0)
+  expect(draftRestoredCount(ctx), '「…リベンジ版として戻しました」は、URL に revenge がない・読めないときだけ 1 つ').toBe(otherNum ? 0 : 1)
   expect(noteCount(ctx), '「リベンジ版としては開けませんでした」は出さない（事実でない）').toBe(0)
   expect(ctx.has(REV.ORANGE_MARK)).toBe(false)
   await ctx.press('投稿する')
@@ -776,7 +782,8 @@ async function assertAsArrange2(c: Cell) {
     await settle(6)
     expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
     expect(hasMark(ctx), '外したあとの本文のまま。リベンジ版に戻らない').toBe(false)
-    expect(noteCount(ctx), '自分で外したので、事実でない「リベンジ版としては開けませんでした」を出さない（URL にはまだ revenge がある）').toBe(0)
+    // 結果が分からない預かり（pending）：自分で外した番号は使わない（表 C-2）。URL の revenge（7）は使われなかったので、G4 を 1 つ出す
+    expect(noteCount(ctx), '結果が分からない預かりで戻ったので、URL の revenge が使われなかったことを G4 で伝える（自分で外した番号は使わない）').toBe(1)
     await ctx.press('投稿する')
     await settle(6)
     const last = posts(w.api)[posts(w.api).length - 1]
