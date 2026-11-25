@@ -18,7 +18,8 @@ import {
   pressDismissHeld, pressUndoHeld, dismissRow, switchUserTo, everyMeTrace, strayMeMessages, strayRevengeMessages, meTraceCount, selectedTabs, urlOf, alertText, shownRevengeLeft, revengeLeftFor,
   shownTitle, type MineTab,
 } from './testing/mineScenes'
-import { MINE_RECORD_GONE, MINE_RESTORE_UNSURE, MINE_DISMISS_UNSURE, MINE_REVENGE_DISABLED_WHY, mineDismissed } from './mineText'
+import { removeRow, seedMineList, kindOfTab, panelHas, moreBtn, isTabMoreRead } from './testing/mineScenes'
+import { MINE_LOADING, mineEmpty, MINE_RECORD_GONE, MINE_RECIPE_GONE, MINE_RESTORE_UNSURE, MINE_DISMISS_UNSURE, MINE_REVENGE_DISABLED_WHY, mineDismissed } from './mineText'
 
 const doc = readFileSync(`${__dirname}/../../docs/screen-design-stage3.md`, 'utf8')
 const sec22 = sectionOf(doc, '## 2.2 ')
@@ -36,13 +37,13 @@ const AXES = {
   結果: ['204', 'unsure', '404', '401r', '401n', '429'],
   状況: ['here', 'left', 'changed', 'tabswitch', 'reread'],
   順番: ['none', 'before', 'after'],
-  対象: ['ordinary', 'deleted', 'sibling', 'first', 'gone'],
+  対象: ['ordinary', 'deleted', 'sibling', 'first', 'gone', 'last'],
 } as const
 const DOC_B_HEAD: Record<'出来事' | '結果' | '状況' | '対象', readonly string[]> = {
   出来事: ['もう気にしない', '戻す'],
   結果: ['204', '結果が分からない', '404', '401（取り直せる）', '401（取り直せない）', '429（戻すだけ'],
   状況: ['この画面にいる同じ人', '離れた', '人が変わった', 'タブを替えた', '読み直した'],
-  対象: ['普通の行', '削除済みのレシピの行', '同じレシピの別の記録の一言が出ている', '別のタブで先に外されていた', '外した記録が戻す前に消された'],
+  対象: ['普通の行', '削除済みのレシピの行', '同じレシピの別の記録の一言が出ている', '別のタブで先に外されていた', '外した記録が戻す前に消された', '全件外して空（続きあり）'],
 }
 const DOC_ORDER_AXIS = '順番（状況が「読み直した」のとき）'
 
@@ -65,7 +66,36 @@ function withOrder(rows: Row[]): Row[] {
         ],
   )
 }
-const ROWS: Row[] = withOrder([
+const LAST = ['last']
+const NOT_HERE = ['left', 'changed', 'tabswitch', 'reread']
+/**
+ * 「全件外して空・続きあり」（先頭の 20 件の最後の 1 行を外して、行が 0 件・続きが残る。指摘 4）：この対象は、同じ画面にいる同じ人が、外す（204・404・401 取り直せる）で空にする形だけを確かめる。
+ * 順番・状況の軸は、ふつうの行と同じ判定を通る（外す・戻すの成功のあとに届く返事・離れた・人が変わった・タブを替えた は、ほかの対象のマスで確かめる）。withOrder の外に置く
+ */
+const LAST_ROWS: Row[] = [
+  { name: '全件外して空×もう気にしない×204・404・401（取り直せる）×この画面', m: { 出来事: ['dismiss'], 対象: LAST, 結果: ['204', '404', '401r'], 状況: ['here'], 順番: ['none'] } },
+  {
+    name: 'ありえない：全件外して空×もう気にしない×外れない結果',
+    m: { 出来事: ['dismiss'], 対象: LAST, 結果: ['unsure', '401n'] },
+    impossible: '結果が分からない・401（取り直せない）では、行が外れずに残る（ログイン画面へ移る）ので、行が 0 件にならない（空になるのは、外すが 204・404 で確定したとき）',
+  },
+  {
+    name: 'ありえない：全件外して空×もう気にしない×この画面×順番',
+    m: { 出来事: ['dismiss'], 対象: LAST, 結果: ['204', '404', '401r'], 状況: ['here'], 順番: ['before', 'after'] },
+    impossible: '読み直していない状況には、読み直しの返事がないので、前・あとの順番がない',
+  },
+  {
+    name: 'ありえない：全件外して空×もう気にしない×この画面以外',
+    m: { 出来事: ['dismiss'], 対象: LAST, 結果: ['204', '404', '401r'], 状況: NOT_HERE },
+    impossible: '離れた・人が変わった・タブを替えた・読み直した は、ふつうの行と同じ判定を通る（離れた先の一言・人が変わったとき・順番は、普通の行のマスで確かめる）。空になったあとの続きの自動読みと離れる場面は、一覧の表 A の「全件外して空で、続きを自動で読んでいる間に離れた」で確かめる',
+  },
+  {
+    name: 'ありえない：全件外して空×戻す',
+    m: { 出来事: ['restore'], 対象: LAST },
+    impossible: '「戻す」は、外したあとの一言から押す。外した直後の自動読みの間（読み込み中の表示）に押す場面は、一言の「戻す」の動き（普通の行のマス）と同じ。空の文と「もっと見る」が出ないことは、もう気にしないのマスで確かめる',
+  },
+]
+const ROWS: Row[] = [...withOrder([
   // ありえない（理由つき。ありえないマスは実行しない）
   {
     name: 'ありえない：もう気にしないの 429',
@@ -103,7 +133,7 @@ const ROWS: Row[] = withOrder([
   { name: 'もう気にしない×別のタブで先に外されていた×204', m: { 出来事: ['dismiss'], 対象: ['first'], 結果: ['204'] } },
   { name: '戻す×普通・削除済みのレシピ・別の記録の一言×204・分からない・401・429', m: { 出来事: ['restore'], 対象: LIVE, 結果: ['204', 'unsure', '401r', '401n', '429'] } },
   { name: '戻す×消された×404・401（取り直せる）', m: { 出来事: ['restore'], 対象: ['gone'], 結果: ['404', '401r'] } },
-])
+]), ...LAST_ROWS]
 const label = (c: Cell) => `${c.出来事}×${c.結果}×${c.状況}×${c.順番}×${c.対象}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
 const result = classify(cells, ROWS)
@@ -137,8 +167,8 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
   })
 
   it('軸の直積は 出来事 × 結果 × 状況 × 順番 × 対象 のマス。どのマスも、ちょうど 1 行に当たる。どのマスにも当たらない行はない', () => {
-    expect(cells).toHaveLength(2 * 6 * 5 * 3 * 5)
-    expect(cells).toHaveLength(900)
+    expect(cells).toHaveLength(2 * 6 * 5 * 3 * 6)
+    expect(cells).toHaveLength(1080)
     expect(result.unmatched.map(label), '表にないマス').toEqual([])
     expect(result.multi.map((m) => `${label(m.cell)}：${m.rows.join('・')}`), '2 行に当たるマス').toEqual([])
     expect(result.unusedRows, '使われない行').toEqual([])
@@ -146,9 +176,10 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
 
   it('ありえないマスと実際に確かめるマスの数（ちょうど）。ありえない行には、どれも理由がある（空でない）', () => {
     // 確かめるマス：（もう気にしない 3×5＋1＝16・戻す 3×5＋2＝17 の 33 通り）×（読み直さない状況 4×none ＋ 読み直した 1×前・あと 2）6 ＝ 198。実行は 1 マス 1 回
-    expect(realCells).toHaveLength(198)
-    expect(impossible.size).toBe(702)
-    expect(runs).toHaveLength(198)
+    // ＋ 全件外して空（続きあり）：もう気にしない×204・404・401（取り直せる）×この画面 3 ＝ 201
+    expect(realCells).toHaveLength(201)
+    expect(impossible.size).toBe(879)
+    expect(runs).toHaveLength(201)
     for (const r of ROWS.filter((x) => x.name.startsWith('ありえない'))) expect(r.impossible?.trim().length ?? 0, `${r.name} の理由`).toBeGreaterThan(20)
     expect(ROWS.filter((r) => !r.name.startsWith('ありえない') && r.impossible)).toEqual([])
     expect(ROWS.filter((r) => r.impossible)).toHaveLength(ROWS.filter((r) => r.name.startsWith('ありえない')).length)
@@ -157,7 +188,8 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
   it('確かめるマスは、全部の値に当たる（どの値も空振りでない）。対象ごとの数もちょうど。順番は、読み直した状況のときだけ前・あと', () => {
     for (const axis of ['出来事', '結果', '状況', '順番', '対象'] as const)
       for (const v of AXES[axis]) expect(realCells.filter((c) => c[axis] === v).length, `${axis}=${v}`).toBeGreaterThan(0)
-    expect(realCells.filter((c) => c.出来事 === 'dismiss')).toHaveLength(96)
+    expect(realCells.filter((c) => c.出来事 === 'dismiss')).toHaveLength(99)
+    expect(realCells.filter((c) => c.対象 === 'last')).toHaveLength(3)
     expect(realCells.filter((c) => c.出来事 === 'restore')).toHaveLength(102)
     for (const t of LIVE) expect(realCells.filter((c) => c.対象 === t), t).toHaveLength(60)
     expect(realCells.filter((c) => c.対象 === 'first')).toHaveLength(6)
@@ -170,8 +202,41 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
 // ---------------------------------------------------------------- 1 マスの実行
 const unauthorized = { code: 'unauthorized', detail: MSG.unauthorized }
 
+/** 先頭の 20 件の最後の 1 行を外して、行が 0 件・続きが残る：空の文も「もっと見る」も出さず、続きを自動で読む（設計書 2.2 節「読み進め」の末尾） */
+async function assertLastCell(res: string) {
+  const tab = TAB
+  const w = mineWorld()
+  const list = seedTabList(w, tab, 45)
+  const ctx = await openMe(w, tab)
+  for (const id of list.ids.slice(0, 19)) await dismissRow(ctx, id) // 19 件を先に外す（行が 1 件残る）
+  const last = list.ids[19]
+  const lastTitle = list.recipes[19].title
+  expect(meRows(ctx, tab), '前提：行が 1 件残っている').toEqual([last])
+  expect(moreBtn(ctx), '前提：続きがある（「もっと見る」が出ている）').not.toBeNull()
+  const moreGate = w.api.hold(isTabMoreRead(tab))
+  if (res === '404') w.api.removeCookBehindTheScenes(last) // 記録が消えた古い画面から
+  w.api.clearCalls()
+  const gate = await pressDismissHeld(ctx, w.api, last)
+  if (res === '204') gate.release()
+  else if (res === '404') gate.respond(404, { code: 'not_found', detail: MSG.notFound })
+  else gate.respond(401, unauthorized) // 取り直せる 401：取り直してやり直し、204
+  await settle(12)
+  expect(meRows(ctx, tab), '行が 0 件').toEqual([])
+  expect(noteText(ctx, tab, last), '外した一言').toContain(squash(res === '404' ? MINE_RECORD_GONE : mineDismissed(lastTitle)))
+  expect(moreGate.pending, '続きを自動で 1 回読む（要求が止まっている）').toBe(1)
+  expect(panelHas(ctx, MINE_LOADING), '読み込み中の表示').toBe(true)
+  expect(panelHas(ctx, mineEmpty(tab)), '空の文を出さない（続きが残っているのに「ない」と言わない）').toBe(false)
+  expect(moreBtn(ctx), '「もっと見る」と同時に出さない').toBeNull()
+  moreGate.releaseAll()
+  await settle(10)
+  expect(meRows(ctx, tab), '続きの中身が出る').toEqual(list.ids.slice(20, 40))
+  expect(tabReads(w.api, tab).filter((r) => r.query.before !== undefined), '続きの自動読みは 1 回').toHaveLength(1)
+  expect(panelHas(ctx, mineEmpty(tab))).toBe(false)
+}
+
 async function assertDismissCell(run: Run) {
   const { c, order } = run
+  if (c.対象 === 'last') return assertLastCell(c.結果)
   const tab = TAB
   const otherTab: MineTab = 'staples'
   const [ev, res, st, tg] = [c.出来事, c.結果, c.状況, c.対象]
@@ -396,6 +461,7 @@ async function assertDismissCell(run: Run) {
       expect(w.api.isDismissed(target)).toBe(false)
       if (st === 'reread') expect(meRows(ctx, tab), '古い中身（戻す前）で上書きしない').toContain(target)
     } else if (restoreEnd === '404') {
+      expect(meRows(ctx, tab), '戻す 404 のあとは、一覧を先頭から読み直した中身で置きかわる（設計書 2.3 節）').toEqual(tabHead(w.api, tab, w.me))
       expect(noteText(ctx, tab, target)).toContain(squash(MINE_RECORD_GONE))
       expect(restoreBtn(ctx, tab, target), '「戻す」は消す').toBeNull()
       expect(noteText(ctx, tab, target), '外しました の文は置きかえる').not.toContain(squash(mineDismissed(shown)))
@@ -423,5 +489,66 @@ async function assertDismissCell(run: Run) {
 describe('全マスの表：確かめるマスを 1 つずつ画面で実行する', () => {
   it.each(runs.map((r) => [r.name, r] as const))('%s', async (_name, run) => {
     await assertDismissCell(run)
+  })
+})
+
+// ---------------------------------------------------------------- 戻す×404 のあとの読み直し（設計書 2.3 節「もう気にしない・戻す」：戻す 404 のあとも一覧を先頭から読み直す）
+describe('戻す×404：読み直しが 1 回あり、先頭の中身で置きかわる（外すの 404 が「成功が確定した」と数えるのと同じにそろえる）', () => {
+  it('リベンジ待ち：同じレシピの c1・c2。c2 を外して一言が出ている間に c2 が消え、戻す 404 → 読み直しが 1 回あり、c1 が一覧に出る', async () => {
+    const w = mineWorld()
+    const list = seedTabList(w, 'revenge', 2) // 別のレシピの行 2 つ
+    const recipe = w.api.seedRecipe({ author: w.owner, title: '同じレシピ' })
+    const c1 = w.api.seedCook({ user: w.me, recipe, result: 'fail', reasons: ['moisture'] })
+    const c2 = w.api.seedCook({ user: w.me, recipe, result: 'fail', reasons: ['moisture'] }) // 新しいほうだけが一覧に出る（レシピごとに最新 1 件）
+    const ctx = await openMe(w, 'revenge')
+    expect(meRows(ctx, 'revenge'), '前提：c2 だけが出ている（c1 は出ない）').toEqual([c2.id, ...list.ids])
+    await dismissRow(ctx, c2.id)
+    expect(meNote(ctx, 'revenge', c2.id), '前提：c2 の「戻す」の一言が出ている').not.toBeNull()
+    w.api.removeCookBehindTheScenes(c2.id) // c2 が消えた。いまのサーバーでは、c1 が最新で、外されていない
+    w.api.clearCalls()
+    click(needRestoreBtn(ctx, 'revenge', c2.id))
+    await settle(10)
+    expect(noteText(ctx, 'revenge', c2.id), '一言は「この記録は見つかりませんでした」に置きかわる').toContain(squash(MINE_RECORD_GONE))
+    expect(restoreBtn(ctx, 'revenge', c2.id), '「戻す」は消える').toBeNull()
+    expect(tabReads(w.api, 'revenge'), '一覧を先頭から読み直したのは 1 回').toHaveLength(1)
+    expect(tabReads(w.api, 'revenge')[0].query.before, '先頭から（目印なし）').toBeUndefined()
+    expect(tabHead(w.api, 'revenge', w.me), '前提：サーバーの先頭に c1 がある').toContain(c1.id)
+    expect(meRows(ctx, 'revenge'), '先頭の中身で置きかわる（c1 が一覧に出る）').toEqual(tabHead(w.api, 'revenge', w.me))
+    expect(meRows(ctx, 'revenge')).toContain(c1.id)
+  })
+
+  it.each([['staples'], ['wants']] as const)('%s：外して一言が出ている間にレシピが消え、別の画面で付けた新しい行がある → 戻す 404 → 読み直しが 1 回あり、新しい行が先頭に出る', async (tab) => {
+    const w = mineWorld()
+    const kind = kindOfTab(tab)
+    const rs = seedMineList(w, kind, 3)
+    const target = rs[1]
+    const ctx = await openMe(w, tab)
+    await removeRow(ctx, kind, target.id)
+    expect(meNote(ctx, tab, target.id), '前提：「戻す」の一言が出ている').not.toBeNull()
+    w.api.removeBehindTheScenes(target.id) // 外したレシピが、戻す前に消された
+    const later = w.api.seedRecipe({ author: w.owner, title: 'あとから付けた' })
+    w.api.seedMine(kind, w.me, later) // 別のタブで付けた（先頭に来る）
+    w.api.clearCalls()
+    click(needRestoreBtn(ctx, tab, target.id))
+    await settle(10)
+    expect(noteText(ctx, tab, target.id), '「このレシピは削除されました」に置きかわる').toContain(squash(MINE_RECIPE_GONE))
+    expect(restoreBtn(ctx, tab, target.id)).toBeNull()
+    expect(tabReads(w.api, tab), '一覧を先頭から読み直したのは 1 回').toHaveLength(1)
+    expect(meRows(ctx, tab), '先頭の中身で置きかわる').toEqual(tabHead(w.api, tab, w.me))
+    expect(meRows(ctx, tab)[0], 'あとから付けた行が先頭').toBe(later.id)
+  })
+
+  it('対：戻すが 404 でなく結果が分からないときは、読み直さない（読み直すのは 404 の確定のときだけ）', async () => {
+    const w = mineWorld()
+    seedTabList(w, 'revenge', 3)
+    const ctx = await openMe(w, 'revenge')
+    const id = meRows(ctx, 'revenge')[1]
+    await dismissRow(ctx, id)
+    w.api.clearCalls()
+    const gate = await pressUndoHeld(ctx, w.api, id)
+    gate.fail()
+    await settle(10)
+    expect(noteText(ctx, 'revenge', id)).toContain(squash(MINE_RESTORE_UNSURE))
+    expect(tabReads(w.api, 'revenge'), '読み直さない').toHaveLength(0)
   })
 })

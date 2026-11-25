@@ -16,11 +16,12 @@ import { mountAt, settle, click, isDisabled, squash } from './testing/harness'
 import { MSG, type Gate } from './testing/fakeApi'
 import { sectionOf, matrixAxesAfter } from './testing/tipsDoc'
 import { crossProduct, classify, type Cell, type Row } from './testing/matrixRows'
+import { runEmptied } from './testing/mineEmptyScenes'
 import {
   mineWorld, seedMineList, newestFirst, openMe, mePath, kindOfTab, tabBtn, meRows, meNote, needMore, needReload, needRestoreBtn, moreBtn, retryBtns, isHeadRead, isMoreRead, pressRemoveHeld,
   removeRow, serverHead, logoutInPlace, everyMeTrace, strayMeMessages, meTraceCount, panelHas, restoreBtn, selectedTabs, urlOf, noteText, type MineTab,
 } from './testing/mineScenes'
-import { MINE_MORE_FAIL, MINE_RECIPE_GONE, mineLoadFail } from './mineText'
+import { MINE_MORE_FAIL, MINE_RECIPE_GONE, mineLoadFail, type MineKindTab } from './mineText'
 
 const doc = readFileSync(`${__dirname}/../../docs/screen-design-stage3.md`, 'utf8')
 const sec22 = sectionOf(doc, '## 2.2 ')
@@ -35,7 +36,7 @@ const AXES = {
   タブ: ['staples', 'wants'],
   読み方: ['open', 'more', 'head', 'moreFailHead'],
   結果: ['ok', 'fail', 'expired'],
-  状況: ['as_is', 'changed', 'overlap', 'left', 'tabswitch', 'during_head', 'login'],
+  状況: ['as_is', 'changed', 'overlap', 'left', 'tabswitch', 'during_head', 'login', 'emptied', 'emptied_left'],
   順番: ['none', 'before', 'after'],
 } as const
 /** 設計書の値の頭の文字（設計書の値は、この文字で始まる） */
@@ -43,7 +44,17 @@ const DOC_HEAD: Record<keyof typeof AXES, readonly string[]> = {
   タブ: ['自分の定番', '作りたい'],
   読み方: ['開く', '続き（', '先頭から（', '続きの失敗のあとの先頭から'],
   結果: ['成功', '失敗', '札切れ'],
-  状況: ['そのまま', '人が変わった', '別の読み直しが重なった', '離れた', 'タブを替えた', '読み直し中の続き', '同じ画面のまま別の人がログイン'],
+  状況: [
+    'そのまま',
+    '人が変わった',
+    '別の読み直しが重なった',
+    '離れた',
+    'タブを替えた',
+    '読み直し中の続き',
+    '同じ画面のまま別の人がログイン',
+    '全件外して空（続きあり）',
+    '全件外して空で、続きを自動で読んでいる間に離れた',
+  ],
   順番: ['外す', '返事が外す／戻すの成功の前', '返事が外す／戻すの成功のあと'],
 }
 /**
@@ -153,6 +164,18 @@ const ROWS: Row[] = [
     m: { 状況: ['during_head'], 読み方: ['open', 'head', 'moreFailHead'] },
     impossible: '読み直し中の続きは、読み方が「続き」のときだけ。先頭から読み直している間は「先頭から読み直す」も押せず（2 回押しは 1 回）、重ねて押せない。最初の読み込みの間には「もっと見る」がない',
   },
+  // ---- 全件外して空・続きあり（指摘 4。設計書 2.2 節「読み進め」の末尾）
+  { name: '全件外して空（続きあり）×開く×成功・失敗・札切れ×成功なし', m: { 状況: ['emptied', 'emptied_left'], 読み方: ['open'], 結果: ALL_R, 順番: ['none'] } },
+  {
+    name: 'ありえない：全件外して空×開く×成功との順番',
+    m: { 状況: ['emptied', 'emptied_left'], 読み方: ['open'], 結果: ALL_R, 順番: BA },
+    impossible: "続きの自動読みは、外す・戻すの成功が確定した「あと」に要求を出す（全件外して空になった結果、読み始める）ので、返事の前に成功が確定する場面がない。成功のあとに届く返事の扱いは「そのまま」のマスで確かめる",
+  },
+  {
+    name: 'ありえない：全件外して空×開く以外の読み方',
+    m: { 状況: ['emptied', 'emptied_left'], 読み方: LISTY },
+    impossible: "全件外して空になる形は、読み方によらず MineTabPanel の同じ 1 つの判定を通る。読み方「開く」（先頭の 20 件を出したあとに全部外す）のマスで確かめる",
+  },
   // ---- 同じ画面のまま別の人がログイン
   {
     name: 'ありえない：同じ画面のまま別の人がログイン',
@@ -182,20 +205,21 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
     expect(axes.状況[6]).toContain('ありえない')
     expect(axes.状況[1]).toContain('同じ画面のままログアウト')
     expect(axes.状況[5]).toContain('続きのときだけ')
+    expect(axes.状況[7], '全件外して空の説明が、続きの自動読みと書いている').toContain('続きを自動で')
   })
 
   it('軸の直積は タブ × 読み方 × 結果 × 状況 × 順番 のマス。どのマスも、ちょうど 1 行に当たる。どのマスにも当たらない行はない', () => {
-    expect(cells).toHaveLength(2 * 4 * 3 * 7 * 3)
-    expect(cells).toHaveLength(504)
+    expect(cells).toHaveLength(2 * 4 * 3 * 9 * 3)
+    expect(cells).toHaveLength(648)
     expect(result.unmatched.map(label), '表にないマス').toEqual([])
     expect(result.multi.map((m) => `${label(m.cell)}：${m.rows.join('・')}`), '2 行に当たるマス').toEqual([])
     expect(result.unusedRows, '使われない行').toEqual([])
   })
 
   it('ありえないマスと実際に確かめるマスの数（ちょうど）。ありえない行には、どれも理由がある（空でない）', () => {
-    // 確かめるマス（タブごと）：そのまま 8＋12＋4・人が変わった 8・重なった 6・離れた 12・タブを替えた 8＋12・読み直し中の続き 2 ＝ 72 ×タブ 2
-    expect(realCells).toHaveLength(144)
-    expect(impossible.size).toBe(360)
+    // 確かめるマス（タブごと）：そのまま 8＋12＋4・人が変わった 8・重なった 6・離れた 12・タブを替えた 8＋12・読み直し中の続き 2・全件外して空 3＋3 ＝ 78 ×タブ 2
+    expect(realCells).toHaveLength(156)
+    expect(impossible.size).toBe(492)
     for (const r of ROWS.filter((x) => x.name.startsWith('ありえない'))) {
       expect(r.impossible?.trim().length ?? 0, `${r.name} の理由`).toBeGreaterThan(20)
     }
@@ -212,8 +236,8 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
         else expect(n, `${axis}=${v}`).toBeGreaterThan(0)
       }
     // タブごとにちょうど同じ数（片方のタブだけ確かめて、もう片方が抜ける形を落とす）
-    expect(realCells.filter((c) => c.タブ === 'staples')).toHaveLength(72)
-    expect(realCells.filter((c) => c.タブ === 'wants')).toHaveLength(72)
+    expect(realCells.filter((c) => c.タブ === 'staples')).toHaveLength(78)
+    expect(realCells.filter((c) => c.タブ === 'wants')).toHaveLength(78)
     // 「開く」は、成功との順番を持たない（ありえない）・札切れ以外の全部の状況で確かめる
     expect(realCells.filter((c) => c.読み方 === 'open' && c.順番 !== 'none')).toEqual([])
   })
@@ -224,7 +248,9 @@ const unauthorized = { code: 'unauthorized', detail: MSG.unauthorized }
 
 /** del404＝順番「あと」の外すが 204 でなく 404（レシピが消えていた）で終わる変種。404 も成功に数えるので、結果は 204 のときと同じ（外した行を古い返事で戻さない） */
 async function assertListCell(c: Cell, del404 = false) {
-  const tab = c.タブ as MineTab
+  const tab = c.タブ as MineKindTab // 定番・作りたい（種類を持つタブ）
+  // 全件外して空・続きあり：20 件を全部外し、続きを自動で 1 回読む（部品は testing/mineEmptyScenes.ts。4 つのタブで同じ）
+  if (c.状況 === 'emptied' || c.状況 === 'emptied_left') return runEmptied(tab, c.結果 === 'ok' ? 'ok' : c.結果 === 'fail' ? 'fail' : 'expired', c.状況 === 'emptied_left')
   const kind = kindOfTab(tab)
   const otherTab: MineTab = tab === 'staples' ? 'wants' : 'staples'
   const otherKind = kindOfTab(otherTab)

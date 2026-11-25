@@ -57,7 +57,7 @@ import { alertText, byTestId, urlOf, CK, switchUser } from './cooksScenes'
 import { COOKSHARE, type CookShare } from '../context'
 import {
   MINE_RECIPE_GONE, mineButtonName, mineUnsure, mineLeftMessage, MINE_REMOVE, MINE_RESTORE, MINE_MORE, MINE_MORE_FAIL, MINE_RELOAD, MINE_RETRY, MINE_RESTORE_UNSURE,
-  MINE_HEADER_LINK, mineTabName, mineAddedOn, tabOfKind, kindOfTab, type MineTab,
+  MINE_HEADER_LINK, mineTabName, mineAddedOn, tabOfKind, kindOfTab, type MineTab, type MineKindTab,
   MINE_DISMISS, MINE_REVENGE, MINE_DISMISS_UNSURE, MINE_RECORD_GONE, MINE_DELETED_RECIPE, MINE_STORY_DIFF, MINE_STORY_DIFF_GONE, MINE_REVENGE_DISABLED_WHY,
 } from '../mineText'
 
@@ -229,10 +229,11 @@ export const UNSURE_WORD = '分かりません'
 //   タブを替えても捨てない（ほかのタブの返事が、見えているタブに混ざらない／見えていないタブへ届いた返事は、そのタブの状態にだけ入る）。状態は部品の中に持つ（画面を離れたら捨てる。人が変わったら前の人のものを出さない）。
 // ■ 一覧の読み込み（SC99・SC100）
 //   GET /api/me/staples・/api/me/wants（札を付ける。401 は session が 1 回だけ取り直す）。続きは nextBefore をそのまま `?before=` に付ける。
-//   最初の読み込み・失敗：パネルの中に mineLoadFail(tab) と、名前が MINE_RETRY のボタンがちょうど 1 つ（0 件の一言は出さない）。0 件：mineEmpty(tab)。
+//   最初の読み込み・失敗：パネルの中に mineLoadFail(tab) と、名前が MINE_RETRY のボタンがちょうど 1 つ（0 件の一言は出さない）。0 件（続きもないとき）：mineEmpty(tab)。行が 0 件で続きが残るとき（全件外した、など）は、mineEmpty も MINE_MORE も出さず、MINE_LOADING を出して続きを自動で 1 回読む（設計書 2.2 節の G10。mine-empty-more.test.ts）。
 //   行は <li>（など）data-testid="mine-row-{staples|wants}-{レシピ番号}"（（決め）タブ名はタブの値）。サーバーの並びのまま・同じ番号は 1 つ。1 行の中身：
 //     data-testid="mine-title-{tab}-{番号}"  題（共通の部品 UserText＝white-space: pre-wrap・overflow-wrap: anywhere）。<a href="/recipes/{番号}"> の中にある
 //     data-testid="mine-author-{tab}-{番号}" 作者の表示名（UserText）
+//     id="mine-ttl-{tab}-{番号}"（題の要素。行の「外す」「🔁 リベンジ版を作る」「もう気にしない」「差分を見る」の aria-describedby の行き先＝指摘 7）／一言の本文は id="mine-note-text-{tab}-{番号}"（「戻す」の aria-describedby の行き先）。押せない「🔁」は、理由（mine-why-{番号}）と題の 2 つを指す
 //     日付：mineAddedOn(YYYY-MM-DD) の文字（addedAt を、harness の localDate と同じ端末の日付にする（決め）。時刻・「前」の言い方は出さない）
 //     <button type="button"> 名前 MINE_REMOVE。送っている間は aria-disabled="true"（disabled にしない）。
 //   続き：<button> 名前 MINE_MORE（nextBefore が null なら出さない）。続きを読んでいる間・先頭から読み直している間は aria-disabled="true"。続きの失敗：すでに出した行を残し、
@@ -270,7 +271,7 @@ export { type MineTab, tabOfKind, kindOfTab }
 /** 外したあとの一言を出す長さ（設計書 2.2 節の「8 秒」。mineText.test.ts が設計書の文字と突き合わせる） */
 export const NOTE_MS = 8000
 /** 付ける・外すのあるタブ（②-1 の 2 つ。種類 want・staple に対応する）。4 つ全部は ALL_ME_TABS */
-export const ME_TABS: readonly MineTab[] = ['staples', 'wants']
+export const ME_TABS: readonly MineKindTab[] = ['staples', 'wants']
 /** ②-2 で 4 つになったタブ（左から。設計書 2.3 節「タブ（4 つにする）」） */
 export const ALL_ME_TABS: readonly MineTab[] = ['revenge', 'staples', 'wants', 'stories']
 export const mePath = (tab?: string) => (tab === undefined ? '/me' : `/me?tab=${tab}`)
@@ -596,11 +597,16 @@ export function needRevengeCtl(ctx: Ctx, id: number): HTMLElement {
   if (els.length !== 1) throw new Error(`行 ${rowTid('revenge', id)} の「${MINE_REVENGE}」が ${els.length} 個ある（ちょうど 1 つのはず）`)
   return els[0]
 }
-/** 押せない理由の一言（aria-describedby の先の文字。なければ null） */
+/** aria-describedby の先（空白で区切った id が複数あることがある）の文字を、id の順に。ない id・属性なしは空（なければ []） */
+export function describedTexts(ctx: Ctx, el: HTMLElement): string[] {
+  const ids = (el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter((x) => x !== '')
+  return ids.map((id) => squash(ctx.container.querySelector<HTMLElement>(`[id="${id}"]`)?.textContent ?? ''))
+}
+/** 押せない理由の一言（aria-describedby の先のうち、理由の要素 mine-why-… の文字。なければ null）。題を指す id は数えない（指摘 7） */
 export function describedBy(ctx: Ctx, el: HTMLElement): string | null {
-  const id = el.getAttribute('aria-describedby')
-  if (!id) return null
-  const target = ctx.container.querySelector<HTMLElement>(`[id="${id}"]`)
+  const ids = (el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter((x) => x.startsWith('mine-why-'))
+  if (ids.length === 0) return null
+  const target = ctx.container.querySelector<HTMLElement>(`[id="${ids[0]}"]`)
   return target ? squash(target.textContent ?? '') : null
 }
 /** 行の題の要素（mine-title-{tab}-{id}）。なければ例外 */

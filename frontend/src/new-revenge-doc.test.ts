@@ -30,8 +30,8 @@ describe('リベンジ版の入口の文言は、設計書（screen-design-stage
   it('REV_DOC_PHRASES は全部、2.3 節にそのまま書いてある', () => {
     expect(phrasesMissingFrom(sectionOf(doc, '## 2.3 '), REV_DOC_PHRASES)).toEqual([])
   })
-  it('文言の一覧は 5 つ（足し忘れ・消し忘れがない）。青紫の印は「🔁 リベンジ版」', () => {
-    expect(REV_DOC_PHRASES).toHaveLength(5)
+  it('文言の一覧は 6 つ（足し忘れ・消し忘れがない）。青紫の印は「🔁 リベンジ版」', () => {
+    expect(REV_DOC_PHRASES).toHaveLength(6)
     expect(REV.MARK).toBe('🔁 リベンジ版')
   })
   it('橙の印の文言は、アレンジの設計書の色の決まり（screen-design-arrange.md）に「🌱 アレンジ」としてある', () => {

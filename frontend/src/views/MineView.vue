@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// マイ記録（`/me?tab=staples|wants`。第 3 段階 3-3 の ②-1。決まりの本体は docs/screen-design-stage3.md の 2.2 節「マイ記録の『自分の定番』『作りたい』（`/me`）」）。
+// マイ記録（`/me?tab=revenge|staples|wants|stories`。第 3 段階 3-3 の ②-1・②-2。決まりの本体は docs/screen-design-stage3.md の 2.2 節「マイ記録の『自分の定番』『作りたい』（`/me`）」と 2.3 節「タブ（4 つにする）」）。
 // ログインが要る（createCookShare.ts のルートの meta.requiresAuth。ログインなしは /login?redirect=<同じ fullPath>）。
 // ここはタブの帯とタブの切りかえだけ。一覧の状態・読み込み・外す・戻すは、タブごとの部品（components/MineTabPanel.vue）が持つ。
 import { computed } from 'vue'
@@ -9,7 +9,7 @@ import { MINE_HEADER_LINK, MINE_TABS, mineTabName, mineTabOf, type MineTab } fro
 
 const route = useRoute()
 const router = useRouter()
-/** 開いているタブ。?tab= がない・知らない値（空・配列・大文字を含む）は「自分の定番」 */
+/** 開いているタブ。?tab= がない・知らない値（空・配列・大文字を含む）は「リベンジ待ち」（②-2 で 4 タブにしたとき、既定を替えた） */
 const active = computed(() => mineTabOf(route.query.tab))
 /** タブを替える：?tab= を置きかえる（router.replace。戻るボタンでタブを往復しない）。選んだタブが既定でも ?tab= を置く */
 function select(t: MineTab) {

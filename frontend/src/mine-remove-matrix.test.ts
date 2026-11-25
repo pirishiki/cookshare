@@ -20,7 +20,7 @@ import {
   shownLeftMessages, leftMessageFor, mineWorld, seedMineList, newestFirst, openMe, mePath, kindOfTab, tabBtn, meRows, meNotes, needRemoveBtn, rowText, noteText, needRestoreBtn, restoreBtn, meNote, needReload, isHeadRead,
   pressRemoveHeld, pressRestoreHeld, removeRow, serverHead, switchUserTo, everyMeTrace, strayMeMessages, meTraceCount, selectedTabs, urlOf, alertText, type MineTab,
 } from './testing/mineScenes'
-import { MINE_RECIPE_GONE, MINE_RESTORE_UNSURE, mineRemoved, mineUnsure } from './mineText'
+import { MINE_RECIPE_GONE, MINE_RESTORE_UNSURE, mineRemoved, mineUnsure, type MineKindTab } from './mineText'
 
 const doc = readFileSync(`${__dirname}/../../docs/screen-design-stage3.md`, 'utf8')
 const sec22 = sectionOf(doc, '## 2.2 ')
@@ -191,7 +191,7 @@ const unauthorized = { code: 'unauthorized', detail: MSG.unauthorized }
 
 async function assertRemoveCell(run: Run) {
   const { c, order } = run
-  const tab = c.タブ as MineTab
+  const tab = c.タブ as MineKindTab // 定番・作りたい（種類を持つタブ）
   const kind = kindOfTab(tab)
   const otherTab: MineTab = tab === 'staples' ? 'wants' : 'staples'
   const otherKind = kindOfTab(otherTab)

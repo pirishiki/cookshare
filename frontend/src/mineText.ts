@@ -1,6 +1,6 @@
-// 「📌 作りたい」「⭐ 定番にする」と、マイ記録（`/me`）の「自分の定番」「作りたい」の画面の文言を決める純粋な関数・定数
-// （第 3 段階 3-3 の ②-1。tipText.ts・cookText.ts と同じ作り）。
-// 決まりの本体は docs/screen-design-stage3.md の 2.2 節（表「一言の文言」と「マイ記録の『自分の定番』『作りたい』」）。
+// 「📌 作りたい」「⭐ 定番にする」と、マイ記録（`/me`）の「リベンジ待ち」「自分の定番」「作りたい」「物語」の画面の文言を決める純粋な関数・定数
+// （第 3 段階 3-3 の ②-1・②-2。tipText.ts・cookText.ts と同じ作り）。
+// 決まりの本体は docs/screen-design-stage3.md の 2.2 節（表「一言の文言」と「マイ記録の『自分の定番』『作りたい』」）と 2.3 節（リベンジ待ち・物語・もう気にしない）。
 // 出す場所（components/MineToggle.vue・mineToggle.ts・views/MineView.vue・components/MineTabPanel.vue・AppHeader.vue）は、
 // ここの関数・定数が返す文だけを使い、文言を画面の中に書かない。設計書の文字との 1 文字ずつの突き合わせは src/mineText.test.ts。
 // 名前と型の一覧（実装が守る契約）は src/testing/mineScenes.ts の先頭のコメント。
@@ -50,8 +50,8 @@ export function mineTabOf(raw: unknown): MineTab {
   return raw === 'revenge' || raw === 'staples' || raw === 'wants' || raw === 'stories' ? raw : MINE_DEFAULT_TAB
 }
 export const tabOfKind = (kind: MineKind): MineKindTab => (kind === 'want' ? 'wants' : 'staples')
-/** 作りたい・定番のタブから種類を引く。リベンジ待ち・物語には種類がないので、呼ぶのは作りたい・定番のタブだけ（ほかのタブを渡しても 'staple' が返るだけで意味はない） */
-export const kindOfTab = (tab: MineTab): MineKind => (tab === 'wants' ? 'want' : 'staple')
+/** 作りたい・定番のタブから種類を引く（本番の画面は使わず、テストが使う）。リベンジ待ち・物語には種類がないので、引数の型を作りたい・定番のタブだけにした（ほかのタブを渡すと型の検査で止まる） */
+export const kindOfTab = (tab: MineKindTab): MineKind => (tab === 'wants' ? 'want' : 'staple')
 
 const TAB_NAMES: Record<MineTab, string> = { revenge: 'リベンジ待ち', staples: '自分の定番', wants: '作りたい', stories: '物語' }
 const TAB_EMPTY: Record<MineTab, string> = {
@@ -76,6 +76,8 @@ export const MINE_RETRY = 'もう一度読む'
 export const MINE_MORE = 'もっと見る'
 /** 続きの失敗（すでに出した行は残す） */
 export const MINE_MORE_FAIL = 'つづきを読み込めませんでした'
+/** 行が 0 件で続きが残っているとき、続きを自動で読んでいる間の表示（空の文も「もっと見る」も出さない） */
+export const MINE_LOADING = '読み込んでいます…'
 /** 一覧の下に、読めているときはいつでも置くボタン（付け直しで先頭へ移ったレシピを取り戻す道） */
 export const MINE_RELOAD = '先頭から読み直す'
 export const MINE_REMOVE = '外す'

@@ -14,6 +14,8 @@ export const REV = {
   ORANGE_MARK: '🌱 アレンジ版',
   /** `revenge` を無視したときの一言（G4） */
   NOTE_IGNORED: 'リベンジ版としては開けませんでした',
+  /** 預かりの revengeOf と URL の revenge が両方あって番号がちがうとき、預かりのまま戻したことを伝える一言（G9） */
+  NOTE_DRAFT_OTHER: '前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました',
   /** 400 `fields.revengeOf` の赤の帯（G5） */
   BAND: 'この失敗の記録からは、リベンジ版を作れません',
   AS_ARRANGE: 'アレンジ版として投稿する',
@@ -21,7 +23,7 @@ export const REV = {
 } as const
 
 /** 設計書（2.3 節）に、そのまま書いてあるはずの文言（new-revenge-doc.test.ts が突き合わせる） */
-export const REV_DOC_PHRASES: readonly string[] = [REV.MARK, REV.NOTE_IGNORED, REV.BAND, REV.AS_ARRANGE, REV.AS_NEW]
+export const REV_DOC_PHRASES: readonly string[] = [REV.MARK, REV.NOTE_IGNORED, REV.NOTE_DRAFT_OTHER, REV.BAND, REV.AS_ARRANGE, REV.AS_NEW]
 
 /** アレンジして作る側の文言（screen-design-arrange.md 8.2 節。リベンジ版の画面でも同じ） */
 export const ARR = {
@@ -137,6 +139,8 @@ export const posts = (api: FakeApi) => api.createCalls()
 export const bodies = (api: FakeApi) => api.createCalls().map((c) => c.body as Record<string, unknown>)
 export const hasMark = (ctx: Ctx) => ctx.has(REV.MARK)
 export const noteCount = (ctx: Ctx) => squash(ctx.text()).split(squash(REV.NOTE_IGNORED)).length - 1
+/** 「前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました」が画面に何個あるか */
+export const draftOtherCount = (ctx: Ctx) => squash(ctx.text()).split(squash(REV.NOTE_DRAFT_OTHER)).length - 1
 /** role つきの帯（見えているもの）のうち、その文字をふくむもの */
 export function bandOf(ctx: Ctx, role: 'status' | 'alert', text: string): HTMLElement | undefined {
   return Array.from(ctx.container.querySelectorAll<HTMLElement>(`[role="${role}"]`)).find(

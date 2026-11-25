@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// マイ記録（`/me`）の 1 つのタブの中身：「自分の定番」か「作りたい」の一覧（第 3 段階 3-3 の ②-1。決まりの本体は docs/screen-design-stage3.md の 2.2 節
-// 「マイ記録の『自分の定番』『作りたい』（`/me`）」）。名前（文言・data-testid・role）の一覧の本体は src/testing/mineScenes.ts の「`/me` 側」の節。
-// 文言は mineText.ts の関数・定数が返す文だけを使う。一覧・一言の全マスの表は src/mine-list-matrix.test.ts・src/mine-remove-matrix.test.ts。
+// マイ記録（`/me`）の 1 つのタブの中身：「リベンジ待ち」「自分の定番」「作りたい」「物語」の一覧（第 3 段階 3-3 の ②-1・②-2。決まりの本体は docs/screen-design-stage3.md の 2.2 節
+// 「マイ記録の『自分の定番』『作りたい』（`/me`）」と 2.3 節）。名前（文言・data-testid・role）の一覧の本体は src/testing/mineScenes.ts の「`/me` 側」の節。
+// 文言は mineText.ts の関数・定数が返す文だけを使う。一覧・一言の全マスの表は src/mine-list-matrix.test.ts・src/mine-remove-matrix.test.ts（定番・作りたい）と
+// src/mine-revenge-matrix.test.ts・src/mine-dismiss-matrix.test.ts（リベンジ待ち・物語）。
 //
 // タブごとに部品を 1 つずつ作り、一覧の状態（行・続き・失敗・一言・送っている印）をこの部品の中に持つ（グローバルに置かない）。
 //  - もう一方のタブの返事は、そのタブの部品の状態にだけ入る（見えているタブに混ざらない）。見えていないタブは v-show で隠すだけで、状態を捨てない。
@@ -22,6 +23,7 @@ import {
   MINE_DELETED_RECIPE,
   MINE_DISMISS,
   MINE_DISMISS_UNSURE,
+  MINE_LOADING,
   MINE_MORE,
   MINE_MORE_FAIL,
   MINE_NOTE_MS,
@@ -78,6 +80,13 @@ const me = () => cs.session.state.user?.id ?? null
 let alive = true
 
 const panelId = `mine-panel-${tab}`
+/**
+ * 行のボタン・リンクの aria-describedby の行き先（題の要素の id）。名前が行ごとに同じ（「外す」など）なので、スクリーンリーダーでどのレシピか分かるように、題を指す。
+ * 4 つのタブの部品が同じ画面に同時にあるので、タブの名前も入れて、画面の中で 1 つだけにする
+ */
+const titleId = (id: number): string => `mine-ttl-${tab}-${id}`
+/** 外したあとの一言の本文（「戻す」ボタンの aria-describedby の行き先） */
+const noteTextId = (id: number): string => `mine-note-text-${tab}-${id}`
 const rootEl = ref<HTMLElement | null>(null)
 
 // ---------------------------------------------------------------- 状態
@@ -382,6 +391,8 @@ async function more() {
   let after: 'none' | 'expired' | 'redo' = 'none'
   try {
     const page = await fetchPage(before)
+    // 続きの目印が進まない（同じ目印がまた返った）返事は、読めない返事として扱う：0 件で目印が進まないまま、続きを自動で読み続けて、要求が止まらなくなるのを防ぐ
+    if (page.nextBefore !== null && page.nextBefore === before) throw new Unreadable()
     const v = judgeReply(ticket, loadNow())
     if (v === 'use') {
       const seen = new Set(rows.value.map((r) => r.id))
@@ -411,6 +422,17 @@ async function more() {
   // 「もっと見る」が消えた（最後のページ）・「もう一度読む」に替わったときも、印をパネルへ移す
   if (alive && ticket.listGen === listGen && after !== 'redo') await settleFocus(focusTicket)
 }
+
+/**
+ * 行が 0 件なのに、続き（nextBefore）が残っていて、いま何も読んでいない・失敗してもいない（20 件を全部外した、など）。
+ * 「…はありません」の空の文も「もっと見る」も出さず、続きを自動で 1 回読む（設計書 2.2 節「読み進め」。G10）。
+ * 読んでいる間（moreLoading・headLoading）と、失敗したあと（moreFailed。「もう一度読む」を押すまで）は偽：読み続けない。
+ * 続きの返事がまた 0 件で目印が進んだときは、また真になって次を読む（目印が進まない返事は more() が失敗として扱う）
+ */
+const stuckEmpty = computed(() => phase.value === 'ready' && rows.value.length === 0 && nextBefore.value !== null && !moreLoading.value && !moreFailed.value && !headLoading.value)
+watch(stuckEmpty, (stuck) => {
+  if (stuck && alive) void more()
+})
 
 // ---------------------------------------------------------------- 外す・戻すの失敗の行き先
 /**
@@ -520,6 +542,10 @@ async function restore(id: number) {
     } else if (f.what === 'gone') {
       // 外したレシピ（リベンジ待ちでは記録）が、戻す前に消された：「外しました」の文を置きかえ、戻すは消す
       setNote({ id, title: note.title, base: GONE_TEXT, restorable: false })
+      // 外すの 404 と同じに、成功が確定したと数える（古い一覧の返事を捨てて読み直し直す）。そして、一覧を先頭から読み直す
+      // （記録が消えたあとの先頭の中身で置きかえる。同じレシピの別の記録が代わりに出る・別の画面で付けた行が先頭に出る、など。設計書 2.3 節）
+      successSeq++
+      void loadHead(focusTicket)
     } else {
       // 429 は detail をそのまま・結果が分からないは「戻せたか分かりません」。一言は残し、8 秒を数え直す（「戻す」は押し直せる）
       setNote({ id, title: note.title, base: note.base, extra: f.what === 'limit' ? f.detail : MINE_RESTORE_UNSURE, restorable: true })
@@ -558,18 +584,20 @@ const dateOf = (iso: string) => mineAddedOn(localDate(iso))
         <button type="button" class="btn btn-block" @click="reloadHead">{{ MINE_RETRY }}</button>
       </template>
       <template v-else-if="phase === 'ready'">
-        <p v-if="rows.length === 0" class="muted">{{ mineEmpty(tab) }}</p>
-        <ul v-else class="mine-list">
+        <!-- 本当に 0 件（続きもない）のときだけ空の文。行が 0 件で続きが残っているときは、空の文を出さず、続きを自動で読む（読んでいる間は読み込み中の表示。失敗したら下の「つづきを読み込めませんでした」） -->
+        <p v-if="rows.length === 0 && nextBefore === null" class="muted">{{ mineEmpty(tab) }}</p>
+        <p v-else-if="rows.length === 0 && !moreFailed" class="muted" role="status">{{ MINE_LOADING }}</p>
+        <ul v-else-if="rows.length > 0" class="mine-list">
           <li v-for="r in rows" :key="r.id" :data-testid="`mine-row-${tab}-${r.id}`" class="mine-row">
             <!-- 題：消えていないレシピは詳細へのリンク。消えたレシピ（リベンジ待ち・物語）は「削除されたレシピ」でリンクにしない（G1） -->
-            <RouterLink v-if="r.linked" :to="`/recipes/${r.recipeId}`" class="mine-title"><UserText tag="span" :data-testid="`mine-title-${tab}-${r.id}`" :text="r.title" /></RouterLink>
-            <UserText v-else tag="span" class="mine-title" :data-testid="`mine-title-${tab}-${r.id}`" :text="r.title" />
+            <RouterLink v-if="r.linked" :to="`/recipes/${r.recipeId}`" class="mine-title"><UserText tag="span" :id="titleId(r.id)" :data-testid="`mine-title-${tab}-${r.id}`" :text="r.title" /></RouterLink>
+            <UserText v-else tag="span" class="mine-title" :id="titleId(r.id)" :data-testid="`mine-title-${tab}-${r.id}`" :text="r.title" />
             <!-- 定番・作りたい：作者と入れた日・「外す」 -->
             <template v-if="!isRevenge && !isStories">
               <UserText tag="span" class="muted" :data-testid="`mine-author-${tab}-${r.id}`" :text="r.author" />
               <span class="muted">{{ dateOf(r.addedAt) }}</span>
               <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。押しても何もしない -->
-              <button type="button" class="btn" :aria-disabled="sendingOf(r.id) !== null ? 'true' : undefined" @click="remove(r)">{{ MINE_REMOVE }}</button>
+              <button type="button" class="btn" :aria-describedby="titleId(r.id)" :aria-disabled="sendingOf(r.id) !== null ? 'true' : undefined" @click="remove(r)">{{ MINE_REMOVE }}</button>
             </template>
             <!-- リベンジ待ち：記録の日付・前回の一言（理由があるとき）・前回のメモ（あるとき）・リベンジ版を作る・もう気にしない。催促・数の強調・期限の表示はしない -->
             <template v-else-if="isRevenge">
@@ -577,12 +605,12 @@ const dateOf = (iso: string) => mineAddedOn(localDate(iso))
               <span v-if="r.reasonNames.length > 0">{{ lastLine(r.reasonNames) }}</span>
               <UserText v-if="r.note !== ''" tag="p" class="muted" :data-testid="`mine-memo-${tab}-${r.id}`" :text="mineRevengeNote(r.note)" />
               <!-- 元のレシピが消えている行は、リンクにせず aria-disabled のボタン＋押せない理由（aria-describedby）。押しても何も起きない -->
-              <RouterLink v-if="r.canRevenge" :to="`/recipes/new?parent=${r.recipeId}&revenge=${r.id}`" class="btn">{{ MINE_REVENGE }}</RouterLink>
+              <RouterLink v-if="r.canRevenge" :to="`/recipes/new?parent=${r.recipeId}&revenge=${r.id}`" class="btn" :aria-describedby="titleId(r.id)">{{ MINE_REVENGE }}</RouterLink>
               <template v-else>
-                <button type="button" class="btn" aria-disabled="true" :aria-describedby="`mine-why-${r.id}`">{{ MINE_REVENGE }}</button>
+                <button type="button" class="btn" aria-disabled="true" :aria-describedby="`mine-why-${r.id} ${titleId(r.id)}`">{{ MINE_REVENGE }}</button>
                 <p :id="`mine-why-${r.id}`" class="muted">{{ MINE_REVENGE_DISABLED_WHY }}</p>
               </template>
-              <button type="button" class="btn" :aria-disabled="sendingOf(r.id) !== null ? 'true' : undefined" @click="remove(r)">{{ MINE_DISMISS }}</button>
+              <button type="button" class="btn" :aria-describedby="titleId(r.id)" :aria-disabled="sendingOf(r.id) !== null ? 'true' : undefined" @click="remove(r)">{{ MINE_DISMISS }}</button>
             </template>
             <!-- 物語：失敗 → 直した点 → 成功を 1 行に。読むだけ（ボタンなし。G6） -->
             <template v-else>
@@ -590,7 +618,7 @@ const dateOf = (iso: string) => mineAddedOn(localDate(iso))
               <UserText v-if="r.note !== ''" tag="p" class="muted" :data-testid="`mine-memo-${tab}-${r.id}`" :text="r.note" />
               <span class="muted">{{ mineStorySuccess(localDate(r.goodAt)) }}</span>
               <!-- 差分：リベンジ版が消えていればリンクを出さず一言（行は消さない） -->
-              <RouterLink v-if="r.diffRecipeId !== null" :to="`/recipes/${r.diffRecipeId}/diff`">{{ MINE_STORY_DIFF }}</RouterLink>
+              <RouterLink v-if="r.diffRecipeId !== null" :to="`/recipes/${r.diffRecipeId}/diff`" :aria-describedby="titleId(r.id)">{{ MINE_STORY_DIFF }}</RouterLink>
               <span v-else class="muted">{{ MINE_STORY_DIFF_GONE }}</span>
             </template>
             <p v-if="rowMsg[r.id]" class="banner banner-error mine-row-msg" role="alert">{{ rowMsg[r.id] }}</p>
@@ -600,7 +628,8 @@ const dateOf = (iso: string) => mineAddedOn(localDate(iso))
           <p class="banner banner-notice">{{ MINE_MORE_FAIL }}</p>
           <button type="button" class="btn btn-block" @click="more">{{ MINE_RETRY }}</button>
         </template>
-        <button v-else-if="nextBefore !== null" type="button" class="btn btn-block" :aria-disabled="moreLoading || headLoading ? 'true' : undefined" @click="more">
+        <!-- 行が 0 件で続きが残っているときは「もっと見る」を出さない（上の読み込み中の表示。続きは自動で読む） -->
+        <button v-else-if="nextBefore !== null && rows.length > 0" type="button" class="btn btn-block" :aria-disabled="moreLoading || headLoading ? 'true' : undefined" @click="more">
           {{ MINE_MORE }}
         </button>
         <!-- 一覧の下に、読めているときはいつでも（0 件でも）：先頭から読み直す。読んでいる間は aria-disabled -->
@@ -608,9 +637,9 @@ const dateOf = (iso: string) => mineAddedOn(localDate(iso))
       </template>
       <!-- 外したあとの一言：レシピごとに別々（外した行が続いても、先の「戻す」をあとの一言で消さない） -->
       <div v-for="n in notes" :key="n.id" :data-testid="`mine-note-${tab}-${n.id}`" class="banner banner-notice mine-note" role="status">
-        <UserText tag="span" :text="n.base" />
+        <UserText tag="span" :id="noteTextId(n.id)" :text="n.base" />
         <span v-if="n.extra"> {{ n.extra }}</span>
-        <button v-if="n.restorable" type="button" class="btn" :aria-disabled="sendingOf(n.id) !== null ? 'true' : undefined" @click="restore(n.id)">{{ MINE_RESTORE }}</button>
+        <button v-if="n.restorable" type="button" class="btn" :aria-describedby="noteTextId(n.id)" :aria-disabled="sendingOf(n.id) !== null ? 'true' : undefined" @click="restore(n.id)">{{ MINE_RESTORE }}</button>
       </div>
     </template>
   </div>

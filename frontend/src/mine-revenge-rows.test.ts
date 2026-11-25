@@ -254,7 +254,10 @@ describe('SC107 リベンジ待ちの行（元のレシピが削除された：c
     expect(ctl.tagName, 'リンクにしない（href を持たない）').toBe('BUTTON')
     expect(ctl.getAttribute('href')).toBeNull()
     expect(describedBy(ctx, ctl)).toBe(squash(MINE_REVENGE_DISABLED_WHY))
-    expect(needMeRow(ctx, 'revenge', cook.id).querySelector(`[id="${ctl.getAttribute('aria-describedby')}"]`), '理由の要素は、同じ行の中').not.toBeNull()
+    // aria-describedby は、押せない理由と題（指摘 7）の 2 つの id を空白で並べる。どちらの要素も、同じ行の中にある
+    const ids = (ctl.getAttribute('aria-describedby') ?? '').split(/\s+/).filter((x) => x !== '')
+    expect(ids, '押せない理由と題の 2 つ').toHaveLength(2)
+    for (const id of ids) expect(needMeRow(ctx, 'revenge', cook.id).querySelector(`[id="${id}"]`), `説明の要素 ${id} は、同じ行の中`).not.toBeNull()
     expect(rowText(ctx, 'revenge', cook.id)).toContain(squash(MINE_REVENGE_DISABLED_WHY))
     w.api.clearCalls()
     click(ctl)

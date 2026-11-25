@@ -118,7 +118,7 @@ describe('設計書の「…」の文は、全部ここに対応する（設計�
 // 決まりの本体は docs/screen-design-stage3.md の 2.2 節「マイ記録の『自分の定番』『作りたい』（`/me`）」。上の「付ける・外す」側の確かめには手を入れず、ここに足した（足すだけ）。
 // 実装がまだない間は、下の import が解決できず、このファイルは全部落ちる（落ちるテストを先に。mine-doc.test.ts は別なので緑のまま）。
 import {
-  MINE_TABS, MINE_DEFAULT_TAB, MINE_HEADER_LINK, MINE_MORE, MINE_MORE_FAIL, MINE_NOTE_MS, MINE_RELOAD, MINE_REMOVE, MINE_RESTORE, MINE_RESTORE_UNSURE, MINE_RETRY,
+  MINE_TABS, MINE_DEFAULT_TAB, MINE_HEADER_LINK, MINE_LOADING, MINE_MORE, MINE_MORE_FAIL, MINE_NOTE_MS, MINE_RELOAD, MINE_REMOVE, MINE_RESTORE, MINE_RESTORE_UNSURE, MINE_RETRY,
   kindOfTab, mineAddedOn, mineEmpty, mineLoadFail, mineRemoved, mineTabName, mineTabOf, tabOfKind,
 } from './mineText'
 import { NOTE_MS } from './testing/mineScenes'
@@ -139,6 +139,7 @@ const ME_EXACT: [string, string][] = [
   ['もう一度読む', MINE_RETRY],
   ['もっと見る', MINE_MORE],
   ['つづきを読み込めませんでした', MINE_MORE_FAIL],
+  ['読み込んでいます…', MINE_LOADING],
   ['先頭から読み直す', MINE_RELOAD],
   ['戻す', MINE_RESTORE],
   ['戻せたか分かりません（もう一度押せます）', MINE_RESTORE_UNSURE],
@@ -164,15 +165,15 @@ const ME_NOT_A_MESSAGE: Record<string, string> = {
 }
 
 describe('`/me` 側の文言（設計書 2.2 節の「マイ記録」の箇所）と 1 文字ずつ同じ', () => {
-  it('設計書の「…」の文は、画面の文言か、理由つきの「文言ではないもの」のどちらか（ちょうど 1 つ）。実数：合計 30・画面の文 17・そうでないもの 13', () => {
+  it('設計書の「…」の文は、画面の文言か、理由つきの「文言ではないもの」のどちらか（ちょうど 1 つ）。実数：合計 31・画面の文 18・そうでないもの 13', () => {
     const tokens = quotedTokens(meSec)
     const exact = new Map(ME_EXACT)
     const isOutput = (t: string) => exact.has(t) || t === ME_SUFFIX
     expect(tokens.filter((t) => !isOutput(t) && !(t in ME_NOT_A_MESSAGE)), '対応のない文（mineText に足すか、ME_NOT_A_MESSAGE に理由つきで書く）').toEqual([])
     expect(tokens.filter((t) => isOutput(t) && t in ME_NOT_A_MESSAGE), 'どちらにも入っているもの').toEqual([])
-    expect(tokens, '設計書の「…」の文の数').toHaveLength(30)
-    expect(tokens.filter(isOutput)).toHaveLength(17)
-    expect(ME_EXACT).toHaveLength(16)
+    expect(tokens, '設計書の「…」の文の数').toHaveLength(31)
+    expect(tokens.filter(isOutput)).toHaveLength(18)
+    expect(ME_EXACT).toHaveLength(17)
     expect(Object.keys(ME_NOT_A_MESSAGE)).toHaveLength(13)
     for (const [doc, shown] of ME_EXACT) {
       expect(tokens, `設計書に「${doc}」がある`).toContain(doc)

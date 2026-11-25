@@ -13,6 +13,7 @@ import { mountAt, settle, click, isDisabled, squash } from './testing/harness'
 import { MSG, type Gate } from './testing/fakeApi'
 import { sectionOf, matrixAxesAfter } from './testing/tipsDoc'
 import { crossProduct, classify, type Cell, type Row } from './testing/matrixRows'
+import { runEmptied } from './testing/mineEmptyScenes'
 import {
   mineWorld, seedTabList, openMe, mePath, tabBtn, meRows, meNote, needMore, needReload, needRestoreBtn, moreBtn, retryBtns, isTabHeadRead, isTabMoreRead, tabReads, tabHead, tabBody,
   dropRowBehindTheScenes, pressDismissHeld, dismissRow, logoutInPlace, everyMeTrace, strayMeMessages, strayRevengeMessages, meTraceCount, panelHas, restoreBtn, selectedTabs, urlOf, noteText, type MineTab,
@@ -33,14 +34,24 @@ const AXES = {
   タブ: ['revenge', 'stories'],
   読み方: ['open', 'more', 'head', 'moreFailHead'],
   結果: ['ok', 'fail', 'expired'],
-  状況: ['as_is', 'changed', 'overlap', 'left', 'tabswitch', 'during_head', 'login'],
+  状況: ['as_is', 'changed', 'overlap', 'left', 'tabswitch', 'during_head', 'login', 'emptied', 'emptied_left'],
   順番: ['none', 'before', 'after'],
 } as const
 /** 設計書（2.2 節の表）の値の頭の文字。タブの軸は 2.2 節の値（自分の定番・作りたい）のままなので、ここでは 2.3 節の文で確かめる */
 const DOC_HEAD: Record<Exclude<keyof typeof AXES, 'タブ'>, readonly string[]> = {
   読み方: ['開く', '続き（', '先頭から（', '続きの失敗のあとの先頭から'],
   結果: ['成功', '失敗', '札切れ'],
-  状況: ['そのまま', '人が変わった', '別の読み直しが重なった', '離れた', 'タブを替えた', '読み直し中の続き', '同じ画面のまま別の人がログイン'],
+  状況: [
+    'そのまま',
+    '人が変わった',
+    '別の読み直しが重なった',
+    '離れた',
+    'タブを替えた',
+    '読み直し中の続き',
+    '同じ画面のまま別の人がログイン',
+    '全件外して空（続きあり）',
+    '全件外して空で、続きを自動で読んでいる間に離れた',
+  ],
   順番: ['外す', '返事が外す／戻すの成功の前', '返事が外す／戻すの成功のあと'],
 }
 /** 設計書の「順番」の最初の値が「外す・戻すの成功なし」と書かれていたとき、「・」で割れた 2 つを 1 つに戻す（mine-list-matrix.test.ts と同じ部品。すでに割れない書き方なら、そのまま通す） */
@@ -140,6 +151,18 @@ function revengeRows(): Row[] {
       m: { タブ: T, 状況: ['login'] },
       impossible: '同じ画面のままログインする道が製品にない（ログインはログイン画面＝別のルートへ移って行うので部品が外れる＝「離れた」。別のタブとの同期もない）。念のための守りは mine-page.test.ts の手書きの場面で確かめる',
     },
+    // 全件外して空・続きあり（指摘 4。設計書 2.2 節「読み進め」の末尾）：続きの自動読み。部品は testing/mineEmptyScenes.ts（定番・作りたいの表と同じ）
+    { name: n('全件外して空（続きあり）×開く×成功・失敗・札切れ×成功なし'), m: { タブ: T, 状況: ['emptied', 'emptied_left'], 読み方: ['open'], 結果: ALL_R, 順番: ['none'] } },
+    {
+      name: n('ありえない：全件外して空×開く×成功との順番'),
+      m: { タブ: T, 状況: ['emptied', 'emptied_left'], 読み方: ['open'], 結果: ALL_R, 順番: BA },
+      impossible: "続きの自動読みは、外す・戻すの成功が確定した「あと」に要求を出す（全件外して空になった結果、読み始める）ので、返事の前に成功が確定する場面がない。成功のあとに届く返事の扱いは「そのまま」のマスで確かめる",
+    },
+    {
+      name: n('ありえない：全件外して空×開く以外の読み方'),
+      m: { タブ: T, 状況: ['emptied', 'emptied_left'], 読み方: LISTY },
+      impossible: "全件外して空になる形は、読み方によらず MineTabPanel の同じ 1 つの判定を通る。読み方「開く」（先頭の 20 件を出したあとに全部外す）のマスで確かめる",
+    },
   ]
 }
 
@@ -202,6 +225,7 @@ function storiesRows(): Row[] {
       m: { タブ: T, 状況: ['login'] },
       impossible: '同じ画面のままログインする道が製品にない（ログインは別のルートへ移って行うので部品が外れる＝「離れた」）',
     },
+    { name: n('ありえない：全件外して空（物語は外す道がない）'), m: { タブ: T, 状況: ['emptied', 'emptied_left'] }, impossible: "物語には外す道がない（読むだけの一覧。設計書 2.3 節「物語の 1 行」）ので、利用者の操作で 0 件にならない。サーバーが「0 件・続きあり」を返したときの画面は、mine-empty-more.test.ts が物語でも確かめる" },
   ]
 }
 const ROWS: Row[] = [...revengeRows(), ...storiesRows()]
@@ -226,8 +250,8 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
   })
 
   it('軸の直積は タブ × 読み方 × 結果 × 状況 × 順番 のマス。どのマスも、ちょうど 1 行に当たる。どのマスにも当たらない行はない', () => {
-    expect(cells).toHaveLength(2 * 4 * 3 * 7 * 3)
-    expect(cells).toHaveLength(504)
+    expect(cells).toHaveLength(2 * 4 * 3 * 9 * 3)
+    expect(cells).toHaveLength(648)
     expect(result.unmatched.map(label), '表にないマス').toEqual([])
     expect(result.multi.map((m) => `${label(m.cell)}：${m.rows.join('・')}`), '2 行に当たるマス').toEqual([])
     expect(result.unusedRows, '使われない行').toEqual([])
@@ -236,10 +260,11 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
   it('ありえないマスと実際に確かめるマスの数（ちょうど）。ありえない行には、どれも理由がある（空でない）', () => {
     // リベンジ待ち：そのまま 8＋12＋4・人が変わった 8・重なった 6・離れた 12・タブを替えた 8＋12・読み直し中の続き 2 ＝ 72。
     // 物語：順番が none だけ：そのまま 8＋4・人が変わった 8・重なった（続きだけ）2・離れた 12・タブを替えた 8・読み直し中の続き 2 ＝ 44
-    expect(realCells.filter((c) => c.タブ === 'revenge')).toHaveLength(72)
+    // さらにリベンジ待ちは、全件外して空（続きあり）3＋離れた 3 ＝ 78。物語は、外す道がないのでありえない（mine-empty-more.test.ts が手書きの場面で確かめる）
+    expect(realCells.filter((c) => c.タブ === 'revenge')).toHaveLength(78)
     expect(realCells.filter((c) => c.タブ === 'stories')).toHaveLength(44)
-    expect(realCells).toHaveLength(116)
-    expect(impossible.size).toBe(388)
+    expect(realCells).toHaveLength(122)
+    expect(impossible.size).toBe(526)
     for (const r of ROWS.filter((x) => x.impossible)) expect(r.impossible!.trim().length, `${r.name} の理由`).toBeGreaterThan(20)
     expect(ROWS.filter((r) => r.impossible).every((r) => r.name.includes('ありえない'))).toBe(true)
     expect(ROWS.filter((r) => !r.impossible).every((r) => !r.name.includes('ありえない'))).toBe(true)
@@ -265,6 +290,8 @@ const unauthorized = { code: 'unauthorized', detail: MSG.unauthorized }
 /** del404＝順番「あと」の「もう気にしない」が 204 でなく 404（その記録が削除されていた）で終わる変種。404 も成功に数えるので、結果は 204 のときと同じ（外した行を古い返事で戻さない） */
 async function assertRevengeCell(c: Cell, del404 = false) {
   const tab = c.タブ as MineTab
+  // 全件外して空・続きあり：20 件を全部外し、続きを自動で 1 回読む（部品は testing/mineEmptyScenes.ts。4 つのタブで同じ）
+  if (c.状況 === 'emptied' || c.状況 === 'emptied_left') return runEmptied(tab, c.結果 === 'ok' ? 'ok' : c.結果 === 'fail' ? 'fail' : 'expired', c.状況 === 'emptied_left')
   const otherTab: MineTab = 'staples'
   const [m, r, st, o] = [c.読み方, c.結果, c.状況, c.順番]
   const w = mineWorld()

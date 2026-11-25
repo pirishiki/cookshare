@@ -14,7 +14,7 @@ import {
   needRemoveBtn, rowText, moreBtn, needMore, reloadBtn, needReload, retryBtns, isHeadRead, isMoreRead, byTestId, urlOf, alertText, loginInPlace, headerLink, addedLine, serverHead,
   strayMeMessages, meTraceCount, TITLE_R2, type MineTab,
 } from './testing/mineScenes'
-import { MINE_MORE, MINE_MORE_FAIL, MINE_RELOAD, MINE_REMOVE, MINE_HEADER_LINK, mineEmpty, mineLoadFail, mineTabName } from './mineText'
+import { MINE_MORE, MINE_MORE_FAIL, MINE_RELOAD, MINE_REMOVE, MINE_HEADER_LINK, mineEmpty, mineLoadFail, mineTabName, type MineKindTab } from './mineText'
 
 vi.setConfig({ testTimeout: 30000 })
 afterEach(() => {
@@ -39,7 +39,7 @@ describe('設計書の SC98〜SC105 の行（場面の表）と、この場面�
   })
 })
 
-const kindsOf = (tab: MineTab): MineKind => kindOfTab(tab)
+const kindsOf = (tab: MineKindTab): MineKind => kindOfTab(tab)
 /** 両方のタブに、見分けのつく一覧を入れた世界。定番 3・作りたい 2（題の頭が「定番」「作りたい」） */
 function twoLists() {
   const w = mineWorld()

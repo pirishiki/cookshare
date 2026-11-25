@@ -141,6 +141,9 @@ describe('もう気にしない・戻す（2.3 節）', () => {
 
   it('離れた先の一言（G3）：mineLeftMessage の kind に revenge を足す。分からない＝設計書の「「{題}」を外せたか確かめられませんでした」。404 は別の文。作りたい・定番の文は変えない', () => {
     expect(dismissSec).toContain('「{題}」を外せたか確かめられませんでした')
+    // 離れた先の 404（D1）：設計書に、実装・テストと同じ文字列で書いてある
+    expect(dismissSec).toContain('「{題}」の記録は見つからなかったため、リベンジ待ちを変えられませんでした')
+    expect(dismissSec).toContain(mineLeftMessage('gone', 'revenge', '{題}'))
     expect(mineLeftMessage('unsure', 'revenge', '肉じゃが')).toBe('「肉じゃが」を外せたか確かめられませんでした')
     expect(mineLeftMessage('unsure', 'revenge', MINE_DELETED_RECIPE)).toBe('「削除されたレシピ」を外せたか確かめられませんでした')
     expect(mineLeftMessage('gone', 'revenge', '肉じゃが')).toBe('「肉じゃが」の記録は見つからなかったため、リベンジ待ちを変えられませんでした')

@@ -3,9 +3,10 @@
 // 決まりの本体は docs/screen-design-stage3.md の 2.3 節「リベンジ版を作る入口」。実装（NewView.vue・NewEntry.vue・draft.ts）は見ていない。
 import { describe, it, expect, vi } from 'vitest'
 import { settle } from './testing/harness'
-import { isCreateCall } from './testing/fakeApi'
+import { isCreateCall, MSG } from './testing/fakeApi'
+import { holdCreate } from './testing/revengeEntryFake'
 import {
-  ARR, REV, REVENGE_ID, REVENGE_ID_2, EDITED, world, urlFor, openAt, posts, bodies, hasMark, goTo, storedRaw, PENDING_KEY,
+  ARR, REV, SERVER, REVENGE_ID, REVENGE_ID_2, EDITED, world, urlFor, openAt, posts, bodies, hasMark, goTo, storedRaw, PENDING_KEY, noteCount, draftOtherCount, bandOf,
 } from './testing/revengeEntryScenes'
 
 vi.setConfig({ testTimeout: 30000 })
@@ -108,10 +109,19 @@ describe('預かりを作ったときの開き方と、開き直したときの�
     const first = posts(w.api)[0]
     return { w, ctx, first }
   }
-  async function assertReplay(w: Awaited<ReturnType<typeof pendingAt>>['w'], ctx: Awaited<ReturnType<typeof pendingAt>>['ctx'], first: Awaited<ReturnType<typeof pendingAt>>['first'], url: string) {
+  /** notes：開き直した直後（送る前）の、画面の上の一言の数。noteIgnored＝「リベンジ版としては開けませんでした」・draftOther＝「…別の失敗の記録のリベンジ版として戻しました」 */
+  async function assertReplay(
+    w: Awaited<ReturnType<typeof pendingAt>>['w'],
+    ctx: Awaited<ReturnType<typeof pendingAt>>['ctx'],
+    first: Awaited<ReturnType<typeof pendingAt>>['first'],
+    url: string,
+    notes: { noteIgnored: number; draftOther: number },
+  ) {
     await ctx.reload(url)
     await settle(6)
     expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
+    expect(noteCount(ctx), '「リベンジ版としては開けませんでした」の数').toBe(notes.noteIgnored)
+    expect(draftOtherCount(ctx), '「前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました」の数').toBe(notes.draftOther)
     await ctx.press('投稿する')
     await settle(6)
     const last = posts(w.api)[posts(w.api).length - 1]
@@ -122,21 +132,66 @@ describe('預かりを作ったときの開き方と、開き直したときの�
   }
   it('revenge つきで預けた → revenge なし（?parent= だけ）で開き直す：revengeOf つきのまま戻り、印も出る', async () => {
     const { w, ctx, first } = await pendingAt('ok')
-    await assertReplay(w, ctx, first, urlFor('parentOnly', w.parent.id))
+    // URL に revenge がないときは、番号のちがいを言わない・無視の一言も出さない（比べる相手がない）
+    await assertReplay(w, ctx, first, urlFor('parentOnly', w.parent.id), { noteIgnored: 0, draftOther: 0 })
     expect(first.body.revengeOf).toBe(REVENGE_ID)
     expect(hasMark(ctx)).toBe(true)
   })
   it('revenge なしで預けた → ?revenge=7 で開き直す：預かりの本文のまま（revengeOf は付かない）で、印も出ない', async () => {
     const { w, ctx, first } = await pendingAt('parentOnly')
-    await assertReplay(w, ctx, first, urlFor('ok', w.parent.id))
+    // 預かりがリベンジ版でなかった：URL の revenge は使えなかったので、無視の一言を 1 つ（G4）。番号のちがいは言わない（預かりに番号がない）
+    await assertReplay(w, ctx, first, urlFor('ok', w.parent.id), { noteIgnored: 1, draftOther: 0 })
     expect('revengeOf' in first.body).toBe(false)
     expect(hasMark(ctx)).toBe(false)
   })
   it('?revenge=7 で預けた → ?revenge=8 で開き直す：預かりの revengeOf（7）のまま戻る', async () => {
     const { w, ctx, first } = await pendingAt('ok')
-    await assertReplay(w, ctx, first, `/recipes/new?parent=${w.parent.id}&revenge=${REVENGE_ID_2}`)
+    // 押した記録（8）が預かりの記録（7）で黙って使われなくならない：預かりのまま戻し、画面の上に一言を 1 つ出す（G9）。事実でない「リベンジ版としては開けませんでした」は出さない
+    await assertReplay(w, ctx, first, `/recipes/new?parent=${w.parent.id}&revenge=${REVENGE_ID_2}`, { noteIgnored: 0, draftOther: 1 })
     expect(first.body.revengeOf).toBe(REVENGE_ID)
     expect(hasMark(ctx)).toBe(true)
+  })
+})
+
+describe('400 が fields.parentRecipeId と fields.revengeOf を一緒に返したとき（親の欄の帯を優先する）', () => {
+  // 親の欄が断られているのに「アレンジ版として投稿する」（revengeOf だけを外して送る）を出すと、親の欄のまちがいが直らないまま送り直させてしまう。
+  // 親の欄の帯（元のレシピの情報が正しくありません）を出し、revengeOf は付いたまま（印が残る）。
+  it('親の情報の帯と「元を読み込み直す」が出て、revengeOf の赤の帯・「アレンジ版として投稿する」は出ない', async () => {
+    const w = world()
+    const ctx = await openAt(w, urlFor('ok', w.parent.id), 'ok')
+    await ctx.fill(EDITED)
+    w.api.replyCreate(400, 'invalid', MSG.invalid, { parentRecipeId: SERVER.badParent, revengeOf: SERVER.revOtherRecipe })
+    await ctx.press('投稿する')
+    await settle(4)
+    expect(bandOf(ctx, 'alert', ARR.BAD_INFO), '親の欄の帯を優先する').toBeTruthy()
+    expect(ctx.find(ARR.RELOAD_PARENT)).not.toBeNull()
+    expect(ctx.has(REV.BAND), 'revengeOf の赤の帯は出さない').toBe(false)
+    expect(ctx.find(REV.AS_ARRANGE), '「アレンジ版として投稿する」は出さない').toBeNull()
+    expect(hasMark(ctx), 'revengeOf は付いたまま').toBe(true)
+    expect(ctx.read().title, '入力は消えない').toBe(EDITED.title)
+  })
+})
+
+describe('「アレンジ版として投稿する」を押したとき、印（フォーカス）が行き場を失わない（C3）', () => {
+  // 押したボタンのある帯は、送る間に消える。印がページの先頭へ飛ばないよう、「送っています…」の送信ボタンへ移す
+  it('送っている間、印は送信ボタンにある（帯のボタンに印があった場合）', async () => {
+    const w = world()
+    const ctx = await openAt(w, urlFor('ok', w.parent.id), 'ok')
+    await ctx.fill(EDITED)
+    w.api.replyCreate(400, 'invalid', MSG.invalid, { revengeOf: SERVER.revOtherRecipe })
+    await ctx.press('投稿する')
+    await settle(4)
+    const gate = holdCreate(w.api)
+    const btn = ctx.get(REV.AS_ARRANGE)
+    btn.focus()
+    expect(document.activeElement, '前提：押す前、印は帯のボタンにある').toBe(btn)
+    await ctx.press(btn)
+    await settle(4)
+    expect(gate.pending, '2 回目の要求が止まっている').toBe(1)
+    const submit = ctx.get('送っています…')
+    expect(document.activeElement, '印はページの先頭へ飛ばず、送信ボタンにある').toBe(submit)
+    gate.release()
+    await settle(6)
   })
 })
 

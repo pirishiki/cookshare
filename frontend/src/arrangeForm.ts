@@ -146,6 +146,8 @@ export function readRevengeOf(x: unknown): number | null {
 export const REVENGE_MSG = {
   /** revenge を使えなかったとき（parent がない・読めない）に、画面の上に出す一言（G4） */
   ignored: 'リベンジ版としては開けませんでした',
+  /** 預かりの revengeOf と URL の revenge が両方あって番号がちがうとき、預かりのまま戻したことを伝える一言（G9。決め＝A） */
+  draftOther: '前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました',
   /** 400／404 の fields.revengeOf の赤の帯（G5。サーバーの文言はその下にそのまま出す） */
   band: 'この失敗の記録からは、リベンジ版を作れません',
   /** 帯のボタン：revengeOf を外して送る（入力と親の欄は残す） */

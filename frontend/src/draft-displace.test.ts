@@ -45,6 +45,23 @@ describe('決めたこと 21：別の画面の預かりで上書きするとき'
     expect(p.parentVersion).toBe(3)
   })
 
+  it('リベンジ版の投稿の預かり（revengeOf つき）→ 投稿の預かりの一覧へ。revengeOf も親の欄と同じ組として一緒に移す（置きかえられた預かりが、リベンジ版でなくなって戻らない）', () => {
+    const { cs } = make()
+    cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('リベンジ'), arrangeOf: 7, parentRecipeId: 7, parentVersion: 3, parentCopy: { ingredients: [], steps: [] }, parentTitle: '親', revengeOf: 12 })
+    cs.draft.save({ userId: 1, kind: 'edit', recipeId: 9, version: 2, form: FORM('編集') })
+    const p = cs.pendingPost.find('k1') as any
+    expect(p.form.title).toBe('リベンジ')
+    expect(p.parentRecipeId).toBe(7)
+    expect(p.revengeOf, 'revengeOf が一緒に移る').toBe(12)
+  })
+
+  it('revengeOf のない投稿の預かりを移したあとの一覧の預かりにも、revengeOf は付かない（対）', () => {
+    const { cs } = make()
+    cs.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('アレンジ'), arrangeOf: 7, parentRecipeId: 7, parentVersion: 3, parentCopy: { ingredients: [], steps: [] }, parentTitle: '親' })
+    cs.draft.save({ userId: 1, kind: 'edit', recipeId: 9, version: 2, form: FORM('編集') })
+    expect('revengeOf' in (cs.pendingPost.find('k1') as any)).toBe(false)
+  })
+
   it('番号札のない投稿の預かり（「新しいレシピとして投稿し直す」の引き継ぎ）→ 新しい番号札で一覧へ', () => {
     const { cs } = make()
     cs.draft.save({ userId: 1, kind: 'new', form: FORM('引き継ぎ') })
