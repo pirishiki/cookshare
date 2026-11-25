@@ -54,6 +54,7 @@ api-design-stage3.md の 3 節「作ってみた（3-1）とリベンジ版（3-
 | CK17 | A が `fail`（`moisture`）→ `good` の順に記録 | A の詳細の `myLast` は直近の `good`。記録のない人・未ログインの詳細には `myLast` がない |
 | CK18 | `good` に `tip` を付けて記録 | `tips` に 1 行（公開）。`write_log` に `cook` と `tip` の 2 行 |
 | CK19 | R に記録のあと、O が R を削除 | `cooks` は残り（`recipe_title` は記録した時点の題名）、`tips` は消える（api-design-stage3.md の 9 節「削除したとき」） |
+| CK20 | A が R で記録 → 同じ番号札で、別のレシピ R2 に記録（本文は何でも）。そのあと同じ札で R に送り直す。さらに、記録を消したあとの同じ札で R2 に送る | R2 への送信は 409（`conflict`・`fields.idempotencyKey`。何も保存しない：`cooks`・`cook_keys`・`write_log` は 1 のまま）。R への送り直しは 200（最初の記録）。消したあとは 404（記録がないので、どのレシピの札か分からない）。決まりの本体は photo-design.md の P24・api-design-stage3.md の 3 節の「番号札を別のレシピに使ったとき」 |
 
 ### 2.1 コツ・なるほど
 

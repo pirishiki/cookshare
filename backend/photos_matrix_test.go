@@ -11,7 +11,8 @@ package main
 //
 // 設計書の 7 節にない値を、この表が足したもの（phExtra）：
 //   送るもの  「なし」（DELETE の値）。「file が 0 個」・結果の「500（DB 失敗）」は、2026-11-26 に設計書 7 節の軸へ足された（表の側も軸に移した）
-//   状況      「S3 に置けない」（結果の 502 の元。7 節の状況にない）・「1 時間 20 回に達している」（結果の 429 の元。7 節の状況にない）
+//   状況      「S3 に置けない」（結果の 502 の元。7 節の状況にない）だけ。「1 時間 20 回」「1 人 200 枚」「全体 2 GiB」「替えるとき古い分を引く」
+//             「同じ札で別のレシピ」は、3-5 のレビュー 1 回目（2026-11-26）で、設計書 7 節の状況へ移した
 //   結果      「結果が分からない」は、状況「送っている間に離れた」のあとで確かめる（サーバーから見ると、相手が離れて読み取りが途中で切れること）
 //   誰が      「札が取り直せる／取り直せない」は、サーバーから見ると 401 のあとに refresh で取り直せる・取り直せない、の 2 通りとして流す
 
@@ -81,8 +82,12 @@ const (
 	sStuckDel   = "S3 の削除に失敗（孤児→掃除）"
 	sSweep      = "掃除と書き込みが重なった（24 時間未満は消さない）"
 	sRestore    = "バックアップから戻した直後"
-	sNoPlace    = "S3 に置けない"
 	sRate       = "1 時間 20 回に達している"
+	sColl       = "1 人 200 枚に達している"
+	sFull       = "全体 2 GiB に達している"
+	sFits       = "替えるとき古い分を引く（ちょうど 2 GiB まで通る）"
+	sOtherKey   = "同じ札で別のレシピ"
+	sNoPlace    = "S3 に置けない"
 )
 
 var (
@@ -114,10 +119,11 @@ var (
 		{"そのまま", []string{sSame}}, {"同じ札の 2 回目", []string{sSecond}}, {"送っている間に離れた", []string{sLeave}},
 		{"人が変わった", []string{sOtherUser}}, {"替えている間に別の替え", []string{sConcurrent}},
 		{sDBFail, []string{sDBFail}}, {sStuckDel, []string{sStuckDel}}, {sSweep, []string{sSweep}}, {"バックアップから戻した直後", []string{sRestore}},
+		{sRate, []string{sRate}}, {sColl, []string{sColl}}, {sFull, []string{sFull}}, {sFits, []string{sFits}}, {sOtherKey, []string{sOtherKey}},
 	}
-	phSitsExtra = []string{sNoPlace, sRate}
+	phSitsExtra = []string{sNoPlace}
 	// 設計書の結果の軸。phWant が、全部を（結果が分からない＝sLeave のあとの送り直しを含め）出すことを確かめる
-	phResults = []string{"201", "200", "400", "413", "415", "403", "404", "429", "502", "500", "結果が分からない"}
+	phResults = []string{"201", "200", "400", "413", "415", "403", "404", "409", "429", "502", "500", "結果が分からない"}
 )
 
 func phFlat(items []phItem, extra []string) []string {
@@ -192,9 +198,17 @@ func phImpossible(c phCell) string {
 		if !((c.road == rPutRep && deep && validIn) || (c.road == rDelHas && deep)) {
 			return "戻したあとに「行はあるが S3 に物がない」のは、写真がすでにある道だけ。ほかの組み合わせは「そのまま」と同じ"
 		}
-	case sRate:
+	case sRate, sColl, sFull:
 		if !deep {
 			return "上限は、認可を通った作者の要求にだけ効く（断られる要求には届かない）"
+		}
+	case sFits:
+		if !(c.road == rPutRep && deep && validIn) {
+			return "「替えるとき古い分を引く」は、写真がすでにある PUT（替える）で、検査を通る入力のときだけ（引く古い分がない・検査で断られる組み合わせは、ほかのマスと同じ）"
+		}
+	case sOtherKey:
+		if !put {
+			return "DELETE は番号札を使わない"
 		}
 	}
 	if c.recipe == rcVanish {
@@ -251,10 +265,22 @@ func phWant(c phCell) phRes {
 		}
 		return phRes{204, ""}
 	}
+	if c.sit == sOtherKey {
+		return phRes{409, "conflict"} // 番号札の確認は本文を見る前（D2）。検査で断られる中身でも 409
+	}
 	if r := phInputResult(c.input); r.status != 0 {
 		return r // 検査は上限・保存より先
 	}
 	switch c.sit {
+	case sColl:
+		if c.road == rPutNew {
+			return phRes{429, phCodeCollection}
+		}
+		return phRes{200, ""} // 替えるのは枚数が増えないので通る
+	case sFull:
+		return phRes{429, phCodeStorageFull}
+	case sFits:
+		return phRes{200, ""} // 古い分を引いた「替えたあとの合計」がちょうど上限なので通る（P15）
 	case sDBFail:
 		return phRes{500, phCodeServer}
 	case sNoPlace:
@@ -312,7 +338,11 @@ func TestPhotosMatrix_CountsAreExact(t *testing.T) {
 	if c.impossible+c.run != c.all {
 		t.Errorf("ありえない %d ＋ 流す %d ＝ %d、全マス %d と合わない", c.impossible, c.run, c.impossible+c.run, c.all)
 	}
-	const wantAll, wantImpossible, wantRun = 4 * 17 * 5 * 3 * 11, 10045, 1175
+	// 流すマスの内訳：前の 1175 ＋ 新しい状況の分 393 ＝ 1568。
+	//   同じ札で別のレシピ：PUT の 2 道 × 送るもの 16 × 誰が 5 × レシピ（ある・消えた）2 ＝ 320
+	//   1 人 200 枚・全体 2 GiB：作者・レシピあり・送るもの（PUT 2 道 × 16 ＋ DELETE 2 道 × 1 ＝ 34）が各 34 ＝ 68
+	//   替えるとき古い分を引く：PUT（替える）× 検査を通る送るもの 5 ＝ 5
+	const wantAll, wantImpossible, wantRun = 4 * 17 * 5 * 3 * 15, 15300 - 1568, 1175 + 320 + 68 + 5
 	if c.all != wantAll || c.impossible != wantImpossible || c.run != wantRun {
 		t.Errorf("全マス %d（期待 %d）・ありえない %d（期待 %d）・流す %d（期待 %d）。軸か phImpossible を変えたら、数をここで確かめて直す",
 			c.all, wantAll, c.impossible, wantImpossible, c.run, wantRun)
@@ -430,6 +460,25 @@ func phBigInit() {
 	})
 }
 
+// phCellFile は、検査を通る「送るもの」（JPEG・PNG・WebP・2 MB ちょうど・EXIF つき）のファイルそのもの
+func phCellFile(in string) []byte {
+	phBigInit()
+	switch in {
+	case iJPEG:
+		return phJPEG(12, 12)
+	case iPNG:
+		return phPNGReal(12, 12)
+	case iWebP:
+		return phWebPBuild(phVP8L(12, 12))
+	case i2MB:
+		return phBig2MB
+	case iEXIF:
+		d, _ := phJPEGWithMeta(phJPEG(12, 12))
+		return d
+	}
+	panic("検査を通る送るものではない: " + in)
+}
+
 // phCellReq は、「送るもの」ごとの 1 回分の要求。本文のバイト列（読めないときは nil）も返す
 func phCellReq(in string) (phReq, []byte) {
 	phBigInit()
@@ -438,19 +487,10 @@ func phCellReq(in string) (phReq, []byte) {
 		return phReq{body: bytes.NewReader(b), ctype: ct, cl: int64(len(b))}, b
 	}
 	switch in {
-	case iJPEG:
-		return one(phAuto(phJPEG(12, 12)))
-	case iPNG:
-		return one(phAuto(phPNGReal(12, 12)))
-	case iWebP:
-		return one(phAuto(phWebPBuild(phVP8L(12, 12))))
-	case i2MB:
-		return one(phAuto(phBig2MB))
+	case iJPEG, iPNG, iWebP, i2MB, iEXIF:
+		return one(phAuto(phCellFile(in)))
 	case i2MBp1:
 		return one(phAuto(phBig))
-	case iEXIF:
-		d, _ := phJPEGWithMeta(phJPEG(12, 12))
-		return one(phAuto(d))
 	case iEmpty:
 		return one(phFile("a.jpg", "image/jpeg", nil))
 	case iTwo:
@@ -489,8 +529,10 @@ func (e *phEnv) checkRes(t *testing.T, c phCell, rec *httptest.ResponseRecorder,
 			return
 		}
 		phPhoto(t, rec)
+	case w.status == 409:
+		phAssertKeyConflict(t, rec, c.String()+what)
 	case w.status == 429:
-		phAssertRate(t, rec, w.code, true)
+		phAssertRate(t, rec, w.code, w.code == phCodeWriteRate) // Retry-After は 1 時間の回数の上限だけ
 	case w.status == 400:
 		phAssertFileField(t, rec, c.String()+what)
 	default:
@@ -523,6 +565,12 @@ func (e *phEnv) runCell(t *testing.T, c phCell) {
 		for i := 0; i < need; i++ {
 			assertStatus(t, e.putImg(author.access, e.newRecipe(t, author), nextKey(), phTinyJPEG()), 201)
 		}
+	}
+	// 同じ札で別のレシピ：作者が、別のレシピに先にこの札で写真を付けておく（そのあと rid に同じ札を使う）
+	preKey := ""
+	if c.sit == sOtherKey {
+		preKey = nextKey()
+		assertStatus(t, e.putImg(author.access, e.newRecipe(t, author), preKey, phTinyJPEG()), 201)
 	}
 	oldKey := ""
 	if r, ok := e.row(t, rid); ok {
@@ -757,6 +805,42 @@ func (e *phEnv) runCell(t *testing.T, c phCell) {
 		if !success {
 			after("上限・検査の断り")
 		}
+
+	case sColl, sFull, sFits:
+		// 上限の値を、このマスの間だけ差しかえる（package 変数。終わったら戻す）。
+		// 枚数：いまの枚数ちょうどを上限にする（新しく付けるなら 1 枚増えて超える。替えるのは増えない）
+		// 合計：保存したあとの合計が、必ず上限を 1 バイト超える／ちょうどになるように、古い分を引いた値で決める
+		total := int64(e.count(t, "SELECT COALESCE(SUM(bytes), 0) FROM photos"))
+		oldBytes := int64(e.count(t, "SELECT COALESCE(SUM(bytes), 0) FROM photos WHERE recipe_id = ?", rid))
+		switch c.sit {
+		case sColl:
+			n := e.count(t, "SELECT COUNT(*) FROM photos WHERE user_id = (SELECT user_id FROM recipes WHERE id = ?)", rid)
+			oldMax := maxPhotosPerUser
+			maxPhotosPerUser = n
+			defer func() { maxPhotosPerUser = oldMax }()
+		case sFull:
+			oldMax := maxPhotoTotalBytes
+			maxPhotoTotalBytes = total - oldBytes
+			defer func() { maxPhotoTotalBytes = oldMax }()
+		case sFits:
+			clean, err := inspectPhoto(phCellFile(c.input))
+			if err != nil {
+				t.Fatalf("%s：検査を通る入力のはずが通らない: %v", c, err)
+			}
+			oldMax := maxPhotoTotalBytes
+			maxPhotoTotalBytes = total - oldBytes + int64(len(clean.data))
+			defer func() { maxPhotoTotalBytes = oldMax }()
+		}
+		e.checkRes(t, c, send(token, nextKey()), w, "上限")
+		if !success {
+			after("上限の断り")
+		}
+
+	case sOtherKey:
+		// 作者が別のレシピに使った札を、rid に使う。認可（401・403・404）が先なので、そちらの結果が出るマスもある。どれも何も変えない
+		e.checkRes(t, c, send(token, preKey), w, "別のレシピで使った札")
+		after("同じ札で別のレシピ")
+
 	default:
 		t.Fatalf("%s：知らない状況", c)
 	}

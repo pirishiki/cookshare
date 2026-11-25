@@ -21,6 +21,11 @@ func fileDSN(path string) string {
 	return "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
 }
 
+// mainContext は、realMain が止める合図（Ctrl+C・SIGTERM）を受ける ctx。テストが差しかえて、自分で止められるようにする
+var mainContext = func() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
 // shutdownGrace は、止める合図のあと、送っている途中の返事を待つ最長の時間
 const shutdownGrace = 10 * time.Second
 
@@ -68,10 +73,12 @@ func realMain() int {
 	}
 	// 写真の置き場の設定（photo_store.go）。まちがっていれば起動しない（DB を開く前）。
 	// どちらも設定がないときは起動する（写真を付ける道は 502 になり、その要求ごとに ERROR が出る）。起動の行は INFO で残す
-	if ps, err := photoStoreFromEnv(); err != nil {
+	// 置き場は、ここで 1 回だけ作り、App（写真の道）と掃除に同じ物を渡す（S3 版は作るたびに設定を読むので、3 回読まない）
+	photos, err := photoStoreFromEnv()
+	if err != nil {
 		slog.Error("写真の置き場の設定がまちがっています", "err", err)
 		return 1
-	} else if ps == nil {
+	} else if photos == nil {
 		slog.Info("写真の置き場が設定されていません（写真を付けられません）", "env", envPhotoDir+"・"+envPhotoBucket+"・"+envPhotoRegion)
 	}
 
@@ -90,10 +97,10 @@ func realMain() int {
 	}
 
 	clock := realClock{}
-	srv := newServer(NewHandlerWithWeb(store, clock, secret, web))
+	srv := newServer(newHandlerWithWebPhotos(store, clock, secret, web, photos))
 
 	// Ctrl+C や終了の合図を受けたら、送っている途中の返事を待ってから、DB を閉じて終わる
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := mainContext()
 	defer stop()
 	// 最初の合図を受けたら、合図の横取りをやめる。止めている間（最長 10 秒）に 2 回目の Ctrl+C を押したら、
 	// すぐ強制終了できるように（stop を呼ぶと、既定の動作に戻る）
@@ -104,7 +111,7 @@ func realMain() int {
 
 	// 起動の行は runServer が出す（待ち受けの場所を ln.Addr() から取るため）。
 	// 失敗の行も runServer が出来事ごとに 1 行ずつ出しているので、ここでは出さない（同じ失敗を 2 行にしない）
-	if err := runServer(ctx, srv, ln, store, clock, shutdownGrace); err != nil {
+	if err := runServerWithPhotos(ctx, srv, ln, store, photos, clock, shutdownGrace); err != nil {
 		return 1
 	}
 	return 0
@@ -160,6 +167,15 @@ func (a *activeConns) count() int {
 // 失敗はここで 1 つの出来事につき 1 行（ERROR）出すので、呼び出し側は同じ失敗の行を出さない。
 // 正しく止まったときだけ、最後に INFO「止まりました」を出す
 func runServer(ctx context.Context, srv *http.Server, ln net.Listener, store *Store, clock Clock, grace time.Duration) error {
+	photos, err := photoStoreFromEnv() // テストの呼び方。本番の起動は realMain が 1 回だけ読んで runServerWithPhotos に渡す
+	if err != nil {
+		slog.Warn("写真の置き場の設定がまちがっているため、写真の掃除をしません", "err", err)
+	}
+	return runServerWithPhotos(ctx, srv, ln, store, photos, clock, grace)
+}
+
+// runServerWithPhotos は、runServer の、写真の置き場（nil なら写真の掃除をしない）を呼び出し側が渡す版
+func runServerWithPhotos(ctx context.Context, srv *http.Server, ln net.Listener, store *Store, photos PhotoStore, clock Clock, grace time.Duration) error {
 	// 処理中の接続を数える（強制停止の行に in_flight として出す）。
 	// 呼び出し側がすでに ConnState を設定していたら、それも続けて呼ぶ（上書きして消さない）
 	active := &activeConns{conns: map[net.Conn]struct{}{}}
@@ -176,7 +192,7 @@ func runServer(ctx context.Context, srv *http.Server, ln net.Listener, store *St
 	bg.Add(1)
 	go func() {
 		defer bg.Done()
-		cleanupLoop(bgCtx, store, clock, cleanupInterval)
+		cleanupLoopWith(bgCtx, store, photos, clock, cleanupInterval)
 	}()
 
 	serveErr := make(chan error, 1)

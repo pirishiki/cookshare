@@ -132,22 +132,26 @@ func NewHandler(store *Store, clock Clock, jwtSecret string) http.Handler {
 	return withAccessLog(a.log, a.serve)
 }
 
-// newApp は、App を作って、ログインの鍵を用意する（テストが鍵を直接触れるように分けてある）
+// newApp は、写真の置き場を環境変数（COOKSHARE_PHOTO_DIR・COOKSHARE_PHOTO_BUCKET と COOKSHARE_PHOTO_REGION）から作って、
+// App を作る（テストの呼び方。本番の起動は realMain が 1 回だけ読んで newAppWithPhotos に渡す）。
+// 設定のまちがいは、本番では realMain が起動の前に止める。ここに来たときは置き場なしにして ERROR を残す（写真を付ける道は 502）
 func newApp(store *Store, clock Clock, jwtSecret string) *App {
-	a := &App{store: store, clock: clock, secret: []byte(jwtSecret), log: slog.Default()}
+	ps, err := photoStoreFromEnv()
+	if err != nil {
+		slog.Default().Error("写真の置き場の設定がまちがっています", "err", err)
+	}
+	return newAppWithPhotos(store, clock, jwtSecret, ps)
+}
+
+// newAppWithPhotos は、App を作って、ログインの鍵を用意する（テストが鍵を直接触れるように分けてある）。置き場（nil なら置き場なし）は呼び出し側が渡す
+func newAppWithPhotos(store *Store, clock Clock, jwtSecret string, ps PhotoStore) *App {
+	a := &App{store: store, clock: clock, secret: []byte(jwtSecret), log: slog.Default(), photos: ps}
 	for i := range a.loginMu {
 		a.loginMu[i] = make(chan struct{}, 1)
 	}
 	for i := range a.idemMu {
 		a.idemMu[i] = make(chan struct{}, 1)
 	}
-	// 写真の置き場（環境変数 COOKSHARE_PHOTO_DIR・COOKSHARE_PHOTO_BUCKET と COOKSHARE_PHOTO_REGION）。
-	// 設定のまちがいは、本番では realMain が起動の前に止める。ここに来たときは置き場なしにして ERROR を残す（写真を付ける道は 502）
-	ps, err := photoStoreFromEnv()
-	if err != nil {
-		a.log.Error("写真の置き場の設定がまちがっています", "err", err)
-	}
-	a.photos = ps
 	return a
 }
 
@@ -343,6 +347,19 @@ type errorBody struct {
 func writeError(w http.ResponseWriter, status int, code, detail string, fields map[string]string) {
 	writeJSON(w, status, errorBody{Code: code, Detail: detail, Fields: fields})
 }
+
+// writeKeyConflict は、同じ番号札（Idempotency-Key）が別のレシピの操作ですでに使われているときの 409。
+// 前の返事を返さない（返すと、今のレシピには何も起きていないのに成功に見える）。
+// 写真の道（photos.go）と、作ってみたの道（cooks.go）が使う。投稿の道は対象を持たないので使わない（api-design-arrange.md の 3 節）。
+// 断った札は何も記録しない（直して、新しい札で送れる）
+func writeKeyConflict(w http.ResponseWriter) {
+	writeError(w, http.StatusConflict, "conflict", textKeyOtherRecipe, map[string]string{"idempotencyKey": textKeyOtherRecipeField})
+}
+
+const (
+	textKeyOtherRecipe      = "この番号札は、別のレシピの操作ですでに使われています。もう一度、やり直してください"
+	textKeyOtherRecipeField = "番号札が別のレシピで使われています"
+)
 
 // writeJSON は、状態番号と JSON をまとめて返す
 func writeJSON(w http.ResponseWriter, status int, v any) {

@@ -5,7 +5,8 @@ package main
 //   - フォルダ版：環境変数 COOKSHARE_PHOTO_DIR が空でなければ、そのフォルダ（キー photos/<hex>.<ext> は、その下の同じ相対パス）
 //   - S3 版：環境変数 COOKSHARE_PHOTO_BUCKET（バケット名）と COOKSHARE_PHOTO_REGION（リージョン）が両方あるときだけ
 //   - どちらもなければ置き場なし（写真を付ける道は 502。消す道は DB の行だけを消す。起動の WARN で知らせる）
-// 環境変数を読むのは photoStoreFromEnv だけ（呼ぶのは newApp・cleanupLoop と、起動の確かめの realMain）
+// 環境変数を読むのは photoStoreFromEnv だけ。本番の起動は realMain が 1 回だけ呼び、App と掃除に同じ置き場を渡す
+// （呼ぶのは realMain と、テストの呼び方の newApp・cleanupLoop・runServer・NewHandlerWithWeb。docs/photo-design.md の P26）
 
 import (
 	"bytes"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -52,9 +54,13 @@ type PhotoStore interface {
 	List(ctx context.Context) ([]photoObject, error)
 }
 
+// photoEnvReads は、photoStoreFromEnv を呼んだ回数（S3 版は呼ぶたびに設定を読むので、本番の起動で 1 回だけかをテストが数える）
+var photoEnvReads atomic.Int64
+
 // photoStoreFromEnv は、環境変数から置き場を作る。どちらも設定がなければ (nil, nil)。
 // 設定がまちがっている（両方ある・バケットだけでリージョンがない など）ときは err（起動を止める）
 func photoStoreFromEnv() (PhotoStore, error) {
+	photoEnvReads.Add(1)
 	dir := os.Getenv(envPhotoDir)
 	bucket := os.Getenv(envPhotoBucket)
 	region := os.Getenv(envPhotoRegion)

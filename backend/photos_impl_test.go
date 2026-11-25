@@ -418,7 +418,8 @@ func TestPhotoImpl_OtherFieldsAreIgnored(t *testing.T) {
 // 欄の中身は、送られたバイトのまま読む（Content-Transfer-Encoding を解かない）
 func TestPhotoImpl_PartIsReadRaw(t *testing.T) {
 	e := newPhEnv(t)
-	img := phJPEGWith(phJPEG(16, 16), phSeg(0xFE, []byte("=ZZ not quoted-printable")))
+	// 許可リストの中のセグメント（APP0）に、quoted-printable として読めない字を入れる（COM は許可リストの外で落ちるので使えない）
+	img := phJPEGWith(phJPEG(16, 16), phSeg(0xE0, []byte("JFIF\x00=ZZ not quoted-printable")))
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	h := textproto.MIMEHeader{}
@@ -467,7 +468,8 @@ func TestPhotoImpl_InspectDecisions(t *testing.T) {
 		// 後ろの VP8X のキャンバス（4×4）は、画像（8×8）と食いちがう。先頭でない VP8X を受けると、縦横がその値に上書きされる
 		{"WebP：VP8X が先頭でない", phWebPBuild(phVP8L(8, 8), phVP8X(0, 4, 4)), false, nil},
 		{"WebP：動く WebP（VP8X・ANIM・ANMF だけで、画像のチャンクがない）", phWebPBuild(phVP8X(0x02, 8, 8), phChunk{"ANIM", make([]byte, 6)}, phChunk{"ANMF", make([]byte, 30)}), false, nil},
-		{"WebP：奇数の長さのチャンクは詰め物ごと残す", phWebPBuild(phVP8L(8, 8), phChunk{"ABCD", []byte{1, 2, 3}}), true, nil},
+		// 許可リストの中（ICCP）の奇数の長さ。許可リストの外のチャンクは詰め物ごと落ちる（photos_review1_test.go）
+		{"WebP：奇数の長さのチャンクは詰め物ごと残す", phWebPBuild(phVP8L(8, 8), phChunk{"ICCP", []byte{1, 2, 3}}), true, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

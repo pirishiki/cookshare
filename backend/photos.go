@@ -5,7 +5,7 @@ package main
 //   - 付ける・替える PUT /api/recipes/{id}/photo（multipart・欄 file の 1 つ・番号札つき・作者だけ）：201（初めて）／200（替えた・同じ札の 2 回目）
 //   - 消す DELETE /api/recipes/{id}/photo（作者だけ・204。写真がなくても 204）
 //   - 判定の順（P12）：読めない番号 404 → 札 401 → レシピがない 404 → 他人 403 → メソッド 405 → 番号札の形 400 →
-//     番号札が済み 200 → 大きさ 413 → 欄 400 → 形式 415 → 壊れた・縦横 400 → 上限 429 → 置く（失敗 502）→ DB（失敗 500）
+//     番号札が済み 200（別のレシピの札なら 409。P24）→ 大きさ 413 → 欄 400 → 形式 415 → 壊れた・縦横 400 → 上限 429 → 置く（失敗 502）→ DB（失敗 500）
 //   - 保存の順番（P5）：置き場に先に置き、DB の行は後。DB が失敗したら、今置いた物を消す。替えたら、古いキーの物を消す
 // 上限の数と文言は、このファイルの上にだけ置く（数と文言の本体は api-design-stage3.md の 8 節。backend/photos_docs_test.go が突き合わせる）
 
@@ -37,8 +37,14 @@ var (
 	maxPhotoTotalBytes = int64(2) << 30   // 全体の合計の大きさ（photos.bytes の合計。2 GiB）
 	photoMaxFileBytes  = int64(2) << 20   // 1 枚のファイルの大きさ（2 MB。D1）
 	photoBodySlack     = int64(64) << 10  // 本文の上限は、ファイル + この余裕（multipart の枠の分。D1）
-	photoPutTimeout    = 20 * time.Second // 置き場に置く時間切れ（返事の書き出しの時間切れ 30 秒より短く）
+	photoPutTimeout    = 20 * time.Second // 置き場に置く時間切れ
 	photoDeleteTimeout = 10 * time.Second // 置き場の物を消す時間切れ
+
+	// 写真の PUT だけ、サーバー全体の時間切れ（読み取り 15 秒・書き出し 30 秒。main.go の newServer）を延ばす。
+	// 2 MB を約 1 Mbps で送ると約 16 秒かかり、既定の読み取り 15 秒では本文の途中で切れる。
+	// 置き場に置く 20 秒を足すと、既定の書き出し 30 秒より長くなる
+	photoReadTimeout = 60 * time.Second // 本文（2 MB）を読み終えるまで
+	photoWriteMargin = 10 * time.Second // 置いたあとの DB・返事の余裕。書き出しの期限 ＝ 読み取り ＋ 置き場 ＋ この余裕
 )
 
 const (
@@ -266,7 +272,7 @@ func photoReadError(err error) *photoInputError {
 	return photoFileError(textPhotoReadFail)
 }
 
-// checkPhotoInput は、読んだファイルの形式・中身・縦横を確かめ、メタ情報を読み飛ばしたものを返す
+// checkPhotoInput は、読んだファイルの形式・中身・縦横を確かめ、許可リストの外のメタ情報を落としたものを返す
 func checkPhotoInput(file []byte) (cleanPhoto, *photoInputError) {
 	clean, err := inspectPhoto(file)
 	var bad *photoBadError
@@ -290,7 +296,27 @@ func newPhotoKey(ext string) (string, error) {
 	return photoKeyPrefix + hex.EncodeToString(b[:]) + "." + ext, nil
 }
 
+// extendPhotoDeadlines は、この要求の読み取りと書き出しの時間切れを延ばす（認可を通った写真の PUT だけ）。
+// 本物のサーバーの接続でないとき（テストの記録用の ResponseWriter など）は、延ばせないだけで何も起きない
+func extendPhotoDeadlines(w http.ResponseWriter) {
+	rc := http.NewResponseController(w)
+	now := time.Now() // 接続の期限は本物の時刻（アプリの clock は、日時の記録用）
+	for _, set := range []struct {
+		what string
+		fn   func(time.Time) error
+		at   time.Time
+	}{
+		{"読み取り", rc.SetReadDeadline, now.Add(photoReadTimeout)},
+		{"書き出し", rc.SetWriteDeadline, now.Add(photoReadTimeout + photoPutTimeout + photoWriteMargin)},
+	} {
+		if err := set.fn(set.at); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			reqLogger(w).Warn("写真の要求の時間切れを延ばせない", "what", set.what, "err", err)
+		}
+	}
+}
+
 func (a *App) putPhoto(w http.ResponseWriter, r *http.Request, userID, recipeID int64) {
+	extendPhotoDeadlines(w)
 	key, keyMsg := readIdempotencyKey(r)
 	if keyMsg == "" && key == "" {
 		keyMsg = textPhotoNoKey // 写真の道は番号札が要る（D2。2 枚にしないため）
@@ -300,7 +326,7 @@ func (a *App) putPhoto(w http.ResponseWriter, r *http.Request, userID, recipeID 
 		return
 	}
 	// 番号札が済んでいれば、本文を見ずに最初の返事（D2）。鍵なしでまず見る（済んでいる送り直しを、ほかの要求の後ろで待たせない）
-	if !a.replayPhotoIfDone(w, userID, key) {
+	if !a.replayPhotoIfDone(w, userID, recipeID, key) {
 		return
 	}
 	// 本文を読み、検査する（鍵を持つ前。遅い相手に鍵を持たせたままにしない）。まちがいは、鍵の中で番号札を見たあとに返す
@@ -314,7 +340,7 @@ func (a *App) putPhoto(w http.ResponseWriter, r *http.Request, userID, recipeID 
 		return // 待っている間に相手が切断した。何も保存しない
 	}
 	defer release()
-	if !a.replayPhotoIfDone(w, userID, key) {
+	if !a.replayPhotoIfDone(w, userID, recipeID, key) {
 		return
 	}
 	if inErr != nil {
@@ -352,7 +378,7 @@ func (a *App) putPhoto(w http.ResponseWriter, r *http.Request, userID, recipeID 
 	}
 	a.runBeforeTxHook("photo")
 	res, err := a.savePhotoRow(userID, recipeID, key, objKey, clean)
-	if err != nil || res.noRecipe || res.limit != nil || res.replay != nil {
+	if err != nil || res.noRecipe || res.limit != nil || res.replay != nil || res.keyConflict {
 		// 行を作らなかった：今置いた物を消す（消せなければ孤児として残り、掃除が消す）
 		a.removeObject(w, r, objKey, "DB に書かなかった写真")
 	}
@@ -368,6 +394,9 @@ func (a *App) putPhoto(w http.ResponseWriter, r *http.Request, userID, recipeID 
 		return
 	case res.replay != nil:
 		writePhotoReplay(w, res.replay)
+		return
+	case res.keyConflict:
+		writeKeyConflict(w)
 		return
 	}
 	// 替えたとき：DB が新しいキーになったあとで、古いキーの物を消す（消せなければ孤児→掃除。返事は成功のまま）
@@ -399,11 +428,16 @@ func (a *App) removeObject(w http.ResponseWriter, r *http.Request, key, what str
 	}
 }
 
-// replayPhotoIfDone は、その番号札の写真がすでに済んでいれば、最初の返事を 200 で返す（返事を書いたら false）
-func (a *App) replayPhotoIfDone(w http.ResponseWriter, userID int64, key string) (notDone bool) {
-	raw, found, err := findPhotoKey(a.store.db, userID, key)
+// replayPhotoIfDone は、その番号札の写真がすでに済んでいれば、最初の返事を 200 で返す（返事を書いたら false）。
+// 札の行が別のレシピのものなら、前の返事を返さず 409（writeKeyConflict）
+func (a *App) replayPhotoIfDone(w http.ResponseWriter, userID, recipeID int64, key string) (notDone bool) {
+	raw, rowRecipe, found, err := findPhotoKey(a.store.db, userID, key)
 	if err != nil {
 		serverError(w, "写真の番号札の確認に失敗", err)
+		return false
+	}
+	if found && rowRecipe != recipeID {
+		writeKeyConflict(w)
 		return false
 	}
 	if found {
@@ -413,21 +447,22 @@ func (a *App) replayPhotoIfDone(w http.ResponseWriter, userID int64, key string)
 	return true
 }
 
-// findPhotoKey は、番号札の記録（最初の返事の photo）を読む。読めない記録（手で壊した行）は err（500。黙って新しい保存にしない）
-func findPhotoKey(q queryer, userID int64, key string) (json.RawMessage, bool, error) {
+// findPhotoKey は、番号札の記録（最初の返事の photo と、そのレシピの番号）を読む。
+// 読めない記録（手で壊した行）は err（500。黙って新しい保存にしない）
+func findPhotoKey(q queryer, userID int64, key string) (raw json.RawMessage, recipeID int64, found bool, err error) {
 	var s string
-	err := q.QueryRow("SELECT photo_json FROM photo_keys WHERE user_id = ? AND key = ?", userID, key).Scan(&s)
+	err = q.QueryRow("SELECT photo_json, recipe_id FROM photo_keys WHERE user_id = ? AND key = ?", userID, key).Scan(&s, &recipeID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false, nil
+		return nil, 0, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 	var p photoJSON
 	if err := json.Unmarshal([]byte(s), &p); err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
-	return json.RawMessage(s), true, nil
+	return json.RawMessage(s), recipeID, true, nil
 }
 
 func writePhotoReplay(w http.ResponseWriter, raw json.RawMessage) {
@@ -442,6 +477,8 @@ type photoSaveResult struct {
 	noRecipe bool   // 送っている間にレシピが消えた
 	limit    *limitHit
 	replay   json.RawMessage // 同じ番号札が先に済んでいた（鍵で守っているので普通は起きない）
+	// 同じ番号札が、別のレシピで先に使われていた（鍵で守っているので普通は起きない。起きたら前の返事を返さず 409）
+	keyConflict bool
 }
 
 // savePhotoRow は、1 つのトランザクションで、レシピがまだあるか・上限を確かめ、photos の行を作る／キーを替え、
@@ -454,8 +491,10 @@ func (a *App) savePhotoRow(userID, recipeID int64, key, objKey string, c cleanPh
 	}
 	defer tx.Rollback()
 
-	if raw, found, err := findPhotoKey(tx, userID, key); err != nil {
+	if raw, rowRecipe, found, err := findPhotoKey(tx, userID, key); err != nil {
 		return photoSaveResult{}, err
+	} else if found && rowRecipe != recipeID {
+		return photoSaveResult{keyConflict: true}, nil
 	} else if found {
 		return photoSaveResult{replay: raw}, nil
 	}

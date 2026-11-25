@@ -247,6 +247,8 @@ type cookOutcome struct {
 	gone      bool      // existing で、その記録が消されていた（生き返らせない＝404）
 	noRecipe  bool      // レシピがない（404）
 	limit     *limitHit // 上限で断った（何も保存していない）
+	// existing で、その記録が別のレシピのものだった（同じ番号札を別のレシピに使った。409。前の記録を返さない）
+	keyConflict bool
 }
 
 func (a *App) createCook(w http.ResponseWriter, r *http.Request, recipeID int64) {
@@ -261,7 +263,7 @@ func (a *App) createCook(w http.ResponseWriter, r *http.Request, recipeID int64)
 		return
 	}
 	if key != "" {
-		if !a.replayCookIfDone(w, user.ID, key) {
+		if !a.replayCookIfDone(w, user.ID, recipeID, key) {
 			return
 		}
 	}
@@ -272,7 +274,7 @@ func (a *App) createCook(w http.ResponseWriter, r *http.Request, recipeID int64)
 			return // 待っている間に相手が切断した。何も保存しない
 		}
 		defer func() { <-slot }()
-		if !a.replayCookIfDone(w, user.ID, key) {
+		if !a.replayCookIfDone(w, user.ID, recipeID, key) {
 			return
 		}
 	}
@@ -297,6 +299,8 @@ func (a *App) createCook(w http.ResponseWriter, r *http.Request, recipeID int64)
 		return
 	}
 	switch {
+	case out.keyConflict:
+		writeKeyConflict(w) // 同じ番号札を別のレシピに使った（前の記録を返さない）
 	case out.noRecipe:
 		writeError(w, http.StatusNotFound, "not_found", textCookGone, nil)
 	case out.limit != nil:
@@ -314,8 +318,9 @@ func writeCook(w http.ResponseWriter, status int, out cookOutcome) {
 	writeJSON(w, status, map[string]any{"cook": out.cook, "cookers": out.cookers, "firstTime": out.firstTime})
 }
 
-// replayCookIfDone は、番号札が済んでいれば、最初の記録を 200 で返す（false＝返事を書いた）。消されていれば 404
-func (a *App) replayCookIfDone(w http.ResponseWriter, userID int64, key string) (notDone bool) {
+// replayCookIfDone は、番号札が済んでいれば、最初の記録を 200 で返す（false＝返事を書いた）。消されていれば 404。
+// 記録が別のレシピのものなら、前の記録を返さず 409（writeKeyConflict）
+func (a *App) replayCookIfDone(w http.ResponseWriter, userID, recipeID int64, key string) (notDone bool) {
 	var cookID int64
 	err := a.store.db.QueryRow("SELECT cook_id FROM cook_keys WHERE user_id = ? AND key = ?", userID, key).Scan(&cookID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -332,6 +337,10 @@ func (a *App) replayCookIfDone(w http.ResponseWriter, userID int64, key string) 
 	}
 	if out.gone {
 		writeError(w, http.StatusNotFound, "not_found", textCookGone, nil)
+		return false
+	}
+	if out.cook.RecipeID != recipeID {
+		writeKeyConflict(w)
 		return false
 	}
 	writeCook(w, http.StatusOK, out)
@@ -418,7 +427,11 @@ func (a *App) insertCook(userID int64, key string, recipeID int64, req cookReque
 		var prev int64
 		err := tx.QueryRow("SELECT cook_id FROM cook_keys WHERE user_id = ? AND key = ?", userID, key).Scan(&prev)
 		if err == nil {
-			return loadExistingCookFrom(tx, userID, prev)
+			out, err := loadExistingCookFrom(tx, userID, prev)
+			if err == nil && !out.gone && out.cook.RecipeID != recipeID {
+				return cookOutcome{keyConflict: true}, nil // 別のレシピの記録の札。何も書かない
+			}
+			return out, err
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return cookOutcome{}, err

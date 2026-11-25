@@ -5,6 +5,7 @@ import (
 	"embed"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"path"
 	"strconv"
@@ -99,7 +100,16 @@ func hasWebIndex(fsys fs.FS) bool {
 // NewHandlerWithWeb は、画面のファイル（web）も配るアプリ全体を返す。
 // web が nil・index.html がないときは、NewHandler と同じ（画面なし）
 func NewHandlerWithWeb(store *Store, clock Clock, jwtSecret string, web fs.FS) http.Handler {
-	a := newApp(store, clock, jwtSecret)
+	ps, err := photoStoreFromEnv()
+	if err != nil {
+		slog.Default().Error("写真の置き場の設定がまちがっています", "err", err)
+	}
+	return newHandlerWithWebPhotos(store, clock, jwtSecret, web, ps)
+}
+
+// newHandlerWithWebPhotos は、NewHandlerWithWeb の置き場を呼び出し側が渡す版（本番の起動は、環境変数を 1 回だけ読んで渡す）
+func newHandlerWithWebPhotos(store *Store, clock Clock, jwtSecret string, web fs.FS, ps PhotoStore) http.Handler {
+	a := newAppWithPhotos(store, clock, jwtSecret, ps)
 	if hasWebIndex(web) {
 		a.web = web
 	}

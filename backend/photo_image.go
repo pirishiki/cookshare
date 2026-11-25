@@ -2,7 +2,7 @@ package main
 
 // 写真の受け取りの検査（3-5。決まりの本体は docs/photo-design.md の 3 節「受け取りの検査」「メタ情報の消去」）。
 // ここは純粋な関数だけ（HTTP・DB・置き場に触らない）。画像は作り直さず（デコードしない）、
-// ヘッダー（縦横）を読み、メタ情報のセグメント・チャンクを読み飛ばしたバイト列を書き出す。
+// ヘッダー（縦横）を読み、許可リスト（画像に必要な物だけ）の外のセグメント・チャンクを落としたバイト列を書き出す。
 //   - 形式は先頭のバイトで決める（拡張子・Content-Type は見ない）。どれでもなければ photoUnsupported（415）
 //   - 壊れた・途中で切れた・画像のデータがない・縦横が範囲の外は photoBad（400 fields.file）
 
@@ -47,7 +47,7 @@ func (e *photoBadError) Error() string { return e.msg }
 
 func photoBad(msg string) error { return &photoBadError{msg} }
 
-// cleanPhoto は、検査を通った写真（メタ情報を読み飛ばして書き出したもの）
+// cleanPhoto は、検査を通った写真（許可リストの外のメタ情報を落として書き出したもの）
 type cleanPhoto struct {
 	kind   photoKind
 	data   []byte
@@ -68,7 +68,7 @@ func sniffPhoto(b []byte) (photoKind, bool) {
 	return photoKind{}, false
 }
 
-// inspectPhoto は、形式を決め、壊れていないか・縦横を確かめ、メタ情報を読み飛ばしたバイト列を返す
+// inspectPhoto は、形式を決め、壊れていないか・縦横を確かめ、許可リストの外のメタ情報を落としたバイト列を返す
 func inspectPhoto(b []byte) (cleanPhoto, error) {
 	kind, ok := sniffPhoto(b)
 	if !ok {
@@ -89,24 +89,38 @@ func inspectPhoto(b []byte) (cleanPhoto, error) {
 		return cleanPhoto{}, err
 	}
 	// 縦横（画素数の多すぎる「画像爆弾」を、デコードせずに断る）。掛け算は int64 で（桁あふれしない）
-	if w < 1 || h < 1 || w > photoMaxSide || h > photoMaxSide || int64(w)*int64(h) > photoMaxPixels {
+	if !photoSizeOK(w, h) {
 		return cleanPhoto{}, photoBad(textPhotoSize)
 	}
 	return cleanPhoto{kind: kind, data: out, width: w, height: h}, nil
+}
+
+// photoSizeOK は、縦横が範囲の中か（幅・高さが 1 以上 photoMaxSide 以下、かつ 幅×高さが photoMaxPixels 以下）
+func photoSizeOK(w, h int) bool {
+	return w >= 1 && h >= 1 && w <= photoMaxSide && h <= photoMaxSide && int64(w)*int64(h) <= photoMaxPixels
 }
 
 // ---------------------------------------------------------------------------
 // JPEG
 // ---------------------------------------------------------------------------
 
-// jpegDropped は、読み飛ばす（保存しない）セグメント：APP1（EXIF・XMP）と APP13（Photoshop の IPTC）。
-// APP0（JFIF）・APP2（ICC）・COM などは残す（D11。消すのは設計書にある物だけ）
-func jpegDropped(marker byte) bool { return marker == 0xE1 || marker == 0xED }
+// jpegKept は、残す（書き出す）セグメント。**許可リスト**（画像に必要な物だけを通す。P4・P20）：
+// APP0（JFIF）・APP2（ICC）・APP14（Adobe の色の印）・DQT・SOF*・DHT・DAC・SOS・DRI・DNL。
+// ほかは全部落とす：APP1（EXIF・XMP）・APP3〜APP13・APP15・COM（コメント）・JPGn など、中に何が入るか分からない物。
+// 長さを持たないマーカー（TEM・RST）と EOI は、stripJPEG が先に扱う
+func jpegKept(marker byte) bool {
+	switch marker {
+	case 0xE0, 0xE2, 0xEE, // APP0・APP2・APP14
+		0xDB, 0xC4, 0xCC, 0xDA, 0xDD, 0xDC: // DQT・DHT・DAC・SOS・DRI・DNL
+		return true
+	}
+	return jpegIsSOF(marker)
+}
 
 // jpegIsSOF は、縦横を持つ SOF のマーカーか（C0〜CF のうち、DHT〔C4〕・JPG〔C8〕・DAC〔CC〕を除く）
 func jpegIsSOF(m byte) bool { return m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC }
 
-// stripJPEG は、JPEG のセグメントを先頭から順にたどり、読み飛ばすセグメントを除いて書き出す。
+// stripJPEG は、JPEG のセグメントを先頭から順にたどり、許可リスト（jpegKept）の外のセグメントを除いて書き出す。
 // 圧縮されたデータ（SOS のあと）は、次のマーカーまでそのまま写す。EOI（FFD9）で終わらなければ「途中で切れた」。
 // EOI のあとに続くバイトは書き出さない（画像の外に隠れた情報を残さない）
 func stripJPEG(b []byte) (out []byte, w, h int, err error) {
@@ -157,7 +171,7 @@ func stripJPEG(b []byte) (out []byte, w, h int, err error) {
 			sawSOF = true
 		}
 		p += n
-		if !jpegDropped(m) {
+		if jpegKept(m) {
 			out = append(out, seg...)
 		}
 		if m != 0xDA {
@@ -197,10 +211,16 @@ func stripJPEG(b []byte) (out []byte, w, h int, err error) {
 
 var pngSignature = []byte("\x89PNG\r\n\x1a\n")
 
-// pngDropped は、読み飛ばすチャンク（位置情報・文字の情報）。iCCP（ICC）・pHYs などは残す（D11）
-var pngDropped = map[string]bool{"eXIf": true, "tEXt": true, "iTXt": true, "zTXt": true}
+// pngKept は、残す（書き出す）チャンク。**許可リスト**（画像に必要な物だけを通す。P4・P20）：
+// IHDR・PLTE・IDAT・IEND・tRNS・gAMA・cHRM・sRGB・iCCP・pHYs・sBIT・bKGD・hIST・sPLT・cICP（色の情報）・
+// acTL・fcTL・fdAT（動く PNG の画像のデータ。落とすと動きが黙って消える）。
+// ほかは全部落とす：eXIf・tEXt・iTXt・zTXt・tIME・独自の補助チャンクなど、中に何が入るか分からない物
+var pngKept = map[string]bool{
+	"IHDR": true, "PLTE": true, "IDAT": true, "IEND": true, "tRNS": true, "gAMA": true, "cHRM": true, "sRGB": true, "iCCP": true,
+	"pHYs": true, "sBIT": true, "bKGD": true, "hIST": true, "sPLT": true, "cICP": true, "acTL": true, "fcTL": true, "fdAT": true,
+}
 
-// stripPNG は、PNG のチャンクを順にたどり、読み飛ばすチャンクを除いて書き出す。
+// stripPNG は、PNG のチャンクを順にたどり、許可リスト（pngKept）の外のチャンクを除いて書き出す。
 // 先頭は IHDR（13 バイト）、画像のデータ（IDAT）が 1 つ以上、IEND で終わる。チャンクの CRC が合わなければ壊れている。
 // IEND のあとに続くバイトは書き出さない
 func stripPNG(b []byte) (out []byte, w, h int, err error) {
@@ -235,7 +255,7 @@ func stripPNG(b []byte) (out []byte, w, h int, err error) {
 		if typ == "IDAT" {
 			sawIDAT = true
 		}
-		if !pngDropped[typ] {
+		if pngKept[typ] {
 			out = append(out, b[p:end]...)
 		}
 		p = int(end)
@@ -260,18 +280,91 @@ func clampSide(v uint32) int {
 // WebP
 // ---------------------------------------------------------------------------
 
-// webpDropped は、読み飛ばすチャンク（EXIF・XMP）。ICCP などは残す
-var webpDropped = map[string]bool{"EXIF": true, "XMP ": true}
+// webpKept は、残す（書き出す）チャンク。**許可リスト**（画像に必要な物だけを通す。P4・P20）：
+// VP8X・VP8・VP8L・ALPH・ICCP・ANIM・ANMF。ほかは全部落とす：EXIF・XMP・独自のチャンクなど、中に何が入るか分からない物。
+// ANMF（動く WebP の 1 コマ）は、中のチャンクも webpFrameKept だけを通す（中に EXIF を入れられるため）
+var webpKept = map[string]bool{"VP8X": true, "VP8 ": true, "VP8L": true, "ALPH": true, "ICCP": true, "ANIM": true, "ANMF": true}
+
+// webpFrameKept は、ANMF の中で残すチャンク（コマの画像：ALPH・VP8・VP8L）
+var webpFrameKept = map[string]bool{"ALPH": true, "VP8 ": true, "VP8L": true}
 
 // VP8X の旗（D4：消したチャンクの旗を下ろす）
 const (
 	webpFlagEXIF = 0x08
 	webpFlagXMP  = 0x04
+	webpFlagAnim = 0x02
 )
 
-// stripWebP は、RIFF のチャンクを順にたどり、EXIF・XMP を除いて書き出す（D3・D4）。
+// webpImageDims は、画像のチャンク（VP8・VP8L）の中身から縦横を読む（印がおかしい・短いときは ok=false）
+func webpImageDims(typ string, data []byte) (w, h int, ok bool) {
+	switch typ {
+	case "VP8 ":
+		// フレームの印 3 バイト・開始符号 9D 01 2A・幅と高さ（下位 14 ビット）
+		if len(data) < 10 || data[3] != 0x9D || data[4] != 0x01 || data[5] != 0x2A {
+			return 0, 0, false
+		}
+		return int(binary.LittleEndian.Uint16(data[6:]) & 0x3FFF), int(binary.LittleEndian.Uint16(data[8:]) & 0x3FFF), true
+	case "VP8L":
+		// 印 0x2F・幅−1 と 高さ−1（14 ビットずつ）
+		if len(data) < 5 || data[0] != 0x2F {
+			return 0, 0, false
+		}
+		bits := binary.LittleEndian.Uint32(data[1:])
+		return int(bits&0x3FFF) + 1, int((bits>>14)&0x3FFF) + 1, true
+	}
+	return 0, 0, false
+}
+
+// webpLE24 は、3 バイトの小さい順の数
+func webpLE24(b []byte) int { return int(uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16) }
+
+// appendWebPChunk は、チャンク（種類・大きさ・中身・奇数のときの詰め物）を書き足す
+func appendWebPChunk(dst []byte, typ string, data []byte) []byte {
+	dst = append(dst, typ...)
+	dst = binary.LittleEndian.AppendUint32(dst, uint32(len(data)))
+	dst = append(dst, data...)
+	if len(data)%2 == 1 {
+		dst = append(dst, 0)
+	}
+	return dst
+}
+
+// filterANMF は、ANMF（動く WebP の 1 コマ）の中身から、許可リスト（webpFrameKept）の外のチャンクを除く。
+// 先頭の 16 バイト（位置・大きさ・長さ・旗）はそのまま。コマの縦横（枠の大きさと、中の画像の大きさの大きいほう）も返す
+func filterANMF(data []byte) (frame []byte, w, h int, ok bool) {
+	if len(data) < 16 {
+		return nil, 0, 0, false
+	}
+	w, h = webpLE24(data[6:])+1, webpLE24(data[9:])+1
+	frame = append([]byte{}, data[:16]...)
+	for q := 16; q < len(data); {
+		if q+8 > len(data) {
+			return nil, 0, 0, false
+		}
+		typ := string(data[q : q+4])
+		n := int64(binary.LittleEndian.Uint32(data[q+4:]))
+		end := int64(q) + 8 + n + n%2
+		if end > int64(len(data)) {
+			return nil, 0, 0, false
+		}
+		if webpFrameKept[typ] {
+			if fw, fh, good := webpImageDims(typ, data[q+8:q+8+int(n)]); good {
+				w, h = max(w, fw), max(h, fh)
+			} else if typ != "ALPH" {
+				return nil, 0, 0, false
+			}
+			frame = append(frame, data[q:int(end)]...)
+		}
+		q = int(end)
+	}
+	return frame, w, h, true
+}
+
+// stripWebP は、RIFF のチャンクを順にたどり、許可リスト（webpKept）の外を除いて書き出す（D3・D4。P4・P20）。
 // RIFF の大きさ＋8 がファイルの長さと合わなければ「途中で切れた」。画像のチャンク（VP8・VP8L）がなければ壊れている。
-// 縦横は、VP8X があればそのキャンバス、なければ画像のチャンクから読む。書き出しの RIFF の大きさは書き出した長さに直す
+// 縦横は、VP8X のキャンバスと、中の画像（VP8・VP8L）の両方の大きいほうで返す（VP8X だけ小さく書いて、中の画像を大きくする形を通さない）。
+// 動かない WebP で、VP8X のキャンバスと中の画像の縦横が食いちがうものは壊れている（400）。
+// 書き出しの RIFF の大きさは書き出した長さに直す
 func stripWebP(b []byte) (out []byte, w, h int, err error) {
 	broken := photoBad(textPhotoBroken)
 	if int64(binary.LittleEndian.Uint32(b[4:8]))+8 != int64(len(b)) {
@@ -281,7 +374,8 @@ func stripWebP(b []byte) (out []byte, w, h int, err error) {
 	body = append(body, "WEBP"...)
 	p := 12
 	vp8xAt := -1 // 書き出しの中の、VP8X の旗の位置（旗を下ろすため）
-	sawImage, sawVP8X := false, false
+	sawImage, sawVP8X, animated := false, false, false
+	canvasW, canvasH, imgW, imgH := 0, 0, 0, 0
 	for p < len(b) {
 		if p+8 > len(b) {
 			return nil, 0, 0, broken
@@ -298,39 +392,41 @@ func stripWebP(b []byte) (out []byte, w, h int, err error) {
 			if p != 12 || len(data) < 10 {
 				return nil, 0, 0, broken // VP8X は先頭のチャンクだけ
 			}
-			w = int(uint32(data[4])|uint32(data[5])<<8|uint32(data[6])<<16) + 1
-			h = int(uint32(data[7])|uint32(data[8])<<8|uint32(data[9])<<16) + 1
+			canvasW, canvasH = webpLE24(data[4:])+1, webpLE24(data[7:])+1
+			animated = data[0]&webpFlagAnim != 0
 			sawVP8X = true
 			vp8xAt = len(body) + 8 // 「WEBP」のあとの、このチャンクの中身の先頭
-		case "VP8 ":
-			// フレームの印 3 バイト・開始符号 9D 01 2A・幅と高さ（下位 14 ビット）
-			if len(data) < 10 || data[3] != 0x9D || data[4] != 0x01 || data[5] != 0x2A {
+		case "VP8 ", "VP8L":
+			fw, fh, ok := webpImageDims(typ, data)
+			if !ok {
 				return nil, 0, 0, broken
 			}
-			if !sawImage && !sawVP8X {
-				w = int(binary.LittleEndian.Uint16(data[6:]) & 0x3FFF)
-				h = int(binary.LittleEndian.Uint16(data[8:]) & 0x3FFF)
-			}
+			imgW, imgH = max(imgW, fw), max(imgH, fh)
 			sawImage = true
-		case "VP8L":
-			// 印 0x2F・幅−1 と 高さ−1（14 ビットずつ）
-			if len(data) < 5 || data[0] != 0x2F {
+		case "ANIM":
+			animated = true
+		case "ANMF":
+			animated = true
+			frame, fw, fh, ok := filterANMF(data)
+			if !ok {
 				return nil, 0, 0, broken
 			}
-			if !sawImage && !sawVP8X {
-				bits := binary.LittleEndian.Uint32(data[1:])
-				w = int(bits&0x3FFF) + 1
-				h = int((bits>>14)&0x3FFF) + 1
-			}
-			sawImage = true
+			imgW, imgH = max(imgW, fw), max(imgH, fh)
+			body = appendWebPChunk(body, typ, frame) // 中のチャンクも許可リストだけ
+			p = int(end)
+			continue
 		}
-		if !webpDropped[typ] {
+		if webpKept[typ] {
 			body = append(body, b[p:int(end)]...)
 		}
 		p = int(end)
 	}
 	if !sawImage {
 		return nil, 0, 0, broken
+	}
+	w, h = max(canvasW, imgW), max(canvasH, imgH)
+	if sawVP8X && !animated && (canvasW != imgW || canvasH != imgH) && photoSizeOK(w, h) {
+		return nil, 0, 0, broken // 範囲の中なのに、キャンバスと中の画像の縦横が食いちがう（範囲の外なら、縦横の検査が断る）
 	}
 	if vp8xAt >= 0 {
 		body[vp8xAt] &^= webpFlagEXIF | webpFlagXMP

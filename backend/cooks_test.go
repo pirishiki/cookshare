@@ -1,7 +1,7 @@
 package main
 
 // 第 3 段階 3-1「作ってみた」（サーバー）の落ちるテスト。
-// 場面は docs/scenarios-stage3.md の CK1〜CK19・GL1〜GL8、決まりの本体は docs/api-design-stage3.md（1・2・3・8・9 節）。
+// 場面は docs/scenarios-stage3.md の CK1〜CK20（CK20 のテストは photos_review1_test.go）・GL1〜GL8、決まりの本体は docs/api-design-stage3.md（1・2・3・8・9 節）。
 // 本番のコードは使わず、HTTP 越し（NewHandler）と SQL だけで確かめる。
 // 実装が作る名前：表 cooks・cook_keys・tips・write_log、package 変数 maxCooksPerHour・maxTipsPerHour。
 // 書く道：POST /api/recipes/{id}/cooks・GET /api/recipes/{id}/cooks/mine・DELETE /api/cooks/{id}。

@@ -50,13 +50,18 @@ func (s *Store) Cleanup(now time.Time) error {
 	return nil
 }
 
-// cleanupLoop は、起動時に 1 回、そのあとは interval ごとに掃除する。ctx が終わったら止まる。
-// 写真の置き場（環境変数。photo_store.go）があれば、写真の孤児の掃除（photos.go の sweepPhotos）も同じ回に行う
+// cleanupLoop は、写真の置き場を環境変数から作って cleanupLoopWith を動かす（テストの呼び方。本番の起動は realMain が 1 回だけ読んで渡す）
 func cleanupLoop(ctx context.Context, store *Store, clock Clock, interval time.Duration) {
 	photos, err := photoStoreFromEnv()
 	if err != nil {
 		slog.Warn("写真の置き場の設定がまちがっているため、写真の掃除をしません", "err", err)
 	}
+	cleanupLoopWith(ctx, store, photos, clock, interval)
+}
+
+// cleanupLoopWith は、起動時に 1 回、そのあとは interval ごとに掃除する。ctx が終わったら止まる。
+// 写真の置き場 photos（nil なら写真の掃除はしない）があれば、写真の孤児の掃除（photos.go の sweepPhotos）も同じ回に行う
+func cleanupLoopWith(ctx context.Context, store *Store, photos PhotoStore, clock Clock, interval time.Duration) {
 	run := func() {
 		if err := store.Cleanup(clock.Now()); err != nil {
 			// 次の回にまたやるので、止めずに WARN で知らせる
