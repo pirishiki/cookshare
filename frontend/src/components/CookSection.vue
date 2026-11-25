@@ -15,6 +15,7 @@ import { DRAFT_UNREADABLE, PENDING_NOT_STORED, PENDING_RESTORED } from '../draft
 import { focusAfter, takeFocusTicket } from '../focus'
 import MineToggle from './MineToggle.vue'
 import { createMineToggle } from '../mineToggle'
+import { inLogoutWindow } from '../tipsLoadGuard'
 import {
   COOK_DIFFERENT,
   COOK_GONE,
@@ -396,6 +397,7 @@ async function send(result: 'good' | 'fail') {
   // 失敗したときは、返事の後始末で預け直すときに伝える
   runCook(planCook({ kind: 'beforeSend', key, result }, formNow()), userId, key, 'none')
   // 返事が来たとき「まだこの画面か・同じ人か」（ちがえば、成功の画面・数・帯を書かず、一言だけ。SC3）
+  const seq0 = cs.session.state.logoutSeq // 送った時点の明示のログアウトの通し番号（ログアウトを押したあとの窓の札切れを見分ける）
   const sameUser = () => me() === userId
   const same = () => alive && sameUser()
   /** 返事の預かりの後始末（どうするかは planCook が決める。ここだけで預かりを書く） */
@@ -500,8 +502,14 @@ async function send(result: 'good' | 'fail') {
       // 札が切れた（取り直しもだめ）：入力と番号札を預けて、ログイン画面へ（同じ人が戻れば開き直す。自動では送らない）。
       // 😋 のときに 😅 の書きかけがあれば、😋 は記録されていないので、😅 の書きかけを新しい札で（再レビュー 2 回目の指摘 1）。
       // 別の人がログインしているときは触らない
-      settle('sessionExpired', false, alive ? 'login' : 'now')
-      if (alive && cs.session.state.user === null) {
+      // ログアウトを押したあとの窓（まだだれもログインし直していない）に届いた札切れは、ログイン画面へ動かさず、一言も出さない
+      // （ヘッダーが、ログアウトの通信のあとに行き先へ移す）。ログアウトのあとにだれかがログインし直していれば、窓の外（下の今までの一言）。
+      // 入力は、いつもの札切れと同じに預かりへ（同じ人が入り直せば開き直す）。どこへも移らないので、預けられなかったときは「いま」伝える
+      const byLogout = inLogoutWindow(seq0, cs.session.state)
+      settle('sessionExpired', false, alive && !byLogout ? 'login' : 'now')
+      if (byLogout) {
+        // 何も出さない・動かさない
+      } else if (alive && cs.session.state.user === null) {
         await cs.goLogin()
         if (cs.router.currentRoute.value.path !== '/login') cs.flash.hide(PENDING_NOT_STORED, 'cook-login')
       } else if (cs.session.state.user?.id === userId) {
@@ -581,6 +589,7 @@ async function sendTip() {
     return
   }
   const sent = { cookId: p.cookId, body: tipText.value }
+  const seq0 = cs.session.state.logoutSeq // 送った時点の明示のログアウトの通し番号（ログアウトを押したあとの窓の札切れを見分ける）
   const sameUser = () => me() === userId
   const same = () => alive && sameUser() && panel.value?.cookId === sent.cookId
   /** 返事の預かりの後始末（どうするかは planTip が決める。ここだけで預かりを書く） */
@@ -613,8 +622,12 @@ async function sendTip() {
     tipOk.value = true
   } catch (e) {
     if (e instanceof SessionExpiredError) {
-      settle('sessionExpired', alive ? 'login' : 'now')
-      if (alive && cs.session.state.user === null) {
+      // ログアウトを押したあとの窓に届いた札切れ：記録の送りと同じ（動かさない・一言も出さない。入力は預かりへ）
+      const byLogout = inLogoutWindow(seq0, cs.session.state)
+      settle('sessionExpired', alive && !byLogout ? 'login' : 'now')
+      if (byLogout) {
+        // 何も出さない・動かさない
+      } else if (alive && cs.session.state.user === null) {
         await cs.goLogin()
         if (cs.router.currentRoute.value.path !== '/login') cs.flash.hide(PENDING_NOT_STORED, 'cook-login')
       } else if (cs.session.state.user?.id === userId) {

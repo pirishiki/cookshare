@@ -6,6 +6,7 @@ import type { FocusTicket } from '../focus'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, RefreshUnavailableError, SessionExpiredError } from '../session'
+import { inLogoutWindow } from '../tipsLoadGuard'
 import { localDate } from '../format'
 import { parseRecipeId } from '../recipeId'
 import { isUncertain } from '../saveError'
@@ -129,6 +130,7 @@ async function load() {
     await cs.session.whenReady()
     if (!alive || id !== loadId || wanted !== idParam.value) return
     const viewerId = cs.session.state.user?.id ?? null
+    const seq0 = cs.session.state.logoutSeq // 読み始めた時点の明示のログアウトの通し番号（ログアウトを押したあとの札切れに「ログインしてください」を出さない）
     type DetailReply = { recipe: Recipe; cookers?: unknown; failReasons?: unknown; myLast?: unknown; myWant?: unknown; myStaple?: unknown }
     let res: { data: DetailReply }
     let readAs = viewerId
@@ -145,7 +147,7 @@ async function load() {
       if (alive && id === loadId && wanted === idParam.value) {
         // 自分向けの欄が出ない理由を黙らない：札が切れた＝ログインし直し、確かめられなかった＝通信を確かめて開き直す
         if (e instanceof SessionExpiredError) {
-          if (viewerId !== null && cs.session.state.user === null) cs.flash.show('もう一度ログインしてください', 'notice')
+          if (viewerId !== null && cs.session.state.user === null && !inLogoutWindow(seq0, cs.session.state)) cs.flash.show('もう一度ログインしてください', 'notice')
         } else cs.flash.show(DETAIL_MINE_UNSURE, 'notice')
       }
     }
@@ -296,6 +298,7 @@ async function remove() {
   // 返事が来たとき「まだこの画面か」を確かめ、ちがえば、移動・赤の帯など画面を動かすことはしない
   const myLoad = loadId
   const same = () => alive && myLoad === loadId
+  const seq0 = cs.session.state.logoutSeq // 押した時点の明示のログアウトの通し番号（ログアウトを押したあとの窓の札切れを、本物の札切れと見分ける）
   // 一覧への合図に付ける番号（子の数が変わったかもしれないレシピ＝消したレシピの親）。押した時点の詳細で決める。
   // 親が削除済みなら付けない（一覧に出ないため。screen-design-arrange.md 9 節の「合図の番号」）
   const a = arrange.value
@@ -313,7 +316,9 @@ async function remove() {
     }
   } catch (e) {
     if (e instanceof SessionExpiredError) {
-      if (same()) await cs.goLogin()
+      if (inLogoutWindow(seq0, cs.session.state)) {
+        // ログアウトを押したあとの窓（まだだれもログインし直していない）に届いた札切れ：ログイン画面へ動かさず、一言も出さない（削除は送られていない。人は、ログアウトしたと分かっている）
+      } else if (same()) await cs.goLogin()
       else if (cs.session.state.user) cs.flash.show('ログインが切りかわったため、削除は送られませんでした。もう一度お試しください', 'error')
       else cs.flash.show('もう一度ログインしてください', 'notice')
     } else if (e instanceof ApiError && e.status === 404) {

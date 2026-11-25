@@ -985,14 +985,14 @@ fieldset.plain > .drag-hint + .rows {
   gap: 8px;
   align-items: center;
 }
-/* 押した「なるほど」は、色だけでなく ✓ の字（::before。ボタンの名前には入らない）と太い枠・太字でも分かるようにする（aria-pressed） */
+/* 押した「なるほど」は、色だけでなく ✓ の字（::before。`content: '✓ ' / ''` の「/ ''」が代替文字で、ボタンの名前には入れない）と太い枠・太字でも分かるようにする（aria-pressed） */
 .tip-thanks[aria-pressed='true'] {
   border-color: var(--green);
   border-width: 2px;
   font-weight: bold;
 }
 .tip-thanks[aria-pressed='true']::before {
-  content: '✓ ';
+  content: '✓ ' / '';
 }
 .tip-count {
   color: var(--muted);
@@ -1012,14 +1012,15 @@ fieldset.plain > .drag-hint + .rows {
 .mine-band {
   margin: 0;
 }
-/* 押した「作りたい」「定番」は、色だけでなく ✓ の字（::before。ボタンの名前には入らない）と太い枠・太字でも分かるようにする（aria-pressed） */
+/* 押した「作りたい」「定番」は、色だけでなく ✓ の字（::before）と太い枠・太字でも分かるようにする（aria-pressed）。
+   ✓ はボタンの名前に入れない：`content: '✓ ' / ''` の「/ ''」が代替文字（読み上げ・名前の計算では空）。上の「なるほど」の ✓ も同じ書き方 */
 .mine-btn[aria-pressed='true'] {
   border-color: var(--green);
   border-width: 2px;
   font-weight: bold;
 }
 .mine-btn[aria-pressed='true']::before {
-  content: '✓ ';
+  content: '✓ ' / '';
 }
 .mine-tabs {
   display: flex;

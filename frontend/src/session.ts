@@ -52,7 +52,10 @@ export type SessionDeps = { fetch: typeof fetch; localStorage: Storage }
 
 export function createSession(deps: SessionDeps) {
   // restoreFailed … 開いたとき、通信切れ・500 でログインの状態を確かめられなかった（札は捨てていない）
-  const state = reactive({ user: null as User | null, ready: false, restoreFailed: false })
+  // logoutSeq … 明示のログアウト（logout()）のたびに増やす通し番号。札切れ（取り直しもだめ）・ログインでは増やさない。
+  //   画面は、要求を出した時点の値を控え（tipsLoadGuard.ts の札）、返事が札切れの 401 だったとき、いまの値と同じときだけ「本物の札切れ」として扱う。
+  //   ヘッダーのログアウトは、通信の前に人を空にし、ホームへ移るのは通信のあと。その窓に、すでに出ていた要求の 401 が届いても、ログイン画面へ飛ばさないため
+  const state = reactive({ user: null as User | null, ready: false, restoreFailed: false, logoutSeq: 0 })
   let accessToken: string | null = null
   // この画面が「自分のもの」と知っているリフレッシュトークン。
   // 別のタブでログインし直されて localStorage の中身が変わったとき、気づかず別の人として動かないために覚えておく
@@ -323,6 +326,7 @@ export function createSession(deps: SessionDeps) {
   async function logout(): Promise<boolean> {
     const rt = ownRefresh
     const at = accessToken
+    state.logoutSeq++ // 明示のログアウト（人がいなくても進める）。expire() の中の世代とは別（札切れでは進まない）
     expire()
     if (!rt) return true
     try {

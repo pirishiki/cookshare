@@ -6,6 +6,7 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterLink, isNavigationFailure, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
+import { inLogoutWindow } from '../tipsLoadGuard'
 import {
   DRAFT_MISMATCH,
   DRAFT_UNREADABLE,
@@ -453,7 +454,7 @@ function retry() {
  * - 待っている間に別の人がログインして移れなかった → このとき預けたものだけ外す（入力は画面に残っている）。
  *   前からあった預かり（親を読めるまで残しているログイン画面用の預かり＝draftPending）は消さない（そこにしか入力がないことがある）
  */
-async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = false) {
+async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = false, byLogout = false) {
   if (cs.session.state.user !== null) {
     // 押した時点では何も読んでいないので、事実どおり「いまの操作はできません」と言う（「読み込んだ内容は使いませんでした」は、待つ間に変わったときだけ）
     if (reading) cs.flash.show(M.blocked, 'error')
@@ -468,6 +469,9 @@ async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = 
     notStored = true
   }
   leave.release()
+  // byLogout：ログアウトを押したあとの窓に届いた札切れ。ログイン画面へ動かさない（ヘッダーが、ログアウトの通信のあとに一覧へ移す）。
+  // 入力は預かりにだけ残す（ここに戻す・預かりを空にすることもしない。同じ人が入り直せば開き直す）
+  if (byLogout) return
   await cs.goLogin()
   if (alive && router.currentRoute.value.path === '/recipes/new') {
     leave.hold()
@@ -631,6 +635,7 @@ async function submit() {
   const sentParent = currentParent()
   // 送った時点の「どの画面の預かりか」の欄（離れたあと・札切れで預けるときも、送った時点の画面の形で預ける）
   const sentFields = currentFields()
+  const seq0 = cs.session.state.logoutSeq // 送った時点の明示のログアウトの通し番号（ログアウトを押したあとの窓の札切れを、本物の札切れと見分ける）
   arrangeBand.value = null
   genLimit.value = null
   reloadFail.value = false
@@ -734,7 +739,7 @@ async function submit() {
     const fields: Record<string, string> = e instanceof ApiError ? { ...(e.fields ?? {}) } : {}
     if (e instanceof SessionExpiredError) {
       // 取り直しもだめ：入力と番号札（アレンジなら親の欄も）を預けて、ログイン画面へ（この強制的な移動では確認を出さない）
-      await goLoginKeeping(sentFields)
+      await goLoginKeeping(sentFields, true, false, inLogoutWindow(seq0, cs.session.state))
     } else if (sentParent !== null && e instanceof ApiError && e.status === 409) {
       // 親が先に更新された：入力は消さない。黙って最新の親で送り直さない（差分が事実とずれるため）。2 つのボタンで選んでもらう
       conflictParent = e.body && typeof e.body === 'object' ? (e.body as { parent?: unknown }).parent : null

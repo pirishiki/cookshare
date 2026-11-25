@@ -9,7 +9,7 @@ import { nextTick, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
 import { useCookShare } from '../context'
 import { ApiError, SessionExpiredError } from '../session'
 import { focusAfter, takeFocusTicket, type FocusTicket } from '../focus'
-import { judgeReply, takeLoadTicket, type LoadNow, type LoadTicket } from '../tipsLoadGuard'
+import { judgeExpiry, judgeReply, takeLoadTicket, type LoadNow, type LoadTicket } from '../tipsLoadGuard'
 import UserText from './UserText.vue'
 import {
   TIPS_HEADING,
@@ -163,7 +163,7 @@ const confirmSuccess = () => {
  * more・judge・action は judgeReply に expired を渡さない（札切れでログアウトになると now.user〈null〉が札の人とちがうので userChanged になり、
  * 混ぜずに、watch(me) か head の finally が先頭から読み直す）
  */
-const loadNow = (): LoadNow => ({ alive, listGen, successSeq, user: me() })
+const loadNow = (): LoadNow => ({ alive, listGen, successSeq, user: me(), logoutSeq: cs.session.state.logoutSeq })
 /** いちばん新しく始めた先頭からの読み込みの番号。headLoading を戻すのは、この読み込みの終わりだけ（世代が欄の置きかえで進んでも、必ず戻す） */
 let latestHead = 0
 
@@ -383,11 +383,17 @@ async function thanksFailed(e: unknown, c: { putting: boolean; tipId: number; ti
     // 取り直しもだめだった（session はログアウトの状態にした）。別の人・同じ人がログインし直していたら、返事は混ぜない（一覧は先頭から読み直している）
     // あえて直接見る（judgeReply を通さない）：札切れのあとに、ほかの人がログインしているかを見る。judgeReply の userChanged
     // （札を取った人と、いまの人がちがう）とは別の意味（ログアウトの状態になったときだけ、ログイン画面へ移る）
-    if (cs.session.state.user !== null) return
-    if (alive) {
-      await cs.goLogin() // 戻る先は同じレシピ。ログイン後に自動では付けない
-    } else cs.flash.show('もう一度ログインしてください', 'notice')
-    return
+    // さらに、ログアウトを押したあと（明示のログアウトの通し番号が進んだ。窓の中でも）の札切れは、ログイン画面へ動かさず一言も出さない
+    // （judgeExpiry の ignore）。同じ人がまだログイン中（unsure＝別のタブで取り直された）は、送れたか分からないので、下の「結果が分からない」と同じ扱い
+    // （押す前の状態と数に戻し、「分かりません」の一言。ログイン画面へは動かさず、送り直さない。黙って使われない操作にしない）
+    const x = judgeExpiry(c.loadTicket, loadNow())
+    if (x === 'ignore') return
+    if (x === 'login') {
+      if (alive) {
+        await cs.goLogin() // 戻る先は同じレシピ。ログイン後に自動では付けない
+      } else cs.flash.show('もう一度ログインしてください', 'notice')
+      return
+    }
   }
   // 札の判定（tipsLoadGuard.ts）：人が変わった＝成功も失敗も、いまの画面に混ぜない（前の人の一言を出さない）。離れた＝下で種類ごとに
   const v = judgeReply(c.loadTicket, loadNow())
@@ -478,10 +484,15 @@ async function removeTip(row: Row) {
   } catch (e) {
     if (e instanceof SessionExpiredError) {
       // あえて直接見る（judgeReply を通さない）：札切れのあとに、ほかの人がいるかを見る（なるほどの返事と同じ。userChanged とは別の意味）
-      if (cs.session.state.user !== null) return
-      if (alive) await cs.goLogin()
-      else cs.flash.show('もう一度ログインしてください', 'notice')
-      return
+      // ログアウトを押したあとの札切れ（通し番号が進んだ）も、ここで何もしない（judgeExpiry の ignore）
+      // 同じ人がまだログイン中（unsure）は、消せたか分からない：下の「結果が分からない」と同じ扱い（行は残り、「もう一度押せます」の一言）
+      const x = judgeExpiry(loadTicket, loadNow())
+      if (x === 'ignore') return
+      if (x === 'login') {
+        if (alive) await cs.goLogin()
+        else cs.flash.show('もう一度ログインしてください', 'notice')
+        return
+      }
     }
     const v = judgeReply(loadTicket, loadNow())
     if (v === 'userChanged') return // 人が変わった：いまの画面に混ぜない

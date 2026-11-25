@@ -10,7 +10,7 @@ defineProps<{ kind: MineKind; toggle: MineToggle }>()
 
 <template>
   <span class="mine-toggle">
-    <!-- 押した状態は aria-pressed と、✓ の字・太い枠でも分かる（色だけに頼らない。style.css の .mine-btn）。名前は付いていても変えない。
+    <!-- 押した状態は aria-pressed と、✓ の字・太い枠でも分かる（色だけに頼らない。style.css の .mine-btn。✓ は content の代替文字を空にしてあり、ボタンの名前には入らない）。名前は付いていても変えない。
          送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。押しても何もしない -->
     <button
       type="button"

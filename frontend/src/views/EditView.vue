@@ -6,6 +6,7 @@ import { focusAfter, moveFocusToSubmit, takeFocusTicket } from '../focus'
 import { RouterLink, isNavigationFailure, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
+import { inLogoutWindow } from '../tipsLoadGuard'
 import { DRAFT_MISMATCH, DRAFT_UNREADABLE, PENDING_NOT_STORED, PENDING_RESTORED } from '../draft'
 import { checkRecipe, formFingerprint, sameRecipe } from '../validate'
 import type { RecipeBody, RecipeForm } from '../validate'
@@ -499,6 +500,7 @@ async function save(fromPanel = false) {
   // 送った時点の中身と持ち主・預けた時刻（送っている間に別の画面へ移ると、この画面の値が別のレシピのものに変わることがあるため控える）
   const sentForm = plainForm(form)
   const sentOwner = ownerId
+  const seq0 = cs.session.state.logoutSeq // 送った時点の明示のログアウトの通し番号（ログアウトを押したあとの窓の札切れを、本物の札切れと見分ける）
   const sentHeldSince = heldSince
   const sentAlreadySaved = heldAlreadySaved
   try {
@@ -544,13 +546,16 @@ async function save(fromPanel = false) {
     if (e instanceof SessionExpiredError) {
       // 取り直しもだめ：直しかけと、読んだ version を預けて、ログイン画面へ（確認は出さない）。
       // sessionStorage に書けなかったら（メモリだけ）、画面を閉じると消えることを伝える（ログイン画面と戻った画面まで出す）
+      // ログアウトを押したあとの窓に届いた札切れ（byLogout）は、ログイン画面へ動かさない（ヘッダーが、ログアウトの通信のあとに一覧へ移す）。
+      // 入力の預かりと、確認なしで移れる状態（release）はそのまま。ここに戻す（hold・預かりを空にする）こともしない（入力は預かりにだけ残る）
+      const byLogout = inLogoutWindow(seq0, cs.session.state)
       if (ownerId !== null && !cs.draft.save({ userId: ownerId, kind: 'edit', recipeId: id, version: sentVersion, form: plainForm(form) })) {
-        cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: 2 })
+        cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: byLogout ? 1 : 2 })
       }
       leave.release()
       const path = route.path
-      await cs.goLogin()
-      if (same() && route.path === path) {
+      if (!byLogout) await cs.goLogin()
+      if (!byLogout && same() && route.path === path) {
         leave.hold()
         cs.draft.clear()
       }

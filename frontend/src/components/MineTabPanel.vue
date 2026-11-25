@@ -14,7 +14,7 @@ import { useCookShare } from '../context'
 import { ApiError, SessionExpiredError } from '../session'
 import { isLimitError } from '../saveError'
 import { focusAfter, focusLost, focusQuietly, takeFocusTicket, type FocusTicket } from '../focus'
-import { judgeReply, takeLoadTicket, type LoadNow, type LoadTicket } from '../tipsLoadGuard'
+import { judgeExpiry, judgeReply, takeLoadTicket, type LoadNow, type LoadTicket } from '../tipsLoadGuard'
 import { localDate } from '../format'
 import UserText from './UserText.vue'
 import {
@@ -84,7 +84,12 @@ const sendingOf = (id: number): SendingWhat | null => {
 }
 
 // ---------------------------------------------------------------- 遅れた返事の札（judgeReply に渡す「いまの値」）
-/** 先頭から読み直すたび（と、人が変わったとき）に進める。古い一覧への返事（続き・読み直し）を、いまの一覧に混ぜない */
+/**
+ * 先頭から読み直すたびに進める（loadHead の先頭）。古い一覧への返事（続き・読み直し）を、いまの一覧に混ぜない。
+ * 人が変わったとき（ログアウト・別の人のログイン）に listGen そのものは進めない：前の人の返事は、返事の札の人（ticket.user）と
+ * いまの人（me()）のちがいで見分ける（judgeReply の userChanged）。別の人のログインは、そのあとの loadHead が進める。
+ * ログアウトを押したあとの窓に届く札切れの 401 は、ticket.logoutSeq（明示のログアウトの通し番号）で見分ける（judgeReply・judgeExpiry）
+ */
 let listGen = 0
 /** 外す・戻すの成功（204・外すの 404）を画面に当てるたびに進める。読み直しの要求を出したあとに進んだら、その返事（成功より古い中身）は捨てて読み直し直す */
 let successSeq = 0
@@ -92,7 +97,7 @@ let successSeq = 0
 let latestHead = 0
 /** いまの一覧を、だれとして読んだか。人が変わったら前の人のものを捨てる */
 let listUser: number | null = me()
-const loadNow = (): LoadNow => ({ alive, listGen, successSeq, user: me() })
+const loadNow = (): LoadNow => ({ alive, listGen, successSeq, user: me(), logoutSeq: cs.session.state.logoutSeq })
 
 // ---------------------------------------------------------------- 返事の形（読めない返事を「0 件」に見せない）
 const isPosInt = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 1
@@ -114,6 +119,16 @@ function readPage(data: unknown): { items: Row[]; nextBefore: string | null } {
     items.push({ id: o.id, title: o.title, author: o.authorDisplayName, addedAt: o.addedAt })
   }
   return { items, nextBefore: d.nextBefore }
+}
+/**
+ * 一覧にない番号の「外せたか分かりません」（行の中の一言）を捨てる。読み直しで行が一覧から消えたあと、同じ番号がまた読み直しで戻ったとき
+ * （付け直した・別のタブで付けた）、前の外す操作の古い一言が出てしまうのを防ぐ（行が出ている間だけ、その行の一言を持つ）
+ */
+function pruneRowMsg() {
+  const live = new Set(rows.value.map((r) => r.id))
+  for (const k of Object.keys(rowMsg.value)) {
+    if (!live.has(Number(k))) delete rowMsg.value[Number(k)]
+  }
 }
 /** 1 ページを読む（札を付ける。401 は session が 1 回だけ取り直してやり直す） */
 async function fetchPage(before: string | null) {
@@ -196,6 +211,7 @@ async function loadHead(focusTicket?: FocusTicket) {
       rows.value = page.items
       nextBefore.value = page.nextBefore
       phase.value = 'ready'
+      pruneRowMsg() // 一覧から消えた行の古い一言を持ちこさない
     } else if (v === 'redo') after = 'redo'
     // userChanged（人が変わった。前の人のものは watch(me) が捨てて読み直す）・left・superseded：混ぜない
   } catch (e) {
@@ -278,6 +294,7 @@ async function more() {
         rows.value.push(it)
       }
       nextBefore.value = page.nextBefore
+      pruneRowMsg()
     } else if (v === 'redo') after = 'redo' // 要求を出したあとに外す・戻すの成功が確定した：古い中身かもしれないので捨てて読み直し直す
   } catch (e) {
     const expired = e instanceof SessionExpiredError && me() === null
@@ -308,10 +325,13 @@ async function more() {
 type Failure = 'ignore' | 'login' | { here: boolean; what: 'gone' | 'limit' | 'unsure'; detail: string }
 function judgeFailure(e: unknown, ticket: LoadTicket): Failure {
   if (e instanceof SessionExpiredError) {
-    const now = me()
-    if (now === null) return alive ? 'login' : 'ignore'
-    if (now !== ticket.user) return 'ignore' // 取り直しの間に別の人がログインした：前の人の操作
-    // 同じ人がまだログイン中（別のタブで取り直された）：この操作は送れたか分からない。下の「結果が分からない」と同じ扱い
+    // 札切れの行き先は judgeExpiry だけが決める（要求を出した時点の人・明示のログアウトの通し番号と、いまの値を比べる）：
+    //  ignore＝ログアウトを押したあと（窓の中でも）・取り直しの間に別の人がログインした：前の人の操作。いまの画面に混ぜない
+    //  login＝本物の札切れ（取り直しもだめ）。離れたあとはログイン画面へ動かさず、一言も出さない
+    //  unsure＝同じ人がまだログイン中（別のタブで取り直された）：この操作は送れたか分からない。下の「結果が分からない」と同じ扱い
+    const x = judgeExpiry(ticket, loadNow())
+    if (x === 'ignore') return 'ignore'
+    if (x === 'login') return alive ? 'login' : 'ignore'
   } else if (judgeReply(ticket, loadNow()) === 'userChanged') return 'ignore'
   const here = alive
   if (e instanceof ApiError && e.status === 404) return { here, what: 'gone', detail: '' }
@@ -410,7 +430,7 @@ async function restore(id: number) {
   } finally {
     if (toRaw(sending.get(id)) === mark) sending.delete(id)
     // 時計を止めたまま終わる出口（離れた・札切れで動かない・人が変わった など）でも、一言が残っているなら 8 秒を数え直す（止めっぱなしにしない）
-    if (alive && notes.value.some((n) => n.id === id) && !noteTimers.has(id)) startTimer(id)
+    if (alive && notes.value.some((n) => n.id === id) && !noteTimers.has(id) && !sending.has(id)) startTimer(id)
   }
 }
 
