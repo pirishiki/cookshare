@@ -158,19 +158,22 @@ const ME_NOT_A_MESSAGE: Record<string, string> = {
   '…を読み込めませんでした': '「定番を…」「作りたいを…」の両方を指す言い方（画面の文は mineLoadFail の 2 つ）',
   成功のあと: '全マスの表の順番の名前',
   外すの失敗: '設計書の箇条の題の指し示し',
+  成功が確定した: '「外すの 404 も「成功が確定した」と数える」の、数え方の名前（2.1 節の「成功の通し番号」と同じ考え方）。画面の文言ではない',
+  離れた先: '2.2 節の表の行の名前（「離れた先：作りたい・結果が分からない」など。画面の文は mineLeftMessage）',
+  読み直した: '全マスの表の状況の名前',
 }
 
 describe('`/me` 側の文言（設計書 2.2 節の「マイ記録」の箇所）と 1 文字ずつ同じ', () => {
-  it('設計書の「…」の文は、画面の文言か、理由つきの「文言ではないもの」のどちらか（ちょうど 1 つ）。実数：合計 27・画面の文 17・そうでないもの 10', () => {
+  it('設計書の「…」の文は、画面の文言か、理由つきの「文言ではないもの」のどちらか（ちょうど 1 つ）。実数：合計 30・画面の文 17・そうでないもの 13', () => {
     const tokens = quotedTokens(meSec)
     const exact = new Map(ME_EXACT)
     const isOutput = (t: string) => exact.has(t) || t === ME_SUFFIX
     expect(tokens.filter((t) => !isOutput(t) && !(t in ME_NOT_A_MESSAGE)), '対応のない文（mineText に足すか、ME_NOT_A_MESSAGE に理由つきで書く）').toEqual([])
     expect(tokens.filter((t) => isOutput(t) && t in ME_NOT_A_MESSAGE), 'どちらにも入っているもの').toEqual([])
-    expect(tokens, '設計書の「…」の文の数').toHaveLength(27)
+    expect(tokens, '設計書の「…」の文の数').toHaveLength(30)
     expect(tokens.filter(isOutput)).toHaveLength(17)
     expect(ME_EXACT).toHaveLength(16)
-    expect(Object.keys(ME_NOT_A_MESSAGE)).toHaveLength(10)
+    expect(Object.keys(ME_NOT_A_MESSAGE)).toHaveLength(13)
     for (const [doc, shown] of ME_EXACT) {
       expect(tokens, `設計書に「${doc}」がある`).toContain(doc)
       expect(shown, `画面の文言が設計書と 1 文字も違わない：${doc}`).toBe(doc)
