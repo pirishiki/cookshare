@@ -164,7 +164,7 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 
 | 所 | 既定値 | CookShare に合うか |
 | --- | --- | --- |
-| CloudFront の `origin_read_timeout` | 30 秒 | アプリの書き出しの上限（`WriteTimeout`）も 30 秒で、ほぼ同じ。重い要求が 30 秒近くかかると、どちらが先に切るかで返事が変わる（**写真の PUT だけは、アプリ側を延ばす**：読み取り 60 秒・書き出し 90 秒。photo-design.md の P25。CloudFront の 30 秒は「本文を送り終えてから、返事が来るまで」を待つ上限なので、置き場に置く 20 秒＋DB の間に収まる。遅い回線で本文を送る時間は、この 30 秒に入らない見込みだが、**本物の CloudFront では確かめていない**）。**1-5**（3.1 の「30 秒の待ち時間で足りるか」） |
+| CloudFront の `origin_read_timeout` | 30 秒 | アプリの書き出しの上限（`WriteTimeout`）も 30 秒で、ほぼ同じ。重い要求が 30 秒近くかかると、どちらが先に切るかで返事が変わる（**写真の PUT だけは、アプリ側を延ばす**：読み取り 60 秒・書き出し 90 秒。延ばす相手は photo-design.md の P25。CloudFront の 30 秒は「本文を送り終えてから、返事が来るまで」を待つ上限なので、置き場に置く 20 秒＋DB の間に収まる。遅い回線で本文を送る時間は、この 30 秒に入らない見込みだが、**本物の CloudFront では確かめていない**）。**1-5**（3.1 の「30 秒の待ち時間で足りるか」） |
 | CloudFront の `origin_keepalive_timeout` | 5 秒 | アプリの待ち受けのつなぎっぱなしの上限（`IdleTimeout` は未設定＝`ReadTimeout` の 15 秒）より短いので、CloudFront が先に閉じる。合う |
 | CloudFront の `connection_attempts`・`connection_timeout` | 3 回・10 秒 | つながらないときだけ取り直す（送ったあとの取り直しではない）。POST の再送は `Idempotency-Key` で二重にならない見込み。**1-5**（8 節） |
 | CloudFront の `price_class`・`http_version`・IPv6 | すべての場所・HTTP/2・IPv6 なし | 無料枠の中なら費用は同じ。合う |

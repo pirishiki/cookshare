@@ -137,11 +137,15 @@ export const csOf = (ctx: Ctx): CookShare =>
   (ctx.container as unknown as { __vue_app__: { _context: { provides: Record<symbol, CookShare> } } }).__vue_app__._context.provides[COOKSHARE as symbol]
 
 /** 作者 owner が、肉じゃが（photo は選べる）の詳細を開く。as で、見る人を変える */
-export async function openPhoto(p: { photo?: unknown; as?: 'owner' | 'other' | 'nobody'; viewport?: MountOptions['viewport'] } = {}): Promise<PhotoWorld> {
+export async function openPhoto(
+  p: { photo?: unknown; as?: 'owner' | 'other' | 'nobody'; viewport?: MountOptions['viewport']; older?: number } = {},
+): Promise<PhotoWorld> {
   stubObjectUrl()
   const api = createFakeApi()
   const owner = api.seedUser()
   const other = api.seedUser()
+  // older：肉じゃがより古いレシピの件数（入れると、肉じゃがは 1 ページ目のまま、2 ページ目ができる）
+  for (let i = 0; i < (p.older ?? 0); i++) api.seedRecipe({ author: other, title: `古い料理 ${i}` })
   const r1 = api.seedRecipe({ author: owner, title: TITLE, ...(p.photo !== undefined ? { photo: p.photo } : {}) })
   const r2 = api.seedRecipe({ author: owner, title: '卵焼き' })
   const held = heldPrepare()

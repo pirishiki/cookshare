@@ -215,7 +215,8 @@ func (e *phEnv) serveWithDeadlines(method string, recipe int64, token, key strin
 }
 
 // 写真の PUT：読み取りは約 60 秒、書き出しは「読み取り 60 秒＋置き場に置く時間（photoPutTimeout）＋余裕」。
-// 本文を読む前に延ばす（遅い回線の 2 MB を、既定の 15 秒で切らない）。認可で断られた要求・DELETE は延ばさない
+// 本文を読む前に延ばす（遅い回線の 2 MB を、既定の 15 秒で切らない）。
+// どの相手に延ばすか（札の種類 × 行き先 × メソッド）は photos_deadline_test.go の全マスの表で確かめる
 func TestPhotoReview1_PutExtendsDeadlines(t *testing.T) {
 	e := newPhEnv(t)
 	rec, t0, t1 := e.serveWithDeadlines("PUT", e.r, e.o.access, nextKey(), phReqOf(phAuto(phTinyJPEG())))
@@ -235,16 +236,6 @@ func TestPhotoReview1_PutExtendsDeadlines(t *testing.T) {
 	// 書き出しは、本文を読み終える最長の時刻（読み取りの期限）より後（置く時間を残す）
 	if !rec.writes[0].After(rec.reads[0].Add(photoPutTimeout - time.Second)) {
 		t.Errorf("書き出しの期限が、読み取りの期限 ＋ 置き場の時間に足りない")
-	}
-
-	// 札なし（401）・DELETE・他人（403）は延ばさない
-	for name, c := range map[string]struct {
-		method, token string
-	}{"札なし": {"PUT", ""}, "DELETE": {"DELETE", e.o.access}, "他人": {"PUT", e.x.access}} {
-		r, _, _ := e.serveWithDeadlines(c.method, e.r, c.token, nextKey(), phReqOf(phAuto(phTinyJPEG())))
-		if len(r.reads) != 0 || len(r.writes) != 0 {
-			t.Errorf("%s：期限を延ばした（reads %d・writes %d）。延ばすのは認可を通った写真の PUT だけ", name, len(r.reads), len(r.writes))
-		}
 	}
 }
 

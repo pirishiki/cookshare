@@ -7,7 +7,9 @@ package main
 import (
 	"bytes"
 	"io"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -78,6 +80,26 @@ func TestPhotoEarlyReplyDrainIsBounded(t *testing.T) {
 		if unknown.n != limit {
 			t.Errorf("大きさ不明の本文を %d バイト読んだ（期待は上限の %d ちょうど）", unknown.n, limit)
 		}
+	}
+}
+
+// 読み捨てが途中で失敗したら WARN を 1 行（アクセスログは状態番号だけで、届かなかったことが分からない）。読めたら何も出さない
+func TestPhotoEarlyReplyDrainFailureIsLogged(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		body  io.Reader
+		warns int
+	}{
+		{"途中で切れる", phErrReader{}, 1},
+		{"最後まで読める", bytes.NewReader([]byte("abc")), 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			drainPhotoBody(3, &countedBody{ReadCloser: io.NopCloser(c.body)}, slog.New(slog.NewJSONHandler(&out, nil)))
+			if n := strings.Count(out.String(), `"level":"WARN"`); n != c.warns {
+				t.Errorf("WARN は %d 行、期待 %d 行（%s）", n, c.warns, out.String())
+			}
+		})
 	}
 }
 

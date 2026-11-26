@@ -93,10 +93,15 @@ func recipePhotoID(path string) (id int64, ok bool) {
 // handlePhotoRoute は、写真の道を判定の順（P12）に振り分ける
 func (a *App) handlePhotoRoute(w http.ResponseWriter, r *http.Request, id int64) {
 	if r.Method == http.MethodPut {
+		// 札を確かめる前に、時間切れを延ばす。通ったあとに延ばすと、断る返事（401・403・404）の読み捨てが
+		// 全体の 15 秒で切れ、遅い回線では返事が届かない。延ばすのは、このアプリが署名した札がある要求だけ
+		if a.signedByUs(r) {
+			extendPhotoDeadlines(w)
+		}
 		// どの返事で抜けても、返事が送り出される前に、読み残した本文を読み捨てる（読んだ量は、合計で数える）
 		body := &countedBody{ReadCloser: r.Body}
 		r.Body = body
-		defer drainPhotoBody(r.ContentLength, body)
+		defer drainPhotoBody(r.ContentLength, body, reqLogger(w))
 	}
 	if id == 0 {
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
@@ -135,12 +140,16 @@ func (a *App) handlePhotoRoute(w http.ResponseWriter, r *http.Request, id int64)
 // 読むのは、受け取りの検査が読んだ分と合わせて、本文の上限まで。大きすぎると分かっている本文は読まない（画面は 2 MB を超える写真を送らない）。
 // 時間は、接続の読み取りの時間切れで打ち切られる。
 // この関数は返事を書いたあとに動く：返事が小さい間は、まだ送り出されていないので、本文を読める
-func drainPhotoBody(contentLength int64, body *countedBody) {
+func drainPhotoBody(contentLength int64, body *countedBody, logger *slog.Logger) {
 	limit := photoMaxFileBytes + photoBodySlack
 	if body.ReadCloser == nil || contentLength > limit {
 		return
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(body, max(0, limit-body.n))) // 読めなくても、返事は変えない
+	if _, err := io.Copy(io.Discard, io.LimitReader(body, max(0, limit-body.n))); err != nil {
+		// 読めなくても、返事は変えない。ただし、相手に返事が届かなかったおそれがあるので、ログに残す
+		// （アクセスログは INFO で状態番号だけが出るため、この行がないと分からない）
+		logger.Warn("写真の読み残しを読み捨てられない（返事が届いていないおそれ）", "err", err)
+	}
 }
 
 // countedBody は、本文を何バイト読んだかを数える（上限まで読んで断ったあとに、もう一度上限まで読まないため）
@@ -328,7 +337,7 @@ func newPhotoKey(ext string) (string, error) {
 	return photoKeyPrefix + hex.EncodeToString(b[:]) + "." + ext, nil
 }
 
-// extendPhotoDeadlines は、この要求の読み取りと書き出しの時間切れを延ばす（認可を通った写真の PUT だけ）。
+// extendPhotoDeadlines は、この要求の読み取りと書き出しの時間切れを延ばす（署名の正しい札がある写真の PUT だけ。呼ぶのは handlePhotoRoute）。
 // 本物のサーバーの接続でないとき（テストの記録用の ResponseWriter など）は、延ばせないだけで何も起きない
 func extendPhotoDeadlines(w http.ResponseWriter) {
 	rc := http.NewResponseController(w)
@@ -348,7 +357,6 @@ func extendPhotoDeadlines(w http.ResponseWriter) {
 }
 
 func (a *App) putPhoto(w http.ResponseWriter, r *http.Request, userID, recipeID int64) {
-	extendPhotoDeadlines(w)
 	key, keyMsg := readIdempotencyKey(r)
 	if keyMsg == "" && key == "" {
 		keyMsg = textPhotoNoKey // 写真の道は番号札が要る（D2。2 枚にしないため）

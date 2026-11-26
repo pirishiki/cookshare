@@ -111,7 +111,12 @@ const shownValues = (xs: Item[]) =>
  * 帯のために比べる値。新しい順・更新順は表示する値の全部、アレンジが多い順は「id・件数の印・版の印」の並びだけ
  * （タイトルなどはアレンジが多い順の並びに関係せず、比べると「並びが変わりました」が嘘になるため）。件数（ページの長さ）のちがいも「変わった」
  */
-const bandValues = (s: Sort, xs: Item[]) => (s === 'arranged' ? JSON.stringify(xs.map((x) => [x.id, countMark(x), versionMark(x)])) : shownValues(xs))
+const bandValues = (s: Sort, xs: Item[]) =>
+  s === 'arranged'
+    ? JSON.stringify(xs.map((x) => [x.id, countMark(x), versionMark(x)]))
+    : // 写真は帯の比較に入れない（photo-design.md の 5.4 の PG6「帯は出さない」）。出ているカードの写真は refreshPhoto が直すが、
+      // 比べる相手の headPage は古いままなので、入れると自分で写真を変えただけで帯が出る
+      shownValues(xs.map((x) => ({ ...x, photo: null })))
 
 function listUrl(s: Sort, before?: string | null) {
   const p = new URLSearchParams()

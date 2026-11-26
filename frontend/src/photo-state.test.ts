@@ -2,6 +2,7 @@
 // 結果の全マス（5.2・5.3）は src/photo-matrix.test.ts。
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { raiseSignal } from './listSignal'
 import { settle, click, controls, fireBeforeUnload } from './testing/harness'
 import { MSG, isPhotoPut, isPhotoDelete, isDetailGet, json, type FakeRequest } from './testing/fakeApi'
 import {
@@ -556,6 +557,99 @@ describe('5.4 一覧のカードの写真（PG6）', () => {
     more.releaseMapped((body) => ({ ...body, items: body.items.map((x: { id: number }) => (x.id === w.r1.id ? { ...x, photo: OLD_PHOTO } : x)) }))
     await settle(14)
     expect(cardOf(w, w.r1.id)?.querySelector('img')?.getAttribute('src')).toBe(NEW.url)
+  })
+
+  const srcOf = (w: PhotoWorld) => cardOf(w, w.r1.id)?.querySelector('img')?.getAttribute('src')
+
+  /** 肉じゃがは 1 ページ目のまま（先頭の取り直しにも入る）で、写真を送っている途中で一覧へ移る */
+  async function sendThenListFirstPage(query: string) {
+    const w = await openPhoto({ photo: OLD_PHOTO, older: 25 })
+    await toPreview(w)
+    const put = w.api.hold(isPhotoPut)
+    press(w.ctx, T.use)
+    await settle(3)
+    await w.ctx.router.push(`/${query}`)
+    await settle(8)
+    expect(srcOf(w), '前提：肉じゃがは 1 ページ目に、古い写真で出ている').toBe(OLD_PHOTO.url)
+    return { w, put }
+  }
+  const SORT_QUERIES = [['新しい順', ''], ['更新順', '?sort=updated'], ['アレンジが多い順', '?sort=arranged']] as const
+
+  describe.each(SORT_QUERIES)('%s：対象が 1 ページ目にあっても、写真だけの変化では帯を出さない', (_name, query) => {
+    it('続きを読んだあとに、成功が届く', async () => {
+      const { w, put } = await sendThenListFirstPage(query)
+      click(w.ctx.get('さらに読み込む'))
+      await settle(8)
+      finishPut(w, put)
+      await settle(14)
+      expect(srcOf(w)).toBe(NEW.url)
+      expect(bandText(w)).toBe('')
+    })
+    it('続きを待っている間に、成功が届く', async () => {
+      const { w, put } = await sendThenListFirstPage(query)
+      const more = w.api.hold(isMore)
+      click(w.ctx.get('さらに読み込む'))
+      await settle(4)
+      expect(more.pending, '前提：続きが止まっている').toBe(1)
+      finishPut(w, put)
+      await settle(10)
+      more.release()
+      await settle(14)
+      expect(srcOf(w)).toBe(NEW.url)
+      expect(bandText(w)).toBe('')
+    })
+  })
+
+  it.each(SORT_QUERIES.slice(0, 2))('%s：写真のほかにタイトルも変わっていれば、帯を出す', async (_name, query) => {
+    const { w, put } = await sendThenListFirstPage(query)
+    click(w.ctx.get('さらに読み込む'))
+    await settle(8)
+    w.r1.title = '肉じゃが（直した）'
+    finishPut(w, put)
+    await settle(14)
+    expect(bandText(w)).toContain('先頭から読み直す')
+  })
+
+  /** 読み進めた一覧で、肉じゃがのカードの読み直しを 2 回起こせるようにする */
+  async function readDeepList() {
+    const w = await openPhoto({ photo: OLD_PHOTO, older: 25 })
+    await w.ctx.router.push('/')
+    await settle(8)
+    click(w.ctx.get('さらに読み込む'))
+    await settle(8)
+    const isCardReread = (r: FakeRequest) => isDetailGet(w.r1.id)(r)
+    return { w, rereads: w.api.hold(isCardReread, { times: 2 }) }
+  }
+  const withPhoto = (photo: unknown) => (body: any) => ({ ...body, recipe: { ...body.recipe, photo } })
+
+  it('一覧の読み直しが 2 本重なって、古いほうが遅れて届いても、新しい写真のまま', async () => {
+    const { w, rereads } = await readDeepList()
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(4)
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(4)
+    expect(rereads.pending, '前提：2 本とも止まっている').toBe(2)
+    w.r1.photo = NEW
+    rereads.releaseLast() // 新しいほうが先に届く
+    await settle(8)
+    expect(srcOf(w), '前提：新しいほうの返事は入る（何も入れない実装では通らない）').toBe(NEW.url)
+    rereads.releaseMapped(withPhoto(OLD_PHOTO)) // 古いほうが、古い写真つきで遅れて届く
+    await settle(8)
+    expect(srcOf(w)).toBe(NEW.url)
+  })
+
+  it('並びを切り替える前に出した読み直しは、切り替えたあとの一覧に入れない', async () => {
+    const { w, rereads } = await readDeepList()
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(4)
+    expect(rereads.pending, '前提：読み直しが止まっている').toBe(1)
+    w.r1.photo = NEW
+    await w.ctx.router.push('/?sort=updated')
+    await settle(10)
+    expect(srcOf(w), '前提：切り替えたあとは新しい写真').toBe(NEW.url)
+    rereads.releaseMapped(withPhoto(OLD_PHOTO))
+    await settle(8)
+    expect(srcOf(w)).toBe(NEW.url)
   })
 })
 

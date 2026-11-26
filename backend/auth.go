@@ -502,6 +502,26 @@ func (a *App) signAccess(userID int64) (string, error) {
 // verifyAccess は、札の形・署名・アルゴリズム・期限を確かめる（取り消されていないかは、別に確かめる）。
 // だめなら ok=false。時計のずれの許しはなく、期限ちょうどで切れる
 func (a *App) verifyAccess(token string) (userID int64, jti string, exp int64, ok bool) {
+	userID, jti, exp, ok = a.parseSignedAccess(token)
+	if !ok || a.clock.Now().Unix() >= exp {
+		return 0, "", 0, false
+	}
+	return userID, jti, exp, true
+}
+
+// signedByUs は、要求にこのアプリが署名した札が付いているかを返す。期限・ログアウト・持ち主は見ない。
+// 本人の確認には使わない（それは authenticate）。使うのは、写真の PUT の時間切れを延ばすかの判断だけ
+func (a *App) signedByUs(r *http.Request) bool {
+	tok, ok := bearerToken(r)
+	if !ok {
+		return false
+	}
+	_, _, _, ok = a.parseSignedAccess(tok)
+	return ok
+}
+
+// parseSignedAccess は、札の形・署名・アルゴリズムを確かめて中身を返す。**期限は見ない**（ログインの判定には verifyAccess を使う）
+func (a *App) parseSignedAccess(token string) (userID int64, jti string, exp int64, ok bool) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return 0, "", 0, false
@@ -544,9 +564,6 @@ func (a *App) verifyAccess(token string) (userID int64, jti string, exp int64, o
 	}
 	id, err := strconv.ParseInt(claims.Sub, 10, 64)
 	if err != nil || id <= 0 {
-		return 0, "", 0, false
-	}
-	if a.clock.Now().Unix() >= *claims.Exp {
 		return 0, "", 0, false
 	}
 	return id, claims.Jti, *claims.Exp, true
