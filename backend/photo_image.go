@@ -219,12 +219,12 @@ func stripJPEG(b []byte) (out []byte, w, h int, err error) {
 var pngSignature = []byte("\x89PNG\r\n\x1a\n")
 
 // pngKept は、残す（書き出す）チャンク。**許可リスト**（画像に必要な物だけを通す。P4・P20）：
-// IHDR・PLTE・IDAT・IEND・tRNS・gAMA・cHRM・sRGB・iCCP・pHYs・sBIT・bKGD・hIST・sPLT・cICP（色の情報）・
+// IHDR・PLTE・IDAT・IEND・tRNS・gAMA・cHRM・sRGB・iCCP・pHYs・sBIT・bKGD・hIST・cICP（色の情報）・
 // acTL・fcTL・fdAT（動く PNG の画像のデータ。落とすと動きが黙って消える）。
 // ほかは全部落とす：eXIf・tEXt・iTXt・zTXt・tIME・独自の補助チャンクなど、中に何が入るか分からない物
 var pngKept = map[string]bool{
 	"IHDR": true, "PLTE": true, "IDAT": true, "IEND": true, "tRNS": true, "gAMA": true, "cHRM": true, "sRGB": true, "iCCP": true,
-	"pHYs": true, "sBIT": true, "bKGD": true, "hIST": true, "sPLT": true, "cICP": true, "acTL": true, "fcTL": true, "fdAT": true,
+	"pHYs": true, "sBIT": true, "bKGD": true, "hIST": true, "cICP": true, "acTL": true, "fcTL": true, "fdAT": true,
 }
 
 // stripPNG は、PNG のチャンクを順にたどり、許可リスト（pngKept）の外のチャンクを除いて書き出す。
@@ -288,12 +288,9 @@ func clampSide(v uint32) int {
 // ---------------------------------------------------------------------------
 
 // webpKept は、残す（書き出す）チャンク。**許可リスト**（画像に必要な物だけを通す。P4・P20）：
-// VP8X・VP8・VP8L・ALPH・ICCP・ANIM・ANMF。ほかは全部落とす：EXIF・XMP・独自のチャンクなど、中に何が入るか分からない物。
-// ANMF（動く WebP の 1 コマ）は、中のチャンクも webpFrameKept だけを通す（中に EXIF を入れられるため）
-var webpKept = map[string]bool{"VP8X": true, "VP8 ": true, "VP8L": true, "ALPH": true, "ICCP": true, "ANIM": true, "ANMF": true}
-
-// webpFrameKept は、ANMF の中で残すチャンク（コマの画像：ALPH・VP8・VP8L）
-var webpFrameKept = map[string]bool{"ALPH": true, "VP8 ": true, "VP8L": true}
+// VP8X・VP8・VP8L・ALPH・ICCP・ANIM。ほかは全部落とす：EXIF・XMP・独自のチャンクなど、中に何が入るか分からない物。
+// VP8X は 10 バイトに切り詰め、予約を 0 にして書く（stripWebP）。ANIM・ANMF（動く WebP）が付いた WebP は、そもそも 400 なので、書き出しに出ない
+var webpKept = map[string]bool{"VP8X": true, "VP8 ": true, "VP8L": true, "ALPH": true, "ICCP": true, "ANIM": true}
 
 // VP8X の旗（D4：消したチャンクの旗を下ろす）
 const (
@@ -336,37 +333,6 @@ func appendWebPChunk(dst []byte, typ string, data []byte) []byte {
 	return dst
 }
 
-// filterANMF は、ANMF（動く WebP の 1 コマ）の中身から、許可リスト（webpFrameKept）の外のチャンクを除く。
-// 先頭の 16 バイト（位置・大きさ・長さ・旗）はそのまま。コマの縦横（枠の大きさと、中の画像の大きさの大きいほう）も返す
-func filterANMF(data []byte) (frame []byte, w, h int, ok bool) {
-	if len(data) < 16 {
-		return nil, 0, 0, false
-	}
-	w, h = webpLE24(data[6:])+1, webpLE24(data[9:])+1
-	frame = append([]byte{}, data[:16]...)
-	for q := 16; q < len(data); {
-		if q+8 > len(data) {
-			return nil, 0, 0, false
-		}
-		typ := string(data[q : q+4])
-		n := int64(binary.LittleEndian.Uint32(data[q+4:]))
-		end := int64(q) + 8 + n + n%2
-		if end > int64(len(data)) {
-			return nil, 0, 0, false
-		}
-		if webpFrameKept[typ] {
-			if fw, fh, good := webpImageDims(typ, data[q+8:q+8+int(n)]); good {
-				w, h = max(w, fw), max(h, fh)
-			} else if typ != "ALPH" {
-				return nil, 0, 0, false
-			}
-			frame = append(frame, data[q:int(end)]...)
-		}
-		q = int(end)
-	}
-	return frame, w, h, true
-}
-
 // stripWebP は、RIFF のチャンクを順にたどり、許可リスト（webpKept）の外を除いて書き出す（D3・D4。P4・P20）。
 // RIFF の大きさ＋8 がファイルの長さと合わなければ「途中で切れた」。画像のチャンク（VP8・VP8L）がなければ壊れている。
 // 縦横は、VP8X のキャンバスと、中の画像（VP8・VP8L）の両方の大きいほうで返す（VP8X だけ小さく書いて、中の画像を大きくする形を通さない）。
@@ -404,6 +370,14 @@ func stripWebP(b []byte) (out []byte, w, h int, err error) {
 			animated = data[0]&webpFlagAnim != 0
 			sawVP8X = true
 			vp8xAt = len(body) + 8 // 「WEBP」のあとの、このチャンクの中身の先頭
+			// 10 バイト（旗・予約 3 バイト・縦横）に切り詰めて書き出す。予約バイトと予約の旗（0xC1）は 0 にする
+			// （10 バイトより後ろ・予約に入れた自由な内容を残さない）
+			head := append([]byte{}, data[:10]...)
+			head[0] &^= 0xC1
+			head[1], head[2], head[3] = 0, 0, 0
+			body = appendWebPChunk(body, typ, head)
+			p = int(end)
+			continue
 		case "VP8 ", "VP8L":
 			fw, fh, ok := webpImageDims(typ, data)
 			if !ok {
@@ -416,15 +390,8 @@ func stripWebP(b []byte) (out []byte, w, h int, err error) {
 		case "ANIM":
 			animated = true
 		case "ANMF":
+			// 動く WebP は 400（P20）：最上位に画像があれば animated で、なければ画像なしで、どちらも 400 になる。中身は読まない・書き出さない
 			animated = true
-			frame, fw, fh, ok := filterANMF(data)
-			if !ok {
-				return nil, 0, 0, broken
-			}
-			imgW, imgH = max(imgW, fw), max(imgH, fh)
-			body = appendWebPChunk(body, typ, frame) // 中のチャンクも許可リストだけ
-			p = int(end)
-			continue
 		}
 		if webpKept[typ] {
 			body = append(body, b[p:int(end)]...)

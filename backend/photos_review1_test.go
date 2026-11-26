@@ -354,7 +354,7 @@ func TestPhotoReview1_PNGDropsEverythingOutsideAllowList(t *testing.T) {
 	plain := phPNGReal(20, 12)
 	var extra []phChunk
 	var names []string
-	for _, typ := range []string{"tIME", "prVT", "vpAg", "oFFs", "tEXt", "eXIf", "iTXt", "zTXt", "dSIG", "pCAL", "sCAL", "sTER"} {
+	for _, typ := range []string{"tIME", "prVT", "vpAg", "oFFs", "tEXt", "eXIf", "iTXt", "zTXt", "dSIG", "pCAL", "sCAL", "sTER", "sPLT"} {
 		names = append(names, typ)
 		extra = append(extra, phChunk{typ, phSentinel(typ)})
 	}
@@ -387,7 +387,6 @@ func TestPhotoReview1_PNGKeepsAllowList(t *testing.T) {
 		{"sBIT", []byte{8, 8, 8}},
 		{"pHYs", []byte{0, 0, 0x0b, 0x13, 0, 0, 0x0b, 0x13, 1}},
 		{"bKGD", []byte{0, 0, 0, 0, 0, 0}},
-		{"sPLT", []byte("pal\x00\x08")},
 	}
 	var mixed []phChunk
 	for i, k := range keep {
@@ -424,8 +423,8 @@ func TestPhotoReview1_WebPDropsEverythingOutsideAllowList(t *testing.T) {
 	}
 }
 
-// WebP：許可リストの中（VP8X・ALPH・ICCP・VP8）は残る。ANMF の中の許可リストの外のチャンクも残らない
-func TestPhotoReview1_WebPKeepsAllowListAndFiltersInsideANMF(t *testing.T) {
+// WebP：許可リストの中（VP8X・ALPH・ICCP・VP8）は残る。ANMF があれば（どの形でも）動く WebP として 400
+func TestPhotoReview1_WebPKeepsAllowListAndRejectsANMF(t *testing.T) {
 	icc := phChunk{"ICCP", []byte(phICCKeep)}
 	alph := phChunk{"ALPH", []byte{0, 1, 2, 3, 4, 5, 6, 7}}
 	in := phWebPBuild(phVP8X(0x20|0x10, 12, 12), icc, alph, phVP8(12, 12))
@@ -436,24 +435,43 @@ func TestPhotoReview1_WebPKeepsAllowListAndFiltersInsideANMF(t *testing.T) {
 	if !bytes.Equal(c.data, in) {
 		t.Errorf("許可リストの中のチャンクが、そのまま残っていない")
 	}
-	// ANMF（動く WebP の 1 コマ）の中に、EXIF を忍ばせる。画像のチャンクは外にもある（R1 のあとは、この形全体は 400。中の許可リストだけを filterANMF で確かめる）
+	// ANMF（動く WebP の 1 コマ）が 1 つでもあれば、動く WebP として 400（P20）。中の許可リスト検査（filterANMF）は、
+	// 通る形が無いので要らない（消した）。ANMF の中の EXIF が出力に残る道は無い：どの形でも 400
 	frame := append(make([]byte, 16), phWebPChunkBytes(phVP8L(12, 12))...)
 	frame = append(frame, phWebPChunkBytes(phChunk{"EXIF", phSentinel("inANMF")})...)
-	withAnmf := phWebPBuild(phVP8X(0x20, 12, 12), phVP8L(12, 12), phChunk{"ANMF", frame})
-	// R1 のあと、ANMF が入る WebP は、最上位に画像があれば inspectPhoto が 400 にする（動く WebP は 400）。ANMF の中の許可リストは、中身を直接 filterANMF に当てて確かめる
-	if _, e0 := inspectPhoto(withAnmf); e0 == nil {
-		t.Errorf("ANMF と最上位の画像がある WebP が通った（動く WebP は 400）")
+	anmf := phChunk{"ANMF", frame}
+	for name, bad := range map[string][]byte{
+		"ANMF＋最上位に VP8L（旗あり）":  phWebPBuild(phVP8X(0x20|0x02, 12, 12), phVP8L(12, 12), anmf),
+		"ANMF＋最上位に VP8L（旗なし）":  phWebPBuild(phVP8X(0x20, 12, 12), phVP8L(12, 12), anmf),
+		"ANMF だけ（最上位に画像なし）": phWebPBuild(phVP8X(0x20|0x02, 12, 12), anmf),
+		"VP8X なしで ANMF＋VP8L":     phWebPBuild(phVP8L(12, 12), anmf),
+	} {
+		if _, e0 := inspectPhoto(bad); e0 == nil {
+			t.Errorf("%s：通った（ANMF があれば動く WebP は 400）", name)
+		}
 	}
-	filtered, _, _, okF := filterANMF(frame)
-	c2 := struct{ data []byte }{filtered}
-	if !okF {
-		err = fmt.Errorf("filterANMF が false を返した")
-	}
+}
+
+// R5 の続き：VP8X は 10 バイト（旗・予約 3 バイト・縦横）に切り詰めて書き出す。予約バイトと予約の旗は 0。10 バイトより後ろの自由な内容は残さない
+func TestPhotoReview1_WebPVP8XIsTruncatedTo10Bytes(t *testing.T) {
+	x := phVP8X(0x20|0xC1, 12, 12) // ICC の旗＋予約の旗（0xC0・0x01）
+	x.data[1], x.data[2], x.data[3] = 0xAA, 0xBB, 0xCC // 予約バイト
+	x.data = append(x.data, phSentinel("VP8Xtail")...)  // 10 バイトより後ろ
+	icc := phChunk{"ICCP", []byte(phICCKeep)}
+	c, err := inspectPhoto(phWebPBuild(x, icc, phVP8L(12, 12)))
 	if err != nil {
-		t.Fatalf("inspectPhoto（ANMF）: %v", err)
+		t.Fatalf("inspectPhoto: %v", err)
 	}
-	if phContains(c2.data, phSentinelPrefix+"inANMF") {
-		t.Errorf("ANMF の中の許可リストの外のチャンクが残った")
+	if phContains(c.data, phSentinelPrefix) {
+		t.Errorf("VP8X の 10 バイトより後ろの内容が出力に残った")
+	}
+	if want := phWebPBuild(phVP8X(0x20, 12, 12), icc, phVP8L(12, 12)); !bytes.Equal(c.data, want) {
+		t.Errorf("出力が期待とちがう（予約バイト・予約の旗を 0 に、10 バイトで）。%d バイト、期待 %d", len(c.data), len(want))
+	}
+	// ある の対：きれいな VP8X は、そのまま（10 バイト・旗もそのまま）
+	clean := phWebPBuild(phVP8X(0x20|0x10, 12, 12), icc, phVP8L(12, 12))
+	if c2, err := inspectPhoto(clean); err != nil || !bytes.Equal(c2.data, clean) {
+		t.Errorf("きれいな VP8X が、そのまま残らない: %v", err)
 	}
 }
 
