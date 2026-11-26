@@ -302,6 +302,53 @@ func TestPhotoReview1_JPEGKeepsAllowList(t *testing.T) {
 	}
 }
 
+// R5：APP0・APP2・APP14 は、マーカーの種類だけでなく**中身の見出し**を見て通す。
+// APP0 は `JFIF\0`（JFXX は落とす。埋め込みサムネイルに位置情報つき JPEG が入りうる）・APP2 は `ICC_PROFILE\0`（MPF などは落とす）・APP14 は `Adobe`。
+// 悪い例の表：見出しがちがう・見出しがない・短すぎるものは出力に残らない。「ある」の対：本物の JFIF・ICC・Adobe は残る
+func TestPhotoReview1_JPEGAppSegmentHeaders(t *testing.T) {
+	plain := phJPEG(20, 14)
+	good := [][]byte{
+		phJFIF,
+		phICCSeg,
+		phSeg(0xEE, []byte("Adobe\x00\x64\x00\x00\x00\x00\x01")),
+	}
+	bad := []struct {
+		name string
+		seg  []byte
+	}{
+		{"APP0 JFXX（埋め込みサムネイル）", phSeg(0xE0, append([]byte("JFXX\x00\x10"), phSentinel("JFXX")...))},
+		{"APP0 見出しなし", phSeg(0xE0, phSentinel("APP0none"))},
+		{"APP0 JFIF の終端の 0 がない", phSeg(0xE0, append([]byte("JFIF"), phSentinel("APP0nonul")...))},
+		{"APP0 空", phSeg(0xE0, nil)},
+		{"APP2 MPF", phSeg(0xE2, append([]byte("MPF\x00"), phSentinel("MPF")...))},
+		{"APP2 見出しなし", phSeg(0xE2, phSentinel("APP2none"))},
+		{"APP2 ICC_PROFILE の終端の 0 がない", phSeg(0xE2, append([]byte("ICC_PROFILE"), phSentinel("APP2nonul")...))},
+		{"APP2 空", phSeg(0xE2, nil)},
+		{"APP14 見出しなし", phSeg(0xEE, phSentinel("APP14none"))},
+		{"APP14 Adobe の途中まで", phSeg(0xEE, []byte("Adob"))},
+		{"APP14 空", phSeg(0xEE, nil)},
+	}
+	for _, b := range bad {
+		in := phJPEGWith(plain, good[0], b.seg, good[1], good[2])
+		c, err := inspectPhoto(in)
+		if err != nil {
+			t.Errorf("%s：inspectPhoto: %v", b.name, err)
+			continue
+		}
+		if phContains(c.data, phSentinelPrefix) {
+			t.Errorf("%s：見出しのちがうセグメントの中身が出力に残った", b.name)
+		}
+		if want := phJPEGWith(plain, good...); !bytes.Equal(c.data, want) {
+			t.Errorf("%s：出力が「本物の JFIF・ICC・Adobe だけ」と同じでない（%d バイト、期待 %d）", b.name, len(c.data), len(want))
+		}
+	}
+	// ある の対：本物の 3 つは、順序もそのまま残る
+	c, err := inspectPhoto(phJPEGWith(plain, good...))
+	if err != nil || !bytes.Equal(c.data, phJPEGWith(plain, good...)) {
+		t.Errorf("本物の JFIF・ICC・Adobe が、そのまま残らない: %v", err)
+	}
+}
+
 // PNG：許可リストの外のチャンクは残らない（tIME・独自の補助チャンク・eXIf・tEXt・iTXt・zTXt など）。残るのは元の画像そのもの。画像として読める
 func TestPhotoReview1_PNGDropsEverythingOutsideAllowList(t *testing.T) {
 	plain := phPNGReal(20, 12)
@@ -389,11 +436,19 @@ func TestPhotoReview1_WebPKeepsAllowListAndFiltersInsideANMF(t *testing.T) {
 	if !bytes.Equal(c.data, in) {
 		t.Errorf("許可リストの中のチャンクが、そのまま残っていない")
 	}
-	// ANMF（動く WebP の 1 コマ）の中に、EXIF を忍ばせる。画像のチャンクは外にもある（中身は読み飛ばさず通る形）
+	// ANMF（動く WebP の 1 コマ）の中に、EXIF を忍ばせる。画像のチャンクは外にもある（R1 のあとは、この形全体は 400。中の許可リストだけを filterANMF で確かめる）
 	frame := append(make([]byte, 16), phWebPChunkBytes(phVP8L(12, 12))...)
 	frame = append(frame, phWebPChunkBytes(phChunk{"EXIF", phSentinel("inANMF")})...)
 	withAnmf := phWebPBuild(phVP8X(0x20, 12, 12), phVP8L(12, 12), phChunk{"ANMF", frame})
-	c2, err := inspectPhoto(withAnmf)
+	// R1 のあと、ANMF が入る WebP は、最上位に画像があれば inspectPhoto が 400 にする（動く WebP は 400）。ANMF の中の許可リストは、中身を直接 filterANMF に当てて確かめる
+	if _, e0 := inspectPhoto(withAnmf); e0 == nil {
+		t.Errorf("ANMF と最上位の画像がある WebP が通った（動く WebP は 400）")
+	}
+	filtered, _, _, okF := filterANMF(frame)
+	c2 := struct{ data []byte }{filtered}
+	if !okF {
+		err = fmt.Errorf("filterANMF が false を返した")
+	}
 	if err != nil {
 		t.Fatalf("inspectPhoto（ANMF）: %v", err)
 	}
@@ -427,6 +482,14 @@ func TestPhotoReview1_WebPVP8XInnerFrameSize(t *testing.T) {
 		{"VP8X が小さく VP8L が 1,600 万画素を超える", phWebPBuild(phVP8X(0, 10, 10), phVP8L(4096, 4096))},
 		{"VP8X は範囲内だが VP8L とちがう（キャンバスのほうが大きい）", phWebPBuild(phVP8X(0, 3000, 3000), phVP8L(10, 10))},
 		{"VP8X は範囲内だが VP8 とちがう（高さだけちがう）", phWebPBuild(phVP8X(0, 12, 12), phVP8(12, 13))},
+		// R1：動く印（VP8X の旗 0x02・ANIM・ANMF のどれか）があり、最上位に画像（VP8・VP8L・ALPH）もある形は 400（P20「動く WebP は 400」）。
+		// 旗だけを下ろして通す案は取らない（画像はあるのに旗だけ立つ形は、ブラウザで表示が壊れうる）
+		{"R1：動く旗（0x02）だけが立ち、最上位に VP8L（10×10）がある", phWebPBuild(phVP8X(0x02, 10, 10), phVP8L(10, 10))},
+		{"R1：動く旗（0x02）だけが立ち、最上位に VP8 がある", phWebPBuild(phVP8X(0x02, 12, 12), phVP8(12, 12))},
+		{"R1：動く旗＋ALPH＋VP8", phWebPBuild(phVP8X(0x12, 12, 12), phChunk{"ALPH", []byte{0, 1, 2, 3}}, phVP8(12, 12))},
+		{"R1：ANIM はあるが ANMF はない（旗なし）＋最上位に VP8L", phWebPBuild(phVP8X(0, 10, 10), phChunk{"ANIM", make([]byte, 6)}, phVP8L(10, 10))},
+		{"R1：ANIM があり VP8X がない＋最上位に VP8L", phWebPBuild(phChunk{"ANIM", make([]byte, 6)}, phVP8L(10, 10))},
+		{"R1：ANMF があり（旗なし）、最上位に VP8L がある", phWebPBuild(phVP8X(0, 10, 10), phVP8L(10, 10), phChunk{"ANMF", append(make([]byte, 16), phWebPChunkBytes(phVP8L(10, 10))...)})},
 	}
 	for _, c := range bad {
 		_, err := inspectPhoto(c.in)

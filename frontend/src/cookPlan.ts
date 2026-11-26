@@ -19,7 +19,7 @@ export type CookEvent =
   /** 送る直前（送っている間に再読み込み・タブを閉じても、札と入力が残るように。2026-11-20 にユーザーが決定＝A） */
   | { kind: 'beforeSend'; key: string; result: 'good' | 'fail' }
   /**
-   * 返事。outcome：ok＝2xx／uncertain＝結果が分からない／certain＝確かな失敗（400・429 など）／gone＝404／sessionExpired＝札切れ（取り直しもだめ）。
+   * 返事。outcome：ok＝2xx／uncertain＝結果が分からない／certain＝確かな失敗（400・429 など。札は残す）／gone＝札がもう使えない（404、および 409 の fields.idempotencyKey＝番号札が別の記録で使われた。札を捨てる）／sessionExpired＝札切れ（取り直しもだめ）。
    * onScreen＝まだこの画面にいる（同じ人で）。sameUser＝送った人がまだログインしている。loggedOut＝だれもログインしていない。
    * keepInput＝成功でも 😅 の入力を残す（Q2・送っている間に直した）。
    * sentBefore＝この送信の前から、預かりのこの札が「送った」だった（前の送信の結果が分からない）。札切れのとき、送っている間の書き直し（A1）で
@@ -122,7 +122,7 @@ function planReply(ev: Extract<CookEvent, { kind: 'reply' }>, form: FormNow): Co
         return plan({ dropKey: true, dropPending: true, put: { key: 'new', from: 'form', sent: false }, reopen: true })
       return plan({ dropKey: true, dropPending: true })
     case 'gone':
-      // 札はもう使えない。離れていて書いたものがあれば、新しい札の書きかけとして預け、開いている画面に開き直させる
+      // 札はもう使えない（404・409 の番号札の重なり。R7）。離れていて書いたものがあれば、新しい札の書きかけとして預け、開いている画面に開き直させる
       // （😅 でも開き直させる。送っている間に開いた画面は、送っている最中の預かりを戻さないので、開き直さないと戻らない。全組み合わせの表で見つけた）
       if (!ev.onScreen && form.writing)
         return plan({ dropKey: true, dropPending: true, put: { key: 'new', from: 'form', sent: false }, reopen: true })

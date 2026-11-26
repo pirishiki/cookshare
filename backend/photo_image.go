@@ -106,12 +106,19 @@ func photoSizeOK(w, h int) bool {
 
 // jpegKept は、残す（書き出す）セグメント。**許可リスト**（画像に必要な物だけを通す。P4・P20）：
 // APP0（JFIF）・APP2（ICC）・APP14（Adobe の色の印）・DQT・SOF*・DHT・DAC・SOS・DRI・DNL。
+// APP0・APP2・APP14 は、マーカーの種類だけでなく**中身の見出し**も見る（APP0 は `JFIF\0`・APP2 は `ICC_PROFILE\0`・APP14 は `Adobe`。
+// 見出しがちがう・ない物は落とす：JFXX〔埋め込みサムネイルに位置情報つき JPEG が入りうる〕・MPF など）。
 // ほかは全部落とす：APP1（EXIF・XMP）・APP3〜APP13・APP15・COM（コメント）・JPGn など、中に何が入るか分からない物。
 // 長さを持たないマーカー（TEM・RST）と EOI は、stripJPEG が先に扱う
-func jpegKept(marker byte) bool {
+func jpegKept(marker byte, payload []byte) bool {
 	switch marker {
-	case 0xE0, 0xE2, 0xEE, // APP0・APP2・APP14
-		0xDB, 0xC4, 0xCC, 0xDA, 0xDD, 0xDC: // DQT・DHT・DAC・SOS・DRI・DNL
+	case 0xE0: // APP0：JFIF だけ（JFXX は落とす。埋め込みサムネイルに、位置情報つきの JPEG が入りうる）
+		return bytes.HasPrefix(payload, []byte("JFIF\x00"))
+	case 0xE2: // APP2：ICC プロファイルだけ（MPF など、ほかの用途の APP2 は落とす）
+		return bytes.HasPrefix(payload, []byte("ICC_PROFILE\x00"))
+	case 0xEE: // APP14：Adobe の色の印だけ
+		return bytes.HasPrefix(payload, []byte("Adobe"))
+	case 0xDB, 0xC4, 0xCC, 0xDA, 0xDD, 0xDC: // DQT・DHT・DAC・SOS・DRI・DNL
 		return true
 	}
 	return jpegIsSOF(marker)
@@ -171,7 +178,7 @@ func stripJPEG(b []byte) (out []byte, w, h int, err error) {
 			sawSOF = true
 		}
 		p += n
-		if jpegKept(m) {
+		if jpegKept(m, seg[len(seg)-n+2:]) { // 長さの 2 バイトのあとの中身（見出しを見る）
 			out = append(out, seg...)
 		}
 		if m != 0xDA {
@@ -375,6 +382,7 @@ func stripWebP(b []byte) (out []byte, w, h int, err error) {
 	p := 12
 	vp8xAt := -1 // 書き出しの中の、VP8X の旗の位置（旗を下ろすため）
 	sawImage, sawVP8X, animated := false, false, false
+	sawTopImage := false // 最上位に、画像のチャンク（VP8・VP8L・ALPH）がある（R1：動く WebP との組み合わせを 400 にする）
 	canvasW, canvasH, imgW, imgH := 0, 0, 0, 0
 	for p < len(b) {
 		if p+8 > len(b) {
@@ -402,7 +410,9 @@ func stripWebP(b []byte) (out []byte, w, h int, err error) {
 				return nil, 0, 0, broken
 			}
 			imgW, imgH = max(imgW, fw), max(imgH, fh)
-			sawImage = true
+			sawImage, sawTopImage = true, true
+		case "ALPH":
+			sawTopImage = true
 		case "ANIM":
 			animated = true
 		case "ANMF":
@@ -422,6 +432,11 @@ func stripWebP(b []byte) (out []byte, w, h int, err error) {
 		p = int(end)
 	}
 	if !sawImage {
+		return nil, 0, 0, broken
+	}
+	// 動く WebP（VP8X の旗・ANIM・ANMF のどれか）で、最上位にも画像がある形は 400（P20「動く WebP は 400」）。旗だけが立つ形も同じ
+	// （旗を下ろして通す案は取らない：旗と画像がちがう WebP は、ブラウザで表示が壊れうる）
+	if animated && sawTopImage {
 		return nil, 0, 0, broken
 	}
 	w, h = max(canvasW, imgW), max(canvasH, imgH)

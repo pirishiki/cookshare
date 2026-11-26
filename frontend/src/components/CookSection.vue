@@ -527,7 +527,9 @@ async function send(result: 'good' | 'fail') {
     const gone = e instanceof ApiError && e.status === 404
     // 預かりの後始末（planCook）：404＝札も預かりも捨て、離れていれば書いたものを新しい札で／結果が分からない＝同じ札で預ける（F3）／
     // 確かな失敗＝離れていて書いたものがあれば「送っていない」で預ける（F6・再レビュー指摘 4）。送っている間に直した入力を預ける（レビュー指摘 5）
-    settle(gone ? 'gone' : uncertain ? 'uncertain' : 'certain', false, 'now')
+    // 409（fields.idempotencyKey＝番号札が別の記録で使われた）は、札がもう使えない点で 404 と同じ（同じ札で押し直しても何度でも 409）：
+    // 「gone」の計画（札を捨てる・書いたものは新しい札の「送っていない」書きかけ）にする。入力は欄に残り、次の押下は新しい札（R7）
+    settle(gone || isKeyConflict(e) ? 'gone' : uncertain ? 'uncertain' : 'certain', false, 'now')
     if (!same()) {
       // 離れた画面：結果の一言だけ
       cs.flash.show(cookLeftMessage(uncertain ? 'unsure' : 'fail', title, isLimitError(e) ? e.detail : undefined), 'error')
@@ -541,6 +543,11 @@ async function send(result: 'good' | 'fail') {
     // 送り終えたので、いまの記録で開き直させる（成功＝新しい記録・失敗＝前の記録のまま。再レビュー指摘 5）
     if (!same()) cs.cooks.live.restored++
   }
+}
+
+/** 409 で fields.idempotencyKey がある＝番号札が別の記録で使われた（サーバーは何も保存していない。札はもう使えない） */
+function isKeyConflict(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 409 && e.fields?.idempotencyKey !== undefined
 }
 
 /** 記録の失敗の帯（role="alert"）と、欄の下の理由。言い分け：確か＝「できませんでした」、分からない＝「できたか分かりません」 */
