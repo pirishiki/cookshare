@@ -7,7 +7,7 @@
 # 落ちたときは、出た一覧のファイルを 1 つずつ直す。
 set -uo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 
 # check_tree フォルダ：全部整っていて 1 件以上なら 0、そうでなければ一覧を出して 1
 check_tree() {

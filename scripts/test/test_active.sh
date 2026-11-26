@@ -5,6 +5,7 @@
 #   restore.sh が札を書く R50〜R56・backup.sh が札を読んで自分の ID のときだけ上げる B30〜B37（＋偽の aws・curl の自己テスト T0h）。
 #   再レビュー（2026-11-15）の穴：R53b（空の DB で始める経路の札の失敗→直して 2 回目）・R57（IMDS の curl の --retry）・
 #   R58／B38（自分の ID の形）・B39（札の返事のおかしい形 5 種類）。
+#   引き継ぎの手順（infrastructure.md の 5.3.1）の通し R59（2026-11-27）。
 # 1 つの場面＝1 つの関数 test_R<番号>_...／test_B<番号>_...。run.sh から source される（lib.sh・test_restore.sh・test_backup.sh が先に読まれている）。
 # 道具：偽の aws の ssm get-parameter・ssm put-parameter（札）と、偽の curl（IMDS）は lib.sh。
 #   札を書く記録は events.log の ACTIVE_PUT と active-put.log（書いた値）・active-put-state.log（書いた時点の印・DB）、
@@ -689,4 +690,119 @@ test_B39_active_reply_malformed() {
          assert_file_lacks "$RUN_LOG" "値が空" "返事の形がちがうだけなのに「値が空」と書かれている" ;;
     esac
   done
+}
+
+# ---------------------------------------------------------------------------
+# 引き継ぎの手順（docs/infrastructure.md の 5.3.1。2026-11-27）
+# ---------------------------------------------------------------------------
+
+# 偽の EC2 を切りかえる（引数は old か new）。DB・印の場所と、自分の ID が変わる。S3 と札は 2 台で共通
+use_ec2() {
+  case $1 in
+    old) export FAKE_SELF_ID="i-0aaaaaaaaaaaaaaaa" ;;
+    new) export FAKE_SELF_ID="i-0bbbbbbbbbbbbbbbb" ;;
+  esac
+  mkdir -p "$T/ec2-$1"
+  export COOKSHARE_INSTANCE_ID="$FAKE_SELF_ID" COOKSHARE_STATE_DIR="$T/ec2-$1" FAKE_STATE_DIR="$T/ec2-$1" FAKE_DB="$T/ec2-$1/cookshare.db"
+}
+# 札がちがうので上げなかった（上がった数は、呼んだ側が「増えていない」で確かめる。前の場面で上がった分があるため）
+assert_backup_blocked_here() {
+  assert_rc 1
+  assert_backup_failed_line
+  assert_backup_failed_colon
+}
+OLD_ID="i-0aaaaaaaaaaaaaaaa"
+NEW_ID="i-0bbbbbbbbbbbbbbbb"
+titles() { db_sql "$1" "SELECT group_concat(title) FROM (SELECT title FROM recipes ORDER BY id);"; }
+
+test_R59_take_over_old_instance_writes() {
+  describe "R59: 作り直しが途中で止まった（札は新しい EC2・利用者は古い EC2）ときの引き継ぎ。札を古い ID に戻す→古い EC2 で backup→新しい EC2 の DB を退避して restore し直すと、古い EC2 の書き込みが新しい EC2 に入り、札は新しい ID に戻る。手順を飛ばすと、上がらない・戻らない"
+  new_ws
+  need_script restore || return 0
+  need_script backup || return 0
+
+  # 始まり：古い EC2 が動いていて、新しい EC2 が最後のバックアップから戻した（札は新しい ID になる）
+  use_ec2 old
+  prep_backup
+  cp -- "$FAKE_DB" "$FAKE_OBJECT"
+  use_ec2 new
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_active_written "$NEW_ID"
+
+  # そのあと、利用者は古い EC2 に書く
+  use_ec2 old
+  db_sql "$FAKE_DB" "INSERT INTO recipes(id,user_id,title,description,cooking_minutes,servings,created_at,updated_at,version) VALUES (3,1,'あとから書いた','',5,1,'2026-11-08T00:00:00Z','2026-11-08T00:00:00Z',1);"
+
+  # 新しい EC2 の毎時の backup が先に走る（札が自分なので、古い中身が S3 の最新になる）
+  CTX="新しい EC2 の毎時の backup"
+  use_ec2 new
+  export FAKE_ACTIVE_VALUE="$NEW_ID"
+  run_script backup
+  assert_rc 0
+  assert_eq "$(count_uploads)" "1" "上がった数"
+
+  # 引き継がない場合：古い EC2 の backup は上がらない（この状態で古い EC2 を消すと、あとから書いた分は失われる）
+  CTX="札を戻さない"
+  use_ec2 old
+  reset_fake_logs
+  run_script backup
+  assert_backup_blocked_here
+  assert_eq "$(count_uploads)" "1" "上がった数（増えない）"
+
+  # 手順：札を古い ID に戻して、古い EC2 で backup（前の版より利用者が少なくないので、上がる）
+  CTX="札を戻して backup"
+  export FAKE_ACTIVE_VALUE="$OLD_ID"
+  reset_fake_logs
+  run_script backup
+  assert_rc 0
+  assert_eq "$(count_uploads)" "2" "上がった数"
+  assert_uploaded_matches "$FAKE_DB"
+  cp -- "$(last_upload)" "$FAKE_OBJECT"
+  case "$(titles "$FAKE_OBJECT")" in
+    *あとから書いた*) : ;;
+    *) fail "S3 の最新の版に、古い EC2 であとから書いたレシピがない" ;;
+  esac
+
+  # 飛ばした場合 (1)：印があるまま restore を動かしても、DB は変わらない
+  CTX="印を消さない"
+  use_ec2 new
+  reset_fake_logs
+  run_script restore
+  assert_rc 0
+  assert_events DOWNLOAD 0
+  case "$(titles "$FAKE_DB")" in
+    *あとから書いた*) fail "印があるのに DB が置きかわった" ;;
+  esac
+
+  # 飛ばした場合 (2)：DB を退避せずに印だけ消すと、止まる
+  CTX="DB を退避しない"
+  rm -f -- "$FAKE_STATE_DIR/.restore-done"
+  reset_fake_logs
+  run_script restore
+  assert_rc_nonzero
+  assert_events DOWNLOAD 0
+  assert_events ACTIVE_PUT 0
+
+  # 手順：DB と -wal・-shm を退避してから restore
+  CTX="退避して restore"
+  mkdir -p "$T/aside"
+  local f
+  for f in "$FAKE_DB" "$FAKE_DB-wal" "$FAKE_DB-shm"; do
+    if [ -e "$f" ]; then mv -- "$f" "$T/aside/"; fi
+  done
+  reset_fake_logs
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_active_written "$NEW_ID"
+  assert_eq "$(titles "$FAKE_DB")" "$(titles "$FAKE_OBJECT")" "新しい EC2 のレシピが、古い EC2 の最新と同じ"
+
+  # 引き継いだあと：古い EC2 の backup は、また上がらない（新しい EC2 の版を上書きしない）
+  CTX="引き継いだあとの古い EC2"
+  use_ec2 old
+  export FAKE_ACTIVE_VALUE="$NEW_ID"
+  reset_fake_logs
+  run_script backup
+  assert_backup_blocked_here
+  assert_eq "$(count_uploads)" "2" "上がった数（増えない）"
 }

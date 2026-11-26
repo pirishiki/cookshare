@@ -12,7 +12,7 @@
 # 走らせないもの（手元で動かせない・重い）：go test -race（CI のみ）・scripts/test の Docker・infra の検査（infra を変えたときは、infra-check を別に）
 set -uo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 with_e2e=0
 if [ "${1:-}" = "--e2e" ]; then
   with_e2e=1

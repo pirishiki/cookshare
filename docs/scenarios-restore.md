@@ -389,6 +389,7 @@ backup は、M なし → 何も上げない（B1）。M あり・D なし → �
 | R58 | IMDS の返事・`COOKSHARE_INSTANCE_ID` の形がちがう（`<html>…`・空白入り・大文字の `I-0ABC`・`i-` なし・33 文字以上の 16 進・`i-` の後が 16 進でない文字） | restore は `restore failed:`（ちょうど 1 行）・印なし・鍵（JWT_SECRET）も作り直さない・札も書かない。形が合う `i-0abc`・`i-` ＋ 17 桁・32 桁の 16 進は通る |
 | B38 | `COOKSHARE_INSTANCE_ID` や IMDS の返事が R58 の形ちがい | backup は上げずに `backup failed:`・終了コード 1。形が合うときは B30 のとおり上がる |
 | B39 | 札の返事が、(a) JSON でない文字列 (b) `Parameter` はあるが `Value` がない (c) `Value` が文字列でない（数・配列・null）(d) `Value` が空文字列 (e) `Value` が空白・タブ・改行だけ | どれも上げない・終了コード 1・`backup failed:`。(a)(b)(c) の理由は「読めない」（返事の形がちがう）、(d)(e) の理由は「値が空」。どれも「札がない」とは書かない |
+| R59 | 作り直しが途中で止まったあとの引き継ぎ（infrastructure.md の 5.3.1。2026-11-27）：古い EC2 と新しい EC2 の 2 台 | 札を戻さないと古い EC2 の backup は上がらない。札を古い ID に戻すと上がる。新しい EC2 は、印があると戻さず、DB を退避せずに印だけ消すと止まる。退避して restore すると、古い EC2 のあとからの書き込みが入り、札は新しい ID。そのあと古い EC2 の backup は上がらない |
 | R53b | 空の DB で始める経路で、札を書くのが失敗し、**直してもう一度動かす** | 1 回目は R53 のとおり（`restore failed:` 1 行・印なし）。2 回目は、残った 0 バイトの DB を壊れた途中の DB として捨て、もう一度空の DB で始める：`restore ok (empty start)`・札が書かれる・印ができる |
 
 **Terraform の側**（`scenarios-terraform.md` にも書く）：EC2 の IAM に `ssm:GetParameter`・`ssm:PutParameter` を、`parameter/cookshare/active-instance` の ARN だけに（`*` と `DeleteParameter` は付けない）。
