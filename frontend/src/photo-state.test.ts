@@ -679,19 +679,156 @@ describe('5.4 一覧のカードの写真（PG6）', () => {
     })
   })
 
-  it('時間切れでない「分からない」（通信切れ）では、少しあとの写真の読み直しはしない', async () => {
+  // 「分かりません」は、時間切れでなくても、サーバーがあとで保存を終えることがある（途中の機械の 504・通信切れ）
+  const photoRereads = (w: PhotoWorld) => w.api.calls.filter((r) => isDetailGet(w.r1.id)(r) && !r.headers['authorization']).length
+  const UNSURE_KINDS = [
+    ['通信切れ', (w: PhotoWorld) => w.api.networkDown(isPhotoPut)],
+    ['CloudFront の 504（code のない返事）', (w: PhotoWorld) => w.api.replyHtml(isPhotoPut, 504)],
+    ['2xx だが写真の形がおかしい', (w: PhotoWorld) => w.api.replyWith(isPhotoPut, 200, {})],
+  ] as const
+  it.each(UNSURE_KINDS)('%s：5 秒と 15 秒にも写真を読み直し、あとで済んだ保存が出る（それより後は読まない）', async (_n, make) => {
     const w = await openPhoto({ photo: OLD_PHOTO })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     await toPreview(w)
-    w.api.networkDown(isPhotoPut)
-    const rereads = () => w.api.calls.filter((r) => isDetailGet(w.r1.id)(r) && !r.headers['authorization']).length
-    const before = rereads()
+    make(w)
+    const before = photoRereads(w)
     press(w.ctx, T.use)
     await settle(10)
-    expect(rereads(), '前提：すぐの読み直しは 1 本').toBe(before + 1)
+    expect(sectionAlert(w.ctx), '前提：「分かりません」').toContain(T.putUnsure)
+    expect(photoRereads(w), '前提：すぐの読み直しは 1 本').toBe(before + 1)
+    w.r1.photo = NEW // サーバーは、あとで済ませた
+    await vi.advanceTimersByTimeAsync(5_000)
+    await settle(10)
+    expect(photoImg(w.ctx)?.getAttribute('src')).toBe(NEW.url)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await settle(10)
+    await vi.advanceTimersByTimeAsync(60_000)
+    await settle(10)
+    expect(photoRereads(w)).toBe(before + 3)
+  })
+  it('はっきり断られた（400）ときは、少しあとの読み直しをしない', async () => {
+    const w = await openPhoto({ photo: OLD_PHOTO })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await toPreview(w)
+    w.api.replyError(isPhotoPut, 400, 'invalid', MSG.invalid, { file: 'だめな写真' })
+    const before = photoRereads(w)
+    press(w.ctx, T.use)
+    await settle(10)
     await vi.advanceTimersByTimeAsync(20_000)
     await settle(10)
-    expect(rereads()).toBe(before + 1)
+    expect(photoRereads(w)).toBe(before)
+  })
+
+  describe.each(OPS_LATE)('%s：送っている間にログアウトしてから時間切れ', (op, waitMs, after) => {
+    it('一言は出さず、あとで済んだ結果は、開いている詳細に出る', async () => {
+      const w = await openPhoto({ photo: OLD_PHOTO })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      if (op === '消す') await toConfirm(w)
+      else await toPreview(w)
+      w.api.hangUntilTimeout(op === '消す' ? isPhotoDelete : isPhotoPut)
+      press(w.ctx, op === '消す' ? T.confirm : T.use)
+      await settle(3)
+      await w.cs.session.logout()
+      await settle(6)
+      const before = photoRereads(w)
+      await vi.advanceTimersByTimeAsync(waitMs)
+      await settle(10)
+      expect(photoRereads(w), '前提：時間切れが起きて、すぐの読み直しが走った').toBeGreaterThan(before)
+      assertNoPhotoMessage(w.ctx, 'ログアウトしたあと')
+      expect(photoImg(w.ctx)?.getAttribute('src'), '前提：まだ古い写真').toBe(OLD_PHOTO.url)
+      w.r1.photo = after
+      await vi.advanceTimersByTimeAsync(5_000)
+      await settle(10)
+      expect(photoImg(w.ctx)?.getAttribute('src') ?? null).toBe(after === null ? null : NEW.url)
+    })
+  })
+
+  // ---- 一覧：読み直しと「さらに読み込む」の重なり・返事の順番 ----
+  it('先頭だけの一覧で、確かめの返事を待っている間に「さらに読み込む」を押しても、写真は直る', async () => {
+    const w = await openPhoto({ photo: OLD_PHOTO, older: 25 })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await toPreview(w)
+    w.api.hangUntilTimeout(isPhotoPut)
+    press(w.ctx, T.use)
+    await settle(3)
+    await w.ctx.router.push('/?sort=updated')
+    await settle(8)
+    await vi.advanceTimersByTimeAsync(100_001)
+    await settle(10)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await settle(10)
+    w.r1.photo = NEW // サーバーは、5 秒と 15 秒の間に済ませた
+    const head = w.api.hold((r) => r.method === 'GET' && r.path === '/api/recipes' && r.query.before === undefined)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await settle(6)
+    expect(head.pending, '前提：15 秒の先頭の確かめが止まっている').toBe(1)
+    click(w.ctx.get('さらに読み込む'))
+    await settle(8)
+    head.release()
+    await settle(14)
+    expect(srcOf(w)).toBe(NEW.url)
+    expect(bandText(w)).toBe('')
+  })
+  it('先に送った読み直しがあとから届いても、あとの読み直しが失敗していれば使う（一覧）', async () => {
+    const { w, rereads } = await readDeepList()
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(4)
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(4)
+    expect(rereads.pending, '前提：2 本とも止まっている').toBe(2)
+    w.r1.photo = NEW
+    rereads.releaseLast() // いったん順番を入れかえ、あとの 1 本を失敗にする
+    await settle(6)
+    rereads.releaseMapped(withPhoto({ url: '/photos/older-but-newer-than-shown.jpg', width: 800, height: 600 }))
+    await settle(8)
+    expect(srcOf(w), 'あとの成功より前に送った返事は捨てる').toBe(NEW.url)
+  })
+  it('あとの読み直しが失敗し、先の読み直しだけ読めたら、その写真を使う（一覧）', async () => {
+    const { w, rereads } = await readDeepList()
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(4)
+    expect(rereads.pending, '前提：1 本目が止まっている').toBe(1)
+    rereads.remove() // 2 本目は止めない（止めたままの 1 本目は残る）
+    const failing = w.api.networkDown(isDetailGet(w.r1.id))
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(6)
+    expect(failing.hits, '前提：あとの 1 本は失敗した').toBe(1)
+    rereads.releaseMapped(withPhoto(NEW))
+    await settle(8)
+    expect(srcOf(w)).toBe(NEW.url)
+  })
+  it('あとの読み直しが失敗し、先の読み直しだけ読めたら、その写真を使う（詳細）', async () => {
+    const w = await openPhoto({ photo: OLD_PHOTO })
+    const first = w.api.hold(isDetailGet(w.r1.id))
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(4)
+    expect(first.pending, '前提：1 本目が止まっている').toBe(1)
+    const failing = w.api.networkDown(isDetailGet(w.r1.id))
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(6)
+    expect(failing.hits, '前提：あとの 1 本は失敗した').toBe(1)
+    first.releaseMapped((body) => ({ ...body, recipe: { ...body.recipe, photo: NEW } }))
+    await settle(8)
+    expect(photoImg(w.ctx)?.getAttribute('src')).toBe(NEW.url)
+  })
+  it('遅れた読み直しで「写真を消す」が消えるとき、印は写真を選ぶ欄へ移る', async () => {
+    const w = await openPhoto({ photo: OLD_PHOTO })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await toConfirm(w)
+    w.api.hangUntilTimeout(isPhotoDelete)
+    press(w.ctx, T.confirm)
+    await settle(3)
+    await vi.advanceTimersByTimeAsync(30_001)
+    await settle(10)
+    press(w.ctx, T.cancel)
+    await settle(6)
+    button(w.ctx, T.remove)?.focus()
+    expect(document.activeElement, '前提：印は「写真を消す」にある').toBe(button(w.ctx, T.remove))
+    w.r1.photo = null
+    await vi.advanceTimersByTimeAsync(5_000)
+    await settle(10)
+    expect(button(w.ctx, T.remove), '前提：ボタンは消えた').toBeNull()
+    expect(document.activeElement).toBe(fileInput(w.ctx))
   })
 
   /** 読み進めた一覧で、肉じゃがのカードの読み直しを 2 回起こせるようにする */

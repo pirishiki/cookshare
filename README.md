@@ -111,7 +111,7 @@ Go ＋ Vue ＋ SQLite で作っています。3 つの段階に分けて作っ�
 | --- | --- | --- |
 | backend | サーバーの `gofmt`（`scripts/check-gofmt.sh`。手元の `scripts/precheck.sh` と同じ台本。整っていないファイルの一覧を出して落ちる）・`go test` | いつも |
 | frontend | 画面の `npm ci`・`npm run lint`（テストの品質の検査。[docs/test-quality-lint.md](docs/test-quality-lint.md)）・ビルド・`npm test` | いつも |
-| docs | `scripts/check-docs.sh`。文書（`docs/*.md` と `CLAUDE.md`）が、README の一覧表に載っているか・リンク先があるか・コードの枠が閉じているか・「X.md の N 節」の題が参照先にあるか・場面の番号の範囲が表と合うか、など。くわしくは script の冒頭の説明 | いつも |
+| docs | `scripts/check-docs.sh`。文書（`docs/*.md` と `CLAUDE.md`）が、README の一覧表に載っているか・リンク先があるか・コードの枠が閉じているか・「X.md の N 節」の題が参照先にあるか・その題が書かれた N 節の中にあるか（コードのコメントも）・場面の番号の範囲が表と合うか、など。くわしくは script の冒頭の説明 | いつも |
 | backend-race（まとめ役）と backend-race-groups（3 つ） | `go test -race`。重いテストを別の job に出して 3 つに分け、同時に動かす（`scripts/race-groups.sh`）。まとめ役が 3 つの結果をまとめる | PR のときだけ |
 | linux-build | `scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている） | PR のときだけ |
 | infra | シェルの台本を ShellCheck で検査。Terraform の設計図（`infra/`）に fmt・validate・`terraform test`（偽の provider）・`scripts/test/infra-static.sh`・TFLint・Trivy | PR のときだけ |

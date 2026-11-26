@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -84,6 +85,119 @@ func TestPhotoDeadline_Matrix(t *testing.T) {
 	}
 }
 
+type phFailingStore struct{ PhotoStore }
+
+func (phFailingStore) Put(context.Context, string, []byte, string) error {
+	return errors.New("置き場の失敗（テスト）")
+}
+
+// 順番が来たあとの返事は、どの結果でも、書き出しの期限を数え直したあとに書く（延ばす 2 回目が、鍵のすぐあとにある）。
+// 成功だけを見ると、数え直しを鍵の中の「保存済み」「断り」より後ろへ動かしても通るので、全部の結果を並べる
+func TestPhotoDeadline_EveryReplyAfterLockRecountsWriteDeadline(t *testing.T) {
+	good := func() phReq { return phReqOf(phAuto(phTinyJPEG())) }
+	cases := []struct {
+		name   string
+		setup  func(t *testing.T, e *phEnv)
+		req    func() phReq
+		status int
+	}{
+		{"初めての保存", nil, good, http.StatusCreated},
+		{"替えた", func(t *testing.T, e *phEnv) {
+			assertStatus(t, e.putImg(e.o.access, e.r, "first", phJPEG(10, 10)), 201)
+		}, good, http.StatusOK},
+		{"壊れた写真", nil, func() phReq { return phReqOf(phFile("a.jpg", "image/jpeg", []byte{0xFF, 0xD8, 0xFF, 0x00})) }, http.StatusBadRequest},
+		{"使えない形式", nil, func() phReq { return phReqOf(phFile("a.gif", "image/gif", []byte("GIF89a......"))) }, http.StatusUnsupportedMediaType},
+		{"大きすぎる", nil, func() phReq { return phReqOf(phFile("a.jpg", "image/jpeg", make([]byte, photoMaxFileBytes+1))) }, http.StatusRequestEntityTooLarge},
+		{"上限", func(t *testing.T, e *phEnv) { swapVar(t, &maxPhotosPerUser, 0) }, good, http.StatusTooManyRequests},
+		{"置き場の失敗", func(t *testing.T, e *phEnv) { e.app.photos = phFailingStore{e.app.photos} }, good, http.StatusBadGateway},
+		{"DB の失敗", func(t *testing.T, e *phEnv) {
+			e.app.beforeTxHook = func(op string) {
+				if op == "photo" {
+					e.exec(t, "DROP TABLE write_log")
+				}
+			}
+		}, good, http.StatusInternalServerError},
+		{"送っている間にレシピが消えた", func(t *testing.T, e *phEnv) {
+			e.app.beforeTxHook = func(op string) {
+				if op == "photo" {
+					assertStatus(t, e.deleteRecipe(e.o.access, e.r), 204)
+				}
+			}
+		}, good, http.StatusNotFound},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newPhEnv(t)
+			if c.setup != nil {
+				c.setup(t, e)
+			}
+			rec, _, _ := e.serveWithDeadlines("PUT", e.r, e.o.access, nextKey(), c.req())
+			if rec.Code != c.status {
+				t.Fatalf("状態番号 %d、期待 %d（%s）", rec.Code, c.status, rec.Body.String())
+			}
+			if len(rec.writes) != 2 {
+				t.Errorf("書き出しの期限を延ばした回数 %d、期待 2（最初と、順番が来たところ）", len(rec.writes))
+			}
+		})
+	}
+
+	// 順番を待っている間に、同じ番号札がほかで済んだ：保存済みの 200（同じレシピ）・409（別のレシピ）
+	for _, c := range []struct {
+		name    string
+		another bool
+		status  int
+	}{{"待っている間に同じ札が済んだ", false, http.StatusOK}, {"待っている間に同じ札が別のレシピで済んだ", true, http.StatusConflict}} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newPhEnv(t)
+			rowRecipe := e.r
+			if c.another {
+				rowRecipe = e.newRecipe(t, e.o)
+			}
+			const key = "lock-key"
+			name := userKeyName(e.o.id, key)
+			release, ok := e.app.photoLocks.acquire(context.Background(), name)
+			if !ok {
+				t.Fatal("鍵を取れない")
+			}
+			release = sync.OnceFunc(release)
+			defer release()
+			done := make(chan *phDeadlineRec, 1)
+			go func() {
+				rec, _, _ := e.serveWithDeadlines("PUT", e.r, e.o.access, key, good())
+				done <- rec
+			}()
+			phWaitForLock(t, e, name)
+			e.exec(t, "INSERT INTO photo_keys (key, user_id, recipe_id, photo_json, created_at) VALUES (?, ?, ?, ?, ?)",
+				key, e.o.id, rowRecipe, `{"url":"/photos/00000000000000000000000000000000.jpg","width":1,"height":1}`, formatTS(e.clock.Now()))
+			release()
+			rec := <-done
+			if rec.Code != c.status {
+				t.Fatalf("状態番号 %d、期待 %d（%s）", rec.Code, c.status, rec.Body.String())
+			}
+			if len(rec.writes) != 2 {
+				t.Errorf("書き出しの期限を延ばした回数 %d、期待 2", len(rec.writes))
+			}
+		})
+	}
+}
+
+// phWaitForLock は、もう 1 本の要求が、その鍵の順番待ちに入るまで待つ
+func phWaitForLock(t *testing.T, e *phEnv, name string) {
+	t.Helper()
+	waiting := func() bool {
+		e.app.photoLocks.mu.Lock()
+		defer e.app.photoLocks.mu.Unlock()
+		l := e.app.photoLocks.locks[name]
+		return l != nil && l.users == 2
+	}
+	for limit := time.Now().Add(10 * time.Second); !waiting(); {
+		if time.Now().After(limit) {
+			t.Fatal("要求が鍵の順番待ちに入らない")
+		}
+		time.Sleep(10 * time.Millisecond) // 状態を見にいく間隔（待ちの合図は鍵の中の数で、時間では決めない）
+	}
+}
+
 // phSlowPut は、本物のサーバーに、本文を 8 回に分けて間をあけて送り、返事を読む。
 // ここの Sleep は「相手を待つ」ためではなく、「送るのにサーバーの時間切れより長くかかる」状況を作るため（送り終わりは必ず時間切れより後になる）
 func phSlowPut(t *testing.T, addr string, recipe int64, token, key, ctype string, body []byte, gap time.Duration) (int, error) {
@@ -152,26 +266,15 @@ func TestPhotoDeadline_ReplyAfterLongLockWaitIsReadable(t *testing.T) {
 		err    error
 	}
 	done := make(chan result, 1)
-	started := time.Now()
 	go func() {
 		status, err := phSlowPut(t, ln.Addr().String(), e.r, e.o.access, key, ctype, body, time.Millisecond)
 		done <- result{status, err}
 	}()
 
-	waiting := func() bool {
-		e.app.photoLocks.mu.Lock()
-		defer e.app.photoLocks.mu.Unlock()
-		l := e.app.photoLocks.locks[name]
-		return l != nil && l.users == 2
-	}
-	for !waiting() {
-		if time.Since(started) > 10*time.Second {
-			t.Fatal("要求が鍵の順番待ちに入らない")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	// ここの Sleep は、最初の書き出しの期限を確実に過ぎさせるため
-	time.Sleep(time.Until(started.Add(window + 500*time.Millisecond)))
+	phWaitForLock(t, e, name)
+	// ここの Sleep は、最初の書き出しの期限を確実に過ぎさせるため。順番待ちに入った時刻から数える
+	// （送り始めた時刻から数えると、遅い機械ではサーバーが要求を受けるのが遅れ、期限を過ぎないまま鍵を放して、直しを壊しても通る）
+	time.Sleep(window + 500*time.Millisecond)
 	release()
 
 	got := <-done

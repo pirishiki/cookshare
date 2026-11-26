@@ -18,6 +18,7 @@ import MineToggle from '../components/MineToggle.vue'
 import RecipePhoto from '../components/RecipePhoto.vue'
 import PhotoSection from '../components/PhotoSection.vue'
 import { validPhoto, type Photo } from '../photo'
+import { createPhotoLedger } from '../photoLedger'
 import { freshSignalIds } from '../listSignal'
 import { createMineToggle, type MineToggle as MineToggleState } from '../mineToggle'
 import { KIND_REVENGE_MARK, kindOf } from '../tipText'
@@ -102,6 +103,8 @@ let alive = true
 // 詳細の読み込み中に「写真が変わった」の合図が来た：読めたあとに、もう一度写真を確かめる（返事が合図の前の中身かもしれない）。
 // watch(immediate) の読み込みより前に置く
 let photoPending = false
+// 写真の台帳（photoLedger.ts。photo-design.md の 5.4）：出す写真は、送った順がいちばん後の、成功した返事のもの
+const photos = createPhotoLedger()
 // 読み直しごとの札（押すたびに作る。2 回押しを弾く）。別のレシピへ移ったとき（番号が変わったとき）は null に戻す
 // （古い読み直しが残っていても、戻った先の「もう一度読み込む」を弾かないため）。watch(immediate) が先に動くので、ここに置く
 let retryToken: object | null = null
@@ -144,6 +147,7 @@ async function load() {
     type DetailReply = { recipe: Recipe; cookers?: unknown; failReasons?: unknown; myLast?: unknown; myWant?: unknown; myStaple?: unknown }
     let res: { data: DetailReply }
     let readAs = viewerId
+    const photoStamp = photos.stamp()
     try {
       res = await cs.session.call<DetailReply>('GET', `/api/recipes/${wanted}`, { auth: true })
     } catch (e) {
@@ -184,7 +188,8 @@ async function load() {
       viewerId: readAs,
       loadedOn: readAs !== null && data.myWant === true,
     })
-    recipe.value = data.recipe
+    photos.learn(data.recipe.id, photoStamp, data.recipe.photo ?? null)
+    recipe.value = { ...data.recipe, photo: photos.latest(data.recipe.id, data.recipe.photo ?? null) as Recipe['photo'] }
     phase.value = 'ready'
     if (photoPending) {
       photoPending = false
@@ -292,7 +297,9 @@ function announceGone(id: number) {
 }
 // ---- 写真（3-5。photo-design.md の 5 節） ----
 function setPhoto(photo: Photo | null) {
-  if (recipe.value) recipe.value.photo = photo
+  if (!recipe.value) return
+  photos.learn(recipe.value.id, photos.stamp(), photo) // 結果が分かった時点の番号：これより前に送った読み直しは負ける（PG2）
+  recipe.value.photo = photo
 }
 /** 押した時点の画面を控える。返事が届いたとき「まだこの画面か」を確かめる関数を返す */
 function takeScreen() {
@@ -303,7 +310,6 @@ function takeScreen() {
 const goneAnnouncer = (id: number) => () => announceGone(id)
 
 // 「写真が変わったかもしれない」の合図（5.4）：開いている同じレシピなら、写真だけを読み直す（材料・手順・写真の欄の状態は変えない）
-let photoSeq = 0 // 読み直しの番号。あとの合図より前に出した読み直しは捨てる（PG2）
 let seenPhoto = cs.photoSignal.total
 watch(
   () => cs.photoSignal.n,
@@ -318,16 +324,17 @@ watch(
 async function rereadPhoto() {
   const r = recipe.value
   if (!r) return
-  const mine = ++photoSeq
+  const stamp = photos.stamp()
   const myLoad = loadId
-  const stale = () => !alive || mine !== photoSeq || myLoad !== loadId
   try {
     // 札なしで読む（写真はだれにでも同じ。札切れでログイン画面へ動かさない）
     const { data } = await cs.session.call<{ recipe?: Recipe }>('GET', `/api/recipes/${r.id}`)
-    if (stale() || !recipe.value || data?.recipe?.id !== r.id) return // PG2・PG3
-    recipe.value.photo = data.recipe.photo ?? null // PG1
+    if (!alive || recipe.value?.id !== r.id || data?.recipe?.id !== r.id) return // PG3：別のレシピへ移った・離れた
+    const photo = data.recipe.photo ?? null
+    if (photos.learn(r.id, stamp, photo)) recipe.value.photo = photo // PG1。古ければ捨てる（PG2）
   } catch (e) {
-    if (!stale() && e instanceof ApiError && e.status === 404) announceGone(r.id) // PG4。ほかの失敗は今の表示のまま（PG5）
+    // PG4。ほかの失敗は今の表示のまま（PG5）
+    if (alive && myLoad === loadId && e instanceof ApiError && e.status === 404) announceGone(r.id)
   }
 }
 

@@ -2,7 +2,7 @@
 // 作者の写真の欄（3-5）。状態と出来事の決まりの本体は docs/photo-design.md の 5.1（状態）・5.2（付ける・替える）・5.3（消す）。
 // 状態はこの部品だけが持つ。親は「レシピと人」ごとにこの部品を作り直すので、別のレシピ・別の人の状態は混ざらない。
 // 部品が外れたあとに届いた返事は、この部品の状態を使わず、移った先への一言と合図だけにする。
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useCookShare } from '../context'
 import { ApiError, SessionExpiredError } from '../session'
 import { isUncertain } from '../saveError'
@@ -28,7 +28,7 @@ const props = defineProps<{
   announceGone: () => void
 }>()
 
-/** 写真の送信の時間切れ。サーバーが書き出しにかけてよい時間（90 秒）より長くする（P25） */
+/** 写真の送信の時間切れ。サーバーの最初の書き出しの期限（90 秒）より長くする。順番が来て数え直した期限は、これより後になることがある（P25） */
 const PUT_TIMEOUT_MS = 100_000
 
 const cs = useCookShare()
@@ -79,6 +79,19 @@ async function moveFocus(ticket: FocusTicket, target: () => HTMLElement | null) 
   if (alive) focusAfter(ticket, target())
 }
 
+// 読み直しで写真がなくなると「写真を消す」が消える。印がそのボタンにあったら、写真を選ぶ欄へ移す（C3）。
+// 'pre' は画面を書きかえる前に動くので、まだボタンがあるうちに、印がそこにあるかを見られる
+watch(
+  () => props.hasPhoto,
+  (has) => {
+    if (has || !removeButton.value || document.activeElement !== removeButton.value) return
+    void nextTick(() => {
+      if (alive) focusQuietly(fileInput.value)
+    })
+  },
+  { flush: 'pre' },
+)
+
 // ---- 選ぶ → 縮める ----
 async function pick(event: Event) {
   const input = event.target as HTMLInputElement
@@ -125,7 +138,7 @@ function cancel() {
 }
 
 // ---- 返事の共通の扱い ----
-/** 「写真が変わったかもしれない」の合図（5.4）。e を渡すと結果が分からないとき（時間切れなら一覧と写真は少しあとにも確かめる） */
+/** 「写真が変わったかもしれない」の合図（5.4）。e を渡すと結果が分からないとき（写真は 5 秒・15 秒にも確かめる。一覧は時間切れのときだけ） */
 function signalChanged(id: number, e?: unknown) {
   raiseSignal(cs.photoSignal, [id])
   // 一覧の合図には番号を付けない：番号は「子の数が変わった」の意味で、アレンジが多い順に「並びが変わりました」が出てしまう

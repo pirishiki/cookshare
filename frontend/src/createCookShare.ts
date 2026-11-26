@@ -191,8 +191,11 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     rereadListAfter(e, ids = [], photoIds = []) {
       if (unmounted) return
       raiseSignal(listVersion, ids)
-      if (!isTimeout(e)) return
-      // 時間切れ（画面が返事をあきらめた時点）から 5 秒後と 15 秒後に 1 回ずつ。タイマーは今、同時に 2 つ置く
+      // 一覧のそっと確かめは、時間切れのときだけ。写真の番号があるとき（写真の結果が分からない）は、時間切れでなくても出し直す
+      // （途中の機械の 504・通信切れでも、サーバーがあとで保存を終えることがある）
+      const listLater = isTimeout(e)
+      if (!listLater && photoIds.length === 0) return
+      // 画面が返事をあきらめた時点から 5 秒後と 15 秒後に 1 回ずつ。タイマーは今、同時に 2 つ置く
       // （2 回目は 1 回目の 10 秒後になる）。番号は、もとの合図と同じものを付ける（サーバーの処理が合図のあとに済むことがあるため）
       const sameIds = [...ids]
       // 写真の番号があれば、写真の合図も同じときに出し直す。一覧の帯は写真を比べないので、これがないと、
@@ -203,7 +206,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
           rereadTimers.delete(t)
           // 遅れた分は、そっと確かめるだけ（読み進めた分を置きかえない・失敗しても帯を出さない）
           if (unmounted) return
-          raiseSignal(listCheck, sameIds)
+          if (listLater) raiseSignal(listCheck, sameIds)
           if (samePhotoIds.length > 0) raiseSignal(cs.photoSignal, samePhotoIds)
         }, ms)
         rereadTimers.add(t)
