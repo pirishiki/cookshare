@@ -282,10 +282,24 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 写真の掃除や削除で消えた物は、7 日の間は古い版として残る。**順番が大事**（DB が写真を指していないまま戻すと、次の掃除がすぐまた消す。置いてから 24 時間は、戻してからではなく最初に置いた時刻から数えるため）。**この手順は本物の AWS ではまだ試していない。**
 
 1. **正しい DB のサーバーを 1 台だけ動かす。** ほかの EC2 が動いていれば、そちらで `systemctl disable --now cookshare cookshare-backup.timer`。DB が古いままなら、先に 4.4 で直す。
-2. DB が指している写真のキーを並べる（EC2 の上で `sqlite3 -readonly /var/lib/cookshare/cookshare.db 'SELECT key FROM photos'`）。
+2. DB が指している写真のキーを並べる（EC2 の上で `sudo -u cookshare sqlite3 -readonly /var/lib/cookshare/cookshare.db 'SELECT key FROM photos'`。DB は `cookshare` の持ち物で、`ssm-user` のままでは読めない）。
 3. 自分のサインインで `aws s3api list-object-versions --bucket <写真用> --prefix photos/` を実行し、2 のキーのうち、`DeleteMarkers` で `IsLatest` が true のものを探す。同じキーに削除の印が 2 つ以上重なっていることもあるので、4 のあとでもう一度一覧を見て、そのキーの最新が `Versions` のほうになるまで繰り返す。
 4. その削除の印だけを消す：`aws s3api delete-object --bucket <写真用> --key <キー> --version-id <削除の印の VersionId>`。**写真の版（`Versions` のほう）の VersionId を指定しない**（完全に消える）。2 にないキー（利用者が消した・替えた写真）の印は消さない。
-5. 画面で写真が出ることを確かめる（直前のエラーが少しの間キャッシュに残ることがある）。
+5. 画面で写真が出ることを確かめる（直前のエラーが少しの間キャッシュに残ることがある）。戻せない写真が残っていれば、4.7.1。
+
+#### 4.7.1 戻せない写真があるとき（行を消して、アラームを OK に戻す。2026-11-27 にユーザーが決定）
+
+DB の行が残っていると、掃除が 1 時間ごとに数え続けて `photo missing` のアラームが ALARM のままになる。**ALARM のままだと、次に別の写真が消えてもメールが来ない**ので、戻せない写真の行は消す。片づくまでの間は、自分で 4.7 の 2・3 の突き合わせをやり直して、新しく消えた写真がないかを見る。**行を消すと、そのレシピは「写真なし」になる**（レシピは残り、作者は写真を付け直せる）。**この手順は本物の AWS ではまだ試していない。**
+
+1. **戻せる写真を先に 4.7 の 1〜5 で戻してから**、残ったキーを 1 つずつ確かめる。次の全部が成り立つキーだけが「戻せない」。1 つでも確かめられないときは**消さない**（「版がない」と「一覧が読めていない」を混ぜない）。
+   - 一覧の命令が成功している（エラー・途中で切れた出力は「ない」ではない）。
+   - 見ている S3 が正しい：`<写真用>` が `infra/persist/` の `terraform.tfvars` の `photo_bucket_name` と同じで、`aws s3api get-bucket-versioning --bucket <写真用>` が `Enabled`。DB のほかの写真のキーがあれば、それが `Versions` に出る。**どのキーも出ないときは、バケット名とサインイン先を疑う。**
+   - `aws s3api list-object-versions --bucket <写真用> --prefix <キー>` に、そのキーの `Versions` が 1 つもない（削除の印だけ、または何もない）。`Versions` があれば、4.7 の 3・4 で戻せる。
+2. 消す前に 1 回バックアップを取る：`systemctl start cookshare-backup`（サーバーは動かしたまま）。
+3. キーを 1 つずつ消す（`<キー>` は 1 の `photos/…` をそのまま）：`sudo -u cookshare sqlite3 -cmd '.timeout 5000' /var/lib/cookshare/cookshare.db "DELETE FROM photos WHERE key = '<キー>'; SELECT changes();"`。**`1` と出るのが正しい。** `0` なら何も消えていない（作者がその間に写真を替えた・消した、またはキーの打ちまちがい）ので、4.7 の 2 からやり直す。**`sudo -u cookshare` を外さない**（root で書くと、`-wal`・`-shm` の持ち主が root になり、サーバーが書けなくなることがある）。この文のほかは、書き込まない。
+4. アラームが戻るのを確かめる：掃除は 1 時間ごとで、アラームは 2 時間ぶんの合計を見るので、**3 時間ほど待ってから** `aws cloudwatch describe-alarms --alarm-names cookshare-photo-missing --query 'MetricAlarms[0].StateValue' --output text` が `OK` になることを確かめる。`ALARM` のままなら、`app.log` の「DB にある写真が置き場にありません」の `missing`（足りない数）を見て、4.7 の 2 からやり直す。
+
+行を消す前の版の DB に戻すと（4.4）、行も戻って、また知らせが出る。その場合は、この手順をもう一度行う。
 
 ## 5. 手順
 
@@ -300,6 +314,7 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 | 4.6 | 1 | その EC2 | `systemctl disable --now cookshare cookshare-backup.timer` / `systemctl start cookshare-backup` | 停止・自動なし | 停止・自動なし | 戻す：`systemctl enable --now cookshare cookshare-backup.timer`（DB をまだ変えていないとき。2 の操作が途中で失敗して DB が壊れたら、戻さず 4.4） |
 | 4.6 | 3 | その EC2 | `systemctl enable --now cookshare cookshare-backup.timer` | 稼働・自動 | 稼働・自動 | — |
 | 4.7 | 1 | 使わないほうの EC2 | `systemctl disable --now cookshare cookshare-backup.timer` | 停止・自動なし | 停止・自動なし | 戻さない：2 台で動かすと、DB にない写真を掃除が消す。こちらを使うことにしたら、もう 1 台を止めてから動かす |
+| 4.7.1 | 2 | その EC2 | `systemctl start cookshare-backup` | 稼働・自動 | 稼働・自動 | — |
 | 5.1 | 1 | その EC2 | `systemctl disable --now cookshare` / `systemctl start cookshare-backup` | 停止・自動なし | 稼働・自動 | 戻す：`systemctl enable --now cookshare`（**4 の `destroy` を始める前だけ**。始めたあとは、4 のとおり終わりまで進める） |
 | 5.2 | 2 | その EC2 | `systemctl stop cookshare` / `systemctl start cookshare-backup` / `systemctl start cookshare` | 稼働・自動 | 稼働・自動 | 再起動で動いてよい：同じ EC2 の同じ DB で動くので、データは失われない。途中でやめるときは `start` する（EC2 を作り直す前準備には使わない。5.3 の 1） |
 | 5.3 | 1 | 古い EC2 | `systemctl disable --now cookshare cookshare-backup.timer` / `systemctl start cookshare-backup` | 停止・自動なし | 停止・自動なし | 戻す：`systemctl enable --now cookshare cookshare-backup.timer`（**`apply` をまだ始めていないときだけ**。始めたあとに止まったら 3b） |
