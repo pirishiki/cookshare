@@ -125,12 +125,12 @@ function cancel() {
 }
 
 // ---- 返事の共通の扱い ----
-/** 「写真が変わったかもしれない」の合図（5.4）。e を渡すと結果が分からないとき（時間切れなら一覧は少しあとにも確かめる） */
+/** 「写真が変わったかもしれない」の合図（5.4）。e を渡すと結果が分からないとき（時間切れなら一覧と写真は少しあとにも確かめる） */
 function signalChanged(id: number, e?: unknown) {
   raiseSignal(cs.photoSignal, [id])
   // 一覧の合図には番号を付けない：番号は「子の数が変わった」の意味で、アレンジが多い順に「並びが変わりました」が出てしまう
   if (e === undefined) cs.notifyList()
-  else cs.rereadListAfter(e)
+  else cs.rereadListAfter(e, [], [id])
 }
 
 /** 押した時点の控え。返事が届いたとき、いまの値と比べる */

@@ -49,9 +49,10 @@ export type CookShare = {
   notifyList: (ids?: readonly number[]) => void
   /**
    * 結果が分からない失敗のあと：いまの一覧を読み直させる（listVersion）。時間切れ（timedOut）なら、サーバーがまだ処理の途中の
-   * ことがあるので、少しあと（5 秒・15 秒）にもそっと確かめさせる（listCheck。もとの合図と同じ番号を付ける）。アプリを外したら、残っている確かめはしない
+   * ことがあるので、少しあと（5 秒・15 秒）にもそっと確かめさせる（listCheck。もとの合図と同じ番号を付ける）。アプリを外したら、残っている確かめはしない。
+   * photoIds があれば、同じ 5 秒・15 秒に写真の合図（photoSignal）も出し直す（photo-design.md の 5.4）
    */
-  rereadListAfter: (e: unknown, ids?: readonly number[]) => void
+  rereadListAfter: (e: unknown, ids?: readonly number[], photoIds?: readonly number[]) => void
   /** 札が使えなくなったとき：「もう一度ログインしてください」を出して、いまの画面を戻り先にしてログイン画面へ移る */
   goLogin: () => Promise<void>
 }
