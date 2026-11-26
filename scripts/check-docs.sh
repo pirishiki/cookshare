@@ -201,7 +201,7 @@ else
   node scripts/check-doc-refs.mjs || status=1
 fi
 
-# 9. 手順書でサーバーを止めるところ（stop だけ・disable して戻さない）。「手順の順番が自動で動くものと食いちがう」指摘が
+# 9. 手順書の段の表（infrastructure.md の 5.0：段ごとの稼働・自動起動・やめるときの戻し方）。「手順の順番が自動で動くものと食いちがう」指摘が
 #    3 回出たので機械にした（2026-11-27）。部品は scripts/check-runbook.mjs。先に、わざと壊した例で部品が止まることを確かめる
 if command -v node >/dev/null 2>&1; then
   if ! out=$(node --test scripts/check-runbook.test.mjs 2>&1); then

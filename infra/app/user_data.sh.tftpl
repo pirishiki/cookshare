@@ -152,7 +152,7 @@ ExecStart=/usr/local/sbin/cookshare-alert %i
 UNIT
 
 # 死活の見張り：1 分ごとに /api/healthz を見る。3 回続けて返らなければ server failed: health check を書く（root。restore.log に書くため）。
-# 人が止めた（inactive・deactivating。5.1・5.2・4.4 の手順は systemctl stop で止める）ときは見ない。
+# 人が止めた（inactive・deactivating。docs/infrastructure.md の手順で止めると inactive になる）ときは見ない。
 # active で返らない・activating（再起動待ち・起動の前の確かめ）・failed は数える。知らせたら（notified）、返るまで 2 回目を書かない
 cat > /usr/local/sbin/cookshare-health <<'SCRIPT'
 #!/bin/bash

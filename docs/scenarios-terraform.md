@@ -125,7 +125,7 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 | 4 回目以降、まだ返らない | ― | 回数 +1（上限 1000） | 書かない（notified があるので毎分鳴らない） |
 | 2 分動いて落ちる、をくり返す（諦めない周期） | 動いている間は返る | 返るたびに 0 に戻る | **知らせが出ないことがある**（アプリのログの再起動の行で見る。1-5 で見る） |
 
-「止めた」と「落ちた」の区別は `inactive` かどうかで決めた（手順の側で timer を止める案はとらない）。5.1・5.2・4.4 の手順はどれも `systemctl stop cookshare` で止めるので `inactive` になり、見張りの timer を止める手順を足さなくても鳴らない。止め忘れた timer が手作業のあとに残る心配もない。落ちたときは `Restart=on-failure` で `activating` か、諦めて `failed` になり、`inactive` にはならない。終了コード 0 で自分から止まった場合（だれかが TERM を送った）は `inactive` になり見張らない：人の操作と同じ扱いにした。
+「止めた」と「落ちた」の区別は `inactive` かどうかで決めた（手順の側で timer を止める案はとらない）。手順でサーバーを止めると（`stop` でも `disable --now` でも）`inactive` になり、見張りの timer を止める手順を足さなくても鳴らない。止め忘れた timer が手作業のあとに残る心配もない。落ちたときは `Restart=on-failure` で `activating` か、諦めて `failed` になり、`inactive` にはならない。終了コード 0 で自分から止まった場合（だれかが TERM を送った）は `inactive` になり見張らない：人の操作と同じ扱いにした。
 
 印がないときに `ConditionPathExists` のまま（黙って起動しない）にしたのは、印がない理由が「戻しの失敗（もう知らせてある）」か「人の手作業」の 2 つだけだから。DB がないのは、どちらでもない異常なので、失敗にして知らせる。`AssertPathExists` は使わない：起動の求めが失敗になるだけで、unit は failed にならず `OnFailure` が動かない（と読める）ため、確かめを `ExecStartPre` に入れた。
 
@@ -161,15 +161,15 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 | 手順 | 重なる自動処理 | どうなるか（設計での答え） |
 | --- | --- | --- |
 | app の apply で EC2 を作り直す | 古い EC2 の backup timer | 新しい EC2 が先にできる（`create_before_destroy` が VPC オリジン経由で広がる）。古い EC2 の backup は、札（scenarios-restore.md の 9 節）で上げない |
-| 5.1 の片づけ（`systemctl stop cookshare` → 1 回取る → destroy） | 見張りの timer（1 分ごと） | サーバーは `inactive` なので見張らない（鳴らない）。数えた回数は 0 に戻る |
+| 5.1 の片づけ（`disable --now cookshare` → 1 回取る → destroy） | 見張りの timer（1 分ごと） | サーバーは `inactive` なので見張らない（鳴らない）。数えた回数は 0 に戻る |
 | 5.2 の新しい版（stop → 1 回取る → プログラムを取る → start） | 見張りの timer | 止めている間は `inactive` で見張らない。start のあと新しい版が落ち続けたら `activating` か `failed` になり、3 分で知らせる（または `OnFailure`）。`start` が「回数の上限」で断られたら `systemctl reset-failed cookshare` |
-| 4.4 の手作業（stop cookshare・timer → 退避 → 印を消す → restore） | 見張りの timer | 印を消した間は見張りの service が動かない（`ConditionPathExists`）。サーバーも `inactive`。restore の失敗は M2 |
+| 4.4 の手作業（サーバーと backup の timer を `disable --now` → 退避 → 印を消す → restore） | 見張りの timer | 印を消した間は見張りの service が動かない（`ConditionPathExists`）。サーバーも `inactive`。restore の失敗は M2 |
 | 起動の直後（戻しの途中） | 見張りの timer | 印がない（最初の起動）か、サーバーが戻しの終わりを待って `inactive`。見張らない |
 | app の destroy（5.1） | backup timer | 止める→1 回取る→destroy の順は手作業。Terraform は timer を止めない（文書に書いてある） |
 | 5.3.1 の引き継ぎ（apply が途中で止まった） | backup timer・掃除・見張り・起動のたびの戻し・古い版の自動削除・アラーム | 表は infrastructure.md の 5.3.1 の「自動で動くもの」 |
 | 4.7 の写真を戻す | 掃除・古い版の自動削除 | 先に正しい DB のサーバーを 1 台にする（DB が指していない写真は、次の掃除がすぐ消す）。消えてから 7 日まで |
 | 4.4・5.3 の手順 | 写真の掃除 | 4.4 は戻しの 24 時間後から、古い版の DB にない写真を消す（4.4 の「写真への影響」）。5.3 は古い EC2 を止めて自動起動も切る |
-| 手順の途中の EC2 の再起動（AWS の保守もふくむ） | 有効な unit が自動で動き出す | 止めたままにする所は `disable --now`。抜けは `scripts/check-runbook.mjs` が止める |
+| 手順の途中の EC2 の再起動（AWS の保守もふくむ） | 有効な unit が自動で動き出す | 止めたままにする所は `disable --now`。段ごとの状態とやめ方は infrastructure.md の 5.0 の表。表と本文の食いちがい・止まっているのに再起動で動き出す所・戻しきれない「戻す」は `scripts/check-runbook.mjs` が止める |
 | CloudFront を作る | VPC オリジンの門番の作成 | 門番の ID を引くのは VPC オリジンのあと（E7） |
 | app の destroy | VPC オリジンの門番の消去 | EC2 側のルールを先に消さないと VPC が消せないことがある（1-5 で確かめた：`terraform destroy` 1 回で通った。順番は `depends_on` で作る側から決まる） |
 

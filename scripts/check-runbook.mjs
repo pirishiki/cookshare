@@ -1,41 +1,155 @@
-// 手順書（docs/infrastructure.md）で、サーバー（cookshare）を止めるところの検査。check-docs.sh の 9 が呼ぶ。
-// 「手順書の順番が、自動で動くものと食いちがう」指摘が 3 回出たので機械にした（2026-11-27）。
-// unit は有効（enable）のままなので、stop だけだと EC2 の再起動（AWS の保守でも起きる）でサーバーが動き出し、
-// 古い DB で書き込みを受ける・古い中身を S3 に上げる・写真を消す。
-//  (1) `systemctl stop … cookshare` の行は、<!-- stop-ok: 止めるだけでよい理由 --> が要る（なければ disable --now にする）
-//  (2) cookshare を disable した節は、同じ節に `enable --now cookshare` か、<!-- disable-ok: 戻さない理由 --> が要る
-// 見られないのはこの 2 つの形の抜けだけ（順番の正しさ・どちらの EC2 かは、人が見る）
+// 手順書（docs/infrastructure.md）の「サーバーを止める・動かす段の表」（5.0）の検査。check-docs.sh の 9 が呼ぶ。
+// 「手順書の順番が、自動で動くものと食いちがう」指摘が 4 回出たので機械にした（2026-11-27。最初の版は 1 行の字面だけを見て、
+// 「stop のあと --now なしの disable」と「やめるときの戻し道がない」を通した。同じ日に作り直した）。
+// unit は有効（enable）のままだと、止めても EC2 の再起動（AWS の保守でも起きる）で動き出し、古い DB で書き込みを受ける・
+// 古い中身を S3 に上げる・写真を消す。そこで、命令を 1 つずつ当てはめて「稼働」と「自動起動」を計算し、次を確かめる。
+//  (1) 手順の節の本文の命令と、5.0 の表の命令が、段ごとに同じ順で同じ（--now の有無も）
+//  (2) 表の「あとの状態」が、計算した状態と同じ
+//  (3) どの命令の直後でも「停止・自動あり」なら、表に「再起動で動いてよい：理由」がある（次の命令の前に再起動しうる）
+//  (4) 段のあとに「稼働・自動」でない unit があれば、表に「戻す：命令」（実行すると両方が稼働・自動になる）か
+//      「戻さない：理由」「先へ進む：理由」がある
+//  (5) 手順の一覧にない節に命令を足していない・ほかの節の途中までを借りていない（借りた先の命令は、ここで計算できない）
+// 見られないもの（人が見る）：理由が正しいか・「戻す」を使ってよい条件・どの EC2 で打つか・systemctl を書かずに「止める」と書いた所
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-// 命令 1 つ（バッククォートか行の終わりまで）の中に、unit の名前 cookshare がある（cookshare-backup.timer などは数えない）
-const command = (verb) => new RegExp(`systemctl ${verb}(?: --[a-z]+)*(?: [\\w.@-]+)*? cookshare(?![\\w-]|\\.timer)`)
-const STOP = command('stop')
-const DISABLE = command('disable')
-const ENABLE_NOW = command('enable --now')
-const marker = (name) => new RegExp(`<!-- ${name}: *[^ >-][^>]*-->`)
+// 状態を計算する手順の節と、命令があっても手順でない節（確かめた記録・未確認の一覧）。どちらにもない節の命令は止める
+const PROCEDURES = ['4.4', '4.6', '4.7', '5.1', '5.2', '5.3', '5.3.1', '5.3.2', '5.4']
+const NOT_PROCEDURES = ['3', '3.1', '3.1.1', '3.2', '3.3', '5.0', '8']
+const TRACKED = ['cookshare', 'cookshare-backup.timer']
+const CHANGING = ['stop', 'start', 'restart', 'enable', 'disable']
+const READING = ['show', 'is-active', 'is-enabled', 'status', 'daemon-reload', 'reset-failed', 'list-timers']
 
-export function checkRunbook(text) {
-  const problems = []
-  let section = { title: '（最初）', disabled: 0, restored: false }
-  const close = () => {
-    if (section.disabled && !section.restored) {
-      problems.push(`${section.disabled} 行目：節「${section.title}」で cookshare を disable したのに、同じ節に enable --now も <!-- disable-ok: 理由 --> もない`)
+// 1 つの文字列の中の systemctl の命令を取り出す（命令は、英数字と記号が空白で続くところまで）
+function commandsIn(text) {
+  return [...text.matchAll(/systemctl((?:[ \t]+[A-Za-z0-9_.@=-]+)+)/g)].flatMap((m) => {
+    const words = m[1].trim().split(/\s+/)
+    const verbAt = words.findIndex((w) => !w.startsWith('-'))
+    if (verbAt < 0) return []
+    const verb = words[verbAt]
+    if (READING.includes(verb)) return []
+    const units = words.filter((w, i) => i !== verbAt && !w.startsWith('-')).map((u) => u.replace(/\.service$/, ''))
+    const now = words.includes('--now')
+    return [{ verb, now, units, text: [verb, ...(now ? ['--now'] : []), ...units].join(' ') }]
+  })
+}
+
+const initial = () => Object.fromEntries(TRACKED.map((u) => [u, { active: true, enabled: true }]))
+const copy = (state) => Object.fromEntries(TRACKED.map((u) => [u, { ...state[u] }]))
+const allOn = (state) => TRACKED.every((u) => state[u].active && state[u].enabled)
+const stateName = ({ active, enabled }) => (active ? (enabled ? '稼働・自動' : '稼働・自動なし') : enabled ? '停止・自動あり' : '停止・自動なし')
+
+function apply(state, { verb, now, units }) {
+  for (const u of units.filter((x) => TRACKED.includes(x))) {
+    if (verb === 'start' || verb === 'restart') state[u].active = true
+    if (verb === 'stop') state[u].active = false
+    if (verb === 'enable' || verb === 'disable') {
+      state[u].enabled = verb === 'enable'
+      if (now) state[u].active = verb === 'enable'
     }
   }
-  text.split(/\r?\n/).forEach((line, i) => {
-    const heading = /^#{2,4} (.*)$/.exec(line)
+}
+
+// 「印：理由」の理由が空でないか
+const reason = (note, mark) => new RegExp(`${mark}：\\s*[^\\s|）。]`).test(note)
+
+// 本文を読む：手順の節の命令を「節 段」ごとにまとめる。5.0 の表の行も取る
+function parse(text) {
+  const problems = []
+  const steps = new Map()
+  const rows = []
+  let section = ''
+  let step = '段落'
+  let carried = ''
+  text.split(/\r?\n/).forEach((raw, i) => {
+    // 行の終わりの \ は、次の行に続ける
+    if (/\\$/.test(raw)) {
+      carried += raw.slice(0, -1)
+      return
+    }
+    const line = carried + raw
+    carried = ''
+    const heading = /^#{2,4} (\d+(?:\.\d+)*)/.exec(line)
     if (heading) {
-      close()
-      section = { title: heading[1], disabled: 0, restored: false }
+      section = heading[1]
+      step = '段落'
+      return
     }
-    if (STOP.test(line) && !marker('stop-ok').test(line)) {
-      problems.push(`${i + 1} 行目：systemctl stop だけだと再起動で動き出す（disable --now にするか、<!-- stop-ok: 理由 --> を書く）`)
+    const numbered = /^(\d+b?)\. /.exec(line)
+    if (numbered) step = numbered[1]
+    else if (line.trim() === '' || /^\S/.test(line) && !line.startsWith('```') && !line.startsWith('systemctl')) step = '段落'
+    if (section === '5.0') {
+      const cells = line.split('|').slice(1, -1).map((c) => c.trim())
+      if (cells.length === 7 && cells[0] !== '手順' && !/^-+$/.test(cells[0])) {
+        const [sec, no, host, commands, server, timer, note] = cells
+        rows.push({ sec, no, host, commands: commandsIn(commands), states: [server, timer], note, line: i + 1 })
+      }
+      return
     }
-    if (DISABLE.test(line)) section.disabled ||= i + 1
-    if (ENABLE_NOW.test(line) || marker('disable-ok').test(line)) section.restored = true
+    if (PROCEDURES.includes(section) && section !== '5.2' && /5\.2 の 2/.test(line)) {
+      problems.push(`${i + 1} 行目：「5.2 の 2」の途中までを借りないでください（その節の命令として書き、段の表で状態を計算できるようにする）`)
+    }
+    const found = commandsIn(line)
+    if (!found.length || NOT_PROCEDURES.includes(section)) return
+    if (!PROCEDURES.includes(section)) {
+      problems.push(`${i + 1} 行目：手順の一覧にない節「${section}」に systemctl の命令があります（check-runbook.mjs の PROCEDURES と 5.0 の表に足す）`)
+      return
+    }
+    for (const c of found.filter((c) => !CHANGING.includes(c.verb))) {
+      problems.push(`${i + 1} 行目：知らない動詞「${c.verb}」です（check-runbook.mjs に、状態がどう変わるかを足す）`)
+    }
+    const key = `${section} の ${step}`
+    if (!steps.has(key)) steps.set(key, [])
+    steps.get(key).push(...found.filter((c) => CHANGING.includes(c.verb)))
   })
-  close()
+  return { problems, steps, rows }
+}
+
+export function checkRunbook(text) {
+  const { problems, steps, rows } = parse(text)
+  if (steps.size && !rows.length) problems.push('5.0 の段の表がありません')
+
+  const seen = new Set()
+  const states = new Map()
+  for (const row of rows) {
+    const key = `${row.sec} の ${row.no}`
+    const at = `5.0 の表（${row.line} 行目・${key}）`
+    seen.add(key)
+    const body = (steps.get(key) ?? []).map((c) => c.text)
+    const listed = row.commands.map((c) => c.text)
+    if (!body.length) problems.push(`${at}：本文に命令がありません`)
+    else if (body.join(' / ') !== listed.join(' / ')) {
+      problems.push(`${at}：本文と命令がちがいます（本文：${body.join(' / ')}／表：${listed.join(' / ')}）`)
+    }
+    // 状態は、節と EC2 ごとに、表の上から順に引き継ぐ（どの手順も、両方が稼働・自動から始める）
+    const owner = `${row.sec} ${row.host}`
+    const state = states.get(owner) ?? initial()
+    states.set(owner, state)
+    for (const command of row.commands) {
+      apply(state, command)
+      const revived = TRACKED.filter((u) => !state[u].active && state[u].enabled)
+      if (revived.length && !reason(row.note, '再起動で動いてよい')) {
+        problems.push(`${at}：「${command.text}」の直後は、${revived.join('・')} が止まっていても再起動で動き出します（disable --now にするか「再起動で動いてよい：理由」を書く）`)
+      }
+    }
+    TRACKED.forEach((u, i) => {
+      if (row.states[i] !== stateName(state[u])) {
+        problems.push(`${at}：${u} の状態がちがいます（表：${row.states[i]}／命令から計算：${stateName(state[u])}）`)
+      }
+    })
+    if (allOn(state)) continue
+    const back = /戻す：(.*)$/.exec(row.note)?.[1]
+    if (back !== undefined) {
+      const reverted = copy(state)
+      commandsIn(back).forEach((c) => apply(reverted, c))
+      if (!allOn(reverted)) problems.push(`${at}：「戻す」の命令では戻しきれません（両方が稼働・自動にならない）`)
+    } else if (!reason(row.note, '戻さない') && !reason(row.note, '先へ進む')) {
+      problems.push(`${at}：ここでやめるときの戻し方がありません（「戻す：命令」「戻さない：理由」「先へ進む：理由」のどれかを書く）`)
+    }
+  }
+  for (const key of steps.keys()) {
+    if (!seen.has(key)) problems.push(`${key}：5.0 の表に行がありません`)
+  }
   return problems
 }
 
