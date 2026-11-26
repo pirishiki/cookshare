@@ -1750,7 +1750,7 @@ test_R60_empty_start_only_when_bucket_is_empty() {
   new_ws
   need_script restore || return 0
   local mode
-  for mode in one_version one_marker broken_json not_object fail_denied; do
+  for mode in one_version one_marker none_truncated broken_json not_object fail_denied; do
     CTX="$mode"
     reset_restore_state
     reset_fake_logs

@@ -101,6 +101,24 @@ func TestPhotos_Missing_WarnsWithCount(t *testing.T) {
 	}
 }
 
+// 足りない写真が何枚もあるときは、その数を出す。そろっている写真は数えない
+func TestPhotos_Missing_CountsEveryMissingPhoto(t *testing.T) {
+	e := newPhEnv(t)
+	local := phLocalStore(e)
+	phOnePhoto(t, e) // 残す 1 枚
+	var gone []string
+	for i := 0; i < 3; i++ {
+		r := e.newRecipe(t, e.o)
+		e.putOK(t, e.o.access, r, phJPEG(10, 10))
+		row, _ := e.row(t, r)
+		gone = append(gone, row.key)
+	}
+	for _, key := range gone {
+		phRemoveObject(t, e, key)
+	}
+	phAssertMissing(t, phSweepLogs(t, e, local), 3)
+}
+
 // 戻した直後（何も消さない 24 時間）こそ知らせる。消さないのは今までどおり
 func TestPhotos_Missing_WarnsEvenRightAfterRestore(t *testing.T) {
 	e := newPhEnv(t)

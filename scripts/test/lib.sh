@@ -445,6 +445,7 @@ do_list_all() {
     none_empty) : ;;
     none_braces) echo '{}' ;;
     none_meta) printf '{"Name":"%s","MaxKeys":1,"IsTruncated":false}\n' "$EXP_BUCKET" ;;
+    none_truncated) printf '{"IsTruncated":true}\n' ;; # 0 件なのに続きがある（空とは言えない）
     one_version) printf '{"Versions":[%s],"IsTruncated":true}\n' "$(ver photos/abc.jpg p1 true)" ;;
     one_marker) printf '{"DeleteMarkers":[%s]}\n' "$(dm photos/abc.jpg pm1 true)" ;;
     broken_json) printf '{"Versions":[{"Key":"x","Versi' ;;

@@ -570,11 +570,11 @@ if [ "$N_ANY" -eq 0 ]; then
   fi
   # バケットが完全に空かも確かめる。写真用バケットも版の管理が有効なので、バックアップ用と写真用の名前を
   # 入れちがえると、ここまで全部通って空の DB で始まってしまう。このバケットに入るのは backups/ だけなので、
-  # 最初のデプロイなら版も削除マーカーも 1 つもない（1 件だけ調べる）
+  # 最初のデプロイなら版も削除マーカーも 1 つもない（1 件だけ調べる）。0 件でも「続きがある」（IsTruncated）なら、空とは言えないので数に足す
   run_aws "$AWS_TIMEOUT" s3api list-object-versions --bucket "$BUCKET" --no-paginate --max-keys 1 --output json \
     || die "バケット全体の一覧を取れませんでした（空かを確かめられないので、空の DB では始めません）$(aws_reason)"
   if [ -n "${AWS_OUT//[[:space:]]/}" ]; then
-    N_ALL="$(sq :memory: "WITH s(j) AS (SELECT '$(sql_quote "$AWS_OUT")') SELECT CASE WHEN NOT json_valid(j) THEN 'invalid' WHEN json_type(j) <> 'object' THEN 'invalid' ELSE coalesce(json_array_length(j, '\$.Versions'), 0) + coalesce(json_array_length(j, '\$.DeleteMarkers'), 0) END FROM s;")" \
+    N_ALL="$(sq :memory: "WITH s(j) AS (SELECT '$(sql_quote "$AWS_OUT")') SELECT CASE WHEN NOT json_valid(j) THEN 'invalid' WHEN json_type(j) <> 'object' THEN 'invalid' ELSE coalesce(json_array_length(j, '\$.Versions'), 0) + coalesce(json_array_length(j, '\$.DeleteMarkers'), 0) + (coalesce(json_extract(j, '\$.IsTruncated'), 0) <> 0) END FROM s;")" \
       || die "バケット全体の一覧を読めませんでした"
     is_number "${N_ALL:-}" || die "バケット全体の一覧を JSON として読めませんでした（空かを確かめられないので、空の DB では始めません）"
     if [ "$N_ALL" -ne 0 ]; then
