@@ -1,6 +1,7 @@
 // 偽のサーバー（api-design-minimum.md の道を、メモリ上で再現する）。
 // `fetch` として画面に渡す。呼び出しの記録・止める・失敗させるしくみつき。
 // 画面の実装は見ずに、API 設計書だけから作ってある。
+import { expect } from 'vitest'
 
 export type FakeUser = {
   id: number
@@ -347,7 +348,14 @@ export type Gate = {
   remove(): void
 }
 
-export function createFakeApi() {
+/** hold で止めた要求が中止されたときの知らせ。既定は、拾われない例外にしてテストの実行を落とす */
+const failOnHeldAbort = (message: string) =>
+  queueMicrotask(() => {
+    throw new Error(message)
+  })
+
+export function createFakeApi(options: { onHeldAbort?: (message: string) => void } = {}) {
+  const onHeldAbort = options.onHeldAbort ?? failOnHeldAbort
   const users: FakeUser[] = []
   const recipes: FakeRecipe[] = []
   const calls: FakeRequest[] = []
@@ -1255,14 +1263,16 @@ export function createFakeApi() {
     }
   }
 
-  function hold(match: Matcher, opts: { times?: number } = {}): Gate {
+  /** 要求を止める。mayAbort は、止めた要求が中止されてもよいとき（置きかわった古い要求など）だけ真にし、呼ぶ所に理由を書く */
+  function hold(match: Matcher, opts: { times?: number; mayAbort?: boolean } = {}): Gate {
+    const heldIn = expect.getState().currentTestName ?? '（テストの外）' // 知らせに、どのテストの hold かを書く
     type P = { req: FakeRequest; run: () => void; runMapped: (fn: (body: any) => any) => void; respond: (r: Response) => void; fail: () => void }
     const pending: P[] = []
     const ic = intercept(
       match,
       (req, next) =>
         new Promise<Response | undefined>((resolve, reject) => {
-          pending.push({
+          const entry: P = {
             req,
             run: () => next().then(resolve, reject),
             runMapped: (fn) =>
@@ -1272,7 +1282,21 @@ export function createFakeApi() {
               }, reject),
             respond: (r) => resolve(r),
             fail: () => reject(new TypeError('Failed to fetch')),
-          })
+          }
+          pending.push(entry)
+          // hold は中止を受けない（返事は止まったまま）。時間切れの場面をこれで作ると時間切れが起きないので、知らせる
+          req.signal?.addEventListener(
+            'abort',
+            () => {
+              if (opts.mayAbort || !pending.includes(entry)) return // 呼ぶ側が中止を見込んでいる・もう返事を返した
+              // 置いたテストが終わったあとの中止（止めたままの要求が、本物の時計で時間切れになった）は、結果に響かないので知らせない
+              if ((expect.getState().currentTestName ?? '（テストの外）') !== heldIn) return
+              onHeldAbort(
+                `hold で止めた要求（${req.method} ${req.path}）が中止されました。hold は中止を受けないので、画面の時間切れは起きません。時間切れの場面は hangUntilTimeout を使ってください。hold を置いたテスト：${heldIn}`,
+              )
+            },
+            { once: true },
+          )
         }),
       { times: opts.times ?? 1 },
     )

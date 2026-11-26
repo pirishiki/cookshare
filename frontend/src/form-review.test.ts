@@ -662,11 +662,14 @@ describe('⑥-4 時間切れ（30 秒）のときは、サーバーがまだ処�
     await ctx.fill({ title: '鶏のさっぱり煮', ingredients: [['鶏肉', '300g']], steps: ['煮る'] })
     await ctx.press('投稿する')
     await leaveTo(ctx, true)
+    // 投稿の時間切れ（30 秒）のあとに押す。先に押すと、続きの要求も 30 秒で時間切れになり、本物では返事が届かない場面になる
+    await vi.advanceTimersByTimeAsync(30_001)
+    await settle(6)
     const more = api.hold((r) => r.method === 'GET' && r.path === '/api/recipes' && 'before' in r.query)
     await ctx.press('さらに読み込む')
     await settle()
     expect(more.pending).toBe(1)
-    await vi.advanceTimersByTimeAsync(30_001 + 15_000)
+    await vi.advanceTimersByTimeAsync(15_000) // 5 秒・15 秒の遅れた読み直し（続きの要求は 15 秒しか待っていない）
     await settle(6)
     expect(cards(ctx)).toBe(20)
     more.release()

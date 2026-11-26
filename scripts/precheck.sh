@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# push の前の全確認を、CI と同じ順で 1 コマンドにしたもの（リポジトリの直下で：bash scripts/precheck.sh [説明文のファイル 画面のテストの件数]）。
+# push の前の全確認を、CI と同じ順で 1 コマンドにしたもの（リポジトリの直下で：bash scripts/precheck.sh [--e2e] [説明文のファイル 画面のテストの件数]）。
+# --e2e（最初に書く）：手元の本物の Chrome の通し（e2e/ の npm run e2e。数分かかる。CI にはない）も、最後に走らせる。
+#   画面の見た目・写真・通信の道を変えたときは付ける。付けなかったときは、終わりの行に「走らせていない」と出る
 # 目的：最後にファイルを直したあとに、手元で確かめられるものを全部走らせる（2026-11-24。設計書に 1 文を足しただけで、
 #       文を数える画面のテストが落ち、CI を 1 回分むだにしたため）。**最後の編集のあとに、必ず実行する。**
 # 走らせるもの（上から。1 つでも落ちたら、そこで止めて、落ちたものの名前を出す）：
@@ -11,6 +13,17 @@
 set -uo pipefail
 
 cd "$(dirname "$0")/.."
+with_e2e=0
+if [ "${1:-}" = "--e2e" ]; then
+  with_e2e=1
+  shift
+fi
+# 知らない指定（書きまちがい・順番ちがい）を、説明文のファイル名として黙って受けない
+for a in "$@"; do
+  case "$a" in
+    --*) echo "precheck 失敗：知らない指定 ${a}（--e2e は最初に書く）"; exit 2 ;;
+  esac
+done
 body="${1:-}"
 tests="${2:-}"
 
@@ -52,5 +65,12 @@ if [ -n "$body" ]; then
   fi
 fi
 
+if [ "$with_e2e" -eq 1 ]; then
+  run "e2e（本物の Chrome）" bash -c "cd e2e && ${npm_cmd} run e2e"
+  e2e_note="e2e も実行"
+else
+  e2e_note="e2e は走らせていない（--e2e で走る）"
+fi
+
 echo
-echo "precheck 全部 OK（手元で確かめられる分。go test -race・Docker のシェルのテスト・infra は CI で）"
+echo "precheck 全部 OK（手元で確かめられる分。${e2e_note}。go test -race・Docker のシェルのテスト・infra は CI で）"

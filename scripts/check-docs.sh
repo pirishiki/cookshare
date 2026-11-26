@@ -13,6 +13,7 @@
 #      6-2：1 から始まらない範囲（「SC21〜SC38」など）も含め、LM・LF・SC・CK・TP・RV の範囲の終わりが、場面の表の最大より大きければ NG
 #      （探す所：README.md・docs・backend/*_test.go・frontend/src/*.ts・frontend/src/testing/*.ts・frontend/src/components/*.vue・frontend/src/views/*.vue・e2e/*.mjs）
 #   7. 同じ行に「本体はここだけ」と別の「本体は」が同居していない（決まりの本体が 2 か所になる形）
+#   8. コードのコメントと文書の「X.md の N 節「題」」の題が、参照先の N 節の中にある（scripts/check-doc-refs.mjs。node が要る）
 #   （上限の数・返事の文言が設計書とコードで同じかは、backend/limits_docs_test.go が確かめる）
 set -euo pipefail
 
@@ -184,6 +185,21 @@ for src in README.md "${docs[@]}"; do
     done <<<"$hits"
   fi
 done
+
+# 8. 「X.md の N 節「題」」の題が、参照先の **N 節の中** にあるか（コードのコメントと文書の本文）。
+#    5 は文書のどこかにあれば通るので、節の番号の書きまちがいを止められない（2026-11-26：「早い返事」を 3 節でなく 5 節と書いた）。
+#    検査の部品は scripts/check-doc-refs.mjs。先に、わざと壊した例で部品が止まることを確かめる
+if ! command -v node >/dev/null 2>&1; then
+  echo "NG: node がないので、節の中の題の検査ができません"
+  status=1
+else
+  if ! out=$(node --test scripts/check-doc-refs.test.mjs 2>&1); then
+    echo "NG: 節の中の題の検査の部品が、悪い例の表を通りません"
+    echo "$out" | tail -30
+    status=1
+  fi
+  node scripts/check-doc-refs.mjs || status=1
+fi
 
 if [ "$status" -eq 0 ]; then
   echo "OK: 文書の一覧とリンクに食いちがいはありません"
