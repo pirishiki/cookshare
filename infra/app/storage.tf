@@ -1,6 +1,28 @@
 # プログラム用 S3 と CloudFront のログ用 S3（docs/infrastructure.md の 3 節）。どちらも app の片づけで消える。
 # バックアップ用 S3 は infra/persist が作る（ここでは作らない）。
 
+# ---------------------------------------------------------------- persist のバケットの役割を確かめる
+# persist_bucket_name と persist_photo_bucket_name を入れちがえて書くと、写真用が空の間は、起動のときの戻しも気づけない。
+# そこで persist が付けた役割のタグ（cookshare:role）でバケットを探し、書いた名前のバケットがその中になければ plan で止める。
+# タグを読めないときも plan が失敗する（黙って通らない）。plan を打つユーザー自身のサインインに tag:GetResources が要る（EC2 の権限は増えない）
+data "aws_resourcegroupstaggingapi_resources" "backup_role" {
+  resource_type_filters = ["s3:bucket"]
+
+  tag_filter {
+    key    = "cookshare:role"
+    values = ["backup"]
+  }
+}
+
+data "aws_resourcegroupstaggingapi_resources" "photos_role" {
+  resource_type_filters = ["s3:bucket"]
+
+  tag_filter {
+    key    = "cookshare:role"
+    values = ["photos"]
+  }
+}
+
 # ---------------------------------------------------------------- プログラム用（programs/）
 # ユーザー自身のサインインで、Go の実行ファイルと戻し・バックアップの script を programs/ に置く（D3・5.2・5.4）。
 # EC2 は最初の起動で取る（読むだけ）。
@@ -110,6 +132,11 @@ resource "aws_s3_bucket_policy" "photos" {
   })
 
   lifecycle {
+    precondition {
+      condition     = contains([for r in data.aws_resourcegroupstaggingapi_resources.photos_role.resource_tag_mapping_list : r.resource_arn], data.aws_s3_bucket.photos.arn)
+      error_message = "persist_photo_bucket_name のバケットに、写真用の目印（タグ cookshare:role = photos）がありません。バックアップ用と名前を入れちがえていないかを確かめてください。目印は infra/persist の apply で付きます（付けた直後は、少し待って plan し直す）。"
+    }
+
     # 同じ名前を書くと、バックアップ用のポリシーを上書きしてしまう
     precondition {
       condition     = var.persist_photo_bucket_name != var.persist_bucket_name

@@ -275,3 +275,18 @@ run "PH11_same_name_as_backup_is_rejected" {
 
   expect_failures = [aws_s3_bucket.photos]
 }
+
+# P13：役割の目印。infra/app が plan のときにこのタグで探し、名前の入れちがえを止める（app の PH12）
+run "P13_role_tags" {
+  command = apply
+
+  assert {
+    condition     = try(aws_s3_bucket.backup.tags["cookshare:role"], "") == "backup"
+    error_message = "バックアップ用バケットに、タグ cookshare:role = backup がない"
+  }
+
+  assert {
+    condition     = try(aws_s3_bucket.photos.tags["cookshare:role"], "") == "photos"
+    error_message = "写真用バケットに、タグ cookshare:role = photos がない"
+  }
+}

@@ -8,6 +8,9 @@
 resource "aws_s3_bucket" "backup" {
   bucket = var.bucket_name
 
+  # 役割の目印。infra/app が plan のときにこのタグで探し、app に書いた名前の入れちがえを止める（キーと値は app/storage.tf と同じ）
+  tags = { "cookshare:role" = "backup" }
+
   # 消すと、最大 14 日ぶんのバックアップがすべて消える。destroy は止める（4 節。消すかどうかはユーザーが手で決める。5.1 の 7）
   lifecycle {
     prevent_destroy = true
@@ -114,6 +117,8 @@ resource "aws_s3_bucket_policy" "backup" {
 #trivy:ignore:AVD-AWS-0089
 resource "aws_s3_bucket" "photos" {
   bucket = var.photo_bucket_name
+
+  tags = { "cookshare:role" = "photos" } # 役割の目印（上のバックアップ用と同じ使い方）
 
   # 利用者の写真は、手元のビルドからは作り直せない。destroy は止める（消すかどうかはユーザーが手で決める。5.1）
   lifecycle {

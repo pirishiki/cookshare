@@ -59,6 +59,19 @@ mock_provider "aws" {
       bucket_regional_domain_name = "cookshare-photos-test.s3.ap-southeast-2.amazonaws.com"
     }
   }
+  # 役割の目印（タグ）でバケットを探す返事。偽の data のバックアップ用・写真用の arn に合わせる
+  override_data {
+    target = data.aws_resourcegroupstaggingapi_resources.photos_role
+    values = {
+      resource_tag_mapping_list = [{ resource_arn = "arn:aws:s3:::cookshare-photos-test" }]
+    }
+  }
+  # 役割の目印（タグ）でバケットを探す返事。偽の data のバックアップ用・写真用の arn に合わせる
+  mock_data "aws_resourcegroupstaggingapi_resources" {
+    defaults = {
+      resource_tag_mapping_list = [{ resource_arn = "arn:aws:s3:::cookshare-backup-test" }]
+    }
+  }
   mock_data "aws_caller_identity" {
     defaults = {
       account_id = "123456789012"
@@ -237,4 +250,69 @@ run "PH11_dot_in_photo_bucket_name_is_rejected" {
   }
 
   expect_failures = [var.persist_photo_bucket_name]
+}
+
+# PH12：役割の目印（persist が付けるタグ cookshare:role）で、名前の入れちがえを plan で止める（バケットが空でも）
+run "PH12_looks_up_buckets_by_role_tag" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for pair in [[data.aws_resourcegroupstaggingapi_resources.backup_role, "backup"], [data.aws_resourcegroupstaggingapi_resources.photos_role, "photos"]] :
+      one(pair[0].tag_filter).key == "cookshare:role" && toset(one(pair[0].tag_filter).values) == toset([pair[1]]) && toset(pair[0].resource_type_filters) == toset(["s3:bucket"])
+    ])
+    error_message = "役割の目印の探し方がちがう（キー cookshare:role・値 backup / photos・種類 s3:bucket）"
+  }
+}
+
+run "PH12_photo_name_with_backup_role_is_rejected" {
+  command = plan
+
+  override_data {
+    target = data.aws_resourcegroupstaggingapi_resources.photos_role
+    values = {
+      resource_tag_mapping_list = [{ resource_arn = "arn:aws:s3:::cookshare-other-bucket" }]
+    }
+  }
+
+  expect_failures = [aws_s3_bucket_policy.photos]
+}
+
+run "PH12_no_bucket_with_photo_role_is_rejected" {
+  command = plan
+
+  override_data {
+    target = data.aws_resourcegroupstaggingapi_resources.photos_role
+    values = {
+      resource_tag_mapping_list = []
+    }
+  }
+
+  expect_failures = [aws_s3_bucket_policy.photos]
+}
+
+run "PH12_backup_name_without_backup_role_is_rejected" {
+  command = plan
+
+  override_data {
+    target = data.aws_resourcegroupstaggingapi_resources.backup_role
+    values = {
+      resource_tag_mapping_list = [{ resource_arn = "arn:aws:s3:::cookshare-photos-test" }]
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.app]
+}
+
+run "PH12_no_bucket_with_backup_role_is_rejected" {
+  command = plan
+
+  override_data {
+    target = data.aws_resourcegroupstaggingapi_resources.backup_role
+    values = {
+      resource_tag_mapping_list = []
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.app]
 }

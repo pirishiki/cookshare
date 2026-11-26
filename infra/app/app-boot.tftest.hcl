@@ -59,6 +59,18 @@ mock_provider "aws" {
       bucket_regional_domain_name = "cookshare-photos-test.s3.ap-southeast-2.amazonaws.com"
     }
   }
+  override_data {
+    target = data.aws_resourcegroupstaggingapi_resources.photos_role
+    values = {
+      resource_tag_mapping_list = [{ resource_arn = "arn:aws:s3:::cookshare-photos-test" }]
+    }
+  }
+  # 役割の目印（タグ）でバケットを探す返事。偽の data のバックアップ用・写真用の arn に合わせる
+  mock_data "aws_resourcegroupstaggingapi_resources" {
+    defaults = {
+      resource_tag_mapping_list = [{ resource_arn = "arn:aws:s3:::cookshare-backup-test" }]
+    }
+  }
   mock_data "aws_caller_identity" {
     defaults = {
       account_id = "123456789012"

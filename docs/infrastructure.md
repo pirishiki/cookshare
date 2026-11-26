@@ -165,6 +165,7 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 | `persist_bucket_name` は変えない値 | IAM と unit は同じ `data "aws_s3_bucket"` から作るが、unit は user_data の中なので最初の起動でしか書かれない（`ignore_changes`）。変えると IAM だけ変わってずれる。変えるなら 5.3 で作り直す（PR⑩ レビュー #7） |
 | 写真用 S3 のバケットポリシーは `infra/app` に書く | CloudFront にだけ読ませる条件（`AWS:SourceArn`）に配信の番号が要る。persist は app を参照しない決め。1 つのバケットにポリシーは 1 つだけなので、HTTP を断る文も同じ所。app を destroy するとポリシーも消える（公開ブロックで非公開のまま） |
 | `persist_photo_bucket_name` も変えない値。バックアップ用と同じ名前は plan で止める | 理由は上の行と同じ。同じ名前を書くと、バックアップ用のポリシーを上書きするため |
+| **バケットの役割の目印**（2026-11-27 にユーザーが決定。この決まりの本体はここだけ）：`persist` が 2 つのバケットにタグ `cookshare:role`（`backup`・`photos`）を付け、`app` は `plan` のたびにそのタグでバケットを探して（`aws_resourcegroupstaggingapi_resources`）、`persist_bucket_name`・`persist_photo_bucket_name` のバケットがその役割の中にないと止まる。タグを読めないときも `plan` が失敗する | 名前を入れちがえて書くと、写真用が空の間は、起動のときの戻し（4.2 の 1）でも気づけないため。**`persist` を先に `apply` する**（5.4 の順番。タグを付けた直後は検索に出るまで少しかかることがあるので、止まったら少し待って `plan` し直す）。要る権限は、`plan` を打つ自分のサインインの `tag:GetResources`（EC2 の権限は増やさない）。**見られないもの**：`persist` の `terraform.tfvars` に 2 つの名前を逆に書いた場合（作られるバケットの名前が入れかわるだけで、役割と中身は食いちがわない）。**本物の AWS ではまだ試していない**（この環境でタグの検索が使えるか・権限・反映の早さ） |
 
 **既定値に任せた所**（各既定値が CookShare の使い方に合うか。「1-5」の行は 3.1 節の表につなぐ）
 
@@ -428,7 +429,7 @@ CloudFront（月 1 TB・1,000 万リクエストまで無料枠。新しい AWS 
 
 ## 8. 確かめられていないこと（レビューで挙がったもの。1-5（2026-11-15）で確かめた分は 3.1.1。残りは「動く」と言わない）
 
-`s3:prefix` の条件が `list-object-versions` で効くこと（効かないとき「ない」が 403 になる）／`head-object` が「前回の版がない」を 404 で返すこと（`StringLikeIfExists` に直した。3.3 節）／`PutParameter` だけで上書きできること／SSM エージェントの最小権限で Run Command が通ること／`flock` 中に `systemctl start` を重ねたときの動き／VPC オリジンに公開サブネットの EC2 を使えること／`CloudFront-VPCOrigins-Service-SG` の正確な名前と、消える時期・片づけの順番／VPC オリジンの追加料金が 0／`Authorization` が EC2 まで届くこと／CloudFront の旧式の標準ログに ACL が要ること／CloudWatch エージェントがファイルを読んで送ること（これは一般的な使い方）／Amazon Linux 2023 に `sqlite3` が最初から入っているか／CloudFront が時間切れのあと POST を再送するか（`Idempotency-Key` があるので二重の登録は防げる見込み）／シドニーのエンドポイントの単価。
+バケットの役割の目印をタグの検索で読めること（3.3 節の「バケットの役割の目印」。2026-11-27）／`s3:prefix` の条件が `list-object-versions` で効くこと（効かないとき「ない」が 403 になる）／`head-object` が「前回の版がない」を 404 で返すこと（`StringLikeIfExists` に直した。3.3 節）／`PutParameter` だけで上書きできること／SSM エージェントの最小権限で Run Command が通ること／`flock` 中に `systemctl start` を重ねたときの動き／VPC オリジンに公開サブネットの EC2 を使えること／`CloudFront-VPCOrigins-Service-SG` の正確な名前と、消える時期・片づけの順番／VPC オリジンの追加料金が 0／`Authorization` が EC2 まで届くこと／CloudFront の旧式の標準ログに ACL が要ること／CloudWatch エージェントがファイルを読んで送ること（これは一般的な使い方）／Amazon Linux 2023 に `sqlite3` が最初から入っているか／CloudFront が時間切れのあと POST を再送するか（`Idempotency-Key` があるので二重の登録は防げる見込み）／シドニーのエンドポイントの単価。
 
 ## 9. 決めたあとの流れ
 

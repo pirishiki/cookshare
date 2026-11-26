@@ -44,6 +44,7 @@
 | PH9 | test で見られないもの | 写真用の `prevent_destroy`（2 つ）・persist のポリシーはバックアップ用だけ・削除の印の片づけは写真用の 1 行だけ | script |
 | PH10 | 写真用の名前に app 自身のバケット | プログラム用・ログ用の名前は plan で止まる（destroy で写真が消えるため） | test |
 | PH11 | 写真用の名前の形 | 「.」は断る。persist でバックアップ用と同じ名前は plan で止まる | test |
+| PH12 | バケットの役割の目印 | persist がタグを付け（persist のテストは P13）、app は役割のタグで探した中にないバケット（入れちがえ・タグなし）を plan で止める。決まりは infrastructure.md の 3.3 節の「バケットの役割の目印」 | test（本物の AWS では未確認） |
 | M6 | バックアップの失敗の知らせ | `backup failed` の行を数え、2 時間に 1 件で鳴る | test |
 | M7 | 写真が足りない知らせ | アプリの JSON の `msg` で数え、2 時間に 1 件で鳴る。文はサーバーと同じ | test（Go・Terraform） |
 

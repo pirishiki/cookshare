@@ -31,6 +31,13 @@ resource "aws_iam_role_policy" "app" {
   name = "cookshare-app"
   role = aws_iam_role.app.id
 
+  lifecycle {
+    precondition {
+      condition     = contains([for r in data.aws_resourcegroupstaggingapi_resources.backup_role.resource_tag_mapping_list : r.resource_arn], data.aws_s3_bucket.backup.arn)
+      error_message = "persist_bucket_name のバケットに、バックアップ用の目印（タグ cookshare:role = backup）がありません。写真用と名前を入れちがえていないかを確かめてください。目印は infra/persist の apply で付きます（付けた直後は、少し待って plan し直す）。"
+    }
+  }
+
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
