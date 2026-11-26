@@ -46,7 +46,8 @@ export const REFRESH_KEY = 'cookshare.refreshToken'
 export const REQUEST_TIMEOUT_MS = 30_000
 
 type Raw = { status: number; data: any }
-export type CallOptions = { body?: unknown; headers?: Record<string, string>; auth?: boolean }
+/** body：FormData はそのまま送る（写真）。ほかは JSON にする。timeoutMs：30 秒より長く待つ要求だけ指定する */
+export type CallOptions = { body?: unknown; headers?: Record<string, string>; auth?: boolean; timeoutMs?: number }
 
 export type SessionDeps = { fetch: typeof fetch; localStorage: Storage }
 
@@ -76,16 +77,18 @@ export function createSession(deps: SessionDeps) {
   }
 
   /** 1 回の通信。通信切れ・時間切れは NetworkError にする。返事の本文は JSON として読む（読めなければ null） */
-  async function raw(method: string, path: string, body: unknown, headers: Record<string, string>, token: string | null): Promise<Raw> {
+  async function raw(method: string, path: string, body: unknown, headers: Record<string, string>, token: string | null, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Raw> {
     const h: Record<string, string> = { ...headers }
-    if (body !== undefined) h['Content-Type'] = 'application/json'
+    // FormData の Content-Type はブラウザに任せる（区切りの文字列が要るため、こちらで書くとサーバーが読めない）
+    const form = body instanceof FormData ? body : null
+    if (body !== undefined && !form) h['Content-Type'] = 'application/json'
     if (token) h['Authorization'] = `Bearer ${token}`
     const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS)
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs)
     try {
       let res: Response
       try {
-        res = await deps.fetch(path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), signal: ctrl.signal })
+        res = await deps.fetch(path, { method, headers: h, body: body === undefined ? undefined : (form ?? JSON.stringify(body)), signal: ctrl.signal })
       } catch {
         // 中止の合図が出ていれば、こちらの時間切れ（ほかは通信切れ）
         throw new NetworkError(undefined, ctrl.signal.aborted)
@@ -204,7 +207,7 @@ export function createSession(deps: SessionDeps) {
     // この操作を始めたときの世代。待っている間にログアウト・別の人のログインがあったら、この操作は続けない
     // （別の人の札で取り直して、この人が書いた内容を別の人の名前で送ってしまわないため）
     const gen = generation
-    const send = () => raw(method, path, opts.body, headers, opts.auth ? accessToken : null)
+    const send = () => raw(method, path, opts.body, headers, opts.auth ? accessToken : null, opts.timeoutMs)
     let r = await send()
     if (opts.auth && r.status === 401 && r.data?.code === 'unauthorized') {
       if (gen !== generation) throw new SessionExpiredError()

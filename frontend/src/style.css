@@ -1080,3 +1080,50 @@ fieldset.plain > .drag-hint + .rows {
   margin: 0;
   padding-left: 1.2em;
 }
+
+/* 写真（3-5。photo-design.md の 5 節）：幅に収め、縦横の比を保つ。写真の上に文字を重ねない */
+.recipe-photo {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+.card-photo {
+  display: block;
+  width: 120px;
+  max-width: 100%;
+  height: 90px;
+  margin: 4px 0;
+  object-fit: contain;
+}
+.photo-broken {
+  display: block;
+}
+.photo-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+}
+.photo-section .confirm {
+  margin-top: 0;
+}
+/* ファイルを選ぶ欄：入力欄は透明にしてラベルに重ねる（display: none にすると、キーボードで選べなくなる） */
+.photo-pick {
+  position: relative;
+}
+.photo-file {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  font-size: 1rem;
+  cursor: pointer;
+}
+.photo-pick:focus-within {
+  outline: 2px solid var(--green-text);
+  outline-offset: 2px;
+}
+.photo-caption {
+  margin: 0;
+}

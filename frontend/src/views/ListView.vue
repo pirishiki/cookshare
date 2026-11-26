@@ -8,6 +8,8 @@ import { localDate } from '../format'
 import { focusAfter, takeFocusTicket } from '../focus'
 import { freshSignalIds } from '../listSignal'
 import { REVENGE_EMOJI, REVENGE_LABEL, kindOf } from '../tipText'
+import RecipePhoto from '../components/RecipePhoto.vue'
+import { validPhoto } from '../photo'
 
 type Sort = 'created' | 'updated' | 'arranged'
 /** 一覧の 1 件。childCount・isArrangement は壊れた値も来うるので unknown で受け、印を出すときに確かめる（LS25） */
@@ -22,6 +24,8 @@ type Item = {
   isArrangement?: unknown
   /** 3-2：`"revenge"`・`"arrange"`・null（api-design-stage3.md の 3 節「arrange.kind（詳細）と枝の kind（家系図）」）。壊れた値も来うるので unknown */
   kind?: unknown
+  /** 3-5：写真。壊れた値も来うるので unknown（表示の部品が形を確かめる） */
+  photo?: unknown
 }
 type ListRes = { items: Item[]; nextBefore: string | null }
 type HeadResult = 'ok' | 'fail' | 'stale'
@@ -72,6 +76,8 @@ let checkHeadSeq = 0 // そっと取り直し（checkHead）ごとに増やす�
 let headArrivedSeq = 0 // 先頭だけのときに、読めて届いたそっと取り直しの、いちばん新しい番号（これより古い返事で差しかえない。K13）
 /** 続きを待っている間に届いた合図の番号（K14c：その続きの返事に番号のレシピが入っていたら帯） */
 let idsWhileWaiting = new Set<number>()
+/** 続きを待っている間に「写真が変わった」の合図が来た番号（続きの返事が、変わる前の写真かもしれない） */
+let photoIdsWhileWaiting = new Set<number>()
 /** 合図の番号を、どこまで読んだか（listSignal.ts の total）。一覧を開いたときより前の合図は見ない */
 let seenVersion = cs.listVersion.total
 let seenCheck = cs.listCheck.total
@@ -98,7 +104,9 @@ const revengeMark = (x: Item) => kindOf(x.kind) === 'revenge'
 // 表示する値の全部。日時は秒までしかないので、同じ秒の中で直されても気づけるよう、表示する項目も比べる。
 // 項目の境目があいまいにならないよう JSON の形にする（タイトルに : や | があっても、別の内容が同じ文字にならない）
 const shownValues = (xs: Item[]) =>
-  JSON.stringify(xs.map((x) => [x.id, x.updatedAt, x.title, x.authorDisplayName, x.ingredientCount, countMark(x), versionMark(x), revengeMark(x)]))
+  JSON.stringify(
+    xs.map((x) => [x.id, x.updatedAt, x.title, x.authorDisplayName, x.ingredientCount, countMark(x), versionMark(x), revengeMark(x), validPhoto(x.photo)?.url ?? null]),
+  )
 /**
  * 帯のために比べる値。新しい順・更新順は表示する値の全部、アレンジが多い順は「id・件数の印・版の印」の並びだけ
  * （タイトルなどはアレンジが多い順の並びに関係せず、比べると「並びが変わりました」が嘘になるため）。件数（ページの長さ）のちがいも「変わった」
@@ -182,6 +190,7 @@ async function loadHead(mode: 'reset' | 'keep') {
   // 待っていた続きは捨てたので、「さらに読み込む」を押せる形の元に戻す（読み直し中は押せない形で出す。K4）
   moreState.value = 'idle'
   idsWhileWaiting = new Set()
+  photoIdsWhileWaiting = new Set()
   notice.value = false
   checkFailed.value = false
   checkSeq++
@@ -285,6 +294,8 @@ async function loadMoreInner(): Promise<{ result: 'ok' | 'fail' | 'stale'; shown
   // K14c：待っている間に番号つきの合図が来ていて、この返事にそのレシピが入っていたら帯（合図の前に読まれた古い数かもしれない）
   if (idsWhileWaiting.size > 0 && data.items.some((x) => idsWhileWaiting.has(x.id))) notice.value = true
   idsWhileWaiting = new Set()
+  for (const id of photoIdsWhileWaiting) if (data.items.some((x) => x.id === id)) void refreshPhoto(id)
+  photoIdsWhileWaiting = new Set()
   if (recheck) {
     // 取り直しの結果は、あとから届いた時点で帯に使う（続きの返事を待たせない）
     void recheck.then((r) => {
@@ -427,6 +438,38 @@ watch(
   },
 )
 
+// ---- 写真が変わった合図（photo-design.md の 5.4 の PG6） ----
+// 読み進めた分は先頭の取り直しでは直らないので、出ているカードは、そのレシピの写真だけを読み直して直す（帯は出さない・並びは変えない）。
+// 先頭だけ出しているときは、一覧の合図の読み直しで直る
+let seenPhoto = cs.photoSignal.total
+const photoSeq = new Map<number, number>() // レシピごとの読み直しの番号（古い返事で新しい写真を上書きしない）
+async function refreshPhoto(id: number) {
+  if (!items.value.some((x) => x.id === id)) return
+  const ep = epoch
+  const mine = (photoSeq.get(id) ?? 0) + 1
+  photoSeq.set(id, mine)
+  try {
+    const { data } = await cs.session.call<{ recipe?: { id?: number; photo?: unknown } }>('GET', `/api/recipes/${id}`)
+    if (!alive || ep !== epoch || photoSeq.get(id) !== mine || data?.recipe?.id !== id) return
+    const photo = data.recipe.photo ?? null
+    items.value = items.value.map((x) => (x.id === id ? { ...x, photo } : x))
+  } catch {
+    // 読めなければ今の表示のまま（頼まれていない読み込みで、帯は出さない）
+  }
+}
+watch(
+  () => cs.photoSignal.n,
+  () => {
+    const { ids } = freshSignalIds(cs.photoSignal, seenPhoto)
+    seenPhoto = cs.photoSignal.total
+    if (!readDeep()) return
+    for (const id of ids) {
+      if (moreState.value === 'loading') photoIdsWhileWaiting.add(id)
+      void refreshPhoto(id)
+    }
+  },
+)
+
 // 選んでいるチップは、スマホ幅でも画面の中に動かす（横スクロールの行の外に隠れないように）
 const chips: Record<Sort, Ref<HTMLElement | null>> = {
   created: ref<HTMLElement | null>(null),
@@ -496,6 +539,7 @@ const moreBusy = computed(() => moreState.value === 'loading' || reloading.value
       <li v-for="r in items" :key="r.id">
         <RouterLink :to="`/recipes/${r.id}`" class="card">
           <strong class="card-title">{{ r.title }}</strong>
+          <RecipePhoto :photo="r.photo" :title="r.title" card />
           <!-- アレンジの印（版が左・件数が右）。絵文字は読み上げから外し、文字で伝える（色と絵文字だけに頼らない） -->
           <!-- リベンジ版は、版の印を青紫の「🔁 リベンジ版」にする（橙の「アレンジ版」と両方は出さない。文字の印で、色だけに頼らない） -->
           <span v-if="revengeMark(r) || versionMark(r) || countMark(r) > 0" class="card-marks">

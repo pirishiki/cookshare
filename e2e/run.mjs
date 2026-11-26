@@ -10,6 +10,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { runScenarios } from './scenarios.mjs'
+import { runPhotoScenarios } from './photo-scenarios.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..')
@@ -74,6 +75,7 @@ try {
       COOKSHARE_DB: path.join(work, 'e2e.db'),
       COOKSHARE_ADDR: `:${API_PORT}`,
       COOKSHARE_DEV_NO_WEB: '1', // 画面は Vite が配る
+      COOKSHARE_PHOTO_DIR: path.join(work, 'photo-store'), // 写真の置き場（手元はフォルダ）
     },
     stdio: ['ignore', 'ignore', 'inherit'],
   })
@@ -92,6 +94,7 @@ try {
     // 暗い色を先頭にする（普段スマホは暗い色で使うため）
     for (const SCHEME of ['dark', 'light']) {
       await runScenarios({ browser, WEB, API, SCHEME, OUT: path.join(here, 'out', SCHEME), log, consoleErrors })
+      await runPhotoScenarios({ browser, WEB, API, SCHEME, OUT: path.join(here, 'out', SCHEME), PHOTO_DIR: path.join(work, 'photo-store'), log, consoleErrors })
     }
   } finally {
     await browser.close()

@@ -290,6 +290,8 @@ export type MountOptions = {
   /** 先にこの人でログインしておく（true なら偽のサーバーに 1 人作る）。実際にログイン画面を通る */
   user?: FakeUser | true
   api?: FakeApi
+  /** 3-5：写真を縮める部品の差しかえ（jsdom には canvas の描き出しがない） */
+  preparePhoto?: Deps['preparePhoto']
   localStorage?: MemoryStorage
   sessionStorage?: MemoryStorage
 }
@@ -361,6 +363,7 @@ function buildCtx(opts: MountOptions) {
 
   const makeDeps = (history: any): Deps => ({
     fetch: api.fetch,
+    ...(opts.preparePhoto ? { preparePhoto: opts.preparePhoto } : {}),
     localStorage,
     sessionStorage,
     history,

@@ -92,6 +92,12 @@ func recipePhotoID(path string) (id int64, ok bool) {
 
 // handlePhotoRoute は、写真の道を判定の順（P12）に振り分ける
 func (a *App) handlePhotoRoute(w http.ResponseWriter, r *http.Request, id int64) {
+	if r.Method == http.MethodPut {
+		// どの返事で抜けても、返事が送り出される前に、読み残した本文を読み捨てる（読んだ量は、合計で数える）
+		body := &countedBody{ReadCloser: r.Body}
+		r.Body = body
+		defer drainPhotoBody(r.ContentLength, body)
+	}
 	if id == 0 {
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
 		return
@@ -121,6 +127,32 @@ func (a *App) handlePhotoRoute(w http.ResponseWriter, r *http.Request, id int64)
 	default:
 		methodNotAllowed(w, "PUT, DELETE")
 	}
+}
+
+// drainPhotoBody は、写真の PUT の読み残した本文を読み捨てる（決まりの本体は docs/photo-design.md の 3 節「早い返事」）。
+// 読み残したまま接続を閉じると、まだ送っている途中のブラウザは返事を読めず「通信切れ」になる
+// （札切れ・作者でない・削除済み・保存済みの送り直しが、全部「結果が分からない」になり、何度送り直しても同じになる）。
+// 読むのは、受け取りの検査が読んだ分と合わせて、本文の上限まで。大きすぎると分かっている本文は読まない（画面は 2 MB を超える写真を送らない）。
+// 時間は、接続の読み取りの時間切れで打ち切られる。
+// この関数は返事を書いたあとに動く：返事が小さい間は、まだ送り出されていないので、本文を読める
+func drainPhotoBody(contentLength int64, body *countedBody) {
+	limit := photoMaxFileBytes + photoBodySlack
+	if body.ReadCloser == nil || contentLength > limit {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, max(0, limit-body.n))) // 読めなくても、返事は変えない
+}
+
+// countedBody は、本文を何バイト読んだかを数える（上限まで読んで断ったあとに、もう一度上限まで読まないため）
+type countedBody struct {
+	io.ReadCloser
+	n int64
+}
+
+func (c *countedBody) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 // ---------------------------------------------------------------------------

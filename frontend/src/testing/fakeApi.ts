@@ -56,7 +56,10 @@ export type FakeRecipe = {
   listRaw?: Record<string, unknown>
   /** 一覧の 1 件の `kind`（3-2）。仕込まなければ返事に入れない（listRaw で入れてもよい）。どんな値も入れられる（壊れた値の確かめ用） */
   kind?: unknown
+  /** 3-5 の写真。仕込まなければ返事は null。どんな値も入れられる（壊れた値の確かめ用） */
+  photo?: unknown
 }
+export type FakePhoto = { url: string; width: number; height: number }
 export type FakeRequest = {
   method: string
   path: string
@@ -65,6 +68,8 @@ export type FakeRequest = {
   headers: Record<string, string> // 名前は小文字
   body: any // JSON として読めたときだけ
   rawBody: string | undefined
+  /** 画面が FormData を送ったときだけ（写真の PUT） */
+  form?: FormData
   /** 画面が付けた時間切れ用の AbortSignal（なければ undefined）。hangUntilTimeout が使う */
   signal?: AbortSignal
 }
@@ -228,6 +233,10 @@ export function errorResponse(
   if (fields) body.fields = fields
   return json(status, { ...body, ...(extra ?? {}) })
 }
+// 3-5 写真の道（photo-design.md の 3 節）
+export const isPhotoPut = (r: FakeRequest) => r.method === 'PUT' && /^\/api\/recipes\/\d+\/photo$/.test(r.path)
+export const isPhotoDelete = (r: FakeRequest) => r.method === 'DELETE' && /^\/api\/recipes\/\d+\/photo$/.test(r.path)
+
 /** POST /api/recipes（新しいレシピの投稿。アレンジも同じ道） */
 export const isCreateCall = (r: FakeRequest) => r.method === 'POST' && r.path === '/api/recipes'
 /** GET /api/recipes/<id>（レシピの詳細。親の読み込みも同じ道） */
@@ -381,6 +390,7 @@ export function createFakeApi() {
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
       version: r.version,
+      photo: r.photo ?? null,
     }
     if (!r.arrange) return base // arrange を持たない仕込み＝第 1 段階までの形
     const arrange: ArrangeInfo = {
@@ -408,6 +418,7 @@ export function createFakeApi() {
     childCount: r.childCount ?? 0,
     isArrangement: r.isArrangement ?? false,
     ...('kind' in r ? { kind: r.kind } : {}),
+    photo: r.photo ?? null,
     ...(r.listRaw ?? {}),
   })
   const cursorFor = (sort: 'created' | 'updated' | 'arranged', r: FakeRecipe) =>
@@ -1099,6 +1110,38 @@ export function createFakeApi() {
     return json(200, { [kind]: store.get(id) })
   }
 
+  // ---------- 写真（3-5。photo-design.md の 3 節・9 節の P12・10 節の P24） ----------
+  // 形式・縦横・メタ情報の検査は本物のサーバーの担当（backend の photos のテスト）。ここは判定の順と返事の形だけをまねる
+  const photoKeys = new Map<string, { recipeId: number; photo: FakePhoto }>() // `${userId}:${key}`
+  let photoSeq = 0
+  function photoRoute(req: FakeRequest, id: number): Response {
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const r = recipes.find((x) => x.id === id)
+    if (!r) return errorResponse(404, 'not_found', MSG.notFound)
+    if (r.authorId !== u.id) return errorResponse(403, 'forbidden', MSG.forbidden)
+    if (req.method === 'DELETE') {
+      r.photo = null
+      return json(204)
+    }
+    if (req.method !== 'PUT') return errorResponse(405, 'method_not_allowed', 'この方法は使えません')
+    const key = req.headers['idempotency-key'] ?? ''
+    if (key === '') return errorResponse(400, 'invalid', MSG.invalid, { idempotencyKey: '番号札を付けてください' })
+    const done = photoKeys.get(`${u.id}:${key}`)
+    if (done) {
+      if (done.recipeId !== id) return errorResponse(409, 'conflict', '番号札が別のレシピで使われています')
+      return json(200, { photo: { ...done.photo } })
+    }
+    const files = req.form?.getAll('file') ?? []
+    if (files.length !== 1) return errorResponse(400, 'invalid', MSG.invalid, { file: '写真を 1 枚選んでください' })
+    photoSeq++
+    const photo: FakePhoto = { url: `/photos/fake${photoSeq}.jpg`, width: 1600, height: 1200 }
+    const had = !!r.photo
+    r.photo = photo
+    photoKeys.set(`${u.id}:${key}`, { recipeId: id, photo })
+    return json(had ? 200 : 201, { photo: { ...photo } })
+  }
+
   async function handle(req: FakeRequest): Promise<Response> {
     const { method, path } = req
     const only = (m: string, f: () => Response) => (method === m ? f() : errorResponse(405, 'method_not_allowed', 'この方法は使えません'))
@@ -1118,6 +1161,8 @@ export function createFakeApi() {
     }
     const m = /^\/api\/recipes\/([1-9]\d*)$/.exec(path)
     if (m) return recipeRoute(req, Number(m[1]))
+    const photoPath = /^\/api\/recipes\/([1-9]\d*)\/photo$/.exec(path)
+    if (photoPath) return photoRoute(req, Number(photoPath[1]))
     const cookPost = /^\/api\/recipes\/([1-9]\d*)\/cooks$/.exec(path)
     if (cookPost) return only('POST', () => createCook(req, Number(cookPost[1])))
     const tipPut = /^\/api\/cooks\/([1-9]\d*)\/tip$/.exec(path)
@@ -1180,6 +1225,7 @@ export function createFakeApi() {
       headers,
       body,
       rawBody,
+      ...(init?.body instanceof FormData ? { form: init.body } : {}),
       signal: init?.signal ?? undefined,
     }
     calls.push(req)
@@ -1406,6 +1452,7 @@ export function createFakeApi() {
       ...(p.childCount !== undefined ? { childCount: p.childCount } : {}),
       ...(p.isArrangement !== undefined ? { isArrangement: p.isArrangement } : {}),
       ...('kind' in p ? { kind: p.kind } : {}),
+      ...('photo' in p ? { photo: p.photo } : {}),
     }
     recipes.push(r)
     return r

@@ -103,6 +103,7 @@ const ALLOW: Allow = {
 const EXPECTED_COUNTS: Record<string, number> = {
   'components/CookSection.vue': 2,
   'components/MineTabPanel.vue': 3,
+  'components/PhotoSection.vue': 2,
   'components/TipsSection.vue': 4,
   'mineToggle.ts': 1,
   'saveError.ts': 1,
@@ -136,15 +137,15 @@ describe('SessionExpiredError を受ける全部の所が、判定の部品を�
     expect(files.length).toBeGreaterThan(30)
     expect(files.some((f) => f.name === 'components/TipsSection.vue')).toBe(true)
   })
-  it('SessionExpiredError を書いたファイルは、ちょうど 10 個（許す一覧の 2 つ・判定の部品の定義 1 つ・受け皿 7 つ）。新しい受け皿が増えたら、ここで気づく', () => {
+  it('SessionExpiredError を書いたファイルは、ちょうど 11 個（許す一覧の 2 つ・判定の部品の定義 1 つ・受け皿 8 つ）。新しい受け皿が増えたら、ここで気づく', () => {
     const names = files.filter((f) => MENTIONS(f.text)).map((f) => f.name).sort()
     expect(names).toEqual(
-      ['components/CookSection.vue', 'components/MineTabPanel.vue', 'components/TipsSection.vue', 'mineToggle.ts', 'saveError.ts', 'session.ts', 'tipsLoadGuard.ts', 'views/DetailView.vue', 'views/EditView.vue', 'views/NewView.vue'].sort(),
+      ['components/CookSection.vue', 'components/MineTabPanel.vue', 'components/PhotoSection.vue', 'components/TipsSection.vue', 'mineToggle.ts', 'saveError.ts', 'session.ts', 'tipsLoadGuard.ts', 'views/DetailView.vue', 'views/EditView.vue', 'views/NewView.vue'].sort(),
     )
   })
-  it('ファイルごとの instanceof SessionExpiredError の数がちょうど（9 ファイル・合計 18）', () => {
+  it('ファイルごとの instanceof SessionExpiredError の数がちょうど（10 ファイル・合計 20）', () => {
     expect(countExpiredReceivers(files)).toEqual(EXPECTED_COUNTS)
-    expect(Object.values(EXPECTED_COUNTS).reduce((a, b) => a + b, 0)).toBe(18)
+    expect(Object.values(EXPECTED_COUNTS).reduce((a, b) => a + b, 0)).toBe(20)
   })
   it('許す一覧は、札なし 3・札つき 1・A 2（合計 6 行）', () => {
     expect([Object.keys(ALLOW.a).length, Object.keys(ALLOW.bNoAuth).length, Object.keys(ALLOW.bAuth).length]).toEqual([2, 3, 1])

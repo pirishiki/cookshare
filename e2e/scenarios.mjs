@@ -19,7 +19,7 @@ const contrastFn = `(sel) => {
 }`
 
 // ページ内の文字を全部調べ、コントラスト 4.5 未満のものを（最大 6 件）返す
-const lowContrast = (page) => page.evaluate(() => {
+export const lowContrast = (page) => page.evaluate(() => {
   const parse = (c) => { const m = c.match(/[\d.]+/g).map(Number); return { r: m[0], g: m[1], b: m[2], a: m[3] ?? 1 } }
   const lum = ({ r, g, b }) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b) }
   const bgOf = (el) => { let n = el; while (n) { const c = parse(getComputedStyle(n).backgroundColor); if (c.a > 0.5) return c; n = n.parentElement } return { r: 255, g: 255, b: 255 } }
@@ -39,8 +39,8 @@ const lowContrast = (page) => page.evaluate(() => {
   }
   return bad.slice(0, 6)
 })
-const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)
-const boxes = (page) => page.evaluate(() => [...document.querySelectorAll('button, a.btn, input, textarea, summary')].filter((e) => e.offsetParent !== null).map((e) => {
+export const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)
+export const boxes = (page) => page.evaluate(() => [...document.querySelectorAll('button, a.btn, input, textarea, summary')].filter((e) => e.offsetParent !== null).map((e) => {
   const r = e.getBoundingClientRect(); const cs = getComputedStyle(e)
   return { tag: e.tagName, text: (e.innerText || e.getAttribute('aria-label') || e.id || '').slice(0, 24), h: Math.round(r.height), w: Math.round(r.width), fs: parseFloat(cs.fontSize) }
 }))

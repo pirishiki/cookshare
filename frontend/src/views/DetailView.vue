@@ -15,6 +15,10 @@ import TipsSection from '../components/TipsSection.vue'
 import ReceivedSection from '../components/ReceivedSection.vue'
 import UserText from '../components/UserText.vue'
 import MineToggle from '../components/MineToggle.vue'
+import RecipePhoto from '../components/RecipePhoto.vue'
+import PhotoSection from '../components/PhotoSection.vue'
+import { validPhoto, type Photo } from '../photo'
+import { freshSignalIds } from '../listSignal'
 import { createMineToggle, type MineToggle as MineToggleState } from '../mineToggle'
 import { KIND_REVENGE_MARK, kindOf } from '../tipText'
 import { COOK_REASONS } from '../cookStore'
@@ -32,6 +36,8 @@ type Recipe = {
   createdAt: string
   updatedAt: string
   version: number
+  /** 写真（3-5）。壊れた値も来うるので unknown（表示の部品が形を確かめる） */
+  photo?: unknown
   /** アレンジの情報（api-design-arrange.md 4 節）。第 1 段階までの形の返事には無い */
   arrange?: Arrange
 }
@@ -93,6 +99,9 @@ function dropWantToggle() {
 // 番号を変えて続けて開いたとき、前のレシピの内容を別のレシピの画面に入れない
 let loadId = 0
 let alive = true
+// 詳細の読み込み中に「写真が変わった」の合図が来た：読めたあとに、もう一度写真を確かめる（返事が合図の前の中身かもしれない）。
+// watch(immediate) の読み込みより前に置く
+let photoPending = false
 // 読み直しごとの札（押すたびに作る。2 回押しを弾く）。別のレシピへ移ったとき（番号が変わったとき）は null に戻す
 // （古い読み直しが残っていても、戻った先の「もう一度読み込む」を弾かないため）。watch(immediate) が先に動くので、ここに置く
 let retryToken: object | null = null
@@ -118,6 +127,7 @@ async function load() {
   confirming.value = false
   deleting.value = false
   banner.value = ''
+  photoPending = false // このあと出す GET は合図より新しい
   // 番号として読めないもの（abc・0・符号つき・桁あふれ）は、サーバーに聞かずに「見つからない」（編集の画面と同じ判定）
   if (parseRecipeId(wanted) === null) {
     phase.value = 'notfound'
@@ -176,6 +186,10 @@ async function load() {
     })
     recipe.value = data.recipe
     phase.value = 'ready'
+    if (photoPending) {
+      photoPending = false
+      void rereadPhoto()
+    }
   } catch (e) {
     if (!alive || id !== loadId || wanted !== idParam.value) return
     phase.value = e instanceof ApiError && e.status === 404 ? 'notfound' : 'error'
@@ -276,6 +290,47 @@ function announceGone(id: number) {
   if (cs.gone.ids.length > 50) cs.gone.ids.splice(0, cs.gone.ids.length - 50)
   cs.gone.n++
 }
+// ---- 写真（3-5。photo-design.md の 5 節） ----
+function setPhoto(photo: Photo | null) {
+  if (recipe.value) recipe.value.photo = photo
+}
+/** 押した時点の画面を控える。返事が届いたとき「まだこの画面か」を確かめる関数を返す */
+function takeScreen() {
+  const myLoad = loadId
+  return () => alive && myLoad === loadId
+}
+/** その番号のレシピを「削除された」と知らせる関数（押した時点の番号を持つ） */
+const goneAnnouncer = (id: number) => () => announceGone(id)
+
+// 「写真が変わったかもしれない」の合図（5.4）：開いている同じレシピなら、写真だけを読み直す（材料・手順・写真の欄の状態は変えない）
+let photoSeq = 0 // 読み直しの番号。あとの合図より前に出した読み直しは捨てる（PG2）
+let seenPhoto = cs.photoSignal.total
+watch(
+  () => cs.photoSignal.n,
+  () => {
+    const { ids, lost } = freshSignalIds(cs.photoSignal, seenPhoto)
+    seenPhoto = cs.photoSignal.total
+    if (!lost && !ids.some((id) => String(id) === idParam.value)) return
+    if (recipe.value) void rereadPhoto()
+    else photoPending = true
+  },
+)
+async function rereadPhoto() {
+  const r = recipe.value
+  if (!r) return
+  const mine = ++photoSeq
+  const myLoad = loadId
+  const stale = () => !alive || mine !== photoSeq || myLoad !== loadId
+  try {
+    // 札なしで読む（写真はだれにでも同じ。札切れでログイン画面へ動かさない）
+    const { data } = await cs.session.call<{ recipe?: Recipe }>('GET', `/api/recipes/${r.id}`)
+    if (stale() || !recipe.value || data?.recipe?.id !== r.id) return // PG2・PG3
+    recipe.value.photo = data.recipe.photo ?? null // PG1
+  } catch (e) {
+    if (!stale() && e instanceof ApiError && e.status === 404) announceGone(r.id) // PG4。ほかの失敗は今の表示のまま（PG5）
+  }
+}
+
 watch(
   () => cs.gone.n,
   (now, before) => {
@@ -458,6 +513,19 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
     <RouterLink to="/">← 一覧へ</RouterLink>
     <!-- tabindex="-1"：「もう一度読み込む」が消えたあと、印をここへ移せるように（Tab の順には入れない） -->
     <h1 ref="heading" tabindex="-1">{{ recipe.title }}</h1>
+    <!-- 写真（3-5）：タイトルの下。だれにでも見える。作者の操作は、その下の欄 -->
+    <RecipePhoto :photo="recipe.photo" :title="recipe.title" />
+    <!-- 作者の写真の欄：レシピと人ごとに作り直す（別のレシピ・別の人の選んだ写真や状態を混ぜない） -->
+    <PhotoSection
+      v-if="isOwner"
+      :key="`${recipe.id}:${cs.session.state.user?.id}`"
+      :recipe-id="recipe.id"
+      :title="recipe.title"
+      :has-photo="validPhoto(recipe.photo) !== null"
+      :set-photo="setPhoto"
+      :take-screen="takeScreen"
+      :announce-gone="goneAnnouncer(recipe.id)"
+    />
     <p class="muted">{{ meta }}</p>
     <p class="muted">
       投稿日 {{ localDate(recipe.createdAt) }}<template v-if="edited">／更新日 {{ localDate(recipe.updatedAt) }}</template>

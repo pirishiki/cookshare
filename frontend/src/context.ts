@@ -7,6 +7,7 @@ import type { Flash } from './flash'
 import type { DraftStore, PendingEditStore, PendingPostStore } from './draft'
 import type { ListSignal } from './listSignal'
 import type { CookStore } from './cookStore'
+import type { PreparePhoto } from './photoPrepare'
 
 export type CookShare = {
   session: ReturnType<typeof createSession>
@@ -23,6 +24,8 @@ export type CookShare = {
   cooks: CookStore
   router: Router
   randomId: () => string
+  /** 写真を送る前に縮める（photoPrepare.ts。失敗も例外でなく結果で返す） */
+  preparePhoto: PreparePhoto
   /** いまの時刻（ミリ秒）。預かりの期限の判定に使う（Deps の now。省略時は Date.now） */
   now: () => number
   /** 登録のあと続くログインに失敗したとき、ログイン画面のメール欄に入れておく値（URL に出さないため、ここに置く） */
@@ -40,6 +43,8 @@ export type CookShare = {
    * 出ている分（読み進めた分）を置きかえず、失敗しても赤の帯を出さない。時間切れのあとの遅れた読み直しで使う
    */
   listCheck: ListSignal
+  /** 「このレシピの写真が変わったかもしれない」の合図（photo-design.md の 5.4）。開いている詳細は写真だけを読み直し、一覧はそのカードの写真を直す */
+  photoSignal: ListSignal
   /** 一覧が古くなったと知らせる（listVersion）。ids は子の数が変わったかもしれないレシピの番号（アレンジの投稿は親、削除は消したレシピの親。なければ空） */
   notifyList: (ids?: readonly number[]) => void
   /**

@@ -26,6 +26,8 @@ import { isTimeout } from './saveError'
 import { emptySignal, raiseSignal } from './listSignal'
 import { createCookStore } from './cookStore'
 import { loggedOutSince } from './tipsLoadGuard'
+import { canvasCodec, preparePhotoWith } from './photoPrepare'
+import type { PreparePhoto } from './photoPrepare'
 
 export type Deps = {
   fetch: typeof fetch // API の呼び出し。テストでは偽のサーバーに差しかえる
@@ -34,6 +36,7 @@ export type Deps = {
   history: RouterHistory // テストでは createMemoryHistory()
   randomId: () => string // 投稿の Idempotency-Key を作る
   now?: () => number // いまの時刻（ミリ秒）。預かりの期限（6 日）の判定用。省略すると Date.now。テストでは差しかえる
+  preparePhoto?: PreparePhoto // 写真を送る前に縮める部品。省略すると本物の canvas。テストでは差しかえる
 }
 
 export function createCookShare(deps: Deps): { app: App; router: Router } {
@@ -175,10 +178,12 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     cooks,
     router,
     randomId: deps.randomId,
+    preparePhoto: deps.preparePhoto ?? ((file) => preparePhotoWith(file, canvasCodec)),
     now,
     prefill: { email: '' },
     listVersion,
     listCheck,
+    photoSignal: reactive(emptySignal()),
     gone: reactive({ ids: [] as number[], n: 0 }),
     notifyList(ids = []) {
       raiseSignal(listVersion, ids)

@@ -102,7 +102,8 @@ describe.each(MINE_KINDS)('偽のサーバー：付ける・外す（%s。PUT／
     expect(res.body.nextBefore).toBeNull()
     const first = res.body.items[0]
     expect(Object.keys(first).sort()).toEqual(
-      ['addedAt', 'authorDisplayName', 'childCount', 'createdAt', 'id', 'ingredientCount', 'isArrangement', 'title', 'updatedAt'].sort(),
+      // photo は 3-5（本物も recipeCardColumns で返す。なければ null）
+      ['addedAt', 'authorDisplayName', 'childCount', 'createdAt', 'id', 'ingredientCount', 'isArrangement', 'photo', 'title', 'updatedAt'].sort(),
     )
     expect(first.addedAt).toBe('2026-11-20T00:00:05Z')
     expect(first.authorDisplayName).toBe(w.o.displayName)
