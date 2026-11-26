@@ -837,6 +837,36 @@ describe('5.4 一覧のカードの写真（PG6）', () => {
     expect(srcOf(w)).toBe(NEW.url)
   })
 
+  it('詳細を離れて戻ったとき、読み込んだ返事の写真が、前に覚えた写真に勝つ', async () => {
+    const w = await openPhoto({ photo: OLD_PHOTO })
+    w.r1.photo = OLDER
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(8)
+    expect(photoImg(w.ctx)?.getAttribute('src'), '前提：読み直しの写真を覚えた').toBe(OLDER.url)
+    await w.ctx.router.push(urlOf(w.r2))
+    await settle(8)
+    w.r1.photo = NEW // 離れている間に、ほかの所で替わった
+    await w.ctx.router.push(urlOf(w.r1))
+    await settle(8)
+    expect(photoImg(w.ctx)?.getAttribute('src')).toBe(NEW.url)
+  })
+  it('詳細を離れて戻ったあと、離れる前に送った読み直しが遅れて届いても、読み込んだ写真のまま', async () => {
+    const w = await openPhoto({ photo: OLD_PHOTO })
+    const first = w.api.hold(isDetailGet(w.r1.id))
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(4)
+    expect(first.pending, '前提：先の読み直しが止まっている').toBe(1)
+    await w.ctx.router.push(urlOf(w.r2))
+    await settle(8)
+    w.r1.photo = NEW
+    await w.ctx.router.push(urlOf(w.r1))
+    await settle(8)
+    expect(photoImg(w.ctx)?.getAttribute('src'), '前提：戻った読み込みで新しい写真が出た').toBe(NEW.url)
+    first.releaseMapped((body) => ({ ...body, recipe: { ...body.recipe, photo: OLDER } }))
+    await settle(8)
+    expect(photoImg(w.ctx)?.getAttribute('src')).toBe(NEW.url)
+  })
+
   // ---- 写真の読み直しが失敗したら、5 秒あと・そのまた 10 秒あとにやり直す ----
   const PLACES = ['詳細', '読み進めた一覧'] as const
   async function openAt(place: (typeof PLACES)[number]) {
