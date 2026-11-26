@@ -7,17 +7,20 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-// 札の種類 × 行き先 × メソッドの全部のマス。延ばすときは、読み取りと書き出しを 1 回ずつ
+// 札の種類 × 行き先 × メソッドの全部のマス。延ばすときは、読み取りと書き出しを 1 回ずつ。
+// 作者があるレシピへ送る PUT だけは、順番が来たところで書き出しをもう 1 回数え直す
 func TestPhotoDeadline_Matrix(t *testing.T) {
 	e := newPhEnv(t)
 
@@ -65,8 +68,15 @@ func TestPhotoDeadline_Matrix(t *testing.T) {
 					if method == "PUT" && tk.signed {
 						want = 1
 					}
-					if len(rec.reads) != want || len(rec.writes) != want {
-						t.Errorf("期限を延ばした回数 reads=%d writes=%d、期待 %d ずつ（状態番号 %d）", len(rec.reads), len(rec.writes), want, rec.Code)
+					wantWrites := want
+					if method == "PUT" && tk.name == "作者" && tg.name == "あるレシピ" {
+						wantWrites = 2
+					}
+					if len(rec.reads) != want || len(rec.writes) != wantWrites {
+						t.Errorf("期限を延ばした回数 reads=%d writes=%d、期待 %d・%d（状態番号 %d）", len(rec.reads), len(rec.writes), want, wantWrites, rec.Code)
+					}
+					if len(rec.writes) == 2 && rec.writes[1].Before(rec.writes[0]) {
+						t.Errorf("数え直した書き出しの期限が、前より短い")
 					}
 				})
 			}
@@ -108,6 +118,69 @@ func phSlowPut(t *testing.T, addr string, recipe int64, token, key, ctype string
 		return 0, err
 	}
 	return res.StatusCode, nil
+}
+
+// 本物のサーバー：順番待ち（同じ番号札の鍵）が長引いて、最初の書き出しの期限を過ぎても、そのあと保存した返事は読める。
+// 読み取り・置き場・古い写真の削除だけで期限いっぱいになることがあるので、順番が来たところで書き出しの期限を数え直す
+func TestPhotoDeadline_ReplyAfterLongLockWaitIsReadable(t *testing.T) {
+	e := newPhEnv(t)
+	swapVar(t, &photoReadTimeout, 2*time.Second) // 本物は 60 秒・20 秒・10 秒。テストでは縮める
+	swapVar(t, &photoPutTimeout, 3*time.Second)
+	swapVar(t, &photoWriteMargin, 100*time.Millisecond)
+	window := photoReadTimeout + photoPutTimeout + photoWriteMargin
+
+	srv := newServer(e.h)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	const key = "wait-key"
+	name := userKeyName(e.o.id, key)
+	release, ok := e.app.photoLocks.acquire(context.Background(), name) // 先の 1 本が鍵を持っている状況
+	if !ok {
+		t.Fatal("鍵を取れない")
+	}
+	release = sync.OnceFunc(release)
+	defer release()
+
+	body, ctype := phBody(phAuto(phJPEG(12, 12)))
+	type result struct {
+		status int
+		err    error
+	}
+	done := make(chan result, 1)
+	started := time.Now()
+	go func() {
+		status, err := phSlowPut(t, ln.Addr().String(), e.r, e.o.access, key, ctype, body, time.Millisecond)
+		done <- result{status, err}
+	}()
+
+	waiting := func() bool {
+		e.app.photoLocks.mu.Lock()
+		defer e.app.photoLocks.mu.Unlock()
+		l := e.app.photoLocks.locks[name]
+		return l != nil && l.users == 2
+	}
+	for !waiting() {
+		if time.Since(started) > 10*time.Second {
+			t.Fatal("要求が鍵の順番待ちに入らない")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// ここの Sleep は、最初の書き出しの期限を確実に過ぎさせるため
+	time.Sleep(time.Until(started.Add(window + 500*time.Millisecond)))
+	release()
+
+	got := <-done
+	if got.err != nil {
+		t.Fatalf("返事を読めない（保存したのに、画面では「分かりません」になる）: %v", got.err)
+	}
+	if got.status != http.StatusCreated {
+		t.Errorf("状態番号 %d、期待 201", got.status)
+	}
 }
 
 // 本物のサーバー：全体の時間切れより長くかけて送っても、署名の正しい札の返事は全部読める

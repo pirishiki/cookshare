@@ -340,19 +340,20 @@ func newPhotoKey(ext string) (string, error) {
 // extendPhotoDeadlines は、この要求の読み取りと書き出しの時間切れを延ばす（署名の正しい札がある写真の PUT だけ。呼ぶのは handlePhotoRoute）。
 // 本物のサーバーの接続でないとき（テストの記録用の ResponseWriter など）は、延ばせないだけで何も起きない
 func extendPhotoDeadlines(w http.ResponseWriter) {
-	rc := http.NewResponseController(w)
-	now := time.Now() // 接続の期限は本物の時刻（アプリの clock は、日時の記録用）
-	for _, set := range []struct {
-		what string
-		fn   func(time.Time) error
-		at   time.Time
-	}{
-		{"読み取り", rc.SetReadDeadline, now.Add(photoReadTimeout)},
-		{"書き出し", rc.SetWriteDeadline, now.Add(photoReadTimeout + photoPutTimeout + photoWriteMargin)},
-	} {
-		if err := set.fn(set.at); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			reqLogger(w).Warn("写真の要求の時間切れを延ばせない", "what", set.what, "err", err)
-		}
+	setPhotoDeadline(w, "読み取り", http.NewResponseController(w).SetReadDeadline, photoReadTimeout)
+	extendPhotoWriteDeadline(w)
+}
+
+// extendPhotoWriteDeadline は、書き出しの期限を「今から、読み取り ＋ 置き場 ＋ 余裕」にする。
+// あとで呼ぶほど期限は後ろになる（前より短くならない）
+func extendPhotoWriteDeadline(w http.ResponseWriter) {
+	setPhotoDeadline(w, "書き出し", http.NewResponseController(w).SetWriteDeadline, photoReadTimeout+photoPutTimeout+photoWriteMargin)
+}
+
+func setPhotoDeadline(w http.ResponseWriter, what string, set func(time.Time) error, d time.Duration) {
+	// 接続の期限は本物の時刻（アプリの clock は、日時の記録用）
+	if err := set(time.Now().Add(d)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		reqLogger(w).Warn("写真の要求の時間切れを延ばせない", "what", what, "err", err)
 	}
 }
 
@@ -380,6 +381,9 @@ func (a *App) putPhoto(w http.ResponseWriter, r *http.Request, userID, recipeID 
 		return // 待っている間に相手が切断した。何も保存しない
 	}
 	defer release()
+	// 順番が来たところで、書き出しの期限を数え直す。このあとの置き場への保存・古い写真の削除・DB は、
+	// 読み取りや順番待ちに時間を使ったあとだと最初の期限を超え、保存できたのに返事が届かなくなる
+	extendPhotoWriteDeadline(w)
 	if !a.replayPhotoIfDone(w, userID, recipeID, key) {
 		return
 	}

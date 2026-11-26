@@ -221,8 +221,8 @@ func TestPhotoReview1_PutExtendsDeadlines(t *testing.T) {
 	e := newPhEnv(t)
 	rec, t0, t1 := e.serveWithDeadlines("PUT", e.r, e.o.access, nextKey(), phReqOf(phAuto(phTinyJPEG())))
 	assertStatus(t, rec.ResponseRecorder, 201)
-	if len(rec.reads) != 1 || len(rec.writes) != 1 {
-		t.Fatalf("SetReadDeadline %d 回・SetWriteDeadline %d 回、期待 1 回ずつ", len(rec.reads), len(rec.writes))
+	if len(rec.reads) != 1 || len(rec.writes) != 2 {
+		t.Fatalf("SetReadDeadline %d 回・SetWriteDeadline %d 回、期待 1 回・2 回（最初と、順番が来たところ）", len(rec.reads), len(rec.writes))
 	}
 	const readWindow = 60 * time.Second
 	if d := rec.reads[0]; d.Before(t0.Add(readWindow)) || d.After(t1.Add(readWindow)) {
