@@ -128,7 +128,7 @@ export async function runPhotoScenarios({ browser, WEB, API, SCHEME, OUT, PHOTO_
     await page.getByText('この形式の写真は使えません（JPEG・PNG・WebP）').waitFor({ timeout: 8000 })
     await measure('失敗の帯', 'error')
 
-    // 本文を読み切る前に返す返事を、大きい写真を送っている画面が読める（photo-design.md の 5 節の「早い返事」）。
+    // 本文を読み切る前に返す返事を、大きい写真を送っている画面が読める（photo-design.md の 3 節の「早い返事」）。
     // 途中の転送を通さず、サーバーに直接送る。札切れだけでなく、同じ形の道（作者でない・ない・保存済みの送り直し）を全部
     const other = await register(API, 'photoother')
     const direct = await ctx.newPage()
