@@ -56,11 +56,11 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 | IAM ロール（EC2 用） | **`AmazonSSMManagedInstanceCore` は使わず**、自作の最小の権限にする（管理ポリシーには SSM の全パラメータの読み取りが入っているため）：SSM エージェントに要る最小（`ssm:UpdateInstanceInformation`・`ssmmessages:*`・`ec2messages:*`）／S3：`programs/*` の読み（`GetObject`）、`backups/*` の読み書き（`GetObject`・`PutObject`）、**`s3:ListBucket` と `s3:ListBucketVersions`（バケットの ARN に対して、`s3:prefix` の条件で `backups/*` と `programs/*` に絞る。バックアップ用は `StringLikeIfExists`（`head-object` は prefix を送らないため））**、**`s3:GetBucketVersioning`（バックアップ用バケットだけ。空の DB で始める前に、バージョン管理が有効かを確かめるため）**。`head-object` は、存在しないキーを 404 で返してもらうために `s3:ListBucket` が要る（足りないと 403 になり、最初のバックアップが `backup failed` で止まる。`StringLikeIfExists` にしたので 403 にならない見込み＝1-5 で確かめる）。**古い版を読む権限（`GetObjectVersion`）は付けない**（最新が壊れたときの戻しはユーザーの手作業。4.4）／SSM：`/cookshare/jwt-secret` と `/cookshare/active-instance`（動かす EC2 の札。PR⑪）の `GetParameter`・`PutParameter`（ARN は 2 つとも名前までそのまま。`*` にしない。`DeleteParameter` は付けない。4.2 は上書きで作り直す）。SecureString は AWS 管理のキー（aws/ssm）で暗号化するので KMS の権限は足さない（自分のキーを使うなら `kms:Decrypt`・`Encrypt` が要る）／写真用 S3（3-5）：`photos/*` への `PutObject`・`DeleteObject` と、`s3:ListBucket`（`s3:prefix` は `photos/*`）だけ。読む権限と `DeleteObjectVersion` は付けない（消しても削除の印が付くだけで、戻せる）／CloudWatch Logs：ロググループ `/cookshare/app` の ARN と、その `:*` つき（ログストリーム）の 2 つへの `logs:CreateLogStream`・`PutLogEvents`・`DescribeLogStreams`（`DescribeLogStreams` はロググループそのものの ARN で判定されることがあるため。PR⑩ レビュー #14）。`*` と FullAccess は使わない。**SSM の Run Command（5.2）で足りない権限が出ることがある（`ssm:GetDocument` など。未確認）ので、1-5 で「Session Manager で入れる・Run Command が通る・管理対象に出る」を確かめ、足りないものだけを足す** |
 | S3（バックアップ用・別の Terraform） | 公開しない・暗号化・**バージョン管理あり**。キーは `backups/cookshare.db` の 1 つ。**古い版だけを 14 日で消す**（`noncurrent_version_expiration`。今の版は消えない）。`prevent_destroy`。`aws:SecureTransport = false` を断るバケットポリシー |
 | S3（プログラム用） | 公開しない・暗号化。`programs/`。アプリ側の Terraform で作る（片づけで消える）。SecureTransport を断るポリシー |
-| S3（写真用・別の Terraform） | **この行が、写真の置き場の残し方の決まりの本体**。公開しない・SSE-S3・`prevent_destroy`（バケットとバージョン管理）。**バージョン管理あり。消された写真（古い版）は、消されてから 7 日で完全に消す**（2026-11-27 にユーザーが決定。サーバーの掃除は「自分の DB にない、置いてから 24 時間より古い写真」を消すので、DB が古いサーバーが動くと使っている写真まで消すため。DB の古い版は 14 日なので、**8 日以上前の版へ戻すと、一部の写真が戻らないことがある**）。今の版は日数で消さない。中身がなくなった削除の印は片づける。S3 の削除は期限ちょうどではなく、少し遅れることがある。CloudFront にだけ読ませるバケットポリシー（HTTP を断る文も）は、配信の番号が要るので `infra/app` が付ける。戻し方は 4.7 |
+| S3（写真用・別の Terraform） | **この行が、写真の置き場の残し方の決まりの本体**。公開しない・SSE-S3・`prevent_destroy`（バケットとバージョン管理）。**バージョン管理あり。消された写真（古い版）は、消されてから 7 日で完全に消す**（2026-11-27 にユーザーが決定。サーバーの掃除は「自分の DB にない、置いてから 24 時間より古い写真」を消すので、DB が古いサーバーが動くと使っている写真まで消すため。DB の古い版は 14 日。写真の削除と差しかえは、その場で置き場から消すので、**7 日より前の版へ DB を戻すと、一部の写真が戻らないことがある**）。今の版は日数で消さない。中身がなくなった削除の印は片づける。S3 の削除は期限ちょうどではなく、少し遅れることがある。CloudFront にだけ読ませるバケットポリシー（HTTP を断る文も）は、配信の番号が要るので `infra/app` が付ける。戻し方は 4.7 |
 | S3（CloudFront ログ用） | 公開しない・暗号化。CloudFront の旧式の標準ログは ACL で書き込むので、Object Ownership は `BucketOwnerPreferred`（ACL を有効）。14 日で自動削除。`force_destroy = true`。新しい形式（v2）の S3 宛ては ACL が要らないが、設定の API を us-east-1 で呼ぶ必要があるかもしれない（未確認）ので、リージョンの決まりを守れる旧式にする |
 | CloudFront | 入口。HTTPS のみ（HTTP は HTTPS に移す）。**`/api/*`：`allowed_methods` は 7 つ全部**（GET・HEAD・OPTIONS・PUT・POST・PATCH・DELETE。既定の GET・HEAD だけだと、登録・ログイン・投稿・編集・削除が全部断られる）。キャッシュしない・`Authorization` を EC2 に渡す（`CachingDisabled`＋`AllViewerExceptHostHeader`）。**`/assets/*`**（ファイル名に印がつく）：長くキャッシュ。**既定の振る舞い**（`index.html`・`manifest.json` ほか）：`CachingDisabled`（最小 TTL 0）。Go のサーバーは、`/api` の返事（成功もエラーも）に `Cache-Control: no-store`、`/assets/*` の成功に `public, max-age=31536000, immutable`、それ以外（画面・画面側の 404・405）に `no-cache` を付ける（scenarios-web.md の W16）。AWS が用意した安全のヘッダー（`Managed-SecurityHeadersPolicy`。`nosniff` もこれで付く）を付ける。**`/photos/*`（3-5）**：写真用 S3 から OAC で配る。GET・HEAD だけ・`CachingOptimized`・オリジンリクエストポリシーなし（`Authorization` などを S3 に渡さない）。**生きているかの確認は `/api/healthz`**（`/api/*` にあるのでキャッシュされない） |
 | CloudWatch Logs | `/cookshare/app`、30 日（D6）。ap-southeast-2。EC2 より**先に**作る |
-| 失敗の知らせ | バックアップが成功したら、アプリの外のスクリプトが `backup ok` の行をログに書く。その行の数を数えるメトリクスフィルターと、**3 時間 1 件もなかったら鳴るアラーム**（データなしも「ない」と扱う）→ SNS → ユーザーのメール（購読の確認メールを承認する）。**戻しの失敗は別に、すぐ鳴らす**：戻しの script は、止まるとき `restore failed` の行を書く（`restore.log`）。その行が 1 件でもあれば鳴るアラーム（同じ SNS へ）。**【PR⑩】**最初の起動の準備（`user_data`）が止まったときも、同じ `restore failed: setup: …` の行を `setup.log` に書く（サーバーが起動しないのは同じなので、同じアラームで知らせる）。`backup ok` は `backup.log` に出るので、CloudWatch エージェントは `app.log`・`restore.log`・`backup.log`・`setup.log` の 4 つを送る。数えるのは「行の頭が日時の行」だけ（3.3 節）。**【PR⑩ のレビューで追加・ユーザー決定】サーバーが起動を諦めたときも知らせる**：`cookshare.service`・`cookshare-restore.service` が failed になると、`OnFailure` の unit が `server failed: <unit>` の行を `restore.log` に書き（書けなければ journal にも）、それを数えるアラームがすぐ鳴る（同じ SNS）。**【再レビューで追加・ユーザー決定】死活の見張り**：1 分ごとに `/api/healthz` を見て、3 回続けて返らなければ `server failed: health check` を書く（人が止めている間は見ない。3.3）。アラームは 1-5 で鳴らして確かめる |
+| 失敗の知らせ | バックアップが成功したら、アプリの外のスクリプトが `backup ok` の行をログに書く。その行の数を数えるメトリクスフィルターと、**3 時間 1 件もなかったら鳴るアラーム**（データなしも「ない」と扱う）→ SNS → ユーザーのメール（購読の確認メールを承認する）。**戻しの失敗は別に、すぐ鳴らす**：戻しの script は、止まるとき `restore failed` の行を書く（`restore.log`）。その行が 1 件でもあれば鳴るアラーム（同じ SNS へ）。**【PR⑩】**最初の起動の準備（`user_data`）が止まったときも、同じ `restore failed: setup: …` の行を `setup.log` に書く（サーバーが起動しないのは同じなので、同じアラームで知らせる）。`backup ok` は `backup.log` に出るので、CloudWatch エージェントは `app.log`・`restore.log`・`backup.log`・`setup.log` の 4 つを送る。数えるのは「行の頭が日時の行」だけ（3.3 節）。**【PR⑩ のレビューで追加・ユーザー決定】サーバーが起動を諦めたときも知らせる**：`cookshare.service`・`cookshare-restore.service` が failed になると、`OnFailure` の unit が `server failed: <unit>` の行を `restore.log` に書き（書けなければ journal にも）、それを数えるアラームがすぐ鳴る（同じ SNS）。**【2026-11-27・ユーザー決定】あと 2 つ**：`backup failed` の行（作り直しが途中で止まると `backup ok` のアラームが黙るため。5.3 の 3b）と、掃除の「DB にある写真が置き場にありません」の行（アプリの JSON のログの `msg` の欄で数える。消された写真は 7 日で戻せなくなる。4.7）を、2 時間の中に 1 件でもあれば鳴らす（毎時くり返す行なので、鳴り続ける間のメールは鳴り始めの 1 通。通常の作り直しの途中でも `backup failed` が鳴ることがある）。**【再レビューで追加・ユーザー決定】死活の見張り**：1 分ごとに `/api/healthz` を見て、3 回続けて返らなければ `server failed: health check` を書く（人が止めている間は見ない。3.3）。アラームは 1-5 で鳴らして確かめる |
 | Terraform | `cookshare/infra/app/`（アプリ）と `cookshare/infra/persist/`（バックアップ用と写真用の S3）の 2 つに分ける。状態（tfstate）は手元に置いて Git に入れない（SNS と同じ）。`infra-check` の道具（fmt・validate・TFLint・Trivy・ShellCheck）は、cookshare にも足す（3.2 節）。Trivy が出す指摘（ログ用 S3 の KMS なし・バージョン管理なし など）は、「わざと」とする理由を書いて止める |
 
 ### 3.1 1-5 の最初に確かめること（確かめる前の表。結果は 3.1.1）
@@ -90,13 +90,14 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 | **【済み 2026-11-15・書き方を直した】（1-5 の最初）** `aws logs test-metric-filter` で、3 つのパターン（`backup ok`・`restore failed`・`server failed`）が、script の行（頭が日時）に一致し、アクセスログの JSON の行（path に同じ言葉）と日時のない行に一致しない（3.3 節） | 3 つのパターン × 一致する行・しない行 |
 | `terraform plan` を 2 回続けて、2 回目が No changes（persist・app とも。偽の provider のテストでは確かめられない） | plan の出力 |
 | **【PR⑪】動かす EC2 の札**：restore が IMDSv2 で自分の ID を取り、`/cookshare/active-instance`（String）に書ける（IAM の `PutParameter` で新しく作れる）／backup が `GetParameter` で読み、自分の ID なら `backup ok`／EC2 を作り直したとき、古い EC2 の backup が `backup failed:`（札が別の EC2）になり、S3 の最新の版が新しい EC2 のものだけになる／札を手で消すと `backup failed:`（札がない） | `aws ssm get-parameter`・`backup.log`・`list-object-versions`（偽の aws・curl のテストでは確かめられない） |
-| 死活の見張り：サーバーを殺して 3 分で `server failed: health check` が 1 回だけ届く・`systemctl stop cookshare` で止めている間は鳴らない・戻すと次の失敗でまた 1 回届く／戻しのふつうの失敗で知らせが 1 通だけ（`systemctl show -p Result` が `exit-code`）／AL2023 に `curl` があり、`systemctl is-active` が再起動待ちを `activating` と返す | わざと止める・殺す |
+| 死活の見張り：サーバーを殺して 3 分で `server failed: health check` が 1 回だけ届く・`systemctl stop cookshare` で止めている間は鳴らない<!-- stop-ok: 確かめで一時的に止めて、すぐ戻す -->・戻すと次の失敗でまた 1 回届く／戻しのふつうの失敗で知らせが 1 通だけ（`systemctl show -p Result` が `exit-code`）／AL2023 に `curl` があり、`systemctl is-active` が再起動待ちを `activating` と返す | わざと止める・殺す |
 | `OnFailure` が、サーバーが 5 回で諦めたとき・印があって DB がないとき・戻しの unit が強制終了したときに動き、`server failed` のアラームが鳴る | わざと DB を退避・実行ファイルを壊して試す |
 | logrotate の `create`（restore・setup・backup）のあとも CloudWatch エージェントが新しいファイルを追う／回した直後の行が失われない | 手で `logrotate -f /etc/logrotate.d/cookshare` |
 | メモリ使用量／追加の費用（VPC オリジンの料金は、公式の料金表で 0 を確かめる）／CloudFront の無料枠が有料プランでも使えるか | Billing の画面 |
 | `sqlite3` コマンドが入っているか／`/tmp` が tmpfs か | 起動のログ（`/tmp` は使わない設計） |
 | **3.3 節の表で「1-5」と書いた行**（Terraform を書くときに既定値に任せた所・決めたことのうち、本物の AWS でしか確かめられないもの） | 3.3 節の表の「確かめ方」 |
 | **写真（3-5。次のデプロイで確かめる）**：付けた写真が `/photos/…` で 200（`nosniff` と `Cache-Control: immutable` が付く）／同じ物を S3 の URL で直接開くと断られる／替える・消すが通る／掃除の一覧が `AccessDenied` にならない／消した写真が 4.7 の手順で戻る | `curl`・アプリのログ（掃除の行）・`aws s3api list-object-versions` |
+| **知らせの 2 つ（2026-11-27）**：`backup failed` の行で鳴る／写真を 1 枚わざと消すと、次の掃除で「写真が置き場にない」のアラームが鳴る（JSON のフィルターの書き方は本物で確かめていない） | `aws logs test-metric-filter`・届いたメール |
 
 ### 3.1.1 1-5 の結果（2026-11-15・本物の AWS で試した。シドニー）
 
@@ -221,7 +222,7 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 
 1. **S3 を調べる**：`aws s3api list-object-versions --prefix backups/cookshare.db`（`aws s3 ls` や `head-object` ではなく、一覧で調べる。権限の条件が一覧にだけ付くため）。
    - 調べるのに失敗した（権限・通信・`NoSuchBucket`＝バケット名の間違い）→ **止まる**。「ない」と「読めない」を混ぜない。
-   - 版も削除マーカーも **1 つもない** → 最初のデプロイとして、空の DB で始めてよい。**ただし、バケットのバージョン管理が `Enabled` のときだけ**（`get-bucket-versioning`。無効・停止だと、削除しても削除マーカーが残らず、データが消えた状態が「最初」に見えるため。ほかなら止まる）。**JWT_SECRET を作り直し**（下の 6 と同じ。前の環境の鍵が SSM に残っていても、前のアクセストークンが使えないように。印より前に 1 回）、**0 バイトの DB を置き**（サーバーの unit は DB があるときだけ起動する。サーバーが表を作る）、**印を作って終わる。** 変数で許すのではなく、バケットの中身から自動で決める（変数を true のまま残して、あとで空の DB が良い版を押し流す経路をなくすため）。
+   - 版も削除マーカーも **1 つもない** → 最初のデプロイとして、空の DB で始めてよい。**ただし、バケットが完全に空で（`--prefix` を付けずに 1 件だけ一覧を取り、版も削除マーカーもない。写真用と名前を入れちがえたときに止まるため。2026-11-27）、バケットのバージョン管理が `Enabled` のときだけ**（`get-bucket-versioning`。無効・停止だと、削除しても削除マーカーが残らず、データが消えた状態が「最初」に見えるため。ほかなら止まる）。**JWT_SECRET を作り直し**（下の 6 と同じ。前の環境の鍵が SSM に残っていても、前のアクセストークンが使えないように。印より前に 1 回）、**0 バイトの DB を置き**（サーバーの unit は DB があるときだけ起動する。サーバーが表を作る）、**印を作って終わる。** 変数で許すのではなく、バケットの中身から自動で決める（変数を true のまま残して、あとで空の DB が良い版を押し流す経路をなくすため）。
    - 版や削除マーカーはあるのに、今の版がない（消された）→ **止まる**（ユーザーが 4.4 の手順で決める）。
 2. **一時ファイルに取る**：`/var/lib/cookshare/restore-tmp/` にダウンロードする（本物の DB と同じディスクに置く。名前の付けかえ `rename` が一瞬で終わり、途中の姿が残らないため）。
 3. **一時ファイルを確かめる**：`PRAGMA integrity_check` が `ok`／アプリの**必須の表**（script の `REQUIRED_TABLES`。いまは `backend/store.go` の `schema` の 8 つ全部）の名前が全部ある（知らない表が増えていてもよい。表を足すときは 4.5）。落ちたら **止まる**（前の版へ戻すのは 4.4 の手作業）。
@@ -247,11 +248,11 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 
 **順番が大事**（レビューの再指摘。版を選ぶ前に timer を止めないと、その間に走った backup が、手元の「直したい悪い DB」を最新の版として上げ、選んだ版を押し流す）。
 
-1. **EC2 で、先に** `systemctl stop cookshare cookshare-backup.timer`。動いている backup があれば、`cookshare-backup` が inactive になるのを待つ。
+1. **EC2 で、先に** `systemctl disable --now cookshare cookshare-backup.timer`（`stop` だけだと、作業の途中の再起動〔AWS の保守でも起きる〕で、直したい悪い DB のままサーバーとバックアップが動き出す）。動いている backup があれば、`cookshare-backup` が inactive になるのを待つ。
 2. `aws s3api list-object-versions --bucket <バックアップ用> --prefix backups/cookshare.db` で版を並べる。
 3. 戻したい版を選び、`aws s3api copy-object` で最新の版にする（`--copy-source` に `versionId` を付ける。メタデータも一緒にコピーされる）。
 4. **今の DB と `-wal`・`-shm` を別の場所に退避する**（印と pending がないのに DB があると、restore は「自分が置いたものではない」として止まる。退避しないで印だけ消して動かすと、選んだ版は戻らない）。**`.restore-pending` が残っていれば、それも消す**（残ったまま印だけ消すと、元の DB が「途中の跡」と見なされ、選んだ版が戻らない）。**終わったら `ls -la /var/lib/cookshare/` で、`cookshare.db`・`cookshare.db-wal`・`cookshare.db-shm`・`.restore-pending` がどれも無いことを確かめてから 5 に進む**（pending の指紋で、置いたあとにサーバーが書いた DB は restore が止めるが、置いたあと一度も書かれていない DB は見分けられない。scenarios-restore.md の 8.2。restore がそれを「再開」したときは `restore warning` の行が出る）。
-5. 印（`.restore-done`）を消す → `systemctl restart cookshare-restore` → 成功したら `systemctl reset-failed cookshare` → `systemctl start cookshare cookshare-backup.timer`（サーバーは 1 で止めたので、ここで動かす。DB がなくてサーバーが諦めて failed のまま・再起動の回数の上限にかかったままだと、`start` が断られるので、先に `reset-failed` で数を戻す。戻しの unit は failed のままでも `restart` で動き直せるので、`reset-failed` は要らない）。
+5. 印（`.restore-done`）を消す → `systemctl restart cookshare-restore` → 成功したら `systemctl reset-failed cookshare` → `systemctl enable --now cookshare cookshare-backup.timer`（サーバーは 1 で止めて自動起動も切ったので、ここで戻して動かす。DB がなくてサーバーが諦めて failed のまま・再起動の回数の上限にかかったままだと、起動が断られるので、先に `reset-failed` で数を戻す。戻しの unit は failed のままでも `restart` で動き直せるので、`reset-failed` は要らない）。
 
 または EC2 を作り直す（5.3）。
 
@@ -276,9 +277,9 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 
 写真の掃除や削除で消えた物は、7 日の間は古い版として残る。**順番が大事**（DB が写真を指していないまま戻すと、次の掃除がすぐまた消す。置いてから 24 時間は、戻してからではなく最初に置いた時刻から数えるため）。**この手順は本物の AWS ではまだ試していない。**
 
-1. **正しい DB のサーバーを 1 台だけ動かす。** ほかの EC2 が動いていれば、そちらで `systemctl stop cookshare`。DB が古いままなら、先に 4.4 で直す。
+1. **正しい DB のサーバーを 1 台だけ動かす。** ほかの EC2 が動いていれば、そちらで `systemctl disable --now cookshare cookshare-backup.timer`。<!-- disable-ok: 使わないほうの EC2 は、動かし直さない（使うことにしたら enable --now） -->DB が古いままなら、先に 4.4 で直す。
 2. DB が指している写真のキーを並べる（EC2 の上で `sqlite3 -readonly /var/lib/cookshare/cookshare.db 'SELECT key FROM photos'`）。
-3. 自分のサインインで `aws s3api list-object-versions --bucket <写真用> --prefix photos/` を実行し、2 のキーのうち、`DeleteMarkers` で `IsLatest` が true のものを探す。
+3. 自分のサインインで `aws s3api list-object-versions --bucket <写真用> --prefix photos/` を実行し、2 のキーのうち、`DeleteMarkers` で `IsLatest` が true のものを探す。同じキーに削除の印が 2 つ以上重なっていることもあるので、4 のあとでもう一度一覧を見て、そのキーの最新が `Versions` のほうになるまで繰り返す。
 4. その削除の印だけを消す：`aws s3api delete-object --bucket <写真用> --key <キー> --version-id <削除の印の VersionId>`。**写真の版（`Versions` のほう）の VersionId を指定しない**（完全に消える）。2 にないキー（利用者が消した・替えた写真）の印は消さない。
 5. 画面で写真が出ることを確かめる（直前のエラーが少しの間キャッシュに残ることがある）。
 
@@ -286,55 +287,58 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 
 ### 5.1 片づけ（destroy）
 
-1. **サーバーを止める**（`systemctl stop cookshare`。止めた時刻を控える）→ **`cookshare-backup` が動いていれば、inactive になるのを待つ**（動いている unit に `start` を重ねても、新しくは走らず合流するだけ。止める前の写しが残る）→ バックアップを **unit 経由で** 1 回取る（`systemctl start cookshare-backup`。script を直接動かさない）。
+1. **サーバーを止める**（`systemctl disable --now cookshare`。<!-- disable-ok: このあと destroy する --> 再起動で動き出すと、最後のバックアップのあとの書き込みが失われる。止めた時刻を控える）→ **`cookshare-backup` が動いていれば、inactive になるのを待つ**（動いている unit に `start` を重ねても、新しくは走らず合流するだけ。止める前の写しが残る）→ バックアップを **unit 経由で** 1 回取る（`systemctl start cookshare-backup`。script を直接動かさない）。
 2. S3 の `backups/cookshare.db` の最新の版の**メタデータ `snapshot-at`（写した時刻）が、サーバーを止めた時刻より新しい**こと（版の日時ではなく、写した時刻で見る）、大きさ、`users`（利用者の数）が妥当なこと、`integrity_check` が `ok` なのを確かめる。
 3. 残したいデータがあれば、手元に落とす（写真は `aws s3 sync s3://<写真用>/photos/ <手元のフォルダ>`）。手元の PC のバックアップは、不要になったらユーザーが消す（メールアドレスとパスワードのハッシュが入っている）。
 4. **`infra/app/` だけを** `terraform destroy`（`infra/persist/` の S3 は消さない。バックアップと写真を残すため。写真用のバケットポリシーは app と一緒に消え、公開ブロックで非公開のまま残る）。途中で止まったら、もう一度 `terraform destroy`。消えた部品の読み直しで止まるときは `terraform destroy -refresh=false`（PR⑩ レビュー #15。片づけの順番は 3.1 で確かめる）。
 5. **手で消す**：SSM のパラメータ `/cookshare/jwt-secret` と `/cookshare/active-instance`（Terraform の外で作ったので `destroy` では消えない。消す権限はユーザー自身のサインインにある）。
 6. **消えたものを `aws` で数える**（リージョンは ap-southeast-2。**CloudWatch Logs と WAF は us-east-1 も見る**）：EC2・EBS・公開アドレス・VPC・サブネット・インターネットゲートウェイ・VPC オリジンと CloudFront が作った門番・ネットワークインターフェース・IAM のロールとインスタンスプロファイル・CloudFront・S3（プログラム用・ログ用）・CloudWatch のロググループ・アラーム・SNS・SSM。CloudFront は消えるまで十数分かかる。
-7. バックアップ用と写真用の S3 を残すか消すかは、ユーザーに聞く。**2 つは一緒に残すか、一緒に消す**（バックアップだけ消して作り直すと、空の DB で始まり、掃除が残った写真を 24 時間後から消す。写真だけ消すと、DB が指す写真がなくなる）。写真を残す費用は、合計の上限の 2 GiB で月 0.06 USD ほど。消すときは、`prevent_destroy` を外すことと、古い版と削除の印も全部消すことが要る。
+7. バックアップ用と写真用の S3 を残すか消すかは、ユーザーに聞く。**2 つは一緒に残すか、一緒に消す**（バックアップだけ消して作り直すと、空の DB で始まり、掃除が残った写真を 24 時間後から消す。写真だけ消すと、DB が指す写真がなくなる）。写真を残す費用は、合計の上限の 2 GiB で月 0.05 USD ほど。消すときは、`prevent_destroy` を外すことと、古い版と削除の印も全部消すことが要る。
 
 ### 5.2 新しい版を出す（アプリ側。EC2 は作り直さない）
 
 1. 手元で、Git Bash で `bash scripts/build-linux.sh`（PowerShell の `bash` は WSL の入口になるので使わない）（画面のビルド → `backend/web/` にコピー → `GOOS=linux GOARCH=arm64 go build -trimpath`。画面が入っていない実行ファイルは本番で起動しない）→ できた `backend/bin/cookshare-linux-arm64` を `aws s3 cp` で `programs/` へ。
-2. SSM の Run Command（または Session Manager）で、EC2 の上で：`systemctl stop cookshare`（時刻を控える）→ `cookshare-backup` が動いていれば inactive になるのを待つ → `systemctl start cookshare-backup`（**unit 経由**。バックアップの script は `flock` を待って取り、2 つ同時に動かない）→ S3 の最新の版の `snapshot-at` が、止めた時刻より新しいことを確かめる（5.1 の 2 と同じ）→ 新しいプログラムを取る → `systemctl reset-failed cookshare`（前の版が落ち続けて諦めていたとき、回数の上限で `start` が断られないように。failed でなければ何もしない）→ `systemctl start cookshare` → `/api/healthz` を確かめる。止めている間は、死活の見張り（`cookshare-health`）はサーバーが `inactive` なので鳴らない。
+2. SSM の Run Command（または Session Manager）で、EC2 の上で：`systemctl stop cookshare`（時刻を控える）→ `cookshare-backup` が動いていれば inactive になるのを待つ → `systemctl start cookshare-backup`（**unit 経由**。バックアップの script は `flock` を待って取り、2 つ同時に動かない）→ S3 の最新の版の `snapshot-at` が、止めた時刻より新しいことを確かめる（5.1 の 2 と同じ）→ 新しいプログラムを取る → `systemctl reset-failed cookshare`（前の版が落ち続けて諦めていたとき、回数の上限で `start` が断られないように。failed でなければ何もしない）→ `systemctl start cookshare` → `/api/healthz` を確かめる。止めている間は、死活の見張り（`cookshare-health`）はサーバーが `inactive` なので鳴らない。<!-- stop-ok: この手順の中で start して戻す。途中で再起動しても同じ EC2 の同じ DB なので、データは失われない。EC2 を作り直すときの前準備に使うなら 5.3 の 1 -->
 3. 画面だけの変更も、画面を実行ファイルに埋め込むので、同じ手順で出す。
 4. **【PR⑪・動いている EC2 に script を置くとき】印がある EC2 では restore は何もしないので、「動かす EC2 の札」（`/cookshare/active-instance`）は書かれない。** PR⑪ より前に作った EC2 に新しい `backup.sh` を置いたり、札を手で消したりしたときは、その EC2 の ID を手で書いてから backup を動かす（書かないと backup は「札がない」で止まり、5.1 の 1・5.2 の 2 の `systemctl start cookshare-backup` も失敗する。`backup ok` が 3 時間ないアラームも鳴る）：`aws ssm put-parameter --name /cookshare/active-instance --type String --overwrite --value i-…`（自分のサインインで。ID は EC2 の画面か `terraform output instance_id`）。**ほかの EC2 が動いているときに書かない**（その EC2 の backup が止まる）。**【PR⑩】**`scripts/restore.sh`・`backup.sh` を変えたときも、`programs/restore.sh`・`programs/backup.sh` に置き、EC2 の上で取り直す（置き先は `/usr/local/sbin/cookshare-restore`（root・0700）と `/usr/local/bin/cookshare-backup`（0755））。EC2 が script を取るのは最初の起動だけなので、置いただけでは変わらない。
 5. **【PR⑩ レビュー #7】**`infra/app/user_data.sh.tftpl`（unit・logrotate・エージェントの設定）や `persist_bucket_name`・`persist_photo_bucket_name` を変えたときは、`apply` しても EC2 は変わらない（`ignore_changes`）。**5.3 で作り直す**（script だけなら 4）。
 
 ### 5.3 EC2 を作り直す（AMI の更新・壊れたとき）
 
-1. 止められるなら、5.2 の 2 のバックアップまでを先に行う（失うのは 0）。そのあと `systemctl disable cookshare cookshare-backup.timer` も行う（有効なままだと、古い EC2 が再起動したときにサーバーが動き出し、そこで受けた書き込みは引き継がれない）。壊れていて止められないときは、最後のバックアップから戻す（最大 1 時間ぶん失う）。
+1. 止められるなら、5.2 の 2 のバックアップまでを先に行う（失うのは 0）。そのあと `systemctl disable cookshare cookshare-backup.timer` も行う<!-- disable-ok: この EC2 は作り直しで消える -->（有効なままだと、古い EC2 が再起動したときにサーバーが動き出し、そこで受けた書き込みは引き継がれない）。壊れていて止められないときは、最後のバックアップから戻す（最大 1 時間ぶん失う）。
 2. **【1-5 の PR⑪で変更・ユーザー決定】新しい EC2 が先にでき、古い EC2 があとで消える**（VPC オリジンの `create_before_destroy` が依存先の EC2 にも広がる。`terraform_data` で再現して確かめた。VPC オリジンを付けかえるのに必要）。以前は「古い EC2 を先に消す」にして、古い EC2 の timer が、戻した新しい DB のバックアップを古い DB で上書きしないようにしていた。**今は「動かす EC2 の札」（4.1 の 4・4.2 の 7）で守る**：新しい EC2 の restore が札を書いた瞬間から、古い EC2 の backup は上げない。手順の側でも、止められるなら 1 のとおり先に止める（札は、止め忘れの保険）。**【実装で決まったこと】**札が別の EC2 を指している間、古い EC2 の毎時の backup は `backup failed:`（理由に両方の ID）で止まり続ける。古い EC2 は Terraform が消すので、その間の失敗の行は「作り直しの途中」として扱ってよい（`backup ok` を数えるアラームは、新しい EC2 の backup で 3 時間以内に満たされる）。
 3. 作り直したあと、4.2 で戻す（JWT_SECRET の SSM は残っているので、②は「ある」と分かって使い、4.2 の 6 で作り直す）。
-3b. **【PR⑪・2026-11-27 に直した】作り直しの途中で `apply` が止まったとき**（新しい EC2 ができて restore が札を書いたあと、CloudFront の付けかえなどで失敗した。VPC オリジンはまだ古い EC2 を向いている）：古い EC2 が利用者の書き込みを受け続けるが、札は新しい EC2 を指すので、**古い EC2 の backup は全部 `backup failed`（札がちがう）になり、書き込みが S3 に上がらない**（新しい EC2 の backup は成功し続けるので、`backup ok` のアラームは鳴らないことがある）。**⚠️ このまま `terraform apply` をやり直さない。** 新しい EC2 の DB は戻した時点の版なので、古い EC2 が消えると、その後の登録・投稿・編集が失われる。**先に 5.3.1 で引き継ぐ。** 写真は、新しい EC2 の掃除が、自分の DB にない写真を戻しの 24 時間後から消す（5.3.1 の 2 でサーバーを止めると止まる。消えた分は 7 日以内なら 4.7）。
+3b. **【PR⑪・2026-11-27 に直した】作り直しの途中で `apply` が止まったとき**（新しい EC2 ができて restore が札を書いたあと、CloudFront の付けかえなどで失敗した。VPC オリジンはまだ古い EC2 を向いている）：古い EC2 が利用者の書き込みを受け続けるが、札は新しい EC2 を指すので、**古い EC2 の backup は全部 `backup failed`（札がちがう）になり、書き込みが S3 に上がらない**（新しい EC2 の backup は成功し続けるので `backup ok` のアラームは鳴らないが、古い EC2 の失敗で `backup failed` のアラームが鳴る）。**⚠️ このまま `terraform apply` をやり直さない**（5.3 の 1 で古い EC2 を止めて自動起動も切ってあり、そのあと書き込みがなければ、やり直してよい）。 新しい EC2 の DB は戻した時点の版なので、古い EC2 が消えると、その後の登録・投稿・編集が失われる。**先に 5.3.1 で引き継ぐ。** 写真は、新しい EC2 の掃除が、自分の DB にない写真（置いてから 24 時間たった物）を戻しの 24 時間後から消す（5.3.1 の 2 でサーバーを止めると止まる。消えた分は 7 日以内なら 4.7）。
 4. **【1-5 で分かった・2026-11-15】EC2 を作り直すと、CloudFront の VPC オリジンは「更新」できない**（使われている間は更新も削除もできず、`CannotUpdateEntityWhileInUse` で止まる）。だから Terraform は、VPC オリジンの名前に EC2 の ID を入れ、EC2 が作り直されるとき（`replace_triggered_by`）に**新しい VPC オリジンを先に作り（`create_before_destroy`）、CloudFront を付けかえてから古いものを消す**。`terraform apply -replace=aws_instance.app` 1 回で通る見込み（**この 1 回の通しは本物ではまだ試していない**。VPC オリジンだけの `-replace` の回復は通した。次に本物で作ったとき確かめる）（CloudFront の更新に十数分かかる。その間は入口が新しい EC2 に付くまで届かない）。EC2 だけを先に作り直して VPC オリジンが取り残されたとき（この形で一度止まった）は、`terraform apply -replace=aws_cloudfront_vpc_origin.app` で回復する。
 
 #### 5.3.1 古い EC2 の書き込みを引き継ぐ（3b になったとき。2026-11-27）
 
 新しい EC2 を、**古い EC2 の今のデータ**で戻し直してから、`apply` を続ける。**始めたら終わりまで続ける**（途中は入口が止まる）。**途中でどちらの EC2 も再起動しない**。S3 と札の順番は `scripts/test` の R59（偽の S3）で確かめた。**本物の AWS では、この手順をまだ通していない**（`systemctl` と CloudFront の確かめは、テストにない）。
 
-0. **この手順を使えるかを確かめる。** 次の 2 つがどちらも正しくなければ、**何も消さず・`apply` もせずに**止めて相談する（2 台の両方に書き込みがあると、DB は混ぜられない）。
+0. **先に 2 台の EC2 の ID を控え（古い・新しい）、この手順を使えるかを確かめる。** 次の 2 つがどちらも正しくなければ、**何も消さず・`apply` もせずに**止めて相談する（2 台の両方に書き込みがあると、DB は混ぜられない）。
    - CloudFront の状態が `Deployed` で、アプリの配信元（origin_id `app`）の宛先が**古い** EC2 の内部の名前（`aws cloudfront get-distribution --id <配信の ID>` と `aws ec2 describe-instances`）。
-   - 新しい EC2 の `app.log` のアクセスの行に、`POST`・`PUT`・`PATCH`・`DELETE` が 1 つもない。
-1. 2 台の EC2 の ID を控える。
-2. **新しい EC2** で `systemctl stop cookshare cookshare-backup.timer`。動いている `cookshare-backup` があれば、inactive になるのを待つ（新しい EC2 の古い中身を、これより後に S3 へ上げない。写真の掃除はサーバーと一緒に止まる）。
+   - 新しい EC2 のアクセスの行に、書き込みが 1 つもない。**回したログも見る**（ログは毎日回すので、`app.log` だけでは前の日の分を見落とす）：`zgrep -hE '"method":"(POST|PUT|PATCH|DELETE)"' /var/log/cookshare/app.log*` が何も出さない。
+1. 0 で控えた 2 つの ID を、この後の命令で取りちがえないように並べて書いておく。
+2. **新しい EC2** で `systemctl disable --now cookshare cookshare-backup.timer`（`stop` だけだと、再起動で古い DB のサーバーが動き出し、写真を消すことがある）。動いている `cookshare-backup` があれば、inactive になるのを待つ（新しい EC2 の古い中身を、これより後に S3 へ上げない。写真の掃除はサーバーと一緒に止まる）。
 3. 札を古い EC2 に戻す：`aws ssm put-parameter --name /cookshare/active-instance --type String --overwrite --value <古い ID>`
 4. **古い EC2** で `systemctl disable --now cookshare cookshare-backup.timer`（**ここから入口が止まる**。`disable` は、再起動で動き出さないように）。止めた時刻を控え、動いている `cookshare-backup` があれば待つ。
 5. **古い EC2** で `systemctl start cookshare-backup`（unit 経由）。5.1 の 2 と同じ確かめ（`snapshot-at` が止めた時刻より新しい・`users`・大きさ・`integrity_check`）。**通らなければ先へ進まない**（下の「やめて元に戻す」）。
-6. **新しい EC2** で 4.4 の 4・5 を行う：DB と `-wal`・`-shm` を退避し、`.restore-pending` があれば消し、どれもないことを確かめる → `.restore-done` を消す → `systemctl restart cookshare-restore` → 成功したら `systemctl reset-failed cookshare` → `systemctl start cookshare cookshare-backup.timer`。restore が札を新しい ID に書きかえる。全員が一度ログインし直し、番号は 10 億進む（4.2）。
+6. **新しい EC2** で 4.4 の 4・5 を行う：DB と `-wal`・`-shm` を退避し、`.restore-pending` があれば消し、どれもないことを確かめる → `.restore-done` を消す → `systemctl restart cookshare-restore` → 成功したら `systemctl reset-failed cookshare` → `systemctl enable --now cookshare cookshare-backup.timer`。restore が札を新しい ID に書きかえる。全員が一度ログインし直し、番号は 10 億進む（4.2）。
 7. **新しい EC2** で、5 で上げた中身が入っていることを確かめる（利用者の数と、最後のころのレシピ）。写真が消えていたら 4.7。
 8. `terraform plan` で、新しい EC2 が作り直されない（`aws_instance.app must be replaced` がない）ことを確かめて、`terraform apply`。CloudFront の付けかえが終わるまで（十数分）入口は届かない。終わったら `/api/healthz` と画面を確かめる。
 
-**やめて元に戻す**（5 で上げられない・8 の `apply` がどうしても通らないとき。**新しい EC2 が利用者の書き込みを受ける前だけ**）：新しい EC2 で `systemctl stop cookshare cookshare-backup.timer` → 札を古い ID に書く → 古い EC2 で `systemctl enable --now cookshare cookshare-backup.timer` → `/api/healthz` を確かめる。CloudFront が新しい EC2 に付けかわったあとは、これを使わない。
+**やめて元に戻す**（5 で上げられない・8 の `apply` がどうしても通らないとき。**新しい EC2 が利用者の書き込みを受ける前だけ**）：新しい EC2 で `systemctl disable --now cookshare cookshare-backup.timer`（6 で戻したあとなら、ここで自動起動を切り直す。有効なままだと、再起動で動き出して、古い EC2 に付けた写真を消す）→ 札を古い ID に書く → 古い EC2 で `systemctl enable --now cookshare cookshare-backup.timer` → `/api/healthz` を確かめる。CloudFront が新しい EC2 に付けかわったあとは、これを使わない。
 
 | 自動で動くもの | この手順の間 |
 | --- | --- |
-| 新しい EC2 の 1 時間ごとのバックアップ | 2 で止める。再起動で動いても、3〜5 の間は札がちがうので上がらない |
+| 新しい EC2 の 1 時間ごとのバックアップ | 2 で止めて自動起動も切る。6 で戻して動かす。「やめて元に戻す」では切ったままにする |
 | 古い EC2 の 1 時間ごとのバックアップ | 3 のあとは上がる（同じデータで、害はない。手の実行と重なると鍵の順番待ち）。4 で止める。6 のあとは札がちがうので上がらない |
-| 写真の掃除（サーバーの中） | サーバーと一緒に止まる。6 で戻したあとの 24 時間は消さない |
+| 写真の掃除（サーバーの中） | サーバーと一緒に止まる（再起動でも動き出さない）。6 で戻したあとの 24 時間は消さない。足りない写真があれば WARN を出し、アラームが鳴る |
 | 死活の見張り | 人が止めた（inactive）サーバーは見ない |
 | 起動のたびの戻し | 再起動で動く。印があれば何もしない。**6 の途中で再起動しない** |
+| 写真用 S3 の古い版の自動削除 | この手順に関係なく進む。3b の間に掃除が消した写真は、**消えた時刻から 7 日**で戻せなくなるので、7 の 4.7 はそれまでに行う |
+| アラーム | 3b の間は `backup failed`。4〜8 が長引くと `backup-missing`（3 時間）。6 が失敗すると `restore failed`、6 の途中（DB を退避してから印を消すまで）に再起動すると `server failed`。写真が足りなければ `photo missing` |
+| ログを回す（logrotate） | 毎日回る。0 の確かめは回したログも見る |
 
 ### 5.4 作る順番（Terraform）
 
@@ -342,7 +346,7 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 
 **【PR⑩】**順番は Terraform が部品のつながり（参照・`depends_on`）から決めるので、`apply` は 1 回でよい。**`infra/app` の `apply` を始めたら、プログラム用 S3（`cookshare-programs-<アカウント番号>`）ができた時点で、`bash scripts/build-linux.sh` でできた `backend/bin/cookshare-linux-arm64` と `scripts/restore.sh`・`scripts/backup.sh` を `programs/` に置く**（EC2 は最大 40 分待つ。3.3 節）。`apply` のあと、SNS の確認のメールを承認する。
 
-**【PR⑩ レビュー #6】2 回目からの `apply` の前に、必ず `terraform plan` で `aws_instance.app must be replaced`（EC2 の作り直し）がないか確かめる。** あれば、先に 5.2 の 2（止める → unit で 1 回取る → `snapshot-at` を確かめる）をしてから `apply` する（しないと、最後のバックアップから最大 1 時間ぶん戻らない）。
+**【PR⑩ レビュー #6】2 回目からの `apply` の前に、必ず `terraform plan` で `aws_instance.app must be replaced`（EC2 の作り直し）がないか確かめる。** あれば、先に 5.2 の 2（止める → unit で 1 回取る → `snapshot-at` を確かめる）と 5.3 の 1 の自動起動を切るところまでをしてから `apply` する（しないと、最後のバックアップから最大 1 時間ぶん戻らない）。
 
 **【PR⑩ レビュー #2】最初の起動の準備が止まったとき**（`restore failed: setup: …` のアラーム。`setup.log` に理由）：原因を直す（プログラムを `programs/` に置く・権限を直す など）→ `terraform apply -replace=aws_instance.app` で EC2 を作り直す。準備が止まった EC2 では戻しもサーバーも動いていないので、失うデータはない（作り直す前に、念のため `cookshare-backup` が一度も `backup ok` を出していないことをアラームで確かめる）。Session Manager で user_data（`/var/lib/cloud/instance/scripts/part-001`）を流し直す方法は、何度流しても同じ結果になるかを本物の EC2 で確かめていないので、手順にしない。
 
@@ -359,7 +363,7 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 
 CloudFront（月 1 TB・1,000 万リクエストまで無料枠。新しい AWS エクスペリエンスの有料プランでも使えるかは Billing で確かめる）・CloudWatch Logs（取り込み 1GB あたり約 0.5 USD 以上。この規模では数セント）・S3・SNS は小さいので入れていない。VPC オリジンの追加の費用は、私の知る範囲ではなしだが、公式の料金表で確かめる（入れていない）。**実際の額は 1-5 で Billing の画面で確かめて、ここに書き足す。** 利用上限（20 USD）がある場合は、超えるとプロジェクトが止まる（「Access Denied」が急に出たら Billing を見る）。
 
-写真用の S3（シドニー。2026-11-27 に AWS の公開の価格表〔2026-11-25 版〕で確認）：保存は 1 GB・月 0.025 USD、置く・一覧は 1,000 回で 0.0055 USD。写真の合計の上限 2 GiB をいっぱいまで使うと、保存は月 0.06 USD ほど。**消した写真の古い版は、この上限に数えない**（7 日で消える）。1 人が上限の速さ（1 時間 20 回・1 枚 2 MB）で替え続けると古い版が約 6.7 GB になり、続けると月 0.17 USD ほど（人数ぶん増える）。
+写真用の S3（シドニー。2026-11-27 に AWS の公開の価格表〔2026-11-25 版〕で確認）：保存は 1 GB・月 0.025 USD、置く・一覧は 1,000 回で 0.0055 USD。写真の合計の上限 2 GiB をいっぱいまで使うと、保存は月 0.05 USD ほど。**消した写真の古い版は、この上限に数えない**（7 日で消える）。1 人が上限の速さ（1 時間 20 回・1 枚 2 MB）で替え続けると古い版が約 6.7 GB になり、続けると月 0.17 USD ほど（人数ぶん増える）。
 
 ## 7. 作らないもの
 

@@ -378,16 +378,25 @@ ver() { printf '{"Key":"%s","VersionId":"%s","IsLatest":%s,"Size":100,"StorageCl
 dm() { printf '{"Key":"%s","VersionId":"%s","IsLatest":%s,"LastModified":"2026-11-13T00:00:00+00:00"}' "$1" "$2" "$3"; }
 
 do_list() {
-  local bucket="" prefix="" output=""
+  local bucket="" prefix="" output="" maxkeys="" nopage=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --bucket) [ $# -ge 2 ] || unexpected "list: --bucket の値がない"; bucket=$2; shift 2 ;;
       --prefix) [ $# -ge 2 ] || unexpected "list: --prefix の値がない"; prefix=$2; shift 2 ;;
       --output) [ $# -ge 2 ] || unexpected "list: --output の値がない"; output=$2; shift 2 ;;
+      --max-keys) [ $# -ge 2 ] || unexpected "list: --max-keys の値がない"; maxkeys=$2; shift 2 ;;
+      --no-paginate) nopage=1; shift ;;
       *) unexpected "list-object-versions に約束外の引数: $1" ;;
     esac
   done
   [ "$bucket" = "$EXP_BUCKET" ] || unexpected "list: バケットが違う: [$bucket]"
+  # prefix なし＝「バケットが完全に空か」の確かめ（空の DB で始める前。1 件だけ・ページを続けない）
+  if [ -z "$prefix" ]; then
+    [ "$maxkeys" = 1 ] && [ "$nopage" = 1 ] && [ "$output" = "json" ] || unexpected "list（全体）: --no-paginate --max-keys 1 --output json でない"
+    do_list_all
+    return
+  fi
+  [ -z "$maxkeys" ] && [ "$nopage" = 0 ] || unexpected "list（キー）: 版を数える一覧を 1 件で打ち切ってはいけない"
   [ "$prefix" = "$EXP_KEY" ] || unexpected "list: prefix が違う: [$prefix]"
   [ "$output" = "json" ] || unexpected "list: --output json がない: [$output]"
   event LIST
@@ -426,6 +435,22 @@ do_list() {
     fail_network)
       errmsg "Could not connect to the endpoint URL: \"https://s3.ap-southeast-2.amazonaws.com/\""; exit 255 ;;
     *) unexpected "FAKE_LIST_MODE が知らない値: ${FAKE_LIST_MODE:-}" ;;
+  esac
+}
+
+# バケット全体の返事（FAKE_LIST_ALL_MODE。既定は空）
+do_list_all() {
+  event LIST_ALL
+  case "${FAKE_LIST_ALL_MODE:-none_empty}" in
+    none_empty) : ;;
+    none_braces) echo '{}' ;;
+    none_meta) printf '{"Name":"%s","MaxKeys":1,"IsTruncated":false}\n' "$EXP_BUCKET" ;;
+    one_version) printf '{"Versions":[%s],"IsTruncated":true}\n' "$(ver photos/abc.jpg p1 true)" ;;
+    one_marker) printf '{"DeleteMarkers":[%s]}\n' "$(dm photos/abc.jpg pm1 true)" ;;
+    broken_json) printf '{"Versions":[{"Key":"x","Versi' ;;
+    not_object) echo '[]' ;;
+    fail_denied) errmsg "An error occurred (AccessDenied) when calling the ListObjectVersions operation: Access Denied"; exit 254 ;;
+    *) unexpected "FAKE_LIST_ALL_MODE が知らない値: ${FAKE_LIST_ALL_MODE:-}" ;;
   esac
 }
 

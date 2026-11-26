@@ -20,7 +20,7 @@
 | # | 場面 | 期待 | 方法 |
 | --- | --- | --- | --- |
 | P1 | バケットの中身 | バージョン管理 `Enabled`。暗号化あり。公開ブロック 4 つとも true | test |
-| P2 | 古い版の自動削除 | `noncurrent_version_expiration` が 14 日。**`expiration` ブロックは 1 つも書かない**（今の版を消さない。**削除マーカーも掃除しない**：古い版が消えたあとに削除マーカーまで消えると「消された」跡がなくなり、戻しが最初のデプロイと取り違える。PR⑩ レビュー #3 で変更）。分割アップロードのかけらは 7 日で消す | test＋script（`expired_object_delete_marker` の禁止） |
+| P2 | 古い版の自動削除 | `noncurrent_version_expiration` が 14 日。**`expiration` ブロックは 1 つも書かない**（今の版を消さない。**削除マーカーも掃除しない**：古い版が消えたあとに削除マーカーまで消えると「消された」跡がなくなり、戻しが最初のデプロイと取り違える。PR⑩ レビュー #3 で変更）。分割アップロードのかけらは 7 日で消す | test＋script（バックアップ用での `expired_object_delete_marker` の禁止） |
 | P3 | destroy | `prevent_destroy = true`（バケット本体と、バージョン管理の部品の 2 つ。PR⑩ レビュー #9） | script |
 | P4 | 安全でない通信 | バケットポリシーが `aws:SecureTransport=false` を Deny | test |
 | P5 | バケット名 | 変数で受ける（既定値なし）。**output で名前を出す**（app が同じ名前を `data` で探すため。名前は 1 か所の決め） | test |
@@ -42,6 +42,10 @@
 | PH7 | バケットポリシー | この配信にだけ `photos/*` の GetObject。HTTP は断る。ほかの許可なし | test |
 | PH8 | サーバーの設定 | unit に置き場の S3 の 2 つの環境変数。`COOKSHARE_PHOTO_DIR` は付けない | test |
 | PH9 | test で見られないもの | 写真用の `prevent_destroy`（2 つ）・persist のポリシーはバックアップ用だけ・削除の印の片づけは写真用の 1 行だけ | script |
+| PH10 | 写真用の名前に app 自身のバケット | プログラム用・ログ用の名前は plan で止まる（destroy で写真が消えるため） | test |
+| PH11 | 写真用の名前の形 | 「.」は断る。persist でバックアップ用と同じ名前は plan で止まる | test |
+| M6 | バックアップの失敗の知らせ | `backup failed` の行を数え、2 時間に 1 件で鳴る | test |
+| M7 | 写真が足りない知らせ | アプリの JSON の `msg` で数え、2 時間に 1 件で鳴る。文はサーバーと同じ | test（Go・Terraform） |
 
 ## 3. app：入口と通路（CloudFront・門番）
 
@@ -162,6 +166,10 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 | 4.4 の手作業（stop cookshare・timer → 退避 → 印を消す → restore） | 見張りの timer | 印を消した間は見張りの service が動かない（`ConditionPathExists`）。サーバーも `inactive`。restore の失敗は M2 |
 | 起動の直後（戻しの途中） | 見張りの timer | 印がない（最初の起動）か、サーバーが戻しの終わりを待って `inactive`。見張らない |
 | app の destroy（5.1） | backup timer | 止める→1 回取る→destroy の順は手作業。Terraform は timer を止めない（文書に書いてある） |
+| 5.3.1 の引き継ぎ（apply が途中で止まった） | backup timer・掃除・見張り・起動のたびの戻し・古い版の自動削除・アラーム | 表は infrastructure.md の 5.3.1 の「自動で動くもの」 |
+| 4.7 の写真を戻す | 掃除・古い版の自動削除 | 先に正しい DB のサーバーを 1 台にする（DB が指していない写真は、次の掃除がすぐ消す）。消えてから 7 日まで |
+| 4.4・5.3 の手順 | 写真の掃除 | 4.4 は戻しの 24 時間後から、古い版の DB にない写真を消す（4.4 の「写真への影響」）。5.3 は古い EC2 を止めて自動起動も切る |
+| 手順の途中の EC2 の再起動（AWS の保守もふくむ） | 有効な unit が自動で動き出す | 止めたままにする所は `disable --now`。抜けは `scripts/check-runbook.mjs` が止める |
 | CloudFront を作る | VPC オリジンの門番の作成 | 門番の ID を引くのは VPC オリジンのあと（E7） |
 | app の destroy | VPC オリジンの門番の消去 | EC2 側のルールを先に消さないと VPC が消せないことがある（1-5 で確かめた：`terraform destroy` 1 回で通った。順番は `depends_on` で作る側から決まる） |
 

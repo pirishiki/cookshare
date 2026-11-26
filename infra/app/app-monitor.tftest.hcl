@@ -271,3 +271,40 @@ run "M3_sns_email_subscription" {
     error_message = "SNS の購読が、aws_sns_topic.alerts に付いていない"
   }
 }
+
+# M6：バックアップの失敗の行は、1 件でも知らせる（作り直しが途中で止まると、新しい EC2 の backup ok で M1 が黙るため。2026-11-27）
+run "M6_backup_failed_alarm" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.backup_failed.log_group_name == aws_cloudwatch_log_group.app.name && aws_cloudwatch_log_metric_filter.backup_failed.pattern == "%^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* backup failed%" && one(aws_cloudwatch_log_metric_filter.backup_failed.metric_transformation).value == "1"
+    error_message = "「backup failed」の行（頭が日時）を 1 行 1 で数えるフィルターがない"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.backup_failed.metric_name == one(aws_cloudwatch_log_metric_filter.backup_failed.metric_transformation).name && aws_cloudwatch_metric_alarm.backup_failed.namespace == one(aws_cloudwatch_log_metric_filter.backup_failed.metric_transformation).namespace
+    error_message = "アラームが、backup failed のフィルターのメトリクスを見ていない"
+  }
+
+  # 毎時の失敗が続く間は鳴ったままにする（1 時間ごとに戻っては鳴ると、メールが毎時届く）ので、見る長さは 2 時間
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.backup_failed.statistic == "Sum" && aws_cloudwatch_metric_alarm.backup_failed.period == 7200 && aws_cloudwatch_metric_alarm.backup_failed.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.backup_failed.threshold == 1 && aws_cloudwatch_metric_alarm.backup_failed.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.backup_failed.treat_missing_data == "notBreaching" && join(",", tolist(aws_cloudwatch_metric_alarm.backup_failed.alarm_actions)) == aws_sns_topic.alerts.arn
+    error_message = "backup failed のアラームが「2 時間に 1 件以上で鳴る・データなしは鳴らさない・SNS へ」ではない"
+  }
+}
+
+# M7：DB にある写真が置き場にないという掃除の行（アプリの JSON のログ）を数える。msg の欄で比べる（利用者が URL に同じ言葉を書いても数えない）。
+# サーバーの文と同じことは backend の TestPhotos_Missing_AlarmFilterMatchesMessage
+run "M7_photo_missing_alarm" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.photo_missing.log_group_name == aws_cloudwatch_log_group.app.name && aws_cloudwatch_log_metric_filter.photo_missing.pattern == "{ $.msg = \"DB にある写真が置き場にありません\" }" && one(aws_cloudwatch_log_metric_filter.photo_missing.metric_transformation).value == "1"
+    error_message = "写真が足りない行を、msg の欄で数えるフィルターがない"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.photo_missing.metric_name == one(aws_cloudwatch_log_metric_filter.photo_missing.metric_transformation).name && aws_cloudwatch_metric_alarm.photo_missing.namespace == one(aws_cloudwatch_log_metric_filter.photo_missing.metric_transformation).namespace && aws_cloudwatch_metric_alarm.photo_missing.statistic == "Sum" && aws_cloudwatch_metric_alarm.photo_missing.period == 7200 && aws_cloudwatch_metric_alarm.photo_missing.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.photo_missing.threshold == 1 && aws_cloudwatch_metric_alarm.photo_missing.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.photo_missing.treat_missing_data == "notBreaching" && join(",", tolist(aws_cloudwatch_metric_alarm.photo_missing.alarm_actions)) == aws_sns_topic.alerts.arn
+    error_message = "写真が足りないアラームが「2 時間に 1 件以上で鳴る・データなしは鳴らさない・SNS へ」ではない"
+  }
+}

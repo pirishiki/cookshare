@@ -15,7 +15,7 @@ variable "photo_bucket_name" {
   type        = string
 
   validation {
-    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.photo_bucket_name))
-    error_message = "S3 のバケット名は、小文字の英数字・「.」・「-」で 3〜63 字にしてください。"
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", var.photo_bucket_name))
+    error_message = "写真用の S3 のバケット名は、小文字の英数字・「-」で 3〜63 字にしてください（「.」は使わない）。"
   }
 }

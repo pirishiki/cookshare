@@ -206,3 +206,35 @@ run "PH8_unit_environment" {
     error_message = "COOKSHARE_PHOTO_DIR が user_data にある（手元用。S3 の指定と両方あると起動しない）"
   }
 }
+
+# PH10：写真用の名前に、app 自身のプログラム用・ログ用の名前を書いたら止まる（app の destroy で写真が全部消えるため）
+run "PH10_programs_bucket_name_is_rejected" {
+  command = plan
+
+  variables {
+    persist_photo_bucket_name = "cookshare-programs-123456789012"
+  }
+
+  expect_failures = [aws_s3_bucket_policy.photos]
+}
+
+run "PH10_logs_bucket_name_is_rejected" {
+  command = plan
+
+  variables {
+    persist_photo_bucket_name = "cookshare-cflogs-123456789012"
+  }
+
+  expect_failures = [aws_s3_bucket_policy.photos]
+}
+
+# PH11：写真用の名前に「.」は使えない（S3 の HTTPS の名前と合わないことがある）
+run "PH11_dot_in_photo_bucket_name_is_rejected" {
+  command = plan
+
+  variables {
+    persist_photo_bucket_name = "cookshare.photos"
+  }
+
+  expect_failures = [var.persist_photo_bucket_name]
+}

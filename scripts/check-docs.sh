@@ -201,6 +201,20 @@ else
   node scripts/check-doc-refs.mjs || status=1
 fi
 
+# 9. 手順書でサーバーを止めるところ（stop だけ・disable して戻さない）。「手順の順番が自動で動くものと食いちがう」指摘が
+#    3 回出たので機械にした（2026-11-27）。部品は scripts/check-runbook.mjs。先に、わざと壊した例で部品が止まることを確かめる
+if command -v node >/dev/null 2>&1; then
+  if ! out=$(node --test scripts/check-runbook.test.mjs 2>&1); then
+    echo "NG: 手順書の検査の部品が、悪い例の表を通りません"
+    echo "$out" | tail -30
+    status=1
+  fi
+  node scripts/check-runbook.mjs || status=1
+else
+  echo "NG: node がないので、手順書の検査ができません"
+  status=1
+fi
+
 if [ "$status" -eq 0 ]; then
   echo "OK: 文書の一覧とリンクに食いちがいはありません"
 fi

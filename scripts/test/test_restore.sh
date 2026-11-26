@@ -1742,3 +1742,43 @@ INSERT INTO sqlite_sequence (name, seq) VALUES ('cooks', 1000000002), ('tips', 1
   assert_file_has "$RUN_LOG" "進んでいません" "理由が出ていない"
   assert_dir_empty_or_absent "$FAKE_STATE_DIR/restore-tmp" "restore-tmp/ に一時ファイルが残っている"
 }
+
+# R60（2026-11-27）：空の DB で始めるのは、バケットが完全に空のときだけ。写真用バケットも版の管理が有効なので、
+# バックアップ用と写真用の名前を入れちがえると「backups/cookshare.db の版が 0・版の管理は有効」を通ってしまう
+test_R60_empty_start_only_when_bucket_is_empty() {
+  describe "R60: backups/cookshare.db の版が 0 でも、バケットに何か 1 つでもある（版・削除の印）か、確かめられない（失敗・読めない返事）なら止まる（DB・印なし・鍵も札も書かない）。完全に空なら空の DB で始める。版があるときは全体を調べない"
+  new_ws
+  need_script restore || return 0
+  local mode
+  for mode in one_version one_marker broken_json not_object fail_denied; do
+    CTX="$mode"
+    reset_restore_state
+    reset_fake_logs
+    export FAKE_LIST_MODE=none_empty FAKE_LIST_ALL_MODE=$mode
+    run_script restore
+    assert_rc_nonzero
+    assert_no_db
+    assert_absent "$FAKE_STATE_DIR/.restore-done" "印ができている"
+    assert_events LIST_ALL 1
+    assert_events PUT 0
+    assert_events ACTIVE_PUT 0
+    assert_eq "$(count_in_file 'restore failed:' "$RUN_LOG")" "1" "restore failed の行数"
+  done
+  for mode in none_empty none_braces none_meta; do
+    CTX="$mode"
+    reset_restore_state
+    reset_fake_logs
+    export FAKE_LIST_MODE=none_empty FAKE_LIST_ALL_MODE=$mode
+    run_script restore
+    assert_empty_start
+    assert_events LIST_ALL 1
+  done
+  CTX="版がある"
+  reset_restore_state
+  reset_fake_logs
+  export FAKE_LIST_MODE=ok FAKE_LIST_ALL_MODE=one_version
+  prep_object
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_events LIST_ALL 0
+}

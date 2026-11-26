@@ -676,14 +676,15 @@ const (
 
 // sweepPhotos は、置き場の photos/ のうち、DB の photos.key にない物（孤児）で、作ってから 24 時間以上たった物を消す。
 // 戻しの印（.restore-done）が 24 時間より新しい（・読めない）あいだは、何も消さない（D10）。結果は 1 行のログ。
-// 置いている最中の物（行がまだない）は「できたて」なので、24 時間の条件で消さない（D10・P5）
+// 置いている最中の物（行がまだない）は「できたて」なので、24 時間の条件で消さない（D10・P5）。
+// 消す前に、DB が指しているのに置き場にない写真を数えて知らせる（戻した直後で消さない回も数える。消された写真は 7 日は戻せる）
 func sweepPhotos(ctx context.Context, store *Store, photos PhotoStore, clock Clock) {
 	now := clock.Now()
-	if wait, at, err := restoreWaiting(store, now); err != nil {
-		slog.Warn("写真の掃除をやめた（戻しの印を読めない）", "deleted", 0, "failed", 0, "err", err)
-		return
-	} else if wait {
-		slog.Info("写真の掃除（戻した直後なので、何も消さない）", "deleted", 0, "failed", 0, "restored_at", formatTS(at))
+	// 一覧より前に DB のキーを読む。一覧の前からあって、あとでもまだ指している物だけを「足りない」と数える
+	// （一覧の間に付いた写真・消えた写真を、まちがえて数えないため）
+	before, err := photoKeysInDB(store)
+	if err != nil {
+		slog.Warn("写真の掃除をやめた（DB の写真のキーを読めない）", "deleted", 0, "failed", 0, "err", err)
 		return
 	}
 	listCtx, cancel := context.WithTimeout(ctx, photoListTimeout)
@@ -696,6 +697,14 @@ func sweepPhotos(ctx context.Context, store *Store, photos PhotoStore, clock Clo
 	referenced, err := photoKeysInDB(store)
 	if err != nil {
 		slog.Warn("写真の掃除をやめた（DB の写真のキーを読めない）", "deleted", 0, "failed", 0, "err", err)
+		return
+	}
+	warnMissingPhotos(before, referenced, objs)
+	if wait, at, err := restoreWaiting(store, now); err != nil {
+		slog.Warn("写真の掃除をやめた（戻しの印を読めない）", "deleted", 0, "failed", 0, "err", err)
+		return
+	} else if wait {
+		slog.Info("写真の掃除（戻した直後なので、何も消さない）", "deleted", 0, "failed", 0, "restored_at", formatTS(at))
 		return
 	}
 	deleted, failed := 0, 0
@@ -719,6 +728,28 @@ func sweepPhotos(ctx context.Context, store *Store, photos PhotoStore, clock Clo
 		return
 	}
 	slog.Info("写真の掃除", "deleted", deleted, "failed", failed)
+}
+
+// photoMissingMessage は、足りない写真の知らせの文。infra/app/monitor.tf のフィルターがこの文を数える
+// （変えるなら両方。TestPhotos_Missing_AlarmFilterMatchesMessage が突き合わせる）
+const photoMissingMessage = "DB にある写真が置き場にありません"
+
+// warnMissingPhotos は、一覧の前と後の両方で DB が指しているのに、一覧にない写真を数えて 1 行の WARN にする。
+// キーは写真の URL になるので、ログには数だけを書く。戻し方は docs/infrastructure.md の 4.7
+func warnMissingPhotos(before, after map[string]bool, objs []photoObject) {
+	listed := make(map[string]bool, len(objs))
+	for _, o := range objs {
+		listed[o.key] = true
+	}
+	missing := 0
+	for k := range before {
+		if after[k] && !listed[k] {
+			missing++
+		}
+	}
+	if missing > 0 {
+		slog.Warn(photoMissingMessage, "missing", missing)
+	}
 }
 
 // restoreWaiting は、戻しの印が 24 時間より新しいか（時計より新しい印も「新しい」側＝消さない）。印がなければ false

@@ -115,6 +115,12 @@ resource "aws_s3_bucket_policy" "photos" {
       condition     = var.persist_photo_bucket_name != var.persist_bucket_name
       error_message = "persist_photo_bucket_name が persist_bucket_name と同じです。写真用バケットの名前を書いてください。"
     }
+
+    # app 自身のバケットは destroy で中身ごと消える（force_destroy）。写真を入れてはいけない
+    precondition {
+      condition     = var.persist_photo_bucket_name != local.programs_bucket_name && var.persist_photo_bucket_name != local.cf_logs_bucket_name
+      error_message = "persist_photo_bucket_name が、プログラム用か CloudFront のログ用の名前です。写真用バケットの名前を書いてください。"
+    }
   }
 }
 

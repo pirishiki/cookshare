@@ -118,6 +118,11 @@ resource "aws_s3_bucket" "photos" {
   # 利用者の写真は、手元のビルドからは作り直せない。destroy は止める（消すかどうかはユーザーが手で決める。5.1）
   lifecycle {
     prevent_destroy = true
+
+    precondition {
+      condition     = var.photo_bucket_name != var.bucket_name
+      error_message = "photo_bucket_name が bucket_name と同じです。写真用には別の名前を書いてください。"
+    }
   }
 }
 

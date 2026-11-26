@@ -254,3 +254,24 @@ run "PH2_photos_lifecycle" {
     error_message = "途中で止まった分割アップロードのかけらを 7 日で消す設定がない"
   }
 }
+
+# PH11：写真用の名前に「.」は使えない・バックアップ用と同じ名前は plan で止まる
+run "PH11_dot_in_photo_bucket_name_is_rejected" {
+  command = plan
+
+  variables {
+    photo_bucket_name = "cookshare.photos"
+  }
+
+  expect_failures = [var.photo_bucket_name]
+}
+
+run "PH11_same_name_as_backup_is_rejected" {
+  command = plan
+
+  variables {
+    photo_bucket_name = "cookshare-backup-test"
+  }
+
+  expect_failures = [aws_s3_bucket.photos]
+}

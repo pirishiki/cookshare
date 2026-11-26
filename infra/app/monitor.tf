@@ -58,6 +58,34 @@ resource "aws_cloudwatch_log_metric_filter" "server_failed" {
   }
 }
 
+# backup.sh が上げられなかったときの「backup failed」の行を数える。作り直しが途中で止まると、新しい EC2 の backup ok で
+# backup_missing が黙り、古い EC2（利用者の書き込みを受けている）の失敗だけが出るので、これで知らせる（docs/infrastructure.md の 5.3 の 3b）
+resource "aws_cloudwatch_log_metric_filter" "backup_failed" {
+  name           = "cookshare-backup-failed"
+  log_group_name = aws_cloudwatch_log_group.app.name
+  pattern        = "${local.script_line_prefix}backup failed%"
+
+  metric_transformation {
+    name      = "BackupFailed"
+    namespace = local.metric_namespace
+    value     = "1"
+  }
+}
+
+# アプリの掃除が「DB にある写真が置き場にありません」を出した行（JSON のログ）を数える。msg の欄がちょうどこの文の行だけ
+# （利用者が URL に同じ言葉を書いても、path の欄なので数えない）。文は backend/photos.go の photoMissingMessage と同じ
+resource "aws_cloudwatch_log_metric_filter" "photo_missing" {
+  name           = "cookshare-photo-missing"
+  log_group_name = aws_cloudwatch_log_group.app.name
+  pattern        = "{ $.msg = \"DB にある写真が置き場にありません\" }"
+
+  metric_transformation {
+    name      = "PhotoMissing"
+    namespace = local.metric_namespace
+    value     = "1"
+  }
+}
+
 # 知らせの先。メールアドレスは変数（Git に入れない）。購読の確認メールはユーザーが承認する
 # Trivy の指摘のうち「わざと」のもの（理由）
 #   AVD-AWS-0095（SNS の暗号化なし）：AWS 管理のキー（aws/sns）で暗号化すると、そのキーのポリシーが
@@ -112,6 +140,35 @@ resource "aws_cloudwatch_metric_alarm" "server_failed" {
   metric_name         = "ServerFailed"
   statistic           = "Sum"
   period              = 60
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+# 次の 2 つは毎時くり返し出る行なので、2 時間の中に 1 件以上で鳴らす（続く間は鳴ったままで、メールは鳴り始めの 1 通）
+resource "aws_cloudwatch_metric_alarm" "backup_failed" {
+  alarm_name          = "cookshare-backup-failed"
+  alarm_description   = "CookShare: backup failed の行が出た。EC2 の作り直しの途中なら、terraform apply をやり直す前に docs/infrastructure.md の 5.3 の 3b を読む。それ以外は backup.log を見る"
+  namespace           = local.metric_namespace
+  metric_name         = "BackupFailed"
+  statistic           = "Sum"
+  period              = 7200
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "photo_missing" {
+  alarm_name          = "cookshare-photo-missing"
+  alarm_description   = "CookShare: DB にある写真が置き場にない。消されてから 7 日で戻せなくなる。docs/infrastructure.md の 4.7"
+  namespace           = local.metric_namespace
+  metric_name         = "PhotoMissing"
+  statistic           = "Sum"
+  period              = 7200
   evaluation_periods  = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 1

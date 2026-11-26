@@ -568,6 +568,19 @@ if [ "$N_ANY" -eq 0 ]; then
   if [ "$VSTATUS" != "Enabled" ]; then
     die "版が 1 つもありませんが、バケットのバージョン管理が Enabled ではありません（状態: ${VSTATUS:-なし}）。データが消えた状態を「最初のデプロイ」と取り違えないため、空の DB では始めません"
   fi
+  # バケットが完全に空かも確かめる。写真用バケットも版の管理が有効なので、バックアップ用と写真用の名前を
+  # 入れちがえると、ここまで全部通って空の DB で始まってしまう。このバケットに入るのは backups/ だけなので、
+  # 最初のデプロイなら版も削除マーカーも 1 つもない（1 件だけ調べる）
+  run_aws "$AWS_TIMEOUT" s3api list-object-versions --bucket "$BUCKET" --no-paginate --max-keys 1 --output json \
+    || die "バケット全体の一覧を取れませんでした（空かを確かめられないので、空の DB では始めません）$(aws_reason)"
+  if [ -n "${AWS_OUT//[[:space:]]/}" ]; then
+    N_ALL="$(sq :memory: "WITH s(j) AS (SELECT '$(sql_quote "$AWS_OUT")') SELECT CASE WHEN NOT json_valid(j) THEN 'invalid' WHEN json_type(j) <> 'object' THEN 'invalid' ELSE coalesce(json_array_length(j, '\$.Versions'), 0) + coalesce(json_array_length(j, '\$.DeleteMarkers'), 0) END FROM s;")" \
+      || die "バケット全体の一覧を読めませんでした"
+    is_number "${N_ALL:-}" || die "バケット全体の一覧を JSON として読めませんでした（空かを確かめられないので、空の DB では始めません）"
+    if [ "$N_ALL" -ne 0 ]; then
+      die "$KEY の版はありませんが、バケット（$BUCKET）は空ではありません。バックアップ用バケットの名前がまちがっていないかを確かめてください（写真用と入れちがえていないか）。空の DB では始めません"
+    fi
+  fi
   # 0 バイトの DB を置く（サーバーの unit は DB のファイルがあるときだけ起動する。表はサーバーが作る）。
   # 0 バイトの DB には refresh_tokens の表がないので、置いたあとの「全員ログアウト」の確かめは対象外（7.1）
   EMPTY_DB="$TMP_DIR/empty.db"
