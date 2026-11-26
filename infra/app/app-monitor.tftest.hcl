@@ -320,3 +320,18 @@ run "M7_photo_missing_alarm" {
     error_message = "写真が足りないアラームが「2 時間に 1 件以上で鳴る・データなしは鳴らさない・SNS へ」ではない"
   }
 }
+
+# M8：写真の掃除を途中でやめた行で、1 回で鳴る。サーバーの文と同じことは backend の TestPhotos_SweepAborted_AlarmFilterMatchesMessage
+run "M8_photo_sweep_aborted_alarm" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.photo_sweep_aborted.log_group_name == aws_cloudwatch_log_group.app.name && aws_cloudwatch_log_metric_filter.photo_sweep_aborted.pattern == "{ $.msg = \"写真の掃除をやめた\" }" && one(aws_cloudwatch_log_metric_filter.photo_sweep_aborted.metric_transformation).value == "1"
+    error_message = "掃除をやめた行を、msg の欄で数えるフィルターがない"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.photo_sweep_aborted.metric_name == one(aws_cloudwatch_log_metric_filter.photo_sweep_aborted.metric_transformation).name && aws_cloudwatch_metric_alarm.photo_sweep_aborted.namespace == one(aws_cloudwatch_log_metric_filter.photo_sweep_aborted.metric_transformation).namespace && aws_cloudwatch_metric_alarm.photo_sweep_aborted.statistic == "Sum" && aws_cloudwatch_metric_alarm.photo_sweep_aborted.period == 7200 && aws_cloudwatch_metric_alarm.photo_sweep_aborted.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.photo_sweep_aborted.threshold == 1 && aws_cloudwatch_metric_alarm.photo_sweep_aborted.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.photo_sweep_aborted.treat_missing_data == "notBreaching" && join(",", tolist(aws_cloudwatch_metric_alarm.photo_sweep_aborted.alarm_actions)) == aws_sns_topic.alerts.arn
+    error_message = "掃除をやめたアラームが「1 件で鳴る・データなしは鳴らさない・SNS へ」ではない"
+  }
+}

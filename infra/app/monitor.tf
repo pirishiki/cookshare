@@ -86,6 +86,20 @@ resource "aws_cloudwatch_log_metric_filter" "photo_missing" {
   }
 }
 
+# アプリの掃除が、一覧・DB・戻しの印を読めずに途中でやめた行を数える。続くと孤児が残り、「写真が置き場にない」も数えられない。
+# 文は backend/photos.go の photoSweepAbortedMessage と同じ（サーバーを止めて打ち切った回は、別の文なので数えない）
+resource "aws_cloudwatch_log_metric_filter" "photo_sweep_aborted" {
+  name           = "cookshare-photo-sweep-aborted"
+  log_group_name = aws_cloudwatch_log_group.app.name
+  pattern        = "{ $.msg = \"写真の掃除をやめた\" }"
+
+  metric_transformation {
+    name      = "PhotoSweepAborted"
+    namespace = local.metric_namespace
+    value     = "1"
+  }
+}
+
 # 知らせの先。メールアドレスは変数（Git に入れない）。購読の確認メールはユーザーが承認する
 # Trivy の指摘のうち「わざと」のもの（理由）
 #   AVD-AWS-0095（SNS の暗号化なし）：AWS 管理のキー（aws/sns）で暗号化すると、そのキーのポリシーが
@@ -167,6 +181,21 @@ resource "aws_cloudwatch_metric_alarm" "photo_missing" {
   alarm_description   = "CookShare: DB にある写真が置き場にない。消されてから 7 日で戻せなくなる。docs/infrastructure.md の 4.7"
   namespace           = local.metric_namespace
   metric_name         = "PhotoMissing"
+  statistic           = "Sum"
+  period              = 7200
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+# 1 回で鳴らす（2026-11-27 にユーザーが決定）。一時的な失敗 1 回でもメールが来て、次の 2 時間に出なければ OK に戻る
+resource "aws_cloudwatch_metric_alarm" "photo_sweep_aborted" {
+  alarm_name          = "cookshare-photo-sweep-aborted"
+  alarm_description   = "CookShare: 写真の掃除が途中でやめた。app.log の「写真の掃除をやめた」の reason と err を見る。続く間は、写真が消えても気づけない。docs/photo-design.md の 4 節"
+  namespace           = local.metric_namespace
+  metric_name         = "PhotoSweepAborted"
   statistic           = "Sum"
   period              = 7200
   evaluation_periods  = 1

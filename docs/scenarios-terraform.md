@@ -47,6 +47,7 @@
 | PH12 | バケットの役割の目印 | persist がタグを付け（persist のテストは P13）、app は役割のタグで探した中にないバケット（入れちがえ・タグなし）を plan で止める。決まりは infrastructure.md の 3.3 節の「バケットの役割の目印」 | test（本物の AWS では未確認） |
 | M6 | バックアップの失敗の知らせ | `backup failed` の行を数え、2 時間に 1 件で鳴る | test |
 | M7 | 写真が足りない知らせ | アプリの JSON の `msg` で数え、2 時間に 1 件で鳴る。文はサーバーと同じ | test（Go・Terraform） |
+| M8 | 写真の掃除をやめた知らせ | アプリの JSON の `msg` で数え、1 件で鳴る。文はサーバーと同じ。サーバーを止めて打ち切った回は数えない | test（Go・Terraform） |
 
 ## 3. app：入口と通路（CloudFront・門番）
 

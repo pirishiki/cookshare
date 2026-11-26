@@ -684,24 +684,24 @@ func sweepPhotos(ctx context.Context, store *Store, photos PhotoStore, clock Clo
 	// （一覧の間に付いた写真・消えた写真を、まちがえて数えないため）
 	before, err := photoKeysInDB(store)
 	if err != nil {
-		slog.Warn("写真の掃除をやめた（DB の写真のキーを読めない）", "deleted", 0, "failed", 0, "err", err)
+		abortSweep(ctx, "DB の写真のキーを読めない", err)
 		return
 	}
 	listCtx, cancel := context.WithTimeout(ctx, photoListTimeout)
 	objs, err := photos.List(listCtx)
 	cancel()
 	if err != nil {
-		slog.Warn("写真の掃除をやめた（置き場の一覧を読めない）", "deleted", 0, "failed", 0, "err", err)
+		abortSweep(ctx, "置き場の一覧を読めない", err)
 		return
 	}
 	referenced, err := photoKeysInDB(store)
 	if err != nil {
-		slog.Warn("写真の掃除をやめた（DB の写真のキーを読めない）", "deleted", 0, "failed", 0, "err", err)
+		abortSweep(ctx, "DB の写真のキーを読めない", err)
 		return
 	}
 	warnMissingPhotos(before, referenced, objs)
 	if wait, at, err := restoreWaiting(store, now); err != nil {
-		slog.Warn("写真の掃除をやめた（戻しの印を読めない）", "deleted", 0, "failed", 0, "err", err)
+		abortSweep(ctx, "戻しの印を読めない", err)
 		return
 	} else if wait {
 		slog.Info("写真の掃除（戻した直後なので、何も消さない）", "deleted", 0, "failed", 0, "restored_at", formatTS(at))
@@ -728,6 +728,22 @@ func sweepPhotos(ctx context.Context, store *Store, photos PhotoStore, clock Clo
 		return
 	}
 	slog.Info("写真の掃除", "deleted", deleted, "failed", failed)
+}
+
+// photoSweepAbortedMessage は、掃除を途中でやめた知らせの文。infra/app/monitor.tf のフィルターがこの文を数え、1 回でアラームが鳴る
+// （読めないのが続くと、孤児が残るうえに「写真が置き場にない」も数えられず、黙ったままになる）。
+// 変えるなら両方。TestPhotos_SweepAborted_AlarmFilterMatchesMessage が突き合わせる。掃除を途中でやめる所は、必ず abortSweep を通す
+const photoSweepAbortedMessage = "写真の掃除をやめた"
+
+// abortSweep は、掃除を途中でやめた 1 行を出す。サーバーを止める合図（ctx の終わり）が先なら、故障ではないので、
+// アラームが数えない文にする（新しい版を出すたびに鳴らさない）。掃除の中の時間切れ（一覧の 5 分）は ctx が生きているので知らせる
+func abortSweep(ctx context.Context, reason string, err error) {
+	// 合図が出ていても、原因が打ち切りでない失敗（DB・戻しの印が読めない）は故障なので知らせる
+	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		slog.Info("写真の掃除を中断した（サーバーを止める）", "deleted", 0, "failed", 0, "reason", reason, "err", err)
+		return
+	}
+	slog.Warn(photoSweepAbortedMessage, "deleted", 0, "failed", 0, "reason", reason, "err", err)
 }
 
 // photoMissingMessage は、足りない写真の知らせの文。infra/app/monitor.tf のフィルターがこの文を数える
