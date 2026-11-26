@@ -4,7 +4,7 @@
 
 **テストの方法**：`terraform test`（Terraform の標準のテスト）。`mock_provider "aws"` で AWS の代わりの偽物を使い、`command = apply`（偽の provider なので何も作られない。plan だと arn などが「あとで決まる」になり中身が読めないため）で「作る設計図の中身」だけを確かめる。AWS には何もしない。確かめられないもの（`lifecycle` の `prevent_destroy`・`ignore_changes`・`depends_on`）は、設計図のファイルを読む検査（`grep` の script）で補う（表の「方法」の列）。本物の AWS での動きは 1-5。
 
-作るもの：`infra/persist/`（バックアップ用の S3）、`infra/app/`（それ以外すべて）、`infra/.tflint.hcl`、`.gitignore` への追加、CI の `terraform test`。
+作るもの：`infra/persist/`（バックアップ用と写真用の S3）、`infra/app/`（それ以外すべて）、`infra/.tflint.hcl`、`.gitignore` への追加、CI の `terraform test`。
 
 ## 1. 置き場所・秘密（台帳の事故を防ぐ）
 
@@ -26,6 +26,22 @@
 | P5 | バケット名 | 変数で受ける（既定値なし）。**output で名前を出す**（app が同じ名前を `data` で探すため。名前は 1 か所の決め） | test |
 | P6 | 作り直し・2 回 apply | バージョン管理を `Suspended` にする設定が入っていない・時刻や乱数を使わない（test＋script）。**「2 回目の plan が No changes」は偽の provider では確かめられない**ので、1-5 で `terraform plan` を 2 回動かして確かめる（infrastructure.md 3.1。PR⑩ レビュー #12 で、見かけ倒しだったテストの名前と文を直した） | test＋script＋1-5 |
 | P7 | アプリの destroy と persist | persist の設計図が app の資源を参照しない（逆向きの依存なし） | script |
+
+### 写真（3-5。2026-11-27）
+
+決まりの本体は [infrastructure.md](infrastructure.md) の 3 節と [photo-design.md](photo-design.md) の 6 節。本物の AWS でしか分からないことは、infrastructure.md の 3.1 節の写真の行。
+
+| # | 場面 | 期待 | 方法 |
+| --- | --- | --- | --- |
+| PH1 | 写真用バケットの中身 | 名前は変数（バックアップ用と別）。バージョン管理 `Enabled`・SSE-S3・公開ブロック 4 つ・output | test |
+| PH2 | 消した写真の残し方 | 古い版は 7 日で消す（数で残さない）。今の版を日数で消さない。削除の印は片づける。分割アップロードのかけらは 7 日 | test |
+| PH3 | app が写真用を探す | 変数の名前で `data` を引く | test |
+| PH4 | 名前の取りちがえ | バックアップ用と同じ名前は plan で止まる | test |
+| PH5 | EC2 の権限 | `photos/*` の Put・Delete と、`photos/*` の一覧だけ。Delete はほかに付かない | test |
+| PH6 | CloudFront | `/photos/*` だけが S3（OAC）。GET・HEAD・HTTPS・安全のヘッダー・オリジンリクエストポリシーなし。ほかの道はアプリ | test |
+| PH7 | バケットポリシー | この配信にだけ `photos/*` の GetObject。HTTP は断る。ほかの許可なし | test |
+| PH8 | サーバーの設定 | unit に置き場の S3 の 2 つの環境変数。`COOKSHARE_PHOTO_DIR` は付けない | test |
+| PH9 | test で見られないもの | 写真用の `prevent_destroy`（2 つ）・persist のポリシーはバックアップ用だけ・削除の印の片づけは写真用の 1 行だけ | script |
 
 ## 3. app：入口と通路（CloudFront・門番）
 
@@ -133,7 +149,7 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 | app の apply の途中で止まる | 変えない | 一部だけ作られた | 変わらない | 台帳に残るので、もう一度 apply できる（1-5 では、apply の途中で止まる場面は起きなかったので未確認。VPC オリジンの 409 のあと、もう一度 apply（`-replace`）で回復できたことは確認した） |
 | 別の変更の apply に、思わぬ EC2 の作り直しが混ざる（`aws_instance.app must be replaced`） | 変えない | EC2 が消えて作り直される | 残る | **apply の前に plan で確かめる**。あれば、先に 5.2 の 2（止める→unit で 1 回取る→`snapshot-at` を確かめる）をしてから apply（infrastructure.md 5.4。PR⑩ レビュー #6） |
 | 最初の起動の準備（user_data）が止まった | 変えない | EC2 はあるがサーバーなし | 変わらない | `restore failed: setup:` で知らせる。原因を直して（プログラムを置くなど）から `terraform apply -replace=aws_instance.app`（データはまだない。infrastructure.md 5.4。PR⑩ レビュー #2） |
-| `user_data.sh.tftpl`・`persist_bucket_name` を変える | 変えない | `ignore_changes` で EC2 は変わらない（unit は古いまま。IAM だけ変わる） | 残る | **5.3 で作り直す**（script だけなら 5.2 の 4。PR⑩ レビュー #7） |
+| `user_data.sh.tftpl`・`persist_bucket_name`・`persist_photo_bucket_name` を変える | 変えない | `ignore_changes` で EC2 は変わらない（unit は古いまま。IAM だけ変わる） | 残る | **5.3 で作り直す**（script だけなら 5.2 の 4。PR⑩ レビュー #7） |
 | destroy が途中で止まる | 変えない | 一部だけ消えた | 残る | もう一度 `terraform destroy`。読み直しで止まるときは `terraform destroy -refresh=false`（infrastructure.md 5.1。PR⑩ レビュー #15） |
 
 ## 8. 手順 × 自動処理（checklist 3.）

@@ -256,7 +256,19 @@ text_has "P3 バックアップ用バケットに prevent_destroy = true" "$back
 versioning_block="$(block 'resource "aws_s3_bucket_versioning" "backup" {' "${PERSIST_TF[@]}")"
 text_has "P3 バックアップ用のバージョン管理にも prevent_destroy = true" "$versioning_block" 'prevent_destroy[[:space:]]*=[[:space:]]*true'
 # 削除マーカーを掃除すると、「消された」跡がなくなり、戻しが最初のデプロイと取り違える（PR⑩ レビュー #3）
-absent "P2 削除マーカーの掃除（expired_object_delete_marker）を書かない" 'expired_object_delete_marker' "${PERSIST_TF[@]}"
+backup_lifecycle="$(block 'resource "aws_s3_bucket_lifecycle_configuration" "backup" {' "${PERSIST_TF[@]}" | grep -v '^[[:space:]]*#')"
+text_lacks "P2 バックアップ用で、削除マーカーの掃除（expired_object_delete_marker）を書かない" "$backup_lifecycle" 'expired_object_delete_marker'
+# 写真（3-5）：写真用だけは削除の印を片づける。設定全体で 1 行（バックアップ用に別の形で足されないように、数でも縛る）
+n="$(cat "${PERSIST_TF[@]}" | grep -vE '^[[:space:]]*(#|//)' | grep -cE 'expired_object_delete_marker')"
+if [ "$n" = 1 ]; then pass "P2 削除マーカーの掃除は persist 全体で 1 行（写真用）"; else fail "P2 削除マーカーの掃除が persist に $n 行ある（写真用の 1 行だけ）"; fi
+# 写真用バケット：利用者の写真は作り直せないので destroy を止める（terraform test は lifecycle を見られない）
+photos_block="$(block 'resource "aws_s3_bucket" "photos" {' "${PERSIST_TF[@]}")"
+text_has "PH9 写真用バケットに prevent_destroy = true" "$photos_block" 'prevent_destroy[[:space:]]*=[[:space:]]*true'
+photos_versioning="$(block 'resource "aws_s3_bucket_versioning" "photos" {' "${PERSIST_TF[@]}")"
+text_has "PH9 写真用のバージョン管理にも prevent_destroy = true" "$photos_versioning" 'prevent_destroy[[:space:]]*=[[:space:]]*true'
+# 写真用のポリシーは app 側（1 つのバケットにポリシーは 1 つだけ。2 か所で書くと上書きし合う）
+n="$(cat "${PERSIST_TF[@]}" | grep -cE '^resource[[:space:]]+"aws_s3_bucket_policy"')"
+if [ "$n" = 1 ]; then pass "PH9 persist のバケットポリシーはバックアップ用の 1 つだけ"; else fail "PH9 persist のバケットポリシーが $n 個（写真用のポリシーは infra/app が付ける）"; fi
 present "P5 persist が output \"bucket_name\" を出す" '^output[[:space:]]+"bucket_name"' "${PERSIST_TF[@]}"
 absent "P6 バージョン管理を Suspended・Disabled にする設定がない" 'status[[:space:]]*=[[:space:]]*"(Suspended|Disabled)"' "${PERSIST_TF[@]}"
 absent "P6 毎回ちがう値を出すもの（timestamp・uuid・random_・plantimestamp）がない（persist と app）" '(timestamp|plantimestamp|uuid|uuidv5)\(|random_' "${ALL_TF[@]}"

@@ -84,6 +84,24 @@ resource "aws_iam_role_policy" "app" {
           StringLike = { "s3:prefix" = ["programs/*"] }
         }
       },
+      # 写真：photos/ の下に置く・消すだけ。読むのは CloudFront（storage.tf のバケットポリシー）。
+      # 古い版を消す権限（DeleteObjectVersion）は付けない（DeleteObject は削除の印を付けるだけで、7 日は戻せる）
+      {
+        Sid      = "PhotosWriteDelete"
+        Effect   = "Allow"
+        Action   = ["s3:PutObject", "s3:DeleteObject"]
+        Resource = ["${data.aws_s3_bucket.photos.arn}/photos/*"]
+      },
+      # 写真の掃除の一覧（ListObjectsV2。prefix は photos/）
+      {
+        Sid      = "PhotosList"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = [data.aws_s3_bucket.photos.arn]
+        Condition = {
+          StringLike = { "s3:prefix" = ["photos/*"] }
+        }
+      },
       # 空の DB で始める前に、バックアップ用のバージョン管理が Enabled かを確かめる（4.2 の 1）
       {
         Sid      = "BackupsVersioningStatus"

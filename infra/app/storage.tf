@@ -76,6 +76,48 @@ resource "aws_s3_bucket_policy" "programs" {
   depends_on = [aws_s3_bucket_public_access_block.programs]
 }
 
+# ---------------------------------------------------------------- 写真用（バケットは persist。ここはポリシーだけ）
+# CloudFront（この配信だけ）に photos/* を読ませる。配信の番号が要るので app 側で付ける。
+# app を destroy すると、このポリシーも消える（バケットは公開ブロックで非公開のまま。HTTP を断る文は、次の apply で戻る）。
+# 公開ブロックは persist が先に付けている。Principal がサービスで SourceArn を絞るので「公開」には当たらない
+resource "aws_s3_bucket_policy" "photos" {
+  bucket = data.aws_s3_bucket.photos.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "AllowThisCloudFrontRead"
+        Effect    = "Allow"
+        Principal = { Service = "cloudfront.amazonaws.com" }
+        Action    = "s3:GetObject"
+        Resource  = "${data.aws_s3_bucket.photos.arn}/photos/*"
+        Condition = {
+          StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.main.arn }
+        }
+      },
+      {
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = [data.aws_s3_bucket.photos.arn, "${data.aws_s3_bucket.photos.arn}/*"]
+        Condition = {
+          Bool = { "aws:SecureTransport" = "false" }
+        }
+      }
+    ]
+  })
+
+  lifecycle {
+    # 同じ名前を書くと、バックアップ用のポリシーを上書きしてしまう
+    precondition {
+      condition     = var.persist_photo_bucket_name != var.persist_bucket_name
+      error_message = "persist_photo_bucket_name が persist_bucket_name と同じです。写真用バケットの名前を書いてください。"
+    }
+  }
+}
+
 # ---------------------------------------------------------------- CloudFront のログ用（14 日で消える）
 # 旧式の標準ログは ACL で書き込むので、Object Ownership は BucketOwnerPreferred（ACL を有効）にする（D7）。
 # Trivy の指摘のうち「わざと」のもの（理由）

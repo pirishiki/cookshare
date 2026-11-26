@@ -11,6 +11,11 @@ data "aws_s3_bucket" "backup" {
   bucket = var.persist_bucket_name
 }
 
+# 写真用 S3 も persist が作る（ここでは名前で探すだけ。作らない・消さない）
+data "aws_s3_bucket" "photos" {
+  bucket = var.persist_photo_bucket_name
+}
+
 locals {
   region     = "ap-southeast-2"
   account_id = data.aws_caller_identity.current.account_id

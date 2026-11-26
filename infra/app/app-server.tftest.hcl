@@ -46,6 +46,15 @@ mock_provider "aws" {
       bucket_domain_name = "cookshare-backup-test.s3.amazonaws.com"
     }
   }
+  # 写真用バケット（data が 2 つになったので、写真のほうは別の値にする。同じ値だと IAM の確かめが混ざる）
+  override_data {
+    target = data.aws_s3_bucket.photos
+    values = {
+      id                          = "cookshare-photos-test"
+      arn                         = "arn:aws:s3:::cookshare-photos-test"
+      bucket_regional_domain_name = "cookshare-photos-test.s3.ap-southeast-2.amazonaws.com"
+    }
+  }
   mock_data "aws_caller_identity" {
     defaults = {
       account_id = "123456789012"
@@ -77,9 +86,10 @@ mock_provider "aws" {
 }
 
 variables {
-  persist_bucket_name = "cookshare-backup-test"
-  alert_email         = "alerts@example.invalid"
-  ami_id              = "ami-0123456789abcdef0"
+  persist_bucket_name       = "cookshare-backup-test"
+  persist_photo_bucket_name = "cookshare-photos-test"
+  alert_email               = "alerts@example.invalid"
+  ami_id                    = "ami-0123456789abcdef0"
 }
 
 # E1：EC2 の型と CPU クレジット
@@ -266,7 +276,7 @@ run "E9_iam_s3_list_and_versioning" {
   }
 
   assert {
-    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : contains(flatten([s.Action]), "s3:ListBucketVersions") && can(regex("\"StringLike(IfExists)?\"", jsonencode(s.Condition))) && can(regex("\"s3:prefix\"", jsonencode(s.Condition))) if contains(flatten([s.Action]), "s3:ListBucket")])
+    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : contains(flatten([s.Action]), "s3:ListBucketVersions") && can(regex("\"StringLike(IfExists)?\"", jsonencode(s.Condition))) && can(regex("\"s3:prefix\"", jsonencode(s.Condition))) if contains(flatten([s.Action]), "s3:ListBucket") && !contains(flatten([s.Resource]), "arn:aws:s3:::cookshare-photos-test")])
     error_message = "s3:ListBucket の Statement に、ListBucketVersions がない、または s3:prefix の StringLike の条件がない"
   }
 
@@ -305,8 +315,14 @@ run "E9_iam_s3_forbidden" {
   }
 
   assert {
-    condition     = !contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Action]), "s3:GetObjectVersion") && !contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Action]), "s3:DeleteObject") && !contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Action]), "s3:DeleteObjectVersion")
-    error_message = "s3:GetObjectVersion・DeleteObject・DeleteObjectVersion のどれかが付いている（古い版を読む・消す権限は持たせない決め）"
+    condition     = !contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Action]), "s3:GetObjectVersion") && !contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Action]), "s3:DeleteObjectVersion")
+    error_message = "s3:GetObjectVersion・DeleteObjectVersion のどちらかが付いている（古い版を読む・消す権限は持たせない決め）"
+  }
+
+  # DeleteObject は写真の photos/* にだけ（3-5。バックアップ・プログラムは消せない）
+  assert {
+    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : join(",", flatten([s.Resource])) == "arn:aws:s3:::cookshare-photos-test/photos/*" if contains(flatten([s.Action]), "s3:DeleteObject")])
+    error_message = "s3:DeleteObject が、写真の photos/* 以外にも付いている"
   }
 
   assert {

@@ -50,6 +50,15 @@ mock_provider "aws" {
       bucket_domain_name = "cookshare-backup-test.s3.amazonaws.com"
     }
   }
+  # 写真用バケット（data が 2 つになったので、写真のほうは別の値にする。同じ値だと IAM の確かめが混ざる）
+  override_data {
+    target = data.aws_s3_bucket.photos
+    values = {
+      id                          = "cookshare-photos-test"
+      arn                         = "arn:aws:s3:::cookshare-photos-test"
+      bucket_regional_domain_name = "cookshare-photos-test.s3.ap-southeast-2.amazonaws.com"
+    }
+  }
   mock_data "aws_caller_identity" {
     defaults = {
       account_id = "123456789012"
@@ -81,9 +90,10 @@ mock_provider "aws" {
 }
 
 variables {
-  persist_bucket_name = "cookshare-backup-test"
-  alert_email         = "alerts@example.invalid"
-  ami_id              = "ami-0123456789abcdef0"
+  persist_bucket_name       = "cookshare-backup-test"
+  persist_photo_bucket_name = "cookshare-photos-test"
+  alert_email               = "alerts@example.invalid"
+  ami_id                    = "ami-0123456789abcdef0"
 }
 
 # U1：set -x を使わない。JWT_SECRET の値が user_data にない（root が /run/cookshare.env に書く）

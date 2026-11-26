@@ -260,6 +260,8 @@ Group=cookshare
 Environment=AWS_DEFAULT_REGION=ap-southeast-2
 Environment=COOKSHARE_DB=/var/lib/cookshare/cookshare.db
 Environment=COOKSHARE_ADDR=:8080
+Environment=COOKSHARE_PHOTO_BUCKET=${photo_bucket}
+Environment=COOKSHARE_PHOTO_REGION=${region}
 EnvironmentFile=-/run/cookshare.env
 ExecStartPre=+/usr/local/sbin/cookshare-write-env
 ExecStart=/usr/local/bin/cookshare

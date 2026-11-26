@@ -10,6 +10,16 @@ variable "persist_bucket_name" {
   }
 }
 
+variable "persist_photo_bucket_name" {
+  description = "infra/persist が作った写真用 S3 バケットの名前（persist の output photo_bucket_name と同じ）。persist_bucket_name と同じく変えない値（unit に書くので、IAM だけ変わるとずれる）"
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.persist_photo_bucket_name))
+    error_message = "S3 のバケット名は、小文字の英数字・「.」・「-」で 3〜63 字にしてください。"
+  }
+}
+
 variable "alert_email" {
   description = "失敗の知らせ（バックアップが止まった・戻しに失敗した）を受け取るメールアドレス。apply のあと届く確認のメールを承認する"
   type        = string
