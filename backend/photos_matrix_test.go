@@ -127,7 +127,7 @@ var (
 		{"ある", []string{rcExists}}, {"消えた（404）", []string{rcGone}}, {"送っている間に消えた", []string{rcVanish}},
 	}
 	phSits = []phItem{
-		{"そのまま", []string{sSame}}, {"同じ札の 2 回目", []string{sSecond}}, {"送っている間に離れた", []string{sLeave}},		{"人が変わった", []string{sOtherUser}}, {"替えている間に別の替え", []string{sConcurrent}},
+		{"そのまま", []string{sSame}}, {"同じ札の 2 回目", []string{sSecond}}, {"送っている間に離れた", []string{sLeave}}, {"人が変わった", []string{sOtherUser}}, {"替えている間に別の替え", []string{sConcurrent}},
 		{sDBFail, []string{sDBFail}}, {sNoPlaceDoc, []string{sNoPlace}}, {sStuckDel, []string{sStuckDel}}, {sSweep, []string{sSweep}}, {"バックアップから戻した直後", []string{sRestore}},
 		{sRate, []string{sRate}}, {sColl, []string{sColl}}, {sFull, []string{sFull}}, {sFits, []string{sFits}}, {sOtherKey, []string{sOtherKey}},
 	}

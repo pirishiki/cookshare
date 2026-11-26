@@ -110,19 +110,37 @@ func photoSizeOK(w, h int) bool {
 // 見出しがちがう・ない物は落とす：JFXX〔埋め込みサムネイルに位置情報つき JPEG が入りうる〕・MPF など）。
 // ほかは全部落とす：APP1（EXIF・XMP）・APP3〜APP13・APP15・COM（コメント）・JPGn など、中に何が入るか分からない物。
 // 長さを持たないマーカー（TEM・RST）と EOI は、stripJPEG が先に扱う
-func jpegKept(marker byte, payload []byte) bool {
+// APP0（JFIF）と APP14（Adobe）は、既知の長さだけ通す（許可した物も、既知の長さの後ろの自由な内容を残さない。VP8X の切り詰めと同じ形）：
+// APP0 は JFIF 本体の 14 バイト（`JFIF\0`・版 2・単位 1・密度 4・サムネイルの幅 tx と高さ ty）だけを残し、サムネイル（tx×ty）は落として tx・ty を 0 に書き直す。
+// APP14 は 12 バイト（`Adobe`・版 2・flags0 2・flags1 2・transform 1）だけを残す。どちらも、それより短い物は落とす。
+// APP2（ICC）は長さが決まっていない（プロファイル本体）ので、見出しだけを見る。
+// 返す payload が、書き出す中身（書き出すときに長さの 2 バイトを付け直す）
+func jpegKept(marker byte, payload []byte) (kept []byte, ok bool) {
 	switch marker {
 	case 0xE0: // APP0：JFIF だけ（JFXX は落とす。埋め込みサムネイルに、位置情報つきの JPEG が入りうる）
-		return bytes.HasPrefix(payload, []byte("JFIF\x00"))
+		if len(payload) < jfifBodyLen || !bytes.HasPrefix(payload, []byte("JFIF\x00")) {
+			return nil, false
+		}
+		kept = append([]byte{}, payload[:jfifBodyLen]...)
+		kept[jfifBodyLen-2], kept[jfifBodyLen-1] = 0, 0 // サムネイルの幅・高さ（サムネイルは落とすので 0）
+		return kept, true
 	case 0xE2: // APP2：ICC プロファイルだけ（MPF など、ほかの用途の APP2 は落とす）
-		return bytes.HasPrefix(payload, []byte("ICC_PROFILE\x00"))
+		return payload, bytes.HasPrefix(payload, []byte("ICC_PROFILE\x00"))
 	case 0xEE: // APP14：Adobe の色の印だけ
-		return bytes.HasPrefix(payload, []byte("Adobe"))
+		if len(payload) < adobeBodyLen || !bytes.HasPrefix(payload, []byte("Adobe")) {
+			return nil, false
+		}
+		return payload[:adobeBodyLen], true
 	case 0xDB, 0xC4, 0xCC, 0xDA, 0xDD, 0xDC: // DQT・DHT・DAC・SOS・DRI・DNL
-		return true
+		return payload, true
 	}
-	return jpegIsSOF(marker)
+	return payload, jpegIsSOF(marker)
 }
+
+const (
+	jfifBodyLen  = 14 // APP0 の JFIF 本体
+	adobeBodyLen = 12 // APP14 の Adobe
+)
 
 // jpegIsSOF は、縦横を持つ SOF のマーカーか（C0〜CF のうち、DHT〔C4〕・JPG〔C8〕・DAC〔CC〕を除く）
 func jpegIsSOF(m byte) bool { return m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC }
@@ -178,8 +196,10 @@ func stripJPEG(b []byte) (out []byte, w, h int, err error) {
 			sawSOF = true
 		}
 		p += n
-		if jpegKept(m, seg[len(seg)-n+2:]) { // 長さの 2 バイトのあとの中身（見出しを見る）
-			out = append(out, seg...)
+		if kept, ok := jpegKept(m, seg[len(seg)-n+2:]); ok { // 長さの 2 バイトのあとの中身（見出しと長さを見る）
+			out = append(out, seg[:len(seg)-n]...) // 詰め物の FF とマーカー
+			out = binary.BigEndian.AppendUint16(out, uint16(len(kept)+2))
+			out = append(out, kept...)
 		}
 		if m != 0xDA {
 			continue
@@ -348,7 +368,9 @@ func stripWebP(b []byte) (out []byte, w, h int, err error) {
 	p := 12
 	vp8xAt := -1 // 書き出しの中の、VP8X の旗の位置（旗を下ろすため）
 	sawImage, sawVP8X, animated := false, false, false
-	sawTopImage := false // 最上位に、画像のチャンク（VP8・VP8L・ALPH）がある（R1：動く WebP との組み合わせを 400 にする）
+	// 画像（VP8・VP8L 合わせて）・ALPH・ICCP は 1 個だけ（2 個以上は 400。2 個目に自由な内容を持たせない。許可した物も既知の形だけ通す）。
+	// VP8X は先頭にだけ置けるので、2 個目は上の「先頭のチャンクだけ」で 400 になる
+	images, alphs, iccs := 0, 0, 0
 	canvasW, canvasH, imgW, imgH := 0, 0, 0, 0
 	for p < len(b) {
 		if p+8 > len(b) {
@@ -384,9 +406,18 @@ func stripWebP(b []byte) (out []byte, w, h int, err error) {
 				return nil, 0, 0, broken
 			}
 			imgW, imgH = max(imgW, fw), max(imgH, fh)
-			sawImage, sawTopImage = true, true
-		case "ALPH":
-			sawTopImage = true
+			sawImage = true
+			if images++; images > 1 {
+				return nil, 0, 0, broken
+			}
+		case "ALPH": // ALPH だけで画像（VP8）がない形は、画像なしで 400
+			if alphs++; alphs > 1 {
+				return nil, 0, 0, broken
+			}
+		case "ICCP":
+			if iccs++; iccs > 1 {
+				return nil, 0, 0, broken
+			}
 		case "ANIM":
 			animated = true
 		case "ANMF":
@@ -403,7 +434,7 @@ func stripWebP(b []byte) (out []byte, w, h int, err error) {
 	}
 	// 動く WebP（VP8X の旗・ANIM・ANMF のどれか）で、最上位にも画像がある形は 400（P20「動く WebP は 400」）。旗だけが立つ形も同じ
 	// （旗を下ろして通す案は取らない：旗と画像がちがう WebP は、ブラウザで表示が壊れうる）
-	if animated && sawTopImage {
+	if animated && sawImage {
 		return nil, 0, 0, broken
 	}
 	w, h = max(canvasW, imgW), max(canvasH, imgH)

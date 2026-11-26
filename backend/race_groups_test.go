@@ -31,7 +31,7 @@ func parseRaceArrays(script string) (map[string][]string, []string) {
 	var problems []string
 	nameRe := regexp.MustCompile(`^Test[A-Za-z0-9_]+$`)
 	for _, arr := range raceArrayNames {
-		if n := len(regexp.MustCompile(`(?m)^` + arr + `=\(`).FindAllString(script, -1)); n != 1 {
+		if n := len(regexp.MustCompile(`(?m)^`+arr+`=\(`).FindAllString(script, -1)); n != 1 {
 			problems = append(problems, arr+" の定義が "+itoa(n)+" 個です（ちょうど 1 個）")
 			continue
 		}
@@ -278,7 +278,7 @@ func TestRaceGroups_CheckWiring_BadAndGood(t *testing.T) {
 	bad := map[string]string{
 		"行ごとの手書きで取りちがえる": strings.Replace(goodRaceScript, "  slow | heavy)\n    declare -n tests=\"${group^^}_TESTS\"\n    run_named \"${tests[@]}\"",
 			"  slow)\n    run_named \"${SLOW_TESTS[@]}\"\n    ;;\n  heavy)\n    run_named \"${SLOW_TESTS[@]}\"", 1),
-		"配列を引く行がない":         strings.Replace(goodRaceScript, `declare -n tests="${group^^}_TESTS"`, `tests=(TestA)`, 1),
+		"配列を引く行がない":          strings.Replace(goodRaceScript, `declare -n tests="${group^^}_TESTS"`, `tests=(TestA)`, 1),
 		"rest が HEAVY を外さない": strings.Replace(goodRaceScript, ` "${HEAVY_TESTS[@]}"`, "", 1),
 		"rest が SLOW を外さない":  strings.Replace(goodRaceScript, `"${SLOW_TESTS[@]}" `, "", 1),
 		"rest が -skip でない":   strings.Replace(goodRaceScript, "-skip", "-run", 1),
@@ -297,15 +297,15 @@ func TestRaceGroups_CheckMatrix_BadAndGood(t *testing.T) {
 		t.Fatalf("良い例が止まりました：%v", p)
 	}
 	bad := map[string]string{
-		"matrix がない":       "run: bash scripts/race-groups.sh ${{ matrix.group }}\n",
-		"2 個だけ":            strings.Replace(goodRaceCI, "[slow, heavy, rest]", "[slow, heavy]", 1),
-		"4 個に増えた":          strings.Replace(goodRaceCI, "[slow, heavy, rest]", "[slow, heavy, rest, extra]", 1),
-		"名前のタイポ":           strings.Replace(goodRaceCI, "heavy", "hevy", 1),
-		"同じ名前が 2 回で 3 個":   strings.Replace(goodRaceCI, "[slow, heavy, rest]", "[slow, slow, rest]", 1),
-		"script を呼ばない":     strings.Replace(goodRaceCI, "scripts/race-groups.sh ${{ matrix.group }}", "go test -race ./...", 1),
+		"matrix がない":         "run: bash scripts/race-groups.sh ${{ matrix.group }}\n",
+		"2 個だけ":              strings.Replace(goodRaceCI, "[slow, heavy, rest]", "[slow, heavy]", 1),
+		"4 個に増えた":            strings.Replace(goodRaceCI, "[slow, heavy, rest]", "[slow, heavy, rest, extra]", 1),
+		"名前のタイポ":             strings.Replace(goodRaceCI, "heavy", "hevy", 1),
+		"同じ名前が 2 回で 3 個":     strings.Replace(goodRaceCI, "[slow, heavy, rest]", "[slow, slow, rest]", 1),
+		"script を呼ばない":       strings.Replace(goodRaceCI, "scripts/race-groups.sh ${{ matrix.group }}", "go test -race ./...", 1),
 		"matrix.group を渡さない": strings.Replace(goodRaceCI, " ${{ matrix.group }}", "", 1),
-		"RACE_FLAG が入る":     goodRaceCI + "env:\n  RACE_FLAG: \"\"\n",
-		"fail-fast が外れた":    strings.Replace(goodRaceCI, "fail-fast: false\n", "", 1),
+		"RACE_FLAG が入る":      goodRaceCI + "env:\n  RACE_FLAG: \"\"\n",
+		"fail-fast が外れた":     strings.Replace(goodRaceCI, "fail-fast: false\n", "", 1),
 	}
 	for name, ci := range bad {
 		if len(checkRaceMatrix(ci)) == 0 {
@@ -430,19 +430,19 @@ func TestRaceGroups_CheckPushScope_BadAndGood(t *testing.T) {
 	}
 	cond := "    if: ${{ github.event_name == 'pull_request' }}\n"
 	bad := map[string]string{
-		"重い job（infra）の条件が消えた":       strings.Replace(goodPushScopeCI, "  infra:\n    name: f\n"+cond, "  infra:\n    name: f\n", 1),
-		"重い job（linux-build）の条件が消えた": strings.Replace(goodPushScopeCI, "  linux-build:\n    name: e\n"+cond, "  linux-build:\n    name: e\n", 1),
+		"重い job（infra）の条件が消えた":        strings.Replace(goodPushScopeCI, "  infra:\n    name: f\n"+cond, "  infra:\n    name: f\n", 1),
+		"重い job（linux-build）の条件が消えた":  strings.Replace(goodPushScopeCI, "  linux-build:\n    name: e\n"+cond, "  linux-build:\n    name: e\n", 1),
 		"重い job（scripts-test）の条件が消えた": strings.Replace(goodPushScopeCI, "  scripts-test:\n    name: g\n"+cond, "  scripts-test:\n    name: g\n", 1),
-		"グループの job の条件が消えた":          strings.Replace(goodPushScopeCI, "  backend-race-groups:\n    name: b\n"+cond, "  backend-race-groups:\n    name: b\n", 1),
+		"グループの job の条件が消えた":           strings.Replace(goodPushScopeCI, "  backend-race-groups:\n    name: b\n"+cond, "  backend-race-groups:\n    name: b\n", 1),
 		"まとめ役が always() だけ":           strings.Replace(goodPushScopeCI, "always() && github.event_name == 'pull_request'", "always()", 1),
 		"軽い job（backend）に条件が付いた":      strings.Replace(goodPushScopeCI, "  backend:\n    name: a\n", "  backend:\n    name: a\n"+cond, 1),
 		"軽い job（docs）に条件が付いた":         strings.Replace(goodPushScopeCI, "  docs:\n    name: h\n", "  docs:\n    name: h\n"+cond, 1),
 		"push のきっかけが消えた":              strings.Replace(goodPushScopeCI, "  push:\n    branches: [main]\n", "", 1),
-		"job の名前が変わった（検査から外れる）":      strings.Replace(goodPushScopeCI, "  infra:\n", "  infra-x:\n", 1),
+		"job の名前が変わった（検査から外れる）":       strings.Replace(goodPushScopeCI, "  infra:\n", "  infra-x:\n", 1),
 		// 2026-11-23（最初のレビューの任意 1）：条件の後ろに足して、いつでも真にする形。行の全文で縛る
-		"重い job（infra）の条件に || true":         strings.Replace(goodPushScopeCI, "  infra:\n    name: f\n"+cond, "  infra:\n    name: f\n    if: ${{ github.event_name == 'pull_request' || true }}\n", 1),
+		"重い job（infra）の条件に || true":        strings.Replace(goodPushScopeCI, "  infra:\n    name: f\n"+cond, "  infra:\n    name: f\n    if: ${{ github.event_name == 'pull_request' || true }}\n", 1),
 		"重い job（infra）の条件の前に true ||":      strings.Replace(goodPushScopeCI, "  infra:\n    name: f\n"+cond, "  infra:\n    name: f\n    if: ${{ true || github.event_name == 'pull_request' }}\n", 1),
-		"まとめ役の条件に || true":                  strings.Replace(goodPushScopeCI, "always() && github.event_name == 'pull_request'", "always() && github.event_name == 'pull_request' || true", 1),
+		"まとめ役の条件に || true":                 strings.Replace(goodPushScopeCI, "always() && github.event_name == 'pull_request'", "always() && github.event_name == 'pull_request' || true", 1),
 		"重い job（infra）にまとめ役の always() の条件": strings.Replace(goodPushScopeCI, "  infra:\n    name: f\n"+cond, "  infra:\n    name: f\n    if: ${{ always() && github.event_name == 'pull_request' }}\n", 1),
 	}
 	for name, ci := range bad {
@@ -458,15 +458,15 @@ func TestRaceGroups_CheckAggregate_BadAndGood(t *testing.T) {
 		t.Fatalf("良い例が止まりました：%v", p)
 	}
 	bad := map[string]string{
-		"まとめ役がない":           strings.Replace(goodAggregateCI, "  backend-race:\n", "  backend-other:\n", 1),
-		"job の名前が変わった":       strings.Replace(goodAggregateCI, "name: backend-race（go test -race）", "name: backend-race", 1),
-		"always() がない":       strings.Replace(goodAggregateCI, "    if: ${{ always() && github.event_name == 'pull_request' }}\n", "", 1),
+		"まとめ役がない":                strings.Replace(goodAggregateCI, "  backend-race:\n", "  backend-other:\n", 1),
+		"job の名前が変わった":           strings.Replace(goodAggregateCI, "name: backend-race（go test -race）", "name: backend-race", 1),
+		"always() がない":           strings.Replace(goodAggregateCI, "    if: ${{ always() && github.event_name == 'pull_request' }}\n", "", 1),
 		"always() だけ（PR の条件がない）": strings.Replace(goodAggregateCI, "always() && github.event_name == 'pull_request'", "always()", 1),
-		"needs がない":          strings.Replace(goodAggregateCI, "    needs: backend-race-groups\n", "", 1),
-		"結果を見ない":            strings.Replace(goodAggregateCI, "needs.backend-race-groups.result", "needs.other.result", 1),
-		"success 以外を失敗にしない": strings.Replace(goodAggregateCI, `!= "success"`, `== "failure"`, 1),
-		"失敗で終わらない":          strings.Replace(goodAggregateCI, "exit 1", "true", 1),
-		"グループの job がない":      strings.Replace(goodAggregateCI, "  backend-race-groups:\n    name: x\n", "", 1),
+		"needs がない":              strings.Replace(goodAggregateCI, "    needs: backend-race-groups\n", "", 1),
+		"結果を見ない":                 strings.Replace(goodAggregateCI, "needs.backend-race-groups.result", "needs.other.result", 1),
+		"success 以外を失敗にしない":      strings.Replace(goodAggregateCI, `!= "success"`, `== "failure"`, 1),
+		"失敗で終わらない":               strings.Replace(goodAggregateCI, "exit 1", "true", 1),
+		"グループの job がない":          strings.Replace(goodAggregateCI, "  backend-race-groups:\n    name: x\n", "", 1),
 	}
 	for name, ci := range bad {
 		if len(checkRaceAggregate(ci)) == 0 {
@@ -526,9 +526,9 @@ func TestRaceGroups_RealScenesAreConsistent(t *testing.T) {
 		readRepoFile(t, "../scripts/test/test_race_groups.sh"),
 		readRepoFile(t, "../docs/scenarios-race-groups.md"),
 		map[string]string{
-			"README.md":                       readRepoFile(t, "../README.md"),
-			"docs/requirements.md":            readRepoFile(t, "../docs/requirements.md"),
-			"docs/scenarios-race-groups.md":   readRepoFile(t, "../docs/scenarios-race-groups.md"),
+			"README.md":                        readRepoFile(t, "../README.md"),
+			"docs/requirements.md":             readRepoFile(t, "../docs/requirements.md"),
+			"docs/scenarios-race-groups.md":    readRepoFile(t, "../docs/scenarios-race-groups.md"),
 			"scripts/test/test_race_groups.sh": readRepoFile(t, "../scripts/test/test_race_groups.sh"),
 		})
 	for _, p := range problems {

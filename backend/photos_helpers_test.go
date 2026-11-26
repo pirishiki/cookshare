@@ -231,7 +231,11 @@ func phFakeJPEG(w, h int) []byte {
 	return append(out, 0x00, 0x00, 0xFF, 0xD9)
 }
 
-func phLE32(n int) []byte { b := make([]byte, 4); binary.LittleEndian.PutUint32(b, uint32(n)); return b }
+func phLE32(n int) []byte {
+	b := make([]byte, 4)
+	binary.LittleEndian.PutUint32(b, uint32(n))
+	return b
+}
 
 // phWebPBuild は、RIFF の WebP（チャンクの並びから。大きさは正しく入れる）
 func phWebPBuild(chunks ...phChunk) []byte {

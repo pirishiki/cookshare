@@ -349,6 +349,94 @@ func TestPhotoReview1_JPEGAppSegmentHeaders(t *testing.T) {
 	}
 }
 
+// 推奨 1（決定＝A）：許可した物も、既知の長さだけ通す（VP8X の 10 バイトへの切り詰めと同じ形）。
+// APP14 は 12 バイト（Adobe ＋ 版 2 ＋ flags0 2 ＋ flags1 2 ＋ transform 1）に切る。APP0 は JFIF 本体の 14 バイトに切り、サムネイル（tx×ty）は落として tx・ty を 0 に書き直す。
+// 短すぎる物（APP14 が 12 バイト未満・APP0 が 14 バイト未満）は落とす。悪い例の表と、ある の対（普通の JFIF・Adobe・ICC は、そのまま残り、画像として読める）
+func TestPhotoReview1_JPEGAppSegmentKnownLengths(t *testing.T) {
+	plain := phJPEG(20, 14)
+	adobe12 := []byte("Adobe\x00\x64\x00\x00\x00\x00\x01")
+	jfif14 := []byte("JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+	thumb := append(append([]byte{}, jfif14[:12]...), 0x02, 0x02) // tx＝ty＝2 のサムネイルつき
+	thumb = append(thumb, phSentinel("JFIFthumb")...)
+	cases := []struct {
+		name string
+		in   [][]byte
+		want [][]byte
+	}{
+		{"APP14 の 12 バイトの後ろに位置情報の文字列", [][]byte{phSeg(0xEE, append(append([]byte{}, adobe12...), phSentinel("APP14tail")...))}, [][]byte{phSeg(0xEE, adobe12)}},
+		{"APP0 の JFIF にサムネイルがある（tx・ty を 0 に、サムネイルは落とす）", [][]byte{phSeg(0xE0, thumb)}, [][]byte{phSeg(0xE0, jfif14)}},
+		{"APP0 の 14 バイトの後ろだけに文字列（tx・ty は 0）", [][]byte{phSeg(0xE0, append(append([]byte{}, jfif14...), phSentinel("JFIFtail")...))}, [][]byte{phSeg(0xE0, jfif14)}},
+		{"APP14 が 12 バイト未満", [][]byte{phSeg(0xEE, adobe12[:11])}, nil},
+		{"APP0 が 14 バイト未満", [][]byte{phSeg(0xE0, jfif14[:13])}, nil},
+		// ある の対：普通の物は、そのまま
+		{"普通の JFIF（14 バイト）・Adobe（12 バイト）・ICC", [][]byte{phJFIF, phSeg(0xEE, adobe12), phICCSeg}, [][]byte{phJFIF, phSeg(0xEE, adobe12), phICCSeg}},
+	}
+	for _, c := range cases {
+		c0, err := inspectPhoto(phJPEGWith(plain, c.in...))
+		if err != nil {
+			t.Errorf("%s：inspectPhoto: %v", c.name, err)
+			continue
+		}
+		if phContains(c0.data, phSentinelPrefix) {
+			t.Errorf("%s：既知の長さより後ろの内容が出力に残った", c.name)
+		}
+		if want := phJPEGWith(plain, c.want...); !bytes.Equal(c0.data, want) {
+			t.Errorf("%s：出力が期待とちがう（%d バイト、期待 %d）", c.name, len(c0.data), len(want))
+		}
+		if _, err := jpeg.Decode(bytes.NewReader(c0.data)); err != nil {
+			t.Errorf("%s：出力が画像として読めない: %v", c.name, err)
+		}
+	}
+}
+
+// 推奨 1：WebP の VP8・VP8L・ICCP・ALPH・VP8X は 1 個だけ。2 個以上は 400（2 個目に自由な内容を持たせない）。ある の対：1 個ずつは通る
+func TestPhotoReview1_WebPDuplicateChunks(t *testing.T) {
+	icc := phChunk{"ICCP", []byte(phICCKeep)}
+	alph := phChunk{"ALPH", []byte{0, 1, 2, 3}}
+	bad := map[string][]byte{
+		"VP8L が 2 個":      phWebPBuild(phVP8X(0, 12, 12), phVP8L(12, 12), phVP8L(12, 12)),
+		"VP8 が 2 個":       phWebPBuild(phVP8X(0, 12, 12), phVP8(12, 12), phVP8(12, 12)),
+		"VP8 と VP8L":      phWebPBuild(phVP8X(0, 12, 12), phVP8(12, 12), phVP8L(12, 12)),
+		"ICCP が 2 個":      phWebPBuild(phVP8X(0x20, 12, 12), icc, icc, phVP8L(12, 12)),
+		"ALPH が 2 個":      phWebPBuild(phVP8X(0x10, 12, 12), alph, alph, phVP8(12, 12)),
+		"VP8X が 2 個":      phWebPBuild(phVP8X(0, 12, 12), phVP8X(0, 12, 12), phVP8L(12, 12)),
+		"ICCP の 2 個目に文字列": phWebPBuild(phVP8X(0x20, 12, 12), icc, phChunk{"ICCP", phSentinel("ICCP2")}, phVP8L(12, 12)),
+	}
+	for name, in := range bad {
+		_, err := inspectPhoto(in)
+		var bp *photoBadError
+		if !asPhotoBad(err, &bp) {
+			t.Errorf("%s：err = %v、期待 400（photoBadError）", name, err)
+		}
+	}
+	good := phWebPBuild(phVP8X(0x20|0x10, 12, 12), icc, alph, phVP8(12, 12))
+	if c, err := inspectPhoto(good); err != nil || !bytes.Equal(c.data, good) {
+		t.Errorf("1 個ずつなら通り、そのまま残る: %v", err)
+	}
+}
+
+// 推奨 2：短い VP8X（長さ 0・4・9）は 400。10 ちょうどは通る。9 バイトは、高さの最後の 1 バイトが詰め物（0）で、キャンバス 12×12 に読める形にしてある
+// （長さの検査が甘いと、そのまま通ってしまう）
+func TestPhotoReview1_WebPShortVP8X(t *testing.T) {
+	short := map[string][]byte{
+		"長さ 0": nil,
+		"長さ 4": {0, 0, 0, 0},
+		"長さ 9": {0, 0, 0, 0, 11, 0, 0, 11, 0}, // 幅−1＝11・高さ−1＝11（3 バイト目は詰め物の 0）
+	}
+	for name, d := range short {
+		_, err := inspectPhoto(phWebPBuild(phChunk{"VP8X", d}, phVP8L(12, 12)))
+		var bp *photoBadError
+		if !asPhotoBad(err, &bp) {
+			t.Errorf("%s：err = %v、期待 400（photoBadError）", name, err)
+		}
+	}
+	// ある の対：10 ちょうど
+	ok := phWebPBuild(phVP8X(0, 12, 12), phVP8L(12, 12))
+	if c, err := inspectPhoto(ok); err != nil || !bytes.Equal(c.data, ok) || c.width != 12 {
+		t.Errorf("10 バイトちょうどの VP8X が通らない: %v", err)
+	}
+}
+
 // PNG：許可リストの外のチャンクは残らない（tIME・独自の補助チャンク・eXIf・tEXt・iTXt・zTXt など）。残るのは元の画像そのもの。画像として読める
 func TestPhotoReview1_PNGDropsEverythingOutsideAllowList(t *testing.T) {
 	plain := phPNGReal(20, 12)
@@ -441,10 +529,10 @@ func TestPhotoReview1_WebPKeepsAllowListAndRejectsANMF(t *testing.T) {
 	frame = append(frame, phWebPChunkBytes(phChunk{"EXIF", phSentinel("inANMF")})...)
 	anmf := phChunk{"ANMF", frame}
 	for name, bad := range map[string][]byte{
-		"ANMF＋最上位に VP8L（旗あり）":  phWebPBuild(phVP8X(0x20|0x02, 12, 12), phVP8L(12, 12), anmf),
-		"ANMF＋最上位に VP8L（旗なし）":  phWebPBuild(phVP8X(0x20, 12, 12), phVP8L(12, 12), anmf),
-		"ANMF だけ（最上位に画像なし）": phWebPBuild(phVP8X(0x20|0x02, 12, 12), anmf),
-		"VP8X なしで ANMF＋VP8L":     phWebPBuild(phVP8L(12, 12), anmf),
+		"ANMF＋最上位に VP8L（旗あり）": phWebPBuild(phVP8X(0x20|0x02, 12, 12), phVP8L(12, 12), anmf),
+		"ANMF＋最上位に VP8L（旗なし）": phWebPBuild(phVP8X(0x20, 12, 12), phVP8L(12, 12), anmf),
+		"ANMF だけ（最上位に画像なし）":   phWebPBuild(phVP8X(0x20|0x02, 12, 12), anmf),
+		"VP8X なしで ANMF＋VP8L":  phWebPBuild(phVP8L(12, 12), anmf),
 	} {
 		if _, e0 := inspectPhoto(bad); e0 == nil {
 			t.Errorf("%s：通った（ANMF があれば動く WebP は 400）", name)
@@ -454,9 +542,9 @@ func TestPhotoReview1_WebPKeepsAllowListAndRejectsANMF(t *testing.T) {
 
 // R5 の続き：VP8X は 10 バイト（旗・予約 3 バイト・縦横）に切り詰めて書き出す。予約バイトと予約の旗は 0。10 バイトより後ろの自由な内容は残さない
 func TestPhotoReview1_WebPVP8XIsTruncatedTo10Bytes(t *testing.T) {
-	x := phVP8X(0x20|0xC1, 12, 12) // ICC の旗＋予約の旗（0xC0・0x01）
+	x := phVP8X(0x20|0xC1, 12, 12)                     // ICC の旗＋予約の旗（0xC0・0x01）
 	x.data[1], x.data[2], x.data[3] = 0xAA, 0xBB, 0xCC // 予約バイト
-	x.data = append(x.data, phSentinel("VP8Xtail")...)  // 10 バイトより後ろ
+	x.data = append(x.data, phSentinel("VP8Xtail")...) // 10 バイトより後ろ
 	icc := phChunk{"ICCP", []byte(phICCKeep)}
 	c, err := inspectPhoto(phWebPBuild(x, icc, phVP8L(12, 12)))
 	if err != nil {

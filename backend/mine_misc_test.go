@@ -304,11 +304,11 @@ func TestMine_MR22_PlanPredicates(t *testing.T) {
 		"SEARCH c USING INDEX cooks_user_recipe (user_id=? AND result=?)": true,
 		"SEARCH s USING INDEX sqlite_autoindex_staples_1 (user_id=?)":     true,
 		"SEARCH s USING COVERING INDEX staples_user_created (user_id=?)":  true,
-		"SCAN cooks":                                                   false,
-		"SCAN s USING INDEX staples_user_created":                      false, // user_id で絞らず索引をなめる形
-		"SEARCH r USING INTEGER PRIMARY KEY (rowid=?)":                 false,
-		"SEARCH l USING INDEX revenge_links_cook_id (cook_id=?)":       false,
-		"USE TEMP B-TREE FOR ORDER BY":                                 false,
+		"SCAN cooks": false,
+		"SCAN s USING INDEX staples_user_created":                false, // user_id で絞らず索引をなめる形
+		"SEARCH r USING INTEGER PRIMARY KEY (rowid=?)":           false,
+		"SEARCH l USING INDEX revenge_links_cook_id (cook_id=?)": false,
+		"USE TEMP B-TREE FOR ORDER BY":                           false,
 	} {
 		if got := mrSearchesByUser(line); got != want {
 			t.Errorf("mrSearchesByUser(%q) = %v、期待 %v", line, got, want)
@@ -351,14 +351,14 @@ func TestMine_MR22_FullScanDetector(t *testing.T) {
 		plan string
 		want int
 	}{
-		"実の表を全部読む":                  {"SCAN cooks", 1},
-		"索引をなめる":                    {"SCAN c USING COVERING INDEX cooks_recipe_good_id", 1},
-		"引く形だけ":                     {"SEARCH c USING INDEX cooks_user_recipe (user_id=?) / SEARCH r USING INTEGER PRIMARY KEY (rowid=?)", 0},
+		"実の表を全部読む":                   {"SCAN cooks", 1},
+		"索引をなめる":                     {"SCAN c USING COVERING INDEX cooks_recipe_good_id", 1},
+		"引く形だけ":                      {"SEARCH c USING INDEX cooks_user_recipe (user_id=?) / SEARCH r USING INTEGER PRIMARY KEY (rowid=?)", 0},
 		"WITH の一時の表の読み出しは数えない":       {"CO-ROUTINE latest / SEARCH cooks USING INDEX cooks_user_recipe (user_id=?) / SCAN latest / SEARCH c USING INTEGER PRIMARY KEY (rowid=?)", 0},
 		"MATERIALIZE の読み出しは数えない":     {"MATERIALIZE x / SEARCH cooks USING INDEX cooks_user_recipe (user_id=?) / SCAN x", 0},
 		"一時の表があっても、中の実の表の SCAN は数える": {"CO-ROUTINE latest / SCAN cooks / SCAN latest", 1},
 		"一時の表でない名前の SCAN は数える":       {"CO-ROUTINE latest / SCAN revenge_links / SCAN latest", 1},
-		"定数の行":                      {"SCAN CONSTANT ROW", 0},
+		"定数の行":                       {"SCAN CONSTANT ROW", 0},
 	} {
 		if got := mrFullScans(c.plan); len(got) != c.want {
 			t.Errorf("%s：mrFullScans(%q) = %v、期待 %d 行", name, c.plan, got, c.want)
@@ -485,14 +485,14 @@ func TestMine_MR22_WaitingPlanDetectors(t *testing.T) {
 		plan             string
 		bounded, aggrAll bool
 	}{
-		"両側を区切った索引の走査": {"SEARCH c USING INDEX cooks_user_fail_id (user_id=? AND id>? AND id<?) / CORRELATED SCALAR SUBQUERY 1", true, false},
+		"両側を区切った索引の走査":  {"SEARCH c USING INDEX cooks_user_fail_id (user_id=? AND id>? AND id<?) / CORRELATED SCALAR SUBQUERY 1", true, false},
 		"片側だけ（際限なく読める）": {"SEARCH c USING INDEX cooks_user_fail_id (user_id=? AND id<?)", false, false},
-		"別の索引":          {"SEARCH c USING INDEX cooks_user_recipe (user_id=? AND id>? AND id<?)", false, false},
-		"全部読む":          {"SCAN cooks", false, false},
+		"別の索引":           {"SEARCH c USING INDEX cooks_user_recipe (user_id=? AND id>? AND id<?)", false, false},
+		"全部読む":           {"SCAN cooks", false, false},
 		"GROUP BY の一時の表": {"CO-ROUTINE x / SEARCH cooks USING INDEX cooks_user_recipe (user_id=?) / USE TEMP B-TREE FOR GROUP BY", false, true},
-		"WITH latest":   {"CO-ROUTINE latest / SCAN latest", false, true},
-		"並べ直しの一時の表":     {"SEARCH c USING INDEX cooks_user_recipe (user_id=?) / USE TEMP B-TREE FOR ORDER BY", false, true},
-		"空":             {"", false, false},
+		"WITH latest":    {"CO-ROUTINE latest / SCAN latest", false, true},
+		"並べ直しの一時の表":      {"SEARCH c USING INDEX cooks_user_recipe (user_id=?) / USE TEMP B-TREE FOR ORDER BY", false, true},
+		"空":              {"", false, false},
 	} {
 		if got := mrWalkBounded(c.plan); got != c.bounded {
 			t.Errorf("%s：mrWalkBounded(%q) = %v、期待 %v", name, c.plan, got, c.bounded)

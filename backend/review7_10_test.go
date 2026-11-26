@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	englandFlag = "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F" // 末尾が「書式の字」（タグ）で終わる旗
+	englandFlag = "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F"          // 末尾が「書式の字」（タグ）で終わる旗
 	family      = string(rune(0x1F468)) + zwj + string(rune(0x1F469)) + zwj + string(rune(0x1F467)) // ZWJ でつながる絵文字
 )
 
@@ -44,12 +44,12 @@ func TestReview7_ReplayIgnoresBrokenBody(t *testing.T) {
 	first := okMap(t, e.postRecipe(s.access, validRecipe(), "key-7"), 201)
 
 	bodies := map[string]any{
-		"壊れた JSON":      `{"title":`,
-		"配列":             `[1,2]`,
-		"null":           `null`,
+		"壊れた JSON": `{"title":`,
+		"配列":       `[1,2]`,
+		"null":     `null`,
 		"128KB（投稿の上限）を超える本文": strings.Repeat("x", 130*1024),
-		"空の本文":           "",
-		"型のちがう欄":         `{"title":123,"ingredients":"x"}`,
+		"空の本文":   "",
+		"型のちがう欄": `{"title":123,"ingredients":"x"}`,
 	}
 	for name, body := range bodies {
 		t.Run(name, func(t *testing.T) {
@@ -125,11 +125,11 @@ func TestReview8_IdempotencyKeyRules(t *testing.T) {
 	s := e.signup(t, 1)
 
 	bad := map[string]string{
-		"256 バイト":        strings.Repeat("a", 256),
+		"256 バイト":           strings.Repeat("a", 256),
 		"日本語 86 字（258 バイト）": strings.Repeat("あ", 86),
-		"制御文字":           "ab\x01cd",
-		"UTF-8 として読めない":   "ab\xff\xfecd",
-		"NUL":            "ab\x00cd",
+		"制御文字":              "ab\x01cd",
+		"UTF-8 として読めない":     "ab\xff\xfecd",
+		"NUL":               "ab\x00cd",
 	}
 	for name, key := range bad {
 		t.Run("だめ："+name, func(t *testing.T) {
@@ -211,8 +211,8 @@ func TestReview9_ForbiddenCharsEverywhere(t *testing.T) {
 	s := e.signup(t, 1)
 	forbidden := map[string]string{
 		"制御文字 U+0001":   "a\u0001b",
-		"ベル U+0007":      "a\u0007b",
-		"削除 U+007F":      "a\u007Fb",
+		"ベル U+0007":     "a\u0007b",
+		"削除 U+007F":     "a\u007Fb",
 		"向きを変える U+202E": "a" + rlo + "b",
 		"向きを変える U+2067": "a" + rli + "b",
 		"向きを変える U+2069": "a" + pdi + "b",
@@ -238,7 +238,7 @@ func TestReview9_AllowedCharsKeptAsTyped(t *testing.T) {
 	s := e.signup(t, 1)
 	in := withOver(validRecipe(), map[string]any{
 		"title":       family + "のカレー" + englandFlag, // 絵文字（ZWJ・旗のタグ）は、そのまま残る
-		"description": "1行目\n2行目\t字下げ",             // 改行・タブは、途中なら使える
+		"description": "1行目\n2行目\t字下げ",               // 改行・タブは、途中なら使える
 		"steps":       []string{"切る\n（大きめに）", "煮る"},
 	})
 	r := e.mustRecipe(t, s.access, in)

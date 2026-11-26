@@ -42,6 +42,9 @@ jobs:
           # go.mod の「go 1.27.4」と同じ版を使う（版が二重に書かれて食いちがわないように）
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
+      # Go のファイルが gofmt 済みか（手元の scripts/precheck.sh と同じ台本。整っていないファイルの一覧を出して落ちる）
+      - name: gofmt
+        run: bash ../scripts/check-gofmt.sh
       # 普通のテスト。-count=1 は前回の結果の使い回し（キャッシュ）をさせない指定
       - name: go test
         run: go test -count=1 ./...

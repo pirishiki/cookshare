@@ -106,7 +106,7 @@ Go ＋ Vue ＋ SQLite で作っています。3 つの段階に分けて作っ�
 
 | job | 何を確かめるか | いつ動くか |
 | --- | --- | --- |
-| backend | サーバーの `go test` | いつも |
+| backend | サーバーの `gofmt`（`scripts/check-gofmt.sh`。手元の `scripts/precheck.sh` と同じ台本。整っていないファイルの一覧を出して落ちる）・`go test` | いつも |
 | frontend | 画面の `npm ci`・`npm run lint`（テストの品質の検査。[docs/test-quality-lint.md](docs/test-quality-lint.md)）・ビルド・`npm test` | いつも |
 | docs | `scripts/check-docs.sh`。文書（`docs/*.md` と `CLAUDE.md`）が、README の一覧表に載っているか・リンク先があるか・コードの枠が閉じているか・「X.md の N 節」の題が参照先にあるか・場面の番号の範囲が表と合うか、など。くわしくは script の冒頭の説明 | いつも |
 | backend-race（まとめ役）と backend-race-groups（3 つ） | `go test -race`。重いテストを別の job に出して 3 つに分け、同時に動かす（`scripts/race-groups.sh`）。まとめ役が 3 つの結果をまとめる | PR のときだけ |

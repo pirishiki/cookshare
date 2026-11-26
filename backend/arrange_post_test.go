@@ -291,7 +291,7 @@ func TestArrange_AR12_VersionWithoutParent(t *testing.T) {
 	before := e.counts(t)
 	base := arrangeBody(parent, map[string]any{"parentCopy": omit{}}) // parentCopy も無いので、欄は parentVersion だけが問題
 	for name, over := range map[string]map[string]any{
-		"parentRecipeId なし":   {"parentRecipeId": omit{}},
+		"parentRecipeId なし":     {"parentRecipeId": omit{}},
 		"parentRecipeId が null": {"parentRecipeId": nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -602,9 +602,9 @@ func TestArrange_AR23_ST3_InputErrorsComeBeforeParentLookup(t *testing.T) {
 	before := e.counts(t)
 	cases := map[string]map[string]any{
 		"空白だけのタイトル": {"title": "   "},
-		"31 行の材料":     {"ingredients": ingN(31)},
-		"制御文字のタイトル":  {"title": "a" + string(rune(1)) + "b"},
-		"手順が 0 個":     {"steps": []string{}},
+		"31 行の材料":   {"ingredients": ingN(31)},
+		"制御文字のタイトル": {"title": "a" + string(rune(1)) + "b"},
+		"手順が 0 個":   {"steps": []string{}},
 	}
 	for name, over := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -738,8 +738,8 @@ func TestArrange_AR27_AR34_UnicodeRoundTrip(t *testing.T) {
 		op := e.getRecipe(t, asInt(other["id"]))
 		before := e.counts(t)
 		for name, raw := range map[string]string{
-			"対でないサロゲートの \\u 表記": `{"ingredients":[{"name":"\ud800","amount":""}],"steps":["切る"]}`,
-			"低い側だけのサロゲート":          `{"ingredients":[{"name":"鶏","amount":""}],"steps":["\udc00"]}`,
+			"対でないサロゲートの \\u 表記":   `{"ingredients":[{"name":"\ud800","amount":""}],"steps":["切る"]}`,
+			"低い側だけのサロゲート":         `{"ingredients":[{"name":"鶏","amount":""}],"steps":["\udc00"]}`,
 			"壊れた UTF-8（ED A0 80）": "{\"ingredients\":[{\"name\":\"\xed\xa0\x80\",\"amount\":\"\"}],\"steps\":[\"切る\"]}",
 		} {
 			body := rawWith(t, arrangeBody(op, nil), "parentCopy", raw)
@@ -1036,10 +1036,10 @@ func TestArrange_AR32b_FakeRootInCopyIgnored(t *testing.T) {
 	// 悪い人の家族：元 R・子 C1 を作って C1 を削除する
 	r, c1, _, c1Detail := deletedFamily(t, e, evil)
 	copyWithFake := map[string]any{
-		"ingredients":  c1Detail["ingredients"],
-		"steps":        c1Detail["steps"],
-		"rootRecipeId": xid,
-		"generation":   0,
+		"ingredients":    c1Detail["ingredients"],
+		"steps":          c1Detail["steps"],
+		"rootRecipeId":   xid,
+		"generation":     0,
 		"root_recipe_id": xid,
 	}
 	body := arrangeBody(c1Detail, map[string]any{"parentCopy": copyWithFake, "rootRecipeId": xid, "generation": 0})
@@ -1070,7 +1070,7 @@ func TestArrange_AR32c_CopyWithoutParent(t *testing.T) {
 	before := e.counts(t)
 	base := arrangeBody(parent, map[string]any{"parentVersion": omit{}})
 	for name, over := range map[string]map[string]any{
-		"parentRecipeId なし":   {"parentRecipeId": omit{}},
+		"parentRecipeId なし":     {"parentRecipeId": omit{}},
 		"parentRecipeId が null": {"parentRecipeId": nil},
 	} {
 		t.Run(name, func(t *testing.T) {

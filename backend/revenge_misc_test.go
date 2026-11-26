@@ -232,7 +232,7 @@ func (c *planConn) PrepareContext(ctx context.Context, q string) (driver.Stmt, e
 	}
 	return c.inner.Prepare(q)
 }
-func (c *planConn) Close() error { return c.inner.Close() }
+func (c *planConn) Close() error              { return c.inner.Close() }
 func (c *planConn) Begin() (driver.Tx, error) { return c.inner.Begin() } //nolint:staticcheck // driver.Conn が要求する古い形
 func (c *planConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	if b, ok := c.inner.(driver.ConnBeginTx); ok {
@@ -337,8 +337,8 @@ func planHasFullScan(line string) bool {
 // 見分ける道具の確かめ（「ある」の対：全部読む形は true・引く形は false）
 func TestRevenge_RV34_PlanPredicate(t *testing.T) {
 	for line, want := range map[string]bool{
-		"SCAN cooks":                                             true,
-		"SCAN c USING COVERING INDEX cooks_recipe_good_id":       true,
+		"SCAN cooks": true,
+		"SCAN c USING COVERING INDEX cooks_recipe_good_id": true,
 		"SCAN revenge_links":                                     true,
 		"SEARCH c USING INDEX cooks_user_id (user_id=?)":         false,
 		"SEARCH l USING INDEX revenge_links_cook_id (cook_id=?)": false,

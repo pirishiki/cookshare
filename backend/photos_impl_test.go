@@ -419,7 +419,7 @@ func TestPhotoImpl_OtherFieldsAreIgnored(t *testing.T) {
 func TestPhotoImpl_PartIsReadRaw(t *testing.T) {
 	e := newPhEnv(t)
 	// 許可リストの中のセグメント（APP0）に、quoted-printable として読めない字を入れる（COM は許可リストの外で落ちるので使えない）
-	img := phJPEGWith(phJPEG(16, 16), phSeg(0xE0, []byte("JFIF\x00=ZZ not quoted-printable")))
+	img := phJPEGWith(phJPEG(16, 16), phSeg(0xE0, []byte("JFIF\x00=ZZ=3D=\x00\x00"))) // JFIF 本体の 14 バイトちょうど（それより後ろは落ちる。tx・ty は 0）。「=ZZ=3D=」は quoted-printable として読めない・解くと変わる字
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	h := textproto.MIMEHeader{}

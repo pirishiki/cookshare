@@ -4,7 +4,7 @@
 #       文を数える画面のテストが落ち、CI を 1 回分むだにしたため）。**最後の編集のあとに、必ず実行する。**
 # 走らせるもの（上から。1 つでも落ちたら、そこで止めて、落ちたものの名前を出す）：
 #   1. scripts/check-docs.sh（文書の一覧・リンク・場面の番号の範囲）
-#   2. backend：go vet・go test
+#   2. backend：gofmt（scripts/check-gofmt.sh。CI の backend の job も同じ台本）・go vet・go test
 #   3. frontend：npm run lint・npm run build・vitest（手元の vitest は環境の問題で --pool=vmThreads を付ける）
 #   4. 説明文のファイルと件数を渡したときだけ：scripts/check-pr-body.sh
 # 走らせないもの（手元で動かせない・重い）：go test -race（CI のみ）・scripts/test の Docker・infra の検査（infra を変えたときは、infra-check を別に）
@@ -38,6 +38,7 @@ run() {
 }
 
 run "check-docs" bash scripts/check-docs.sh
+run "gofmt" bash scripts/check-gofmt.sh
 run "go vet" bash -c 'cd backend && go vet ./...'
 run "go test" bash -c 'cd backend && go test -count=1 ./...'
 run "npm run lint" bash -c "cd frontend && ${npm_cmd} run lint"
