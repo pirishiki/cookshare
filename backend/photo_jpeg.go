@@ -286,7 +286,8 @@ func stripJPEG(b []byte) (out []byte, w, h int, err error) {
 		payload := b[p+2 : p+n]
 		p += n
 		// EXIF（APP1）は表にないので落とすが、落とす前に向きを見る
-		if m == 0xE1 && bytes.HasPrefix(payload, []byte("Exif")) && exifRotated(payload) {
+		// 見出しは「Exif と 0」の 5 バイトまでを見る（6 バイト目が 0 でなくても、ブラウザは向きを読んで回転する）
+		if m == 0xE1 && len(payload) >= 6 && string(payload[:5]) == "Exif\x00" && exifRotated(payload[6:]) {
 			return nil, 0, 0, photoBad(textPhotoRotated)
 		}
 		rule, listed := jpegRules[m]

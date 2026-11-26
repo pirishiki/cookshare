@@ -53,6 +53,7 @@ func phWebPCases() []phTableCase {
 		phBad("ICCP", "後ろに余分な 1 バイト", phWebPBuild(x(iccFlag), phChunk{"ICCP", append(phICC(), 7)}, lossless)),
 		phBad("ICCP", "1 バイト足りない", phWebPBuild(x(iccFlag), phChunk{"ICCP", phICC()[:24]}, lossless)),
 		phBad("ICCP", "大きさの欄もない", phWebPBuild(x(iccFlag), phChunk{"ICCP", []byte{0, 0}}, lossless)),
+		phBad("ICCP", "VP8X に色の情報の印がない（表示で読み飛ばされうる）", phWebPBuild(x(0), icc, lossless)),
 		phBad("ICCP", "画像のあと", phWebPBuild(x(iccFlag), lossless, icc)),
 		phBad("ICCP", "2 個", phWebPBuild(x(iccFlag), icc, icc, lossless)),
 

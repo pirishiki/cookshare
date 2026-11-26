@@ -12,6 +12,7 @@ const (
 	webpFlagEXIF     = 0x08
 	webpFlagXMP      = 0x04
 	webpFlagAnim     = 0x02
+	webpFlagICC      = 0x20
 	webpFlagReserved = 0xC1
 )
 
@@ -20,6 +21,7 @@ const vp8xLen = 10 // VP8X の本体（旗・予約 3 バイト・縦横）
 // webpState は、先頭から順にたどる間に覚えておくこと
 type webpState struct {
 	sawVP8X, sawALPH, animated bool
+	iccFlag                    bool   // VP8X の「色の情報あり」の印
 	image                      string // 見た画像のチャンク（"VP8 " か "VP8L"。まだなら空）
 	canvasW, canvasH           int
 	imgW, imgH                 int
@@ -47,6 +49,7 @@ func webpCheckVP8X(s *webpState, pos int, d []byte) ([]byte, photoVerdict) {
 		return nil, partBad
 	}
 	s.sawVP8X = true
+	s.iccFlag = d[0]&webpFlagICC != 0
 	s.canvasW, s.canvasH = webpLE24(d[4:])+1, webpLE24(d[7:])+1
 	s.animated = s.animated || d[0]&webpFlagAnim != 0
 	head := append([]byte{}, d[:vp8xLen]...)
@@ -55,9 +58,9 @@ func webpCheckVP8X(s *webpState, pos int, d []byte) ([]byte, photoVerdict) {
 	return head, partKeep
 }
 
-// webpCheckICCP：VP8X があり、画像・ALPH より前。書かれた大きさと実際の大きさが同じ
+// webpCheckICCP：VP8X があって色の情報の印が立ち、画像・ALPH より前。書かれた大きさと実際の大きさが同じ
 func webpCheckICCP(s *webpState, _ int, d []byte) ([]byte, photoVerdict) {
-	if !s.sawVP8X || s.sawALPH || s.image != "" || iccDeclaredSize(d) != int64(len(d)) {
+	if !s.sawVP8X || !s.iccFlag || s.sawALPH || s.image != "" || iccDeclaredSize(d) != int64(len(d)) {
 		return nil, partBad
 	}
 	return d, partKeep

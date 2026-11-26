@@ -2,7 +2,7 @@ package main
 
 // 写真の向きの情報（EXIF の Orientation。決まりの本体は docs/photo-design.md の 3 節「向きの情報」）。
 // サーバーは EXIF を落とすので、回転・反転が必要な向き（2〜8）の写真を通すと、知らせなしに横向きになる。そのため断る。
-// 読めない EXIF は、表示する側も向きを読めないので、今までどおり落とすだけにする。
+// 読めない EXIF は落とすだけにする。「読めない」の範囲は、ブラウザより広くしない（2026-11-26：Chrome が読む 2 つの書き方がすり抜けた）。
 
 import (
 	"bytes"
@@ -33,7 +33,8 @@ func exifRotated(data []byte) bool {
 		return false
 	}
 	ifd := int64(bo.Uint32(data[4:]))
-	if ifd < 8 || ifd+2 > int64(len(data)) {
+	// 位置が 8 未満（見出しと重なる）でも、ブラウザは読む。位置は符号なしの値から作るので、負にはならない
+	if ifd+2 > int64(len(data)) {
 		return false
 	}
 	count := int(bo.Uint16(data[ifd:]))
