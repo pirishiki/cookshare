@@ -55,9 +55,9 @@ func webpCheckVP8X(s *webpState, pos int, d []byte) ([]byte, photoVerdict) {
 	return head, partKeep
 }
 
-// webpCheckICCP：VP8X があり、画像・ALPH より前
+// webpCheckICCP：VP8X があり、画像・ALPH より前。書かれた大きさと実際の大きさが同じ
 func webpCheckICCP(s *webpState, _ int, d []byte) ([]byte, photoVerdict) {
-	if !s.sawVP8X || s.sawALPH || s.image != "" {
+	if !s.sawVP8X || s.sawALPH || s.image != "" || iccDeclaredSize(d) != int64(len(d)) {
 		return nil, partBad
 	}
 	return d, partKeep

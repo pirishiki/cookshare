@@ -63,7 +63,7 @@ var pngRules = map[string]pngRule{
 	"pHYs": {max: 1, beforeIDAT: true, check: pngFixed(9)},
 	"sBIT": {max: 1, beforeIDAT: true, check: pngLength(map[byte]int{0: 1, 2: 3, 3: 3, 4: 2, 6: 4})},
 	"bKGD": {max: 1, beforeIDAT: true, check: pngLength(map[byte]int{0: 2, 2: 6, 3: 1, 4: 2, 6: 6})},
-	"iCCP": {max: 1, beforeIDAT: true, check: func(*pngState, []byte) photoVerdict { return partKeep }}, // 長さは決まらない
+	"iCCP": {max: 1, beforeIDAT: true, check: pngCheckICCP},
 	"IDAT": {check: pngCheckIDAT},
 	"IEND": {max: 1, check: pngCheckIEND},
 	"acTL": {max: 1, beforeIDAT: true, check: pngCheckACTL},

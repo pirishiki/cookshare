@@ -469,7 +469,7 @@ func TestPhotoImpl_InspectDecisions(t *testing.T) {
 		{"WebP：VP8X が先頭でない", phWebPBuild(phVP8L(8, 8), phVP8X(0, 4, 4)), false, nil},
 		{"WebP：動く WebP（VP8X・ANIM・ANMF だけで、画像のチャンクがない）", phWebPBuild(phVP8X(0x02, 8, 8), phChunk{"ANIM", make([]byte, 6)}, phChunk{"ANMF", make([]byte, 30)}), false, nil},
 		// 許可リストの中（ICCP）の奇数の長さ。許可リストの外のチャンクは詰め物ごと落ちる（photos_review1_test.go）
-		{"WebP：奇数の長さのチャンクは詰め物ごと残す", phWebPBuild(phVP8X(0x20, 8, 8), phChunk{"ICCP", []byte{1, 2, 3}}, phVP8L(8, 8)), true, nil},
+		{"WebP：奇数の長さのチャンクは詰め物ごと残す", phWebPBuild(phVP8X(0x20, 8, 8), phChunk{"ICCP", phICC()}, phVP8L(8, 8)), true, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

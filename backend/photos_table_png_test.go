@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -57,6 +58,15 @@ func phFDAT(seq uint32, extra int) phChunk {
 	binary.BigEndian.PutUint32(d, seq)
 	return phChunk{"fdAT", d}
 }
+
+// maxICCBytesForTest は、設計書の「PNG の色の情報は 4 MiB まで」
+const maxICCBytesForTest = 4 << 20
+
+func phICCPNG(name string, method byte, stream []byte) phChunk {
+	return phChunk{"iCCP", phCat([]byte(name), []byte{0, method}, stream)}
+}
+
+func phC2ICC() phChunk { return phChunk{"iCCP", phPNGICCData()} }
 
 func TestPhotoTable_PNG(t *testing.T) { phRunTable(t, phPNGCases()) }
 
@@ -125,9 +135,19 @@ func phPNGCases() []phTableCase {
 		phBad("tRNS", "IDAT のあと", phPB(phIDAT, phC("tRNS", 6), phIEND)),
 
 		// iCCP：長さは決まらない。1 個・IDAT より前
-		phKeep("iCCP", "1 個", phP(2, phC("iCCP", 40))),
-		phBad("iCCP", "2 個", phP(2, phC("iCCP", 40), phC("iCCP", 40))),
-		phBad("iCCP", "IDAT のあと", phPB(phIDAT, phC("iCCP", 40), phIEND)),
+		phKeep("iCCP", "1 個", phP(2, phICCPNG("icc", 0, phZlib(phICC())))),
+		phKeep("iCCP", "名前が 79 バイト", phP(2, phICCPNG(strings.Repeat("n", 79), 0, phZlib(phICC())))),
+		phBad("iCCP", "名前が 80 バイト", phP(2, phICCPNG(strings.Repeat("n", 80), 0, phZlib(phICC())))),
+		phBad("iCCP", "名前が空", phP(2, phICCPNG("", 0, phZlib(phICC())))),
+		phBad("iCCP", "名前の終わりがない", phP(2, phChunk{"iCCP", []byte("iccprofile")})),
+		phBad("iCCP", "圧縮の方式 1", phP(2, phICCPNG("icc", 1, phZlib(phICC())))),
+		phBad("iCCP", "zlib でない", phP(2, phICCPNG("icc", 0, phICC()))),
+		phBad("iCCP", "zlib の後ろに余分な 1 バイト", phP(2, phICCPNG("icc", 0, append(phZlib(phICC()), 7)))),
+		phBad("iCCP", "色の情報の後ろに余分な 1 バイト", phP(2, phICCPNG("icc", 0, phZlib(append(phICC(), 7))))),
+		phBad("iCCP", "1 バイト足りない", phP(2, phICCPNG("icc", 0, phZlib(phICC()[:24])))),
+		phBad("iCCP", "大きさが上限を超える", phP(2, phICCPNG("icc", 0, phZlib(phICCOf(maxICCBytesForTest+1, make([]byte, maxICCBytesForTest-3)))))),
+		phBad("iCCP", "2 個", phP(2, phC2ICC(), phC2ICC())),
+		phBad("iCCP", "IDAT のあと", phPB(phIDAT, phC2ICC(), phIEND)),
 
 		// IDAT・IEND
 		phKeep("IDAT", "続けて 3 個", phPB(phIDAT, phIDAT, phIDAT, phIEND)),

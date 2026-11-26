@@ -46,6 +46,7 @@ package main
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -281,7 +282,31 @@ func phExifPayload() []byte {
 }
 
 var phJFIF = phSeg(0xE0, []byte("JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"))
-var phICCSeg = phSeg(0xE2, append([]byte("ICC_PROFILE\x00\x01\x01"), phICCKeep...))
+
+// phICC は、本物の形の色の情報（先頭の 4 バイトが全体の大きさ。25 バイト＝奇数）
+func phICC() []byte { return phICCOf(4+len(phICCKeep), []byte(phICCKeep)) }
+
+// phICCOf は、大きさの欄に declared を書いた色の情報
+func phICCOf(declared int, body []byte) []byte {
+	return append(binary.BigEndian.AppendUint32(nil, uint32(declared)), body...)
+}
+
+// phZlib は、圧縮なしの zlib（中の目印がそのまま見える）
+func phZlib(data []byte) []byte {
+	var b bytes.Buffer
+	w, err := zlib.NewWriterLevel(&b, zlib.NoCompression)
+	if err != nil {
+		panic(err)
+	}
+	_, _ = w.Write(data)
+	_ = w.Close()
+	return b.Bytes()
+}
+
+// phPNGICCData は、PNG の iCCP の中身（名前 \0 圧縮の方式 0 ＋ zlib の色の情報）
+func phPNGICCData() []byte { return append([]byte("icc\x00\x00"), phZlib(phICC())...) }
+
+var phICCSeg = phSeg(0xE2, append([]byte("ICC_PROFILE\x00\x01\x01"), phICC()...))
 
 // phJPEGWithMeta は、メタ情報つきの JPEG と、メタ情報だけを取りのぞいた「あるべき書き出し」（画像は作り直さない）を返す
 func phJPEGWithMeta(plain []byte) (in, want []byte) {
@@ -294,7 +319,7 @@ func phJPEGWithMeta(plain []byte) (in, want []byte) {
 }
 
 func phPNGWithMeta(plain []byte) (in, want []byte) {
-	icc := phChunk{"iCCP", append([]byte("icc\x00\x00"), phICCKeep...)}
+	icc := phChunk{"iCCP", phPNGICCData()}
 	phys := phChunk{"pHYs", []byte{0, 0, 0x0b, 0x13, 0, 0, 0x0b, 0x13, 1}}
 	text := phChunk{"tEXt", append([]byte("Comment\x00"), phSentinel("tEXt")...)}
 	exif := phChunk{"eXIf", phSentinel("eXIf")}
@@ -308,7 +333,7 @@ func phPNGWithMeta(plain []byte) (in, want []byte) {
 }
 
 func phWebPWithMeta(w, h int) (in, want []byte) {
-	icc := phChunk{"ICCP", []byte(phICCKeep)}
+	icc := phChunk{"ICCP", phICC()}
 	exif := phChunk{"EXIF", append([]byte("Exif\x00\x00"), phSentinel("EXIF")...)}
 	xmp := phChunk{"XMP ", phSentinel("XMP")}
 	in = phWebPBuild(phVP8X(0x20|0x08|0x04, w, h), icc, phVP8L(w, h), exif, xmp)

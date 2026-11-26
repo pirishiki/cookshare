@@ -391,7 +391,7 @@ func TestPhotoReview1_JPEGAppSegmentKnownLengths(t *testing.T) {
 
 // 推奨 1：WebP の VP8・VP8L・ICCP・ALPH・VP8X は 1 個だけ。2 個以上は 400（2 個目に自由な内容を持たせない）。ある の対：1 個ずつは通る
 func TestPhotoReview1_WebPDuplicateChunks(t *testing.T) {
-	icc := phChunk{"ICCP", []byte(phICCKeep)}
+	icc := phChunk{"ICCP", phICC()}
 	alph := phChunk{"ALPH", []byte{0, 1, 2, 3}}
 	bad := map[string][]byte{
 		"VP8L が 2 個":      phWebPBuild(phVP8X(0, 12, 12), phVP8L(12, 12), phVP8L(12, 12)),
@@ -471,7 +471,7 @@ func TestPhotoReview1_PNGKeepsAllowList(t *testing.T) {
 		{"gAMA", []byte{0, 1, 0x86, 0xa0}},
 		{"cHRM", make([]byte, 32)},
 		{"sRGB", []byte{0}},
-		{"iCCP", append([]byte("icc\x00\x00"), phICCKeep...)},
+		{"iCCP", phPNGICCData()},
 		{"sBIT", []byte{8, 8, 8}},
 		{"pHYs", []byte{0, 0, 0x0b, 0x13, 0, 0, 0x0b, 0x13, 1}},
 		{"bKGD", []byte{0, 0, 0, 0, 0, 0}},
@@ -493,7 +493,7 @@ func TestPhotoReview1_PNGKeepsAllowList(t *testing.T) {
 
 // WebP：許可リストの外のチャンク（EXIF・XMP・独自。奇数の長さの詰め物つき）は残らない。VP8X の旗は EXIF・XMP を下ろす。残るのは VP8X・ICCP・画像
 func TestPhotoReview1_WebPDropsEverythingOutsideAllowList(t *testing.T) {
-	icc := phChunk{"ICCP", []byte(phICCKeep)}
+	icc := phChunk{"ICCP", phICC()}
 	in := phWebPBuild(phVP8X(0x20|0x08|0x04, 12, 12), icc, phChunk{"ZZZZ", phSentinel("ZZZZ-odd!")[:21]}, phVP8L(12, 12),
 		phChunk{"EXIF", phSentinel("EXIF")}, phChunk{"XMP ", phSentinel("XMP")}, phChunk{"meta", phSentinel("meta")})
 	c, err := inspectPhoto(in)
@@ -513,7 +513,7 @@ func TestPhotoReview1_WebPDropsEverythingOutsideAllowList(t *testing.T) {
 
 // WebP：許可リストの中（VP8X・ALPH・ICCP・VP8）は残る。ANMF があれば（どの形でも）動く WebP として 400
 func TestPhotoReview1_WebPKeepsAllowListAndRejectsANMF(t *testing.T) {
-	icc := phChunk{"ICCP", []byte(phICCKeep)}
+	icc := phChunk{"ICCP", phICC()}
 	alph := phChunk{"ALPH", []byte{0, 1, 2, 3, 4, 5, 6, 7}}
 	in := phWebPBuild(phVP8X(0x20|0x10, 12, 12), icc, alph, phVP8(12, 12))
 	c, err := inspectPhoto(in)
@@ -545,7 +545,7 @@ func TestPhotoReview1_WebPVP8XIsTruncatedTo10Bytes(t *testing.T) {
 	x := phVP8X(0x20|0xC1, 12, 12)                     // ICC の旗＋予約の旗（0xC0・0x01）
 	x.data[1], x.data[2], x.data[3] = 0xAA, 0xBB, 0xCC // 予約バイト
 	x.data = append(x.data, phSentinel("VP8Xtail")...) // 10 バイトより後ろ
-	icc := phChunk{"ICCP", []byte(phICCKeep)}
+	icc := phChunk{"ICCP", phICC()}
 	c, err := inspectPhoto(phWebPBuild(x, icc, phVP8L(12, 12)))
 	if err != nil {
 		t.Fatalf("inspectPhoto: %v", err)

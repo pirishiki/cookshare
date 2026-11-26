@@ -87,6 +87,11 @@ func phSOSSeg(ns int) []byte {
 	return phSeg(0xDA, append(p, 0, 63, 0))
 }
 
+// phSOS は、成分の指定（番号と表の番号の組）と、範囲の 3 バイトを自由に決めた SOS の見出し
+func phSOS(ns byte, comps []byte, ss, se, ahal byte) []byte {
+	return phSeg(0xDA, phCat([]byte{ns}, comps, []byte{ss, se, ahal}))
+}
+
 var phScanData = []byte{0x12, 0x34}
 
 // phScan は、成分 1 個のスキャン（見出し＋データ）
@@ -117,9 +122,22 @@ func phHT(tc, th byte, n int) []byte {
 	return phCat([]byte{tc<<4 | th}, counts, make([]byte, n))
 }
 
+// phAdobe は、色の指定 transform・版 version の APP14
+func phAdobe(transform, version byte) []byte {
+	return phSeg(0xEE, []byte{'A', 'd', 'o', 'b', 'e', 0, version, 0, 0, 0, 0, transform})
+}
+
 // phICCPart は、分割した ICC の 1 つ（seq 番目／全部で count 個）
 func phICCPart(seq, count byte) []byte {
-	return phSeg(0xE2, phCat([]byte("ICC_PROFILE\x00"), []byte{seq, count}, []byte(phICCKeep)))
+	body := []byte(phICCKeep)
+	if seq == 1 { // 大きさの欄は 1 番目の先頭。全部の分を足した大きさ
+		body = phICCOf(4+len(phICCKeep)*int(count), body)
+	}
+	return phICCRaw(seq, count, body)
+}
+
+func phICCRaw(seq, count byte, body []byte) []byte {
+	return phSeg(0xE2, phCat([]byte("ICC_PROFILE\x00"), []byte{seq, count}, body))
 }
 
 func TestPhotoTable_JPEG(t *testing.T) { phRunTable(t, phJPEGCases()) }
@@ -135,20 +153,34 @@ func phJPEGCases() []phTableCase {
 	cases := []phTableCase{
 		// APP0・APP14：各 1 個。2 個目からは落とす
 		phKeep("APP0", "1 個", phJ(jfif)),
+		// JFXX は 14 バイト以上でも落とす（1 個目に置く。2 個目に置くと、個数の上限で落ちて見分けられない）
+		phDrops("APP0", "JFXX（14 バイト以上）は落として、後ろの JFIF が残る", phJ(phSeg(0xE0, []byte("JFXX\x00\x10thumbnaildata")), jfif), phJ(jfif)),
 		phDrops("APP0", "2 個目は落とす", phJ(jfif, jfif), phJ(jfif)),
 		phKeep("APP14", "1 個", phJ(adobe)),
 		phDrops("APP14", "2 個目は落とす", phJ(adobe, adobe), phJ(adobe)),
+		// 2 個目の色の指定（transform。最後の 1 バイト）がちがうと、表示は後ろの値を使うので、落とすと色が変わる → 400
+		phBad("APP14", "色の指定がちがう 2 個（1 → 0）", phJ(adobe, phAdobe(0, 0x64))),
+		phBad("APP14", "色の指定がちがう 2 個（0 → 1）", phJ(phAdobe(0, 0x64), adobe)),
+		phBad("APP14", "SOS のあとに色の指定がちがう 2 個目", phCat(phSOI, adobe, phSOFSeg(0xC0, 8, 1), phScan(), phAdobe(0, 0x64), phEOI)),
+		phDrops("APP14", "色の指定が同じなら、版がちがう 2 個目は落とす", phJ(adobe, phAdobe(1, 0x65)), phJ(adobe)),
 
 		// APP2（ICC）：番号 1..count が 1 つずつ、そろっていること
 		phKeep("APP2", "1/1", phJ(phICCPart(1, 1))),
 		phKeep("APP2", "分割 2 個", phJ(phICCPart(1, 2), phICCPart(2, 2))),
 		phKeep("APP2", "分割 3 個・順が逆", phJ(phICCPart(3, 3), phICCPart(2, 3), phICCPart(1, 3))),
 		phDrops("APP2", "番号の欄がない（13 バイト）は落とす", phJ(phSeg(0xE2, []byte("ICC_PROFILE\x00\x01"))), phJ()),
+		// 色の情報に書かれた大きさと、実際の大きさが同じこと（後ろに自由な内容を足せない）
+		phBad("APP2", "後ろに余分な 1 バイト", phJ(phICCRaw(1, 1, append(phICC(), 7)))),
+		phBad("APP2", "1 バイト足りない", phJ(phICCRaw(1, 1, phICC()[:24]))),
+		phBad("APP2", "大きさの欄もない", phJ(phICCRaw(1, 1, []byte{0, 0}))),
+		phBad("APP2", "分割の 2 つ目に余分", phJ(phICCPart(1, 2), phICCRaw(2, 2, append([]byte(phICCKeep), 7)))),
 		phBad("APP2", "番号 0", phJ(phICCPart(0, 1))),
 		phBad("APP2", "番号が count より大きい", phJ(phICCPart(2, 1))),
 		phBad("APP2", "count 0", phJ(phICCPart(1, 0))),
 		phBad("APP2", "同じ番号が 2 個", phJ(phICCPart(1, 2), phICCPart(1, 2), phICCPart(2, 2))),
 		phBad("APP2", "count がそろわない", phJ(phICCPart(1, 2), phICCPart(2, 3))),
+		// 足りない番号が無いように見える数でも、count がちがえば 400（そろいの確認だけでは見つからない組）
+		phBad("APP2", "count がそろわない（数は足りる）", phJ(phICCPart(1, 3), phICCPart(2, 2))),
 		phBad("APP2", "1 つ足りない", phJ(phICCPart(1, 2))),
 
 		// DQT：中身を表として読み切る。1 セグメントに同じ表の番号は 1 回。8 セグメントまで
@@ -206,12 +238,29 @@ func phJPEGCases() []phTableCase {
 		phBad("SOS", "長さが +1", phJFrame(sof, phSeg(0xDA, []byte{1, 1, 0, 0, 63, 0, 9}), phScanData)),
 		phBad("SOS", "長さが -1", phJFrame(sof, phSeg(0xDA, []byte{1, 1, 0, 0, 63}), phScanData)),
 
+		// 部品どうしの決まり：SOS は、SOF にある成分を重なりなく指す。表の番号と範囲の値は仕様の中
+		phBad("SOF", "成分の番号が重なる", phJFrame(phSeg(0xC0, []byte{8, 0, 8, 0, 8, 3, 1, 0x11, 0, 1, 0x11, 0, 3, 0x11, 0}), phScan())),
+		phBad("SOS", "SOF にない成分", phJFrame(sof, phSOS(1, []byte{2, 0}, 0, 63, 0), phScanData)),
+		phBad("SOS", "同じ成分が 2 回", phJFrame(phSOFSeg(0xC0, 8, 3), phSOS(2, []byte{1, 0, 1, 0}, 0, 63, 0), phScanData)),
+		phBad("SOS", "SOF より成分が多い", phJFrame(sof, phSOSSeg(4), phScanData)),
+		phKeep("SOS", "SOF の成分の一部（順は自由）", phJFrame(phSOFSeg(0xC0, 8, 3), phSOS(2, []byte{3, 0, 1, 0}, 0, 63, 0), phScanData)),
+		phKeep("SOS", "表の番号 3 と 3・範囲の値の上限", phJFrame(sof, phSOS(1, []byte{1, 0x33}, 63, 63, 0xDD), phScanData)),
+		phBad("SOS", "直流の表の番号 4", phJFrame(sof, phSOS(1, []byte{1, 0x40}, 0, 63, 0), phScanData)),
+		phBad("SOS", "交流の表の番号 4", phJFrame(sof, phSOS(1, []byte{1, 0x04}, 0, 63, 0), phScanData)),
+		phBad("SOS", "開始の位置 64", phJFrame(sof, phSOS(1, []byte{1, 0}, 64, 63, 0), phScanData)),
+		phBad("SOS", "終わりの位置 64", phJFrame(sof, phSOS(1, []byte{1, 0}, 0, 64, 0), phScanData)),
+		phBad("SOS", "前の精度 14", phJFrame(sof, phSOS(1, []byte{1, 0}, 0, 63, 0xE0), phScanData)),
+		phBad("SOS", "今の精度 14", phJFrame(sof, phSOS(1, []byte{1, 0}, 0, 63, 0x0E), phScanData)),
+
 		// 表にない物・表示に要らない物は落とす
 		phDrops("DAC", "落とす", phJ(phSeg(0xCC, phSentinel("DAC"))), phJ()),
 		phDrops("DNL", "落とす", phJ(phSeg(0xDC, []byte{0, 8})), phJ()),
 		phDrops("TEM", "落とす", phJ([]byte{0xFF, 0x01}), phJ()),
 		phDrops("RST", "スキャンの外は落とす", phJ([]byte{0xFF, 0xD0}), phJ()),
 		phKeep("RST", "スキャンの中は残す", phJFrame(sof, phSOSSeg(1), []byte{0x12, 0xFF, 0xD0, 0x34, 0xFF, 0x00, 0x56})),
+		phDrops("詰め物", "スキャンの中の FF 00 の前（データの FF は残す）",
+			phJFrame(sof, phSOSSeg(1), []byte{0x12, 0xFF, 0xFF, 0x00, 0x34}),
+			phJFrame(sof, phSOSSeg(1), []byte{0x12, 0xFF, 0x00, 0x34})),
 
 		// 詰め物の FF は 1 個にそろえる（個数に情報を持たせない）
 		phDrops("詰め物", "セグメントの前", phJ([]byte{0xFF, 0xFF}, jfif), phJ(jfif)),

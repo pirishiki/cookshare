@@ -24,7 +24,7 @@ func TestPhotoTable_WebP(t *testing.T) { phRunTable(t, phWebPCases()) }
 func phWebPCases() []phTableCase {
 	const iccFlag, alphaFlag = 0x20, 0x10
 	x := func(flags byte) phChunk { return phVP8X(flags, 12, 12) }
-	icc := phChunk{"ICCP", []byte{1, 2, 3}} // 奇数の長さ
+	icc := phChunk{"ICCP", phICC()} // 25 バイト＝奇数の長さ
 	alph := phChunk{"ALPH", []byte{0, 1, 2}}
 	lossy, lossless := phVP8(12, 12), phVP8L(12, 12)
 	oddVP8 := phChunk{"VP8 ", append(append([]byte{}, lossy.data...), 7)}
@@ -50,6 +50,9 @@ func phWebPCases() []phTableCase {
 
 		phKeep("ICCP", "VP8X があり、画像より前", phWebPBuild(x(iccFlag), icc, lossless)),
 		phBad("ICCP", "VP8X がない（表示で読み飛ばされ、自由な内容になる）", phWebPBuild(icc, lossless)),
+		phBad("ICCP", "後ろに余分な 1 バイト", phWebPBuild(x(iccFlag), phChunk{"ICCP", append(phICC(), 7)}, lossless)),
+		phBad("ICCP", "1 バイト足りない", phWebPBuild(x(iccFlag), phChunk{"ICCP", phICC()[:24]}, lossless)),
+		phBad("ICCP", "大きさの欄もない", phWebPBuild(x(iccFlag), phChunk{"ICCP", []byte{0, 0}}, lossless)),
 		phBad("ICCP", "画像のあと", phWebPBuild(x(iccFlag), lossless, icc)),
 		phBad("ICCP", "2 個", phWebPBuild(x(iccFlag), icc, icc, lossless)),
 

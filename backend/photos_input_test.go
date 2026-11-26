@@ -321,7 +321,7 @@ func TestPhotos_Strip_MetadataDroppedImageKept(t *testing.T) {
 				if bytes.Contains(stored, []byte("Exif\x00\x00")) || bytes.Contains(stored, []byte("ns.adobe.com/xap")) || bytes.Contains(stored, []byte("Photoshop 3.0")) {
 					t.Errorf("置き場に保存された物に、EXIF・XMP・APP13 のヘッダーが残っている")
 				}
-				if !bytes.Contains(stored, []byte(phICCKeep)) {
+				if !bytes.Contains(stored, phICC()) {
 					t.Errorf("ICC（色の情報）が消えている（消すのはメタ情報だけ）")
 				}
 				if !bytes.Equal(stored, c.want) {
@@ -347,7 +347,7 @@ func TestPhotos_Strip_PlainImagesUntouched(t *testing.T) {
 		"JPEG":          jpg,
 		"PNG":           phPNGReal(40, 30),
 		"WebP（可逆）":      phWebPBuild(phVP8L(40, 30)),
-		"WebP（VP8X つき）": phWebPBuild(phVP8X(0x20, 40, 30), phChunk{"ICCP", []byte(phICCKeep)}, phVP8L(40, 30)),
+		"WebP（VP8X つき）": phWebPBuild(phVP8X(0x20, 40, 30), phChunk{"ICCP", phICC()}, phVP8L(40, 30)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newPhEnv(t)

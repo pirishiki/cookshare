@@ -70,7 +70,7 @@ func jpegCheckAdobe(p []byte) ([]byte, photoVerdict) {
 	return p[:adobeBodyLen], partKeep
 }
 
-// jpegCheckICC：ICC プロファイル（MPF など、ほかの用途の APP2 は落とす）。本体は長さが決まっていないので、見出しだけを見る
+// jpegCheckICC：ICC プロファイル（MPF など、ほかの用途の APP2 は落とす）。ここは見出しだけを見る（番号と大きさは jpegICC）
 func jpegCheckICC(p []byte) ([]byte, photoVerdict) {
 	if len(p) < iccHeadLen || !bytes.HasPrefix(p, []byte("ICC_PROFILE\x00")) {
 		return nil, partDrop
@@ -132,7 +132,12 @@ func jpegCheckSOF(p []byte) ([]byte, photoVerdict) {
 	if (n != 1 && n != 3 && n != 4) || len(p) != 6+3*n {
 		return nil, partBad
 	}
+	var ids [256]bool
 	for i := 6; i < len(p); i += 3 {
+		if ids[p[i]] {
+			return nil, partBad
+		}
+		ids[p[i]] = true
 		hs, vs := p[i+1]>>4, p[i+1]&0x0F
 		if hs < 1 || hs > 4 || vs < 1 || vs > 4 || p[i+2] > 3 {
 			return nil, partBad
@@ -141,12 +146,39 @@ func jpegCheckSOF(p []byte) ([]byte, photoVerdict) {
 	return p, partKeep
 }
 
-// jpegCheckSOS：成分は 1〜4 個・長さは成分の数で決まる
+// jpegCheckSOS：成分は 1〜4 個・長さは成分の数で決まる。成分は重ならず、表の番号は 0〜3。
+// 最後の 3 バイトは仕様の範囲（開始と終わりの位置 0〜63・前と今の精度 0〜13）。SOF との突き合わせは jpegScanMatches
 func jpegCheckSOS(p []byte) ([]byte, photoVerdict) {
 	if len(p) < 1 || p[0] < 1 || p[0] > 4 || len(p) != 4+2*int(p[0]) {
 		return nil, partBad
 	}
+	var ids [256]bool
+	for i := 1; i < len(p)-3; i += 2 {
+		if ids[p[i]] || p[i+1]>>4 > 3 || p[i+1]&0x0F > 3 {
+			return nil, partBad
+		}
+		ids[p[i]] = true
+	}
+	tail := p[len(p)-3:]
+	if tail[0] > 63 || tail[1] > 63 || tail[2]>>4 > 13 || tail[2]&0x0F > 13 {
+		return nil, partBad
+	}
 	return p, partKeep
+}
+
+// jpegScanMatches は、部品どうしの決まり：SOS の成分が、全部 SOF にあること。
+// 成分は SOS の中で重ならないので、これで「SOF より多い」形も止まる。sof・sos は、形の検査を通った中身
+func jpegScanMatches(sof, sos []byte) bool {
+	var declared [256]bool
+	for i := 6; i < len(sof); i += 3 {
+		declared[sof[i]] = true
+	}
+	for i := 1; i < len(sos)-3; i += 2 {
+		if !declared[sos[i]] {
+			return false
+		}
+	}
+	return true
 }
 
 func jpegCheckDRI(p []byte) ([]byte, photoVerdict) {
@@ -159,11 +191,13 @@ func jpegCheckDRI(p []byte) ([]byte, photoVerdict) {
 // jpegIsSOF は、SOF のマーカーか（C0〜CF のうち、DHT〔C4〕・JPG〔C8〕・DAC〔CC〕を除く）
 func jpegIsSOF(m byte) bool { return m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC }
 
-// jpegICC は、分割した ICC の番号が 1〜全部の個数まで 1 つずつそろうことを確かめる入れ物
+// jpegICC は、分割した ICC の番号が 1〜全部の個数まで 1 つずつそろい、
+// 全部をつないだ大きさが、1 番目に書かれた大きさと同じことを確かめる入れ物
 type jpegICC struct {
-	count int
-	seen  [256]bool
-	n     int
+	declared, size int64
+	count          int
+	seen           [256]bool
+	n              int
 }
 
 func (c *jpegICC) add(payload []byte) bool {
@@ -173,10 +207,16 @@ func (c *jpegICC) add(payload []byte) bool {
 	}
 	c.count, c.seen[seq] = count, true
 	c.n++
+	body := payload[iccHeadLen:]
+	c.size += int64(len(body))
+	if seq == 1 {
+		c.declared = iccDeclaredSize(body)
+	}
 	return true
 }
 
-func (c *jpegICC) complete() bool { return c.n == c.count }
+// complete は、ICC がないか、番号がそろって大きさも合うか
+func (c *jpegICC) complete() bool { return c.n == c.count && (c.n == 0 || c.size == c.declared) }
 
 // jpegScanData は、SOS のあとの圧縮されたデータを、次のマーカーの前まで写す。詰め物の FF は写さない。
 // next は次のマーカーの先頭の位置。EOI まで行かずにファイルが終われば ok=false
@@ -211,6 +251,8 @@ func stripJPEG(b []byte) (out []byte, w, h int, err error) {
 	p := 2
 	counts := map[string]int{}
 	var icc jpegICC
+	var adobeTransform byte
+	var frame []byte // SOF の中身（SOS と突き合わせる）
 	for {
 		if p >= len(b) || b[p] != 0xFF {
 			return nil, 0, 0, broken // マーカーのはずの所が、マーカーでない・ファイルの終わり（EOI がない）
@@ -257,6 +299,14 @@ func stripJPEG(b []byte) (out []byte, w, h int, err error) {
 		if verdict == partDrop {
 			continue
 		}
+		// APP14 の色の指定（transform）は、表示が後ろの値を使うことがある。ちがう値の 2 個目を落とすと色が黙って変わるので 400
+		if rule.name == "APP14" {
+			if t := kept[adobeBodyLen-1]; counts[rule.name] > 0 && t != adobeTransform {
+				return nil, 0, 0, broken
+			} else {
+				adobeTransform = t
+			}
+		}
 		if counts[rule.name] == rule.max {
 			if rule.overDrop {
 				continue
@@ -270,10 +320,11 @@ func stripJPEG(b []byte) (out []byte, w, h int, err error) {
 				return nil, 0, 0, broken
 			}
 		case "SOF":
+			frame = kept
 			h = int(binary.BigEndian.Uint16(kept[1:]))
 			w = int(binary.BigEndian.Uint16(kept[3:]))
 		case "SOS":
-			if counts["SOF"] == 0 {
+			if frame == nil || !jpegScanMatches(frame, kept) {
 				return nil, 0, 0, broken
 			}
 		}
