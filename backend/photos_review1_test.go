@@ -183,6 +183,22 @@ func TestCooks_CK20_InTxRecheckConflict(t *testing.T) {
 type phDeadlineRec struct {
 	*httptest.ResponseRecorder
 	reads, writes []time.Time
+	writesAtReply int // 返事を書き始めた時点で、書き出しの期限を延ばし終えていた回数
+	replied       bool
+}
+
+func (r *phDeadlineRec) noteReply() {
+	if !r.replied {
+		r.replied, r.writesAtReply = true, len(r.writes)
+	}
+}
+func (r *phDeadlineRec) WriteHeader(code int) {
+	r.noteReply()
+	r.ResponseRecorder.WriteHeader(code)
+}
+func (r *phDeadlineRec) Write(b []byte) (int, error) {
+	r.noteReply()
+	return r.ResponseRecorder.Write(b)
 }
 
 func (r *phDeadlineRec) SetReadDeadline(t time.Time) error { r.reads = append(r.reads, t); return nil }

@@ -37,7 +37,13 @@ export function extractRefs(line) {
     const file = m[1]
     let number = m[2] ?? m[3]
     let at = m.index + m[0].length
-    for (let q = quoted(text, at); q; q = quoted(text, at)) {
+    for (;;) {
+      const q = quoted(text, at)
+      if (!q) {
+        // 参照の形なのに、題のかぎかっこが閉じていない：黙って飛ばさず、通らない参照として返す（title: null）
+        refs.push({ hit: text.slice(m.index), file, number, title: null })
+        break
+      }
       refs.push({ hit: text.slice(m.index, q.end), file, number, title: q.title })
       const next = NEXT.exec(text.slice(q.end))
       if (!next) break
@@ -83,6 +89,10 @@ function defines(text, title) {
 export function findBadRefs(text, readDoc) {
   const bad = []
   for (const { hit, file, number, title } of extractRefs(text)) {
+    if (title === null) {
+      bad.push({ hit, why: '題のかぎかっこが閉じていないので、確かめられません（1 行で閉じる）' })
+      continue
+    }
     const doc = readDoc(file)
     if (doc === null) continue // ファイルがない参照は、ここでは見ない（リンクは check-docs.sh の 2）
     const section = sectionOf(doc, number)

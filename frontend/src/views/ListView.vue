@@ -11,6 +11,8 @@ import { REVENGE_EMOJI, REVENGE_LABEL, kindOf } from '../tipText'
 import RecipePhoto from '../components/RecipePhoto.vue'
 import { validPhoto } from '../photo'
 import { createPhotoLedger } from '../photoLedger'
+import { createPhotoRetry } from '../photoRetry'
+import { ApiError } from '../session'
 
 type Sort = 'created' | 'updated' | 'arranged'
 /** 一覧の 1 件。childCount・isArrangement は壊れた値も来うるので unknown で受け、印を出すときに確かめる（LS25） */
@@ -156,8 +158,16 @@ function mergeById(s: Sort, current: Item[], incoming: Item[]): Item[] {
   return out
 }
 
-/** 一覧の取得。どの呼び出しも session.call の 30 秒の時間切れ（AbortSignal）つき */
-const fetchList = (s: Sort, before?: string | null) => cs.session.call<ListRes>('GET', listUrl(s, before)).then((r) => r.data)
+/**
+ * 一覧の取得。どの呼び出しも session.call の 30 秒の時間切れ（AbortSignal）つき。読めない形の返事は null。
+ * **読めた返事の写真は、ここで必ず台帳に入れる**（呼ぶ側で返事を捨てる場合も。呼ぶ側に書くと、捨てる道で入れ忘れる）
+ */
+async function fetchList(s: Sort, before?: string | null): Promise<ListRes | null> {
+  const stamp = photos.stamp() // 要求を送る直前の番号
+  const data = readable((await cs.session.call<ListRes>('GET', listUrl(s, before))).data)
+  if (data && alive) learnPhotos(data.items, stamp)
+  return data
+}
 /** 1 件が、一覧に出せる形か（入れ物で、id が 1 以上の安全な整数・title が文字列）。childCount・isArrangement は見ない（壊れていても印を出さないだけ。LS25） */
 const usableItem = (x: unknown): x is Item =>
   !!x && typeof x === 'object' && Number.isSafeInteger((x as Item).id) && (x as Item).id >= 1 && typeof (x as Item).title === 'string'
@@ -208,16 +218,14 @@ async function loadHead(mode: 'reset' | 'keep') {
   notice.value = false
   checkFailed.value = false
   checkSeq++
-  const stamp = photos.stamp()
   let data: ListRes | null = null
   try {
-    data = readable(await fetchList(s))
+    data = await fetchList(s)
   } catch {
     data = null
   }
   if (!alive || id !== headId) return // 古い返事（送り直した・並びを変えた・一覧を離れた）は捨てる
   if (data) {
-    learnPhotos(data.items, stamp)
     items.value = withLatestPhotos(data.items)
     nextBefore.value = data.nextBefore
     headPage = data.items
@@ -285,17 +293,10 @@ async function loadMoreInner(): Promise<{ result: 'ok' | 'fail' | 'stale'; shown
   idsWhileWaiting = new Set()
   const mySeq = ++checkSeq
   // 更新順・アレンジが多い順は、続きと同時に先頭を取り直す（どちらの返事も待たずに 2 本。定期的には見に行かない）
-  const recheckStamp = photos.stamp()
-  const recheck = recheckOnMore(s)
-    ? fetchList(s).then(
-        (d) => readable(d),
-        () => null,
-      )
-    : null
-  const stamp = photos.stamp()
+  const recheck = recheckOnMore(s) ? fetchList(s).catch(() => null) : null
   let data: ListRes | null = null
   try {
-    data = readable(await fetchList(s, before))
+    data = await fetchList(s, before)
   } catch {
     data = null
   }
@@ -305,7 +306,6 @@ async function loadMoreInner(): Promise<{ result: 'ok' | 'fail' | 'stale'; shown
     moreState.value = 'error' // 出ている分は消さない。この回の取り直しの結果は使わない（帯も赤も出さない）
     return { result: 'fail', shownBefore }
   }
-  learnPhotos(data.items, stamp)
   items.value = withLatestPhotos(mergeById(s, items.value, data.items))
   nextBefore.value = data.nextBefore
   usedMore = true
@@ -317,7 +317,6 @@ async function loadMoreInner(): Promise<{ result: 'ok' | 'fail' | 'stale'; shown
     // 取り直しの結果は、あとから届いた時点で帯に使う（続きの返事を待たせない）
     void recheck.then((r) => {
       if (!alive || ep !== epoch) return
-      if (r) learnPhotos(r.items, recheckStamp)
       // 「変わっていた」は古い押しの取り直しでも事実なので使う。失敗は、新しい押しが始まっていたら古い失敗として捨てる
       if (r) {
         if (bandValues(s, r.items) !== bandValues(s, headPage)) notice.value = true
@@ -372,18 +371,14 @@ async function checkHead() {
   const ep = epoch
   const mine = ++checkHeadSeq
   const s = sort.value
-  const stamp = photos.stamp()
   let data: ListRes | null = null
   try {
-    data = readable(await fetchList(s))
+    data = await fetchList(s) // 写真は、下で返事を帯の比較にしか使わない・捨てる場合も、カードに当たる
   } catch {
     return
   }
-  if (!data || !alive) return
-  // 写真は、下で返事を帯の比較にしか使わない・捨てる場合も、カードに当てる（帯は写真を比べないので、ここで直す）
-  learnPhotos(data.items, stamp)
   // 並びを変えた・読み直した・一覧を離れた：古い返事は捨てる
-  if (ep !== epoch || phase.value !== 'ready' || reloading.value) return
+  if (!data || !alive || ep !== epoch || phase.value !== 'ready' || reloading.value) return
   if (!readDeep()) {
     // K13：読めて届いた返事のうち、いちばん新しい番号より古い番号の返事だけを捨てる。5 秒・15 秒の listCheck などで 2 本重なり、
     // 1 本目が 2 本目より後に届くと、古い中身で items・headPage・nextBefore を戻してしまう（新しいレシピが消える・子の数が戻る。LS51）。
@@ -465,22 +460,27 @@ watch(
 // 返事は台帳に入れ、カードが出ていれば当てる。まだ出ていなくても覚えておき、あとから届く古い一覧の返事に負けない（帯は出さない・並びは変えない）。
 // 場面ごとに条件を分けていたときは、分け目のすき間で古い写真が残った（2026-11-26 のレビューで 2 回）
 let seenPhoto = cs.photoSignal.total
-async function refreshPhoto(id: number) {
+async function refreshPhoto(id: number): Promise<'done' | 'failed'> {
   const stamp = photos.stamp()
   try {
     const { data } = await cs.session.call<{ recipe?: { id?: number; photo?: unknown } }>('GET', `/api/recipes/${id}`)
-    if (!alive || data?.recipe?.id !== id) return
+    if (!alive) return 'done'
+    if (data?.recipe?.id !== id) return 'failed'
     learnPhotos([{ id, photo: data.recipe.photo }], stamp)
-  } catch {
-    // 読めなければ今の表示のまま（頼まれていない読み込みで、帯は出さない）
+    return 'done'
+  } catch (e) {
+    // 読めなければ今の表示のまま（頼まれていない読み込みで、帯は出さない）。削除されていた（404）ものは、やり直さない
+    return e instanceof ApiError && e.status === 404 ? 'done' : 'failed'
   }
 }
+const photoRetry = createPhotoRetry(refreshPhoto)
+onBeforeUnmount(() => photoRetry.dispose())
 watch(
   () => cs.photoSignal.n,
   () => {
     const { ids } = freshSignalIds(cs.photoSignal, seenPhoto)
     seenPhoto = cs.photoSignal.total
-    for (const id of ids) void refreshPhoto(id)
+    for (const id of ids) photoRetry.start(id)
   },
 )
 

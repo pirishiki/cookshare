@@ -19,6 +19,7 @@ import RecipePhoto from '../components/RecipePhoto.vue'
 import PhotoSection from '../components/PhotoSection.vue'
 import { validPhoto, type Photo } from '../photo'
 import { createPhotoLedger } from '../photoLedger'
+import { createPhotoRetry } from '../photoRetry'
 import { freshSignalIds } from '../listSignal'
 import { createMineToggle, type MineToggle as MineToggleState } from '../mineToggle'
 import { KIND_REVENGE_MARK, kindOf } from '../tipText'
@@ -166,6 +167,8 @@ async function load() {
       }
     }
     const { data } = res
+    // 読めた返事の写真は、このあと返事を捨てる場合も、まず台帳に入れる（photo-design.md の 5.4）
+    if (data?.recipe) photos.learn(data.recipe.id, photoStamp, data.recipe.photo ?? null)
     if (!alive || id !== loadId || wanted !== idParam.value) return // 古い返事は捨てる
     // 読んでいる間に人が変わった（ログアウト・別の人のログイン）：前の人向けの欄は使わない
     if ((cs.session.state.user?.id ?? null) !== readAs) readAs = null
@@ -188,12 +191,11 @@ async function load() {
       viewerId: readAs,
       loadedOn: readAs !== null && data.myWant === true,
     })
-    photos.learn(data.recipe.id, photoStamp, data.recipe.photo ?? null)
-    recipe.value = { ...data.recipe, photo: photos.latest(data.recipe.id, data.recipe.photo ?? null) as Recipe['photo'] }
+    recipe.value ={ ...data.recipe, photo: photos.latest(data.recipe.id, data.recipe.photo ?? null) as Recipe['photo'] }
     phase.value = 'ready'
     if (photoPending) {
       photoPending = false
-      void rereadPhoto()
+      photoRetry.start(data.recipe.id)
     }
   } catch (e) {
     if (!alive || id !== loadId || wanted !== idParam.value) return
@@ -317,26 +319,31 @@ watch(
     const { ids, lost } = freshSignalIds(cs.photoSignal, seenPhoto)
     seenPhoto = cs.photoSignal.total
     if (!lost && !ids.some((id) => String(id) === idParam.value)) return
-    if (recipe.value) void rereadPhoto()
+    if (recipe.value) photoRetry.start(recipe.value.id)
     else photoPending = true
   },
 )
-async function rereadPhoto() {
-  const r = recipe.value
-  if (!r) return
+async function rereadPhoto(id: number): Promise<'done' | 'failed'> {
+  if (!alive || recipe.value?.id !== id) return 'done' // PG3：別のレシピへ移った・離れた（やり直しもしない）
   const stamp = photos.stamp()
   const myLoad = loadId
   try {
     // 札なしで読む（写真はだれにでも同じ。札切れでログイン画面へ動かさない）
-    const { data } = await cs.session.call<{ recipe?: Recipe }>('GET', `/api/recipes/${r.id}`)
-    if (!alive || recipe.value?.id !== r.id || data?.recipe?.id !== r.id) return // PG3：別のレシピへ移った・離れた
+    const { data } = await cs.session.call<{ recipe?: Recipe }>('GET', `/api/recipes/${id}`)
+    if (!alive || recipe.value?.id !== id) return 'done'
+    if (data?.recipe?.id !== id) return 'failed'
     const photo = data.recipe.photo ?? null
-    if (photos.learn(r.id, stamp, photo)) recipe.value.photo = photo // PG1。古ければ捨てる（PG2）
+    if (photos.learn(id, stamp, photo)) recipe.value.photo = photo // PG1。古ければ捨てる（PG2）
+    return 'done'
   } catch (e) {
-    // PG4。ほかの失敗は今の表示のまま（PG5）
-    if (alive && myLoad === loadId && e instanceof ApiError && e.status === 404) announceGone(r.id)
+    // 今の表示のまま（PG5。少しあとにやり直す）。404 は削除の合図（PG4）で、やり直さない
+    if (!(e instanceof ApiError && e.status === 404)) return 'failed'
+    if (alive && myLoad === loadId) announceGone(id)
+    return 'done'
   }
 }
+const photoRetry = createPhotoRetry(rereadPhoto)
+onBeforeUnmount(() => photoRetry.dispose())
 
 watch(
   () => cs.gone.n,

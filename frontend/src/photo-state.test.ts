@@ -769,19 +769,167 @@ describe('5.4 一覧のカードの写真（PG6）', () => {
     expect(srcOf(w)).toBe(NEW.url)
     expect(bandText(w)).toBe('')
   })
-  it('先に送った読み直しがあとから届いても、あとの読み直しが失敗していれば使う（一覧）', async () => {
-    const { w, rereads } = await readDeepList()
-    raiseSignal(w.cs.photoSignal, [w.r1.id])
-    await settle(4)
-    raiseSignal(w.cs.photoSignal, [w.r1.id])
-    await settle(4)
-    expect(rereads.pending, '前提：2 本とも止まっている').toBe(2)
-    w.r1.photo = NEW
-    rereads.releaseLast() // いったん順番を入れかえ、あとの 1 本を失敗にする
-    await settle(6)
-    rereads.releaseMapped(withPhoto({ url: '/photos/older-but-newer-than-shown.jpg', width: 800, height: 600 }))
+  // ---- 台帳の入口（ここの行を消すと落ちる。2026-11-27 のレビューで、消しても通る入口が 3 つあった） ----
+  const OLDER = { url: '/photos/older.jpg', width: 800, height: 600 }
+  const isHeadGet = (r: FakeRequest) => r.method === 'GET' && r.path === '/api/recipes' && r.query.before === undefined
+  async function openList(query: string) {
+    const w = await openPhoto({ photo: OLD_PHOTO, older: 25 })
+    await w.ctx.router.push(`/${query}`)
     await settle(8)
-    expect(srcOf(w), 'あとの成功より前に送った返事は捨てる').toBe(NEW.url)
+    expect(srcOf(w), '前提：古い写真で出ている').toBe(OLD_PHOTO.url)
+    return w
+  }
+  it('付けた結果より前に送った読み直しが、あとの読み直しの失敗のあとに届いても、付けた写真のまま（詳細）', async () => {
+    const w = await openPhoto({ photo: OLD_PHOTO })
+    const first = w.api.hold(isDetailGet(w.r1.id))
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(4)
+    expect(first.pending, '前提：先の読み直しが止まっている').toBe(1)
+    await toPreview(w)
+    const failing = w.api.networkDown(isDetailGet(w.r1.id))
+    press(w.ctx, T.use)
+    await settle(14)
+    expect(failing.hits, '前提：成功のあとの読み直しは失敗した').toBe(1)
+    const saved = (w.r1.photo as { url: string }).url
+    expect(photoImg(w.ctx)?.getAttribute('src'), '前提：付けた写真が出ている').toBe(saved)
+    first.releaseMapped((body) => ({ ...body, recipe: { ...body.recipe, photo: OLDER } }))
+    await settle(8)
+    expect(photoImg(w.ctx)?.getAttribute('src')).toBe(saved)
+  })
+  it('読み進めた一覧：そっと取り直した先頭の返事の写真が、カードに出る', async () => {
+    const w = await openList('')
+    click(w.ctx.get('さらに読み込む'))
+    await settle(8)
+    w.r1.photo = NEW
+    w.cs.notifyList()
+    await settle(10)
+    expect(srcOf(w)).toBe(NEW.url)
+  })
+  it('続きが失敗しても、同時に取り直した先頭の写真は使い、そのあと届く前の読み直しに負けない（更新順）', async () => {
+    const w = await openList('?sort=updated')
+    const first = w.api.hold(isDetailGet(w.r1.id))
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(4)
+    expect(first.pending, '前提：先の読み直しが止まっている').toBe(1)
+    w.r1.photo = NEW
+    const more = w.api.networkDown(isMore)
+    click(w.ctx.get('さらに読み込む'))
+    await settle(12)
+    expect(more.hits, '前提：続きは失敗した').toBe(1)
+    expect(srcOf(w), '取り直しの写真が出る').toBe(NEW.url)
+    first.releaseMapped((body) => ({ ...body, recipe: { ...body.recipe, photo: OLDER } }))
+    await settle(8)
+    expect(srcOf(w)).toBe(NEW.url)
+  })
+  it('置きかわった先頭の読み直しの返事も、写真は使う（あとの読み直しが失敗した場合）', async () => {
+    const w = await openList('')
+    const first = w.api.hold(isHeadGet)
+    w.cs.notifyList()
+    await settle(4)
+    expect(first.pending, '前提：先の読み直しが止まっている').toBe(1)
+    const failing = w.api.networkDown(isHeadGet)
+    w.cs.notifyList()
+    await settle(8)
+    expect(failing.hits, '前提：あとの読み直しは失敗した').toBe(1)
+    w.r1.photo = NEW
+    first.release()
+    await settle(10)
+    expect(srcOf(w)).toBe(NEW.url)
+  })
+
+  // ---- 写真の読み直しが失敗したら、5 秒あと・そのまた 10 秒あとにやり直す ----
+  const PLACES = ['詳細', '読み進めた一覧'] as const
+  async function openAt(place: (typeof PLACES)[number]) {
+    if (place === '詳細') {
+      const w = await openPhoto({ photo: OLD_PHOTO })
+      return { w, shown: () => photoImg(w.ctx)?.getAttribute('src') ?? null }
+    }
+    const w = await openList('')
+    click(w.ctx.get('さらに読み込む'))
+    await settle(8)
+    return { w, shown: () => srcOf(w) ?? null }
+  }
+  describe.each(PLACES)('%s：写真の読み直しの失敗', (place) => {
+    it.each([['1 回失敗', 1, 5_000], ['2 回失敗', 2, 15_000]] as const)('%s しても、やり直して新しい写真になる', async (_n, times, wait) => {
+      const { w, shown } = await openAt(place)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const failing = w.api.networkDown(isDetailGet(w.r1.id), { times })
+      w.r1.photo = NEW
+      raiseSignal(w.cs.photoSignal, [w.r1.id])
+      await settle(8)
+      expect(shown(), '前提：失敗した直後は古いまま').toBe(OLD_PHOTO.url)
+      await vi.advanceTimersByTimeAsync(wait)
+      await settle(10)
+      expect(failing.hits, '前提：決めた回数だけ失敗した').toBe(times)
+      expect(shown()).toBe(NEW.url)
+    })
+    it('ずっと失敗するときは、最初の 1 回とやり直し 2 回の、3 回でやめる', async () => {
+      const { w } = await openAt(place)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const failing = w.api.networkDown(isDetailGet(w.r1.id), { times: 99 })
+      raiseSignal(w.cs.photoSignal, [w.r1.id])
+      await settle(8)
+      for (let i = 0; i < 6; i++) {
+        await vi.advanceTimersByTimeAsync(10_000)
+        await settle(6)
+      }
+      expect(failing.hits).toBe(3)
+    })
+    it('続けて合図が来ても、やり直しは重ならない', async () => {
+      const { w } = await openAt(place)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const failing = w.api.networkDown(isDetailGet(w.r1.id), { times: 99 })
+      for (let i = 0; i < 3; i++) {
+        raiseSignal(w.cs.photoSignal, [w.r1.id])
+        await settle(8)
+      }
+      for (let i = 0; i < 6; i++) {
+        await vi.advanceTimersByTimeAsync(10_000)
+        await settle(6)
+      }
+      expect(failing.hits, '合図の 3 回＋最後の合図のやり直し 2 回').toBe(5)
+    })
+    it('離れたあとは、やり直さない', async () => {
+      const { w } = await openAt(place)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const failing = w.api.networkDown(isDetailGet(w.r1.id), { times: 99 })
+      raiseSignal(w.cs.photoSignal, [w.r1.id])
+      await settle(8)
+      await w.ctx.router.push(urlOf(w.r2))
+      await settle(8)
+      await vi.advanceTimersByTimeAsync(60_000)
+      await settle(8)
+      expect(failing.hits).toBe(1)
+    })
+  })
+  it('一覧：404 の読み直しはやり直さない', async () => {
+    const { w } = await openAt('読み進めた一覧')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const gone = w.api.replyError(isDetailGet(w.r1.id), 404, 'not_found', MSG.notFound, undefined, { times: 99 })
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(8)
+    await vi.advanceTimersByTimeAsync(60_000)
+    await settle(8)
+    expect(gone.hits).toBe(1)
+  })
+  it('付けた結果が遅れて届き、そのあいだに別の所で消されていた：確かめの読み直しが失敗しても、やり直しで「写真なし」になる', async () => {
+    const w = await openPhoto({ photo: OLD_PHOTO })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await toPreview(w)
+    const put = w.api.hold(isPhotoPut)
+    press(w.ctx, T.use)
+    await settle(3)
+    w.r1.photo = null // 別のタブで消した
+    raiseSignal(w.cs.photoSignal, [w.r1.id])
+    await settle(8)
+    expect(photoImg(w.ctx), '前提：写真なしになった').toBeNull()
+    const failing = w.api.networkDown(isDetailGet(w.r1.id))
+    put.respond(200, { photo: NEW })
+    await settle(12)
+    expect(failing.hits, '前提：確かめの読み直しは失敗した').toBe(1)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await settle(10)
+    expect(photoImg(w.ctx)).toBeNull()
   })
   it('あとの読み直しが失敗し、先の読み直しだけ読めたら、その写真を使う（一覧）', async () => {
     const { w, rereads } = await readDeepList()

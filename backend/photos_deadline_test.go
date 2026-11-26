@@ -135,8 +135,8 @@ func TestPhotoDeadline_EveryReplyAfterLockRecountsWriteDeadline(t *testing.T) {
 			if rec.Code != c.status {
 				t.Fatalf("状態番号 %d、期待 %d（%s）", rec.Code, c.status, rec.Body.String())
 			}
-			if len(rec.writes) != 2 {
-				t.Errorf("書き出しの期限を延ばした回数 %d、期待 2（最初と、順番が来たところ）", len(rec.writes))
+			if len(rec.writes) != 2 || rec.writesAtReply != 2 {
+				t.Errorf("書き出しの期限を延ばした回数 %d（返事を書き始めた時点では %d）、期待 どちらも 2（最初と、順番が来たところ）", len(rec.writes), rec.writesAtReply)
 			}
 		})
 	}
@@ -174,8 +174,8 @@ func TestPhotoDeadline_EveryReplyAfterLockRecountsWriteDeadline(t *testing.T) {
 			if rec.Code != c.status {
 				t.Fatalf("状態番号 %d、期待 %d（%s）", rec.Code, c.status, rec.Body.String())
 			}
-			if len(rec.writes) != 2 {
-				t.Errorf("書き出しの期限を延ばした回数 %d、期待 2", len(rec.writes))
+			if len(rec.writes) != 2 || rec.writesAtReply != 2 {
+				t.Errorf("書き出しの期限を延ばした回数 %d（返事を書き始めた時点では %d）、期待 どちらも 2", len(rec.writes), rec.writesAtReply)
 			}
 		})
 	}
