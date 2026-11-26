@@ -285,6 +285,10 @@ func stripJPEG(b []byte) (out []byte, w, h int, err error) {
 		}
 		payload := b[p+2 : p+n]
 		p += n
+		// EXIF（APP1）は表にないので落とすが、落とす前に向きを見る
+		if m == 0xE1 && bytes.HasPrefix(payload, []byte("Exif")) && exifRotated(payload) {
+			return nil, 0, 0, photoBad(textPhotoRotated)
+		}
 		rule, listed := jpegRules[m]
 		if !listed {
 			if jpegIsSOF(m) {

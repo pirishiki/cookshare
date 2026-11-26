@@ -146,6 +146,9 @@ func stripWebP(b []byte) (out []byte, w, h int, err error) {
 		if typ == "ANIM" || typ == "ANMF" {
 			return nil, 0, 0, broken // 動く WebP は 400（中身は読まない・書き出さない）
 		}
+		if typ == "EXIF" && exifRotated(data) { // 落とす前に向きを見る
+			return nil, 0, 0, photoBad(textPhotoRotated)
+		}
 		if rule, listed := webpRules[typ]; listed {
 			if counts[typ] == rule.max {
 				return nil, 0, 0, broken

@@ -153,6 +153,8 @@ func phPNGCases() []phTableCase {
 		phKeep("IDAT", "続けて 3 個", phPB(phIDAT, phIDAT, phIDAT, phIEND)),
 		phDrops("IDAT", "間の落とすチャンクは消えて続く", phPB(phIDAT, phC("tEXt", 5), phIDAT, phIEND), phPB(phIDAT, phIDAT, phIEND)),
 		phBad("IDAT", "間に残すチャンク", phPB(phACTL(1), phIDAT, phFCTL(0), phIDAT, phIEND)),
+		// ほかの検査（コマに fdAT がない）で先に止まらない形。「IDAT は続けて」だけで 400 になる
+		phBad("IDAT", "コマのあとに IDAT が戻る", phPB(phACTL(1), phIDAT, phFCTL(0), phFDAT(1, 1), phIDAT, phIEND)),
 		phBad("IEND", "中身がある", phPB(phIDAT, phC("IEND", 1))),
 
 		// 動く PNG
@@ -176,6 +178,10 @@ func phPNGCases() []phTableCase {
 		phBad("fcTL", "連番が 1 から", phPB(phACTL(1), phFCTL(1), phIDAT, phIEND)),
 		phBad("fcTL", "幅 0", phPB(phACTL(1), phFCTLAt(0, 0, 8, 0, 0, 0, 0), phIDAT, phIEND)),
 		phBad("fcTL", "画像からはみ出す", phPB(phACTL(1), phIDAT, phFCTLAt(0, 8, 8, 1, 0, 0, 0), phFDAT(1, 1), phIEND)),
+		// IDAT の前の fcTL（1 コマ目が IDAT）は、画像全体と同じ大きさ（はみ出せないので、位置は 0 になる）
+		phBad("fcTL", "1 コマ目の幅が画像より小さい", phPB(phACTL(1), phFCTLAt(0, 7, 8, 0, 0, 0, 0), phIDAT, phIEND)),
+		phBad("fcTL", "1 コマ目の高さが画像より小さい", phPB(phACTL(1), phFCTLAt(0, 8, 7, 0, 0, 0, 0), phIDAT, phIEND)),
+		phKeep("fcTL", "2 コマ目は画像の一部でよい", phPB(phACTL(1), phIDAT, phFCTLAt(0, 4, 4, 2, 2, 0, 0), phFDAT(1, 1), phIEND)),
 		phBad("fcTL", "消し方 3", phPB(phACTL(1), phFCTLAt(0, 8, 8, 0, 0, 3, 0), phIDAT, phIEND)),
 		phBad("fcTL", "重ね方 2", phPB(phACTL(1), phFCTLAt(0, 8, 8, 0, 0, 0, 2), phIDAT, phIEND)),
 		phBad("fdAT", "acTL がない", phPB(phIDAT, phFDAT(0, 1), phIEND)),
@@ -190,7 +196,7 @@ func phPNGCases() []phTableCase {
 		typ string
 		ct  byte
 		n   int
-	}{{"gAMA", 2, 4}, {"cHRM", 2, 32}, {"sRGB", 2, 1}, {"cICP", 2, 4}, {"pHYs", 2, 9},
+	}{{"gAMA", 2, 4}, {"cHRM", 2, 32}, {"sRGB", 2, 1}, {"cICP", 2, 4}, {"pHYs", 2, 9}, {"mDCV", 2, 24}, {"cLLI", 2, 8},
 		{"sBIT", 0, 1}, {"sBIT", 2, 3}, {"sBIT", 3, 3}, {"sBIT", 4, 2}, {"sBIT", 6, 4},
 		{"bKGD", 0, 2}, {"bKGD", 2, 6}, {"bKGD", 3, 1}, {"bKGD", 4, 2}, {"bKGD", 6, 6}}
 	for _, f := range fixed {

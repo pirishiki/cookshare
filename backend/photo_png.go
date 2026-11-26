@@ -60,6 +60,8 @@ var pngRules = map[string]pngRule{
 	"cHRM": {max: 1, beforeIDAT: true, check: pngFixed(32)},
 	"sRGB": {max: 1, beforeIDAT: true, check: pngFixed(1)},
 	"cICP": {max: 1, beforeIDAT: true, check: pngFixed(4)},
+	"mDCV": {max: 1, beforeIDAT: true, check: pngFixed(24)}, // 明るい色（HDR）の補助情報。cICP と一緒に使う
+	"cLLI": {max: 1, beforeIDAT: true, check: pngFixed(8)},
 	"pHYs": {max: 1, beforeIDAT: true, check: pngFixed(9)},
 	"sBIT": {max: 1, beforeIDAT: true, check: pngLength(map[byte]int{0: 1, 2: 3, 3: 3, 4: 2, 6: 4})},
 	"bKGD": {max: 1, beforeIDAT: true, check: pngLength(map[byte]int{0: 2, 2: 6, 3: 1, 4: 2, 6: 6})},
@@ -136,7 +138,7 @@ func pngCheckACTL(s *pngState, d []byte) photoVerdict {
 	return partKeep
 }
 
-// pngCheckFCTL：26 バイト・acTL のあと・コマ数まで・連番。IDAT の前は 1 個だけ。コマは画像の中に収まる
+// pngCheckFCTL：26 バイト・acTL のあと・コマ数まで・連番。IDAT の前は 1 個だけで画像全体の大きさ。コマは画像の中に収まる
 func pngCheckFCTL(s *pngState, d []byte) photoVerdict {
 	if len(d) != 26 || !s.animated || s.fcTLs >= s.frames || binary.BigEndian.Uint32(d) != s.nextSeq {
 		return partBad
@@ -151,8 +153,8 @@ func pngCheckFCTL(s *pngState, d []byte) photoVerdict {
 			return partBad
 		}
 		s.frameOpen, s.frameHasData = true, false
-	} else if s.fcTLs > 0 {
-		return partBad
+	} else if s.fcTLs > 0 || fw != uint64(s.w) || fh != uint64(s.h) {
+		return partBad // IDAT の前は 1 個だけで、画像全体の大きさ（はみ出せないので、位置は 0）
 	}
 	s.fcTLs++
 	s.nextSeq++
@@ -195,6 +197,9 @@ func stripPNG(b []byte) (out []byte, w, h int, err error) {
 		}
 		if first && typ != "IHDR" {
 			return nil, 0, 0, broken
+		}
+		if typ == "eXIf" && exifRotated(data) { // 落とす前に向きを見る
+			return nil, 0, 0, photoBad(textPhotoRotated)
 		}
 		if rule, listed := pngRules[typ]; listed {
 			if rule.beforeIDAT && s.sawIDAT {
