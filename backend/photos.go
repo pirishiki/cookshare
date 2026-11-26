@@ -708,7 +708,7 @@ func sweepPhotos(ctx context.Context, store *Store, photos PhotoStore, clock Clo
 		return
 	}
 	deleted, failed := 0, 0
-	var lastErr error
+	var lastErr, interrupted error
 	for _, o := range objs {
 		if referenced[o.key] || now.Sub(o.modified) < photoOrphanAge {
 			continue // DB が指している・まだ若い（時計より新しい物も若い側）
@@ -717,14 +717,24 @@ func sweepPhotos(ctx context.Context, store *Store, photos PhotoStore, clock Clo
 		err := photos.Delete(dctx, o.key)
 		dcancel()
 		if err != nil {
+			// サーバーを止める合図の打ち切りは故障ではないので数えず、残りも呼ばない。合図が出ていても、原因が打ち切りでなければ故障
+			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+				interrupted = err
+				break
+			}
 			failed++
 			lastErr = err
 			continue
 		}
 		deleted++
 	}
+	// 打ち切りより前の本物の失敗は、打ち切られた回でも知らせる（先に見る）
 	if failed > 0 {
-		slog.Warn("写真の掃除で、消せない孤児があった", "deleted", deleted, "failed", failed, "err", lastErr)
+		slog.Warn(photoDeleteFailedMessage, "deleted", deleted, "failed", failed, "err", lastErr)
+		return
+	}
+	if interrupted != nil {
+		slog.Info(photoSweepInterruptedMessage, "deleted", deleted, "failed", 0, "reason", "孤児を消せない", "err", interrupted)
 		return
 	}
 	slog.Info("写真の掃除", "deleted", deleted, "failed", failed)
@@ -735,12 +745,20 @@ func sweepPhotos(ctx context.Context, store *Store, photos PhotoStore, clock Clo
 // 変えるなら両方。TestPhotos_SweepAborted_AlarmFilterMatchesMessage が突き合わせる。掃除を途中でやめる所は、必ず abortSweep を通す
 const photoSweepAbortedMessage = "写真の掃除をやめた"
 
+// photoDeleteFailedMessage は、孤児を消せなかった回の知らせの文。infra/app/monitor.tf のフィルターがこの文を数え、1 回でアラームが鳴る
+// （消せないのが続くと、利用者が消した・替えた写真が残り、URL を知っていれば読める）。
+// 変えるなら両方。TestPhotos_SweepDelete_AlarmFilterMatchesMessage が突き合わせる
+const photoDeleteFailedMessage = "写真の掃除で、消せない孤児があった"
+
+// photoSweepInterruptedMessage は、サーバーを止める合図で打ち切った回の文（アラームは数えない）
+const photoSweepInterruptedMessage = "写真の掃除を中断した（サーバーを止める）"
+
 // abortSweep は、掃除を途中でやめた 1 行を出す。サーバーを止める合図（ctx の終わり）が先なら、故障ではないので、
 // アラームが数えない文にする（新しい版を出すたびに鳴らさない）。掃除の中の時間切れ（一覧の 5 分）は ctx が生きているので知らせる
 func abortSweep(ctx context.Context, reason string, err error) {
 	// 合図が出ていても、原因が打ち切りでない失敗（DB・戻しの印が読めない）は故障なので知らせる
 	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
-		slog.Info("写真の掃除を中断した（サーバーを止める）", "deleted", 0, "failed", 0, "reason", reason, "err", err)
+		slog.Info(photoSweepInterruptedMessage, "deleted", 0, "failed", 0, "reason", reason, "err", err)
 		return
 	}
 	slog.Warn(photoSweepAbortedMessage, "deleted", 0, "failed", 0, "reason", reason, "err", err)

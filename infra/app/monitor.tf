@@ -100,6 +100,20 @@ resource "aws_cloudwatch_log_metric_filter" "photo_sweep_aborted" {
   }
 }
 
+# アプリの掃除が、DB にない写真（孤児）を消せなかった行を数える。続くと、利用者が消した・替えた写真が残り、URL を知っていれば読める。
+# 文は backend/photos.go の photoDeleteFailedMessage と同じ（サーバーを止めて打ち切った回は、別の文なので数えない）
+resource "aws_cloudwatch_log_metric_filter" "photo_delete_failed" {
+  name           = "cookshare-photo-delete-failed"
+  log_group_name = aws_cloudwatch_log_group.app.name
+  pattern        = "{ $.msg = \"写真の掃除で、消せない孤児があった\" }"
+
+  metric_transformation {
+    name      = "PhotoDeleteFailed"
+    namespace = local.metric_namespace
+    value     = "1"
+  }
+}
+
 # 知らせの先。メールアドレスは変数（Git に入れない）。購読の確認メールはユーザーが承認する
 # Trivy の指摘のうち「わざと」のもの（理由）
 #   AVD-AWS-0095（SNS の暗号化なし）：AWS 管理のキー（aws/sns）で暗号化すると、そのキーのポリシーが
@@ -164,7 +178,7 @@ resource "aws_cloudwatch_metric_alarm" "server_failed" {
 # 次の 2 つは毎時くり返し出る行なので、2 時間の中に 1 件以上で鳴らす（続く間は鳴ったままで、メールは鳴り始めの 1 通）
 resource "aws_cloudwatch_metric_alarm" "backup_failed" {
   alarm_name          = "cookshare-backup-failed"
-  alarm_description   = "CookShare: backup failed の行が出た。EC2 の作り直しの途中なら、terraform apply をやり直す前に docs/infrastructure.md の 5.3 の 3b を読む。それ以外は backup.log を見る"
+  alarm_description   = "CookShare: backup failed の行が出た。EC2 の作り直しの途中なら、terraform apply をやり直す前に docs/infrastructure.md の 5.3 の 3b（古い EC2 の状態で分ける表）を読む。それ以外は backup.log を見る"
   namespace           = local.metric_namespace
   metric_name         = "BackupFailed"
   statistic           = "Sum"
@@ -196,6 +210,21 @@ resource "aws_cloudwatch_metric_alarm" "photo_sweep_aborted" {
   alarm_description   = "CookShare: 写真の掃除が途中でやめた。app.log の「写真の掃除をやめた」の reason と err を見る。続く間は、写真が消えても気づけない。docs/photo-design.md の 4 節"
   namespace           = local.metric_namespace
   metric_name         = "PhotoSweepAborted"
+  statistic           = "Sum"
+  period              = 7200
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+# 1 回で鳴らす（2026-11-27 にユーザーが決定）。一時的な失敗 1 回でもメールが来て、次の 2 時間に出なければ OK に戻る
+resource "aws_cloudwatch_metric_alarm" "photo_delete_failed" {
+  alarm_name          = "cookshare-photo-delete-failed"
+  alarm_description   = "CookShare: 写真の掃除で、消せない孤児があった。app.log の同じ行の failed と err を見る。続く間は、利用者が消した・替えた写真が残り、URL を知っていれば読める。docs/photo-design.md の 4 節"
+  namespace           = local.metric_namespace
+  metric_name         = "PhotoDeleteFailed"
   statistic           = "Sum"
   period              = 7200
   evaluation_periods  = 1

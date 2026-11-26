@@ -1,5 +1,5 @@
 # infra/app/ の落ちるテスト その 4：見守り（ロググループ・メトリクスフィルター・アラーム・SNS）
-# 場面は docs/scenarios-terraform.md の M1〜M6・U9（ロググループ）。M4 の「EC2 より先に作る」は infra-static.sh も確かめる。
+# 場面は docs/scenarios-terraform.md の M1〜M10・U9（ロググループ）。M4 の「EC2 より先に作る」は infra-static.sh も確かめる。
 #
 # 資源の名前の約束（この名前で作る）
 #   aws_cloudwatch_log_group.app                    name = "/cookshare/app"・retention_in_days = 30
@@ -9,7 +9,7 @@
 #   aws_cloudwatch_metric_alarm.restore_failed      1 件でも鳴る・1 分
 #   aws_cloudwatch_log_metric_filter.server_failed  pattern に "server failed"（PR⑩ レビュー #1 で追加）
 #   aws_cloudwatch_metric_alarm.server_failed       1 件でも鳴る・1 分
-#   3 つの pattern はどれも、行の頭が日時の縛り %^[0-9]{4}-[0-9]{2}-[0-9]{2}T… で始まる 1 つの正規表現（引用符つきの言葉とは並べられない）
+#   4 つの pattern はどれも、行の頭が日時の縛り %^[0-9]{4}-[0-9]{2}-[0-9]{2}T… で始まる 1 つの正規表現（引用符つきの言葉とは並べられない）
 #   aws_sns_topic.alerts／aws_sns_topic_subscription.email（protocol = "email"・endpoint = var.alert_email）
 # 入力の変数名：persist_bucket_name・alert_email・ami_id（既定値なし）
 #
@@ -212,14 +212,14 @@ run "M1_M2_M5_patterns_need_timestamp_at_line_start" {
   command = apply
 
   assert {
-    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern] : startswith(p, "%^[0-9]{4}-[0-9]{2}-[0-9]{2}T")])
+    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern, aws_cloudwatch_log_metric_filter.backup_failed.pattern] : startswith(p, "%^[0-9]{4}-[0-9]{2}-[0-9]{2}T")])
     error_message = "メトリクスフィルターの pattern が、行の頭が日時であることの縛り（%^[0-9]{4}-[0-9]{2}-[0-9]{2}T…）で始まっていないものがある"
   }
 
   # 1-5 で本物の AWS に試して分かった（2026-11-15）：引用符つきの言葉（"backup ok"）と正規表現（%…%）は 1 つの pattern に並べて書けない
   # （aws logs test-metric-filter が「Invalid character(s) in term '%'」で断る）。だから、日時の縛りと言葉を 1 つの正規表現（%…%）にまとめる
   assert {
-    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern] : !strcontains(p, "\"") && endswith(p, "%") && length(regexall("%", p)) == 2])
+    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern, aws_cloudwatch_log_metric_filter.backup_failed.pattern] : !strcontains(p, "\"") && endswith(p, "%") && length(regexall("%", p)) == 2])
     error_message = "メトリクスフィルターの pattern は、引用符を含まない 1 つの正規表現（%…%）にしてください（引用符つきの言葉と正規表現は 1 つの pattern に並べられません）"
   }
 }
@@ -333,5 +333,20 @@ run "M8_photo_sweep_aborted_alarm" {
   assert {
     condition     = aws_cloudwatch_metric_alarm.photo_sweep_aborted.metric_name == one(aws_cloudwatch_log_metric_filter.photo_sweep_aborted.metric_transformation).name && aws_cloudwatch_metric_alarm.photo_sweep_aborted.namespace == one(aws_cloudwatch_log_metric_filter.photo_sweep_aborted.metric_transformation).namespace && aws_cloudwatch_metric_alarm.photo_sweep_aborted.statistic == "Sum" && aws_cloudwatch_metric_alarm.photo_sweep_aborted.period == 7200 && aws_cloudwatch_metric_alarm.photo_sweep_aborted.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.photo_sweep_aborted.threshold == 1 && aws_cloudwatch_metric_alarm.photo_sweep_aborted.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.photo_sweep_aborted.treat_missing_data == "notBreaching" && join(",", tolist(aws_cloudwatch_metric_alarm.photo_sweep_aborted.alarm_actions)) == aws_sns_topic.alerts.arn
     error_message = "掃除をやめたアラームが「1 件で鳴る・データなしは鳴らさない・SNS へ」ではない"
+  }
+}
+
+# M9：写真の掃除で孤児を消せなかった行で、1 回で鳴る。サーバーの文と同じことは backend の TestPhotos_SweepDelete_AlarmFilterMatchesMessage
+run "M9_photo_delete_failed_alarm" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.photo_delete_failed.log_group_name == aws_cloudwatch_log_group.app.name && aws_cloudwatch_log_metric_filter.photo_delete_failed.pattern == "{ $.msg = \"写真の掃除で、消せない孤児があった\" }" && one(aws_cloudwatch_log_metric_filter.photo_delete_failed.metric_transformation).value == "1"
+    error_message = "孤児を消せなかった行を、msg の欄で数えるフィルターがない"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.photo_delete_failed.metric_name == one(aws_cloudwatch_log_metric_filter.photo_delete_failed.metric_transformation).name && aws_cloudwatch_metric_alarm.photo_delete_failed.namespace == one(aws_cloudwatch_log_metric_filter.photo_delete_failed.metric_transformation).namespace && aws_cloudwatch_metric_alarm.photo_delete_failed.statistic == "Sum" && aws_cloudwatch_metric_alarm.photo_delete_failed.period == 7200 && aws_cloudwatch_metric_alarm.photo_delete_failed.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.photo_delete_failed.threshold == 1 && aws_cloudwatch_metric_alarm.photo_delete_failed.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.photo_delete_failed.treat_missing_data == "notBreaching" && join(",", tolist(aws_cloudwatch_metric_alarm.photo_delete_failed.alarm_actions)) == aws_sns_topic.alerts.arn
+    error_message = "孤児を消せなかったアラームが「1 件で鳴る・データなしは鳴らさない・SNS へ」ではない"
   }
 }

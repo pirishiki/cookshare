@@ -1,5 +1,5 @@
 // 手順書（docs/infrastructure.md）の「サーバーを止める・動かす段の表」（5.0）の検査。check-docs.sh の 9 が呼ぶ。
-// 「手順書の順番が、自動で動くものと食いちがう」指摘が 4 回出たので機械にした（2026-11-27。最初の版は 1 行の字面だけを見て、
+// 「手順書の順番が、自動で動くものと食いちがう」指摘が 5 回出たので機械にした（2026-11-27。最初の版は 1 行の字面だけを見て、
 // 「stop のあと --now なしの disable」と「やめるときの戻し道がない」を通した。同じ日に作り直した）。
 // unit は有効（enable）のままだと、止めても EC2 の再起動（AWS の保守でも起きる）で動き出し、古い DB で書き込みを受ける・
 // 古い中身を S3 に上げる・写真を消す。そこで、命令を 1 つずつ当てはめて「稼働」と「自動起動」を計算し、次を確かめる。
@@ -9,7 +9,13 @@
 //  (4) 段のあとに「稼働・自動」でない unit があれば、表に「戻す：命令」（実行すると両方が稼働・自動になる）か
 //      「戻さない：理由」「先へ進む：理由」がある
 //  (5) 手順の一覧にない節に命令を足していない・ほかの節の途中までを借りていない（借りた先の命令は、ここで計算できない）
-// 見られないもの（人が見る）：理由が正しいか・「戻す」を使ってよい条件・どの EC2 で打つか・systemctl を書かずに「止める」と書いた所
+//  (6) 表の「対象」は節ごとに決まった名前だけ（状態は対象の名前で引き継ぐので、字を変えると引き継ぎが切れる）。本文が太字で
+//      EC2 を名指しした段は、表の対象と同じ。unit と動詞の組は許したものだけ（打ちまちがい・.timer の抜けは、黙って無視しない）
+//  (7) 手順の途中の段へ、ほかの節から入らない（合流すると、表の「両方が稼働・自動から始める」が崩れる）。
+//      例外は「古い EC2 をインスタンスごと止めてから 5.3 の 2 から」で、その行にそう書く
+//  (8) 起動のたびの戻し（cookshare-restore）：5.3.2 の新しい EC2 は切る。5.3.1 の新しい EC2 を動かすときは有効に戻す
+// 見られないもの（人が見る）：理由が正しいか・「戻す」を使ってよい条件・太字で名指ししていない段をどの EC2 で打つか・
+// systemctl を書かずに「止める」と書いた所・手順でない節の、番号のない行に足した手順
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
@@ -18,6 +24,12 @@ const PROCEDURES = ['4.4', '4.6', '4.7', '4.7.1', '5.1', '5.2', '5.3', '5.3.1', 
 const NOT_PROCEDURES = ['3', '3.1', '3.1.1', '3.2', '3.3', '5.0', '8']
 const TRACKED = ['cookshare', 'cookshare-backup.timer']
 const CHANGING = ['stop', 'start', 'restart', 'enable', 'disable']
+// 状態を変えてよい unit と、その動詞。TRACKED の 2 つはどの動詞でもよい（状態を計算する）
+const OTHER_UNITS = { 'cookshare-backup': ['start'], 'cookshare-restore': ['restart', 'enable', 'disable'] }
+// 表の「対象」に書いてよい名前（節ごと）
+const HOSTS = { '4.7': ['使わないほうの EC2'], '5.3': ['古い EC2'], '5.3.1': ['新しい EC2', '古い EC2'], '5.3.2': ['新しい EC2', '古い EC2'] }
+const DEFAULT_HOSTS = ['その EC2']
+const allowed = (verb, units) => units.length > 0 && units.every((u) => TRACKED.includes(u) || OTHER_UNITS[u]?.includes(verb))
 const READING = ['show', 'is-active', 'is-enabled', 'status', 'daemon-reload', 'reset-failed', 'list-timers']
 
 // 1 つの文字列の中の systemctl の命令を取り出す（命令は、英数字と記号が空白で続くところまで）
@@ -51,13 +63,14 @@ function apply(state, { verb, now, units }) {
 }
 
 // 「印：理由」の理由が空でないか
-const reason = (note, mark) => new RegExp(`${mark}：\\s*[^\\s|）。]`).test(note)
+const reason = (note, mark) => new RegExp(`${mark}：\\s*[^\\s|）。—―ー‐-]`).test(note)
 
 // 本文を読む：手順の節の命令を「節 段」ごとにまとめる。5.0 の表の行も取る
 function parse(text) {
   const problems = []
   const steps = new Map()
   const rows = []
+  const stepHosts = new Map() // 本文が太字で名指しした EC2（「節 の 段」ごと）
   let section = ''
   let step = '段落'
   let carried = ''
@@ -86,11 +99,35 @@ function parse(text) {
       }
       return
     }
-    if (PROCEDURES.includes(section) && section !== '5.2' && /5\.2 の 2/.test(line)) {
-      problems.push(`${i + 1} 行目：「5.2 の 2」の途中までを借りないでください（その節の命令として書き、段の表で状態を計算できるようにする）`)
+    if (PROCEDURES.includes(section)) {
+      if ((section !== '5.2' && /5\.2 の 2/.test(line)) || /\d\.\d(\.\d)? の \d+b? の[^。、」]{0,12}まで/.test(line)) {
+        problems.push(`${i + 1} 行目：ほかの節の途中までを借りないでください（その節の命令として書き、段の表で状態を計算できるようにする）`)
+      }
+      if (/(この段|\d\.\d(\.\d)? の \d+b?)(を|は)行(わず|わない)/.test(line)) {
+        problems.push(`${i + 1} 行目：段を飛ばして入る書き方です（手順は最初の段から行う）`)
+      }
+      if (/5\.3 の 2 から/.test(line) && !line.includes('インスタンスごと止め')) {
+        problems.push(`${i + 1} 行目：5.3 の 2 から始めてよいのは、古い EC2 をインスタンスごと止めたときだけです（同じ行にそう書く）`)
+      }
     }
     const found = commandsIn(line)
-    if (!found.length || NOT_PROCEDURES.includes(section)) return
+    if (NOT_PROCEDURES.includes(section)) {
+      // 確かめた記録の表の行はよいが、番号つきの手順として命令を足すと、状態を計算できない
+      if (numbered && found.some((c) => CHANGING.includes(c.verb))) {
+        problems.push(`${i + 1} 行目：手順でない節「${section}」に、番号つきの手順で systemctl の命令があります`)
+      }
+      return
+    }
+    if (PROCEDURES.includes(section)) {
+      if (/\bservice\s+cookshare\S*\s+(start|stop|restart)\b/.test(line)) {
+        problems.push(`${i + 1} 行目：service の命令は状態を計算できません（systemctl で書く）`)
+      }
+      // 後ろに何も続かない systemctl（動詞が次の行）・引用符などで unit が読めない命令
+      if (/systemctl[ \t]*$/.test(line) || /systemctl(?:[ \t]+[A-Za-z0-9_.@=-]+)+[ \t]+["'$*]/.test(line)) {
+        problems.push(`${i + 1} 行目：読めない systemctl の書き方です（動詞と unit を同じ行に、引用符なしで書く）`)
+      }
+    }
+    if (!found.length) return
     if (!PROCEDURES.includes(section)) {
       problems.push(`${i + 1} 行目：手順の一覧にない節「${section}」に systemctl の命令があります（check-runbook.mjs の PROCEDURES と 5.0 の表に足す）`)
       return
@@ -100,21 +137,41 @@ function parse(text) {
     }
     const key = `${section} の ${step}`
     if (!steps.has(key)) steps.set(key, [])
-    steps.get(key).push(...found.filter((c) => CHANGING.includes(c.verb)))
+    const changing = found.filter((c) => CHANGING.includes(c.verb))
+    for (const c of changing.filter((c) => !allowed(c.verb, c.units))) {
+      problems.push(`${i + 1} 行目：許していない命令「${c.text}」です（unit の名前を確かめる。許すなら check-runbook.mjs の OTHER_UNITS に足す）`)
+    }
+    steps.get(key).push(...changing)
+    const named = /\*\*(新しい EC2|古い EC2)\*\* で/.exec(line)?.[1]
+    if (named && changing.length) stepHosts.set(key, named)
   })
-  return { problems, steps, rows }
+  return { problems, steps, rows, stepHosts }
 }
 
 export function checkRunbook(text) {
-  const { problems, steps, rows } = parse(text)
+  const { problems, steps, rows, stepHosts } = parse(text)
   if (steps.size && !rows.length) problems.push('5.0 の段の表がありません')
 
   const seen = new Set()
+  const rowKeys = new Set()
+  const lastNo = new Map()
   const states = new Map()
+  const restore = new Map() // 起動のたびの戻しの自動起動（節と EC2 ごと）
   for (const row of rows) {
     const key = `${row.sec} の ${row.no}`
     const at = `5.0 の表（${row.line} 行目・${key}）`
     seen.add(key)
+    if (!(HOSTS[row.sec] ?? DEFAULT_HOSTS).includes(row.host)) {
+      problems.push(`${at}：対象「${row.host}」は使えません（${(HOSTS[row.sec] ?? DEFAULT_HOSTS).join('・')} のどれか）`)
+    }
+    if (stepHosts.has(key) && stepHosts.get(key) !== row.host) {
+      problems.push(`${at}：本文の対象とちがいます（本文：${stepHosts.get(key)}／表：${row.host}）`)
+    }
+    if (rowKeys.has(key)) problems.push(`${at}：同じ段の行が 2 つあります`)
+    rowKeys.add(key)
+    const no = Number.parseInt(row.no, 10)
+    if (no < lastNo.get(row.sec)) problems.push(`${at}：段の順がちがいます（状態は表の上から順に引き継ぐ）`)
+    if (!Number.isNaN(no)) lastNo.set(row.sec, no)
     const body = (steps.get(key) ?? []).map((c) => c.text)
     const listed = row.commands.map((c) => c.text)
     if (!body.length) problems.push(`${at}：本文に命令がありません`)
@@ -127,6 +184,9 @@ export function checkRunbook(text) {
     states.set(owner, state)
     for (const command of row.commands) {
       apply(state, command)
+      if (command.units.includes('cookshare-restore') && (command.verb === 'enable' || command.verb === 'disable')) {
+        restore.set(owner, command.verb === 'enable')
+      }
       const revived = TRACKED.filter((u) => !state[u].active && state[u].enabled)
       if (revived.length && !reason(row.note, '再起動で動いてよい')) {
         problems.push(`${at}：「${command.text}」の直後は、${revived.join('・')} が止まっていても再起動で動き出します（disable --now にするか「再起動で動いてよい：理由」を書く）`)
@@ -137,6 +197,19 @@ export function checkRunbook(text) {
         problems.push(`${at}：${u} の状態がちがいます（表：${row.states[i]}／命令から計算：${stateName(state[u])}）`)
       }
     })
+    for (const u of TRACKED.filter((u) => stateName(state[u]) === '稼働・自動なし')) {
+      problems.push(`${at}：${u} が「稼働・自動なし」で段が終わっています（再起動で黙って止まる。この形で終わる手順はない）`)
+    }
+    if (row.host === '新しい EC2') {
+      const enabled = restore.get(owner) ?? true
+      if (row.sec === '5.3.2' && enabled) {
+        problems.push(`${at}：使わなくなる新しい EC2 は cookshare-restore を切ってください（印がないと、再起動で戻しが走って札と鍵を取る）`)
+      }
+      // 引き継ぎで動かすとき、前に 5.3.2 で切っていることがあるので、同じ段で有効に戻す
+      if (row.sec === '5.3.1' && allOn(state) && !row.commands.some((c) => c.verb === 'enable' && c.units.includes('cookshare-restore'))) {
+        problems.push(`${at}：新しい EC2 を動かす段で cookshare-restore を有効に戻してください（5.3.2 で切ったあとのやり直しがある）`)
+      }
+    }
     if (allOn(state)) continue
     const back = /戻す：(.*)$/.exec(row.note)?.[1]
     if (back !== undefined) {

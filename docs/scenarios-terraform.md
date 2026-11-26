@@ -45,9 +45,6 @@
 | PH10 | 写真用の名前に app 自身のバケット | プログラム用・ログ用の名前は plan で止まる（destroy で写真が消えるため） | test |
 | PH11 | 写真用の名前の形 | 「.」は断る。persist でバックアップ用と同じ名前は plan で止まる | test |
 | PH12 | バケットの役割の目印 | persist がタグを付け（persist のテストは P13）、app は役割のタグで探した中にないバケット（入れちがえ・タグなし）を plan で止める。決まりは infrastructure.md の 3.3 節の「バケットの役割の目印」 | test（本物の AWS では未確認） |
-| M6 | バックアップの失敗の知らせ | `backup failed` の行を数え、2 時間に 1 件で鳴る | test |
-| M7 | 写真が足りない知らせ | アプリの JSON の `msg` で数え、2 時間に 1 件で鳴る。文はサーバーと同じ | test（Go・Terraform） |
-| M8 | 写真の掃除をやめた知らせ | アプリの JSON の `msg` で数え、1 件で鳴る。文はサーバーと同じ。サーバーを止めて打ち切った回は数えない | test（Go・Terraform） |
 
 ## 3. app：入口と通路（CloudFront・門番）
 
@@ -140,7 +137,11 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 | M3 | 知らせの先 | SNS → メール。メールアドレスは変数（既定値なし・Git に入れない）。確認メールの承認はユーザーが行う | test |
 | M4 | ロググループ | EC2 より先に作る（`depends_on` または参照）。保存 30 日 | test＋script |
 | M5 | サーバー（と戻し）が起動を諦めた・見張りが 3 回続けて healthz を取れなかった | `server failed`（`server failed: health check` も同じ言葉で数える）が 1 件でもあればアラーム（1 分・データなし＝鳴らさない・同じ SNS）。説明文に回復の手順の場所（infrastructure.md 5.4）（PR⑩ レビュー #1・#2） | test |
-| M6 | アラームを黙らせる行 | 3 つのフィルターとも、**行の頭が日時の行だけ**を数える（pattern は `%^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* <言葉>%` の 1 つの正規表現。引用符つきの言葉と並べるとエラーになる）。アクセスログ（JSON）の path に `backup ok` と書かれても数えない。**2026-11-15 に本物の AWS で `aws logs test-metric-filter` を使い、script の行に合い、JSON・日時なし・行頭に空白の行に合わないことを確かめた**（最初の書き方は AWS に断られ、直した） | test＋1-5 |
+| M6 | バックアップの失敗の知らせ | `backup failed` の行を数え、2 時間に 1 件で鳴る | test |
+| M7 | 写真が足りない知らせ | アプリの JSON の `msg` で数え、2 時間に 1 件で鳴る。文はサーバーと同じ | test（Go・Terraform） |
+| M8 | 写真の掃除をやめた知らせ | アプリの JSON の `msg` で数え、1 件で鳴る。文はサーバーと同じ。サーバーを止めて打ち切った回は数えない | test（Go・Terraform） |
+| M9 | 写真の孤児を消せなかった知らせ | アプリの JSON の `msg` で数え、1 件で鳴る。文はサーバーと同じ。サーバーを止めて打ち切った回は数えない（打ち切りより前の本物の失敗は数える） | test（Go・Terraform） |
+| M10 | アラームを黙らせる行 | script の行を数える 4 つのフィルター（`backup ok`・`restore failed`・`server failed`・`backup failed`）は、どれも**行の頭が日時の行だけ**を数える（pattern は `%^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* <言葉>%` の 1 つの正規表現。引用符つきの言葉と並べるとエラーになる）。アクセスログ（JSON）の path に `backup ok` と書かれても数えない。**2026-11-15 に本物の AWS で `aws logs test-metric-filter` を使い、script の行に合い、JSON・日時なし・行頭に空白の行に合わないことを確かめた**（最初の書き方は AWS に断られ、直した） | test＋1-5 |
 
 ## 7. 状態の組み合わせ表：apply・destroy・作り直し（checklist 3.）
 
@@ -153,7 +154,7 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 | AMI の ID を変数で変える | 変えない | **変数を変えても EC2 を作り直さない**（`ignore_changes`） | 残る | plan で変更 0 |
 | plan だけ（2 回続けて） | 変更 0 | 変更 0 | 変わらない | 設計図が毎回ちがう値を出さない。**偽の provider では確かめられないので、1-5 で `terraform plan` が No changes になることを確かめる**（infrastructure.md 3.1。PR⑩ レビュー #12） |
 | app の apply の途中で止まる | 変えない | 一部だけ作られた | 変わらない | 台帳に残るので、もう一度 apply できる（1-5 では、apply の途中で止まる場面は起きなかったので未確認。VPC オリジンの 409 のあと、もう一度 apply（`-replace`）で回復できたことは確認した） |
-| 別の変更の apply に、思わぬ EC2 の作り直しが混ざる（`aws_instance.app must be replaced`） | 変えない | EC2 が消えて作り直される | 残る | **apply の前に plan で確かめる**。あれば、先に 5.2 の 2（止める→unit で 1 回取る→`snapshot-at` を確かめる）をしてから apply（infrastructure.md 5.4。PR⑩ レビュー #6） |
+| 別の変更の apply に、思わぬ EC2 の作り直しが混ざる（`aws_instance.app must be replaced`） | 変えない | EC2 が消えて作り直される | 残る | **apply の前に plan で確かめる**。あれば、apply の前にすることは infrastructure.md の 5.4 のとおり（PR⑩ レビュー #6） |
 | 最初の起動の準備（user_data）が止まった | 変えない | EC2 はあるがサーバーなし | 変わらない | `restore failed: setup:` で知らせる。原因を直して（プログラムを置くなど）から `terraform apply -replace=aws_instance.app`（データはまだない。infrastructure.md 5.4。PR⑩ レビュー #2） |
 | `user_data.sh.tftpl`・`persist_bucket_name`・`persist_photo_bucket_name` を変える | 変えない | `ignore_changes` で EC2 は変わらない（unit は古いまま。IAM だけ変わる） | 残る | **5.3 で作り直す**（script だけなら 5.2 の 4。PR⑩ レビュー #7） |
 | destroy が途中で止まる | 変えない | 一部だけ消えた | 残る | もう一度 `terraform destroy`。読み直しで止まるときは `terraform destroy -refresh=false`（infrastructure.md 5.1。PR⑩ レビュー #15） |
@@ -168,7 +169,8 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 | 4.4 の手作業（サーバーと backup の timer を `disable --now` → 退避 → 印を消す → restore） | 見張りの timer | 印を消した間は見張りの service が動かない（`ConditionPathExists`）。サーバーも `inactive`。restore の失敗は M2 |
 | 起動の直後（戻しの途中） | 見張りの timer | 印がない（最初の起動）か、サーバーが戻しの終わりを待って `inactive`。見張らない |
 | app の destroy（5.1） | backup timer | 止める→1 回取る→destroy の順は手作業。Terraform は timer を止めない（文書に書いてある） |
-| 5.3.1 の引き継ぎ（apply が途中で止まった） | backup timer・掃除・見張り・起動のたびの戻し・古い版の自動削除・アラーム | 表は infrastructure.md の 5.3.1 の「自動で動くもの」 |
+| 5.3.2 の「やめて元に戻す」のあとの、新しい EC2 の再起動 | 起動のたびの戻し | 5.3.2 で `cookshare-restore` も切るので動かない（印がないまま動くと、札と鍵を取る） |
+| 5.3.1 の引き継ぎ（apply が途中で止まり、古い EC2 が動いている。分け方は infrastructure.md の 5.3 の 3b の表） | backup timer・掃除・見張り・起動のたびの戻し・古い版の自動削除・アラーム | 表は infrastructure.md の 5.3.1 の「自動で動くもの」 |
 | 4.7 の写真を戻す | 掃除・古い版の自動削除 | 先に正しい DB のサーバーを 1 台にする（DB が指していない写真は、次の掃除がすぐ消す）。消えてから 7 日まで |
 | 4.4・5.3 の手順 | 写真の掃除 | 4.4 は戻しの 24 時間後から、古い版の DB にない写真を消す（4.4 の「写真への影響」）。5.3 は古い EC2 を止めて自動起動も切る |
 | 手順の途中の EC2 の再起動（AWS の保守もふくむ） | 有効な unit が自動で動き出す | 止めたままにする所は `disable --now`。段ごとの状態とやめ方は infrastructure.md の 5.0 の表。表と本文の食いちがい・止まっているのに再起動で動き出す所・戻しきれない「戻す」は `scripts/check-runbook.mjs` が止める |
