@@ -177,63 +177,57 @@ func phIsPut(c phCell) bool { return strings.HasPrefix(c.road, "PUT") }
 // phImpossible は、ありえない組み合わせの理由（空ならありえる）。ここに書いたものだけを表から除く
 func phImpossible(c phCell) string {
 	put := phIsPut(c)
-	if put && c.input == iNoInput {
-		return "PUT は file を送る（「なし」は DELETE の値）"
-	}
-	if !put && c.input != iNoInput {
-		return "DELETE は本文（file）を送らない"
-	}
+	// 2026-11-27：「PUT は file を送る」「DELETE は本文を送らない」で、本文のない PUT・本文つきの DELETE を除いていた。どちらも送れる要求なので流す
+	// （本文のない PUT は「ファイルがない」の 400。DELETE は本文を読まない＝deletePhoto は r を受けとらない）
 	validIn := phValidInputs[c.input]
 	deep := c.who == wAuthor && c.recipe == rcExists // 置く・消すところまで進める組み合わせ
-	const needDeepValid = "置く・消す所まで進む（作者・レシピあり・検査を通る入力）ときだけ起きる"
+	// 状況の多くは、サーバーの処理の途中に差しこむ失敗（hook）。要求がその所まで進まなければ、その状況そのものが起きない（定義上ない）
+	const needDeepValid = "置く・消す所まで進む（作者・レシピあり・検査を通る入力）ときの状況"
 	switch c.sit {
 	case sLeave:
 		if !put {
-			return "DELETE は本文がないので、送っている間がない"
+			return "定義上ない：「送っている間に離れる」は、サーバーが本文を読んでいる間の状況。DELETE は本文を読まずに返す（deletePhoto は本文を受けとらない）ので、その間がない"
 		}
 	case sOtherUser:
 		if c.who != wOther {
-			return "「人が変わった」は、送る人が作者から他人に変わること。誰が＝他人のときだけ"
+			return "定義上ない：「人が変わった」は、送る人が作者から他人に変わること。誰が＝他人のときだけの状況"
 		}
 	case sConcurrent, sSweep, sNoPlace:
 		if !(put && deep && validIn) {
-			return "置き場に置く所まで進む（PUT・作者・レシピあり・検査を通る入力）ときだけ起きる"
+			return "定義上ない：置き場に置く途中の状況（PUT・作者・レシピあり・検査を通る入力のときだけ、置く所まで進む）"
 		}
 	case sDBFail:
 		if !((put && deep && validIn) || (c.road == rDelHas && deep)) {
-			return "DB のトランザクションまで進む（" + needDeepValid + "。DELETE は行がある）"
+			return "定義上ない：DB のトランザクションの中の失敗（" + needDeepValid + "。DELETE は行があるとき）"
 		}
 	case sStuckDel:
 		if !((c.road == rPutRep && deep && validIn) || (c.road == rDelHas && deep)) {
-			return "消す古い物がある（PUT の替える・DELETE のある）ときだけ起きる"
+			return "定義上ない：古い物を消す途中の状況。消す古い物がある（PUT の替える・DELETE のある）道で、そこまで進むときだけ"
 		}
 	case sRestore:
 		if !((c.road == rPutRep && deep && validIn) || (c.road == rDelHas && deep)) {
-			return "戻したあとに「行はあるが S3 に物がない」のは、写真がすでにある道だけ。ほかの組み合わせは「そのまま」と同じ"
+			return "定義上ない：「戻したあとに行はあるが S3 に物がない」は、写真の行がある道（替える PUT・ある DELETE）で、置く・消す所まで進むときの状況。ほかの道・断られる要求には、その行を読む所がない"
 		}
-	case sRate, sColl, sFull:
-		if !deep {
-			return "上限は、認可を通った作者の要求にだけ効く（断られる要求には届かない）"
-		}
+	// 上限（速さ・枚数・合計）は、送る人・レシピによらず、その状態にできる（断られる要求でも送れる）ので除かない。期待は phWant の判定の順で決まる
 	case sFits:
 		if !(c.road == rPutRep && deep && validIn) {
-			return "「替えるとき古い分を引く」は、写真がすでにある PUT（替える）で、検査を通る入力のときだけ（引く古い分がない・検査で断られる組み合わせは、ほかのマスと同じ）"
+			return "定義上ない：「替えるとき古い分を引く」は、写真がすでにある PUT（替える）で、検査を通って合計を数える所まで進むときの状況。ほかの道には引く古い分がなく、断られる要求は数える所まで進まない"
 		}
 	case sOtherKey:
 		if !put {
-			return "DELETE は番号札を使わない"
+			return "定義上ない：「番号札がほかの要求に使われた」は、サーバーの番号札の記録の状況。DELETE は番号札を読まず記録もしないので、その記録がない"
 		}
 	}
 	if c.recipe == rcVanish {
 		switch {
 		case !put:
-			return "DELETE は送っている間がないので、途中で消える機会がない"
+			return "定義上ない：「途中でレシピが消える」は、PUT が置き場に置いたあと・保存の前の差しこみ口（photos.go の runBeforeTxHook(\"photo\")）の状況。DELETE はその所を通らない（読む・消すが 1 つのトランザクション）"
 		case c.who != wAuthor:
-			return "認可（401・403）で断られ、送っている最中の要求にならない"
+			return "定義上ない：「途中でレシピが消える」は、認可を通って本文を読む間に差しこむ状況。401・403 の要求は、そこまで進まない"
 		case !validIn:
-			return "検査で断られ、置く所まで進まないので、途中で消える機会がない"
+			return "定義上ない：「途中でレシピが消える」は、検査を通って置く所へ進む間に差しこむ状況。検査で断られる入力は、そこまで進まない"
 		case c.sit != sSame && c.sit != sSecond:
-			return "途中で消える差しこみ口（hook）は 1 つ。ほかの状況とは重ねない"
+			return "定義上ない：途中で消える差しこみ口（hook）は 1 つで、ほかの差しこむ状況とは同時に置けない"
 		}
 	}
 	return ""
@@ -250,7 +244,7 @@ func phInputResult(in string) phRes {
 	switch in {
 	case i2MBp1, iHugeCL:
 		return phRes{413, phCodeTooLarge}
-	case iEmpty, iTwo, iZero, iBomb, iCut, iWebPDim, iWebPAni: // 縦横の食いちがい・動く印だけ（最上位に画像がある動く WebP）は壊れた画像として 400（P20）
+	case iEmpty, iTwo, iZero, iBomb, iCut, iWebPDim, iWebPAni, iNoInput: // 縦横の食いちがい・動く印だけ（最上位に画像がある動く WebP）は壊れた画像として 400（P20）。本文のない PUT は「ファイルがない」の 400
 		return phRes{400, phCodeInvalid}
 	case iGIF, iSVG, iHEIC, iFake:
 		return phRes{415, phCodeUnsupported}
@@ -358,7 +352,12 @@ func TestPhotosMatrix_CountsAreExact(t *testing.T) {
 	//   同じ札で別のレシピ：PUT の 2 道 × 送るもの 16 × 誰が 5 × レシピ（ある・消えた）2 ＝ 320
 	//   1 人 200 枚・全体 2 GiB：作者・レシピあり・送るもの（PUT 2 道 × 16 ＋ DELETE 2 道 × 1 ＝ 34）が各 34 ＝ 68
 	//   替えるとき古い分を引く：PUT（替える）× 検査を通る送るもの 5 ＝ 5
-	const wantAll, wantImpossible, wantRun = 4 * 21 * 5 * 3 * 15, 18900 - 1958, 53 + 7*105 + 13*90
+	// 2026-11-27：上限の 3 つの状況（速さ・枚数・合計）を、作者でない・レシピがない要求でも流すようにした（断られる要求でも、上限の状態にはできる。
+	//   「結果がほかのマスと同じ」は除く理由にならない＝impossible_kinds_test.go）。足したのは 状況 3 × 誰が×レシピ 9 組（途中で消えるを除く 2 レシピ × 5 人 − 作者×あり）× 道と送るもの 42（PUT 2 道 × 20 ＋ DELETE 2 道 × 1）＝ 1134
+	// 同じ日：本文のない PUT（検査で断られる送るものと同じ 90）・本文つきの DELETE（どの送るものでも、DELETE の 53）も流すようにした。
+	//   DELETE 53 × 送るもの 21 ＋ 検査を通る PUT 7 × 105 ＋ 検査で断られる PUT 14（13 ＋ なし）× 90 ＋ 上限 3 × 9 組 × 道と送るもの 84（4 道 × 21）＝ 5376
+	const wantRun = 53*21 + 7*105 + 14*90 + 3*9*84
+	const wantAll, wantImpossible = 4 * 21 * 5 * 3 * 15, 18900 - wantRun
 	if c.all != wantAll || c.impossible != wantImpossible || c.run != wantRun {
 		t.Errorf("全マス %d（期待 %d）・ありえない %d（期待 %d）・流す %d（期待 %d）。軸か phImpossible を変えたら、数をここで確かめて直す",
 			c.all, wantAll, c.impossible, wantImpossible, c.run, wantRun)
@@ -537,6 +536,8 @@ func phCellReq(in string) (phReq, []byte) {
 		return one(phAuto(phCutPNG))
 	case iHugeCL:
 		return phReq{body: &phEndless{}, ctype: "multipart/form-data; boundary=xx", cl: 1 << 40}, nil
+	case iNoInput:
+		return phReq{}, nil // 本文も Content-Type もない
 	}
 	panic("知らない送るもの: " + in)
 }
@@ -616,7 +617,11 @@ func (e *phEnv) runCell(t *testing.T, c phCell) {
 	}
 	send := func(tok, key string) *httptest.ResponseRecorder {
 		if !put {
-			return e.del(tok, rid)
+			if c.input == iNoInput {
+				return e.del(tok, rid)
+			}
+			rq, _ := phCellReq(c.input) // 本文つきの DELETE（サーバーは本文を読まない）
+			return e.raw("DELETE", rid, tok, "", rq)
 		}
 		rq, _ := phCellReq(c.input)
 		return e.raw("PUT", rid, tok, key, rq)

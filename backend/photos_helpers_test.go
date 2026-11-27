@@ -56,6 +56,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"io/fs"
 	"math/rand"
 	"mime/multipart"
 	"net/http"
@@ -568,12 +569,14 @@ func (e *phEnv) objects(t *testing.T) map[string][]byte {
 	return out
 }
 
-// objectKeys は、置き場にある物のキーだけ（中身は読まない。何千回も呼ぶマスの表で重くならないように）
+// objectKeys は、置き場にある物のキーだけ（中身は読まない。何千回も呼ぶマスの表で重くならないように）。
+// filepath.WalkDir を使う（2026-11-27）：Walk はファイルごとに Lstat を呼び、Windows では写真の表の時間の 6 割になっていた。
+// WalkDir はフォルダーの一覧の情報だけで判定するので、見るもの（キーの一覧）は同じで速い
 func (e *phEnv) objectKeys(t *testing.T) []string {
 	t.Helper()
 	var out []string
-	_ = filepath.Walk(e.dir, func(p string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
+	_ = filepath.WalkDir(e.dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
 			return nil
 		}
 		rel, _ := filepath.Rel(e.dir, p)

@@ -13,6 +13,7 @@ import { settle, click, isDisabled, squash } from './testing/harness'
 import { MINE_LIMIT_DETAIL, MSG, isMineChange } from './testing/fakeApi'
 import { sectionOf, matrixAxesAfter } from './testing/tipsDoc'
 import { crossProduct, classify, type Cell, type Row } from './testing/matrixRows'
+import { describeNeverProofs } from './testing/neverProofs'
 import {
   openMine, needMineBtn, isMinePressed, stapleBtn, shownMineMessages, mineRequests, alertText, switchUser, urlOf, BAD_VALUES, UNSURE_WORD, TITLE_R1,
   type Init, type MineKind,
@@ -64,28 +65,32 @@ const ROWS: Row[] = [
   {
     name: 'ありえない：同じ画面のまま別の人がログイン',
     m: { 状況: ['login'] },
-    impossible: '同じ画面のままログインする道が製品にない（ログインはログイン画面＝別のルートへ移って行うので部品が外れる＝「離れた」。別のタブとの同期もない）。念のための守りは、mine-toggle.test.ts の手書きの場面で確かめる',
+    impossible: '製品にない道：同じ画面のままログインする道がない（ログインはログイン画面＝別のルートへ移って行うので部品が外れる＝「離れた」。別のタブとの同期もない）。念のための守りは、mine-toggle.test.ts の手書きの場面で確かめる',
   },
   {
     name: 'ありえない：詳細を読み直す道',
     m: { 状況: ['reread'] },
-    impossible: '開いたあとの詳細に読み直しの道がなく、押した結果は画面の中で持つ（設計書 2.2 節の表の注）。開き直す・人が変わるのは「離れた」「人が変わった」で確かめる',
+    impossible: '製品にない道：開いたあとの詳細に読み直しの道がなく、押した結果は画面の中で持つ（設計書 2.2 節の表の注）。開き直す・人が変わるのは「離れた」「人が変わった」で確かめる',
   },
   {
     name: 'ありえない：押している（on）のに付ける',
     m: { 状況: PLAY, 出来事: ['put'], 最初の状態: ['on'] },
-    impossible: '押している（aria-pressed が真）ボタンを押すと、外す側（DELETE）を送る。付ける（PUT）は押していない状態からだけ（出来事は最初の状態から決まる）',
+    impossible: '定義上ない：押している（aria-pressed が真）ボタンを押すと、外す側（DELETE）を送る。付ける（PUT）は押していない状態からだけ（出来事は最初の状態から決まる）',
   },
   {
     name: 'ありえない：押していない（off・bad・nokey）のに外す',
     m: { 状況: PLAY, 出来事: ['delete'], 最初の状態: ['off', 'bad', 'nokey'] },
-    impossible: '形が外れた値・キーなしは「押していない」扱いなので、押すと付ける側（PUT）を送る。外す（DELETE）は押している状態からだけ',
+    impossible: '定義上ない：形が外れた値・キーなしは「押していない」扱いなので、押すと付ける側（PUT）を送る。外す（DELETE）は押している状態からだけ',
   },
-  {
-    name: 'ありえない：外すの 429',
-    m: { 状況: PLAY, 出来事: ['delete'], 最初の状態: ['on'], 結果: ['429'] },
-    impossible: '外す道は上限で断らない（api-design-stage3.md の 5 節・8 節。外す（DELETE）は常に通る）。設計書の表の注：外すはありえない',
-  },
+  // 外すの 429：道（作りたい・定番）ごとに主張を書く。本物の外す道（backend/mine.go の deleteMark）は上限・満杯・速さを見ない
+  ...(['want', 'staple'] as const).map(
+    (k): Row => ({
+      name: `ありえない：外すの 429（${k}）`,
+      m: { 対象: [k], 状況: PLAY, 出来事: ['delete'], 最初の状態: ['on'], 結果: ['429'] },
+      impossible: '返らない：外す道は上限で断らない（api-design-stage3.md の 5 節・8 節。外す（DELETE）は常に通る）。設計書の表の注：外すはありえない',
+      never: { road: `DELETE /api/recipes/{id}/${k}`, status: [429] },
+    }),
+  ),
   // ある：付ける（押していない状態から）× 結果 6 つ
   ...REAL_RESULTS.map((r): Row => ({ name: `付ける×${r}`, m: { 状況: PLAY, 出来事: ['put'], 最初の状態: ['off', 'bad', 'nokey'], 結果: [r] } })),
   // ある：外す（押している状態から）× 結果 5 つ（429 を除く）
@@ -96,6 +101,11 @@ const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
 const result = classify(cells, ROWS)
 const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const realCells = cells.filter((c) => !impossible.has(label(c)))
+// 「返らない」の主張は、本物のサーバーの Go のテスト（上限 200 件・満杯でも外す）で確かめる（偽のサーバーの外すは、いつも 204 を返す作りなので確かめにならない）
+describeNeverProofs('付け外しの全マスの表', ROWS, {
+  'ありえない：外すの 429（want）': { goTest: ['TestMine_MR11_Limit', 'TestMine_MR24_FullStorageDoesNotBlockMarks'] },
+  'ありえない：外すの 429（staple）': { goTest: ['TestMine_MR11_Limit', 'TestMine_MR24_FullStorageDoesNotBlockMarks'] },
+})
 /** 1 つのマスの実行：「形が外れた値」のマスは、設計書の 4 つの値を別々に実行する（truthy で読む実装を落とすため） */
 const runs = realCells.flatMap((c) =>
   c.最初の状態 === 'bad' ? BAD_VALUES.map((v) => ({ name: `${label(c)}（${JSON.stringify(v)}）`, c, v })) : [{ name: label(c), c, v: undefined as unknown }],
@@ -130,7 +140,8 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
     expect(result.byRow.get('ありえない：詳細を読み直す道')).toHaveLength(96)
     expect(result.byRow.get('ありえない：押している（on）のに付ける')).toHaveLength(36)
     expect(result.byRow.get('ありえない：押していない（off・bad・nokey）のに外す')).toHaveLength(108)
-    expect(result.byRow.get('ありえない：外すの 429')).toHaveLength(6)
+    expect(result.byRow.get('ありえない：外すの 429（want）')).toHaveLength(3)
+    expect(result.byRow.get('ありえない：外すの 429（staple）')).toHaveLength(3)
     // 確かめるマス：付ける 2 対象 × 3 最初の状態 × 6 結果 × 3 状況 ＝ 108 ＋ 外す 2 対象 × 5 結果 × 3 状況 ＝ 30 ＝ 138
     expect(realCells).toHaveLength(138)
     expect(realCells).toHaveLength(480 - 342)

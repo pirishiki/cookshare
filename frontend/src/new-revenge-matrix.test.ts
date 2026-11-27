@@ -17,6 +17,7 @@ import type { Ctx } from './testing/harness'
 import { isCreateCall, isDetailGet, MSG, type FakeApi } from './testing/fakeApi'
 import { sectionOf, matrixAxesAfter } from './testing/tipsDoc'
 import { crossProduct, classify, type Cell, type Row } from './testing/matrixRows'
+import { describeNeverProofs } from './testing/neverProofs'
 import {
   ARR, REV, SERVER, REVENGE_ID, REVENGE_ID_2, UNREADABLE_VALUES, EDITED, world, urlFor, openAt, posts, bodies, hasMark, noteCount, draftOtherCount, draftRestoredCount, bandOf, alertText, goTo, storedRaw, orangeBand,
   isActive, hasParentQ, type Q, type P, type World,
@@ -57,109 +58,119 @@ const DOC_HEAD: Record<keyof typeof AXES, readonly string[]> = {
 }
 const R_ALL = [...AXES.結果]
 const R_POST = R_ALL.filter((r) => r !== 'none') // 投稿するもの
-const PEND = ['unsure', '401n'] // 預かりができる結果
+// 預かりができる結果。200 は、1 回目の返事が消えて（結果が分からない＝預かりができる）、同じ札の送り直しが 200 になる道（arm の '200'）
+const PEND = ['unsure', '401n', '200']
 const NON_PEND = R_ALL.filter((r) => !PEND.includes(r))
 
 // ---------------------------------------------------------------- 行の表（どのマスも、ちょうど 1 行に当たる）
-/** same＝ほかの行と同じ動き（double は最初の値を使うだけで、あとは ok と同じ）。実行はしない（ok の行で確かめる） */
-type MRow = Row & { same?: string }
+// 2026-11-27：「同じ動き（実行しない）」の印（same）で除いていた 50 マス（revenge が 2 つ・「アレンジ版として」のあとのふつうの結果）と、
+// 「預かりのない結果」で除いていた「人が変わった」・200 のマスは、どれも起きるので確かめる行に移した（除くのは impossible だけ。testing/matrixRows.ts）
 const ACT1 = ['ok']
 const DBL = ['double']
+/** revenge を使う開き方（2 つ付いたときは最初の値を使う） */
+const P2 = [...ACT1, ...DBL]
 const IGN = ['unreadable', 'parentOnly']
 const NOP = ['revOnly']
-const PARQ = [...ACT1, ...DBL, ...IGN]
+const PARQ = [...P2, ...IGN]
 const BAD = ['notfound', 'failed']
 const OK = ['ok']
 const ALL_P = ['ok', 'notfound', 'failed']
-const NEWS = ['mismatch', 'asArrangeShort', 'asArrange2']
 const NEW2 = ['asArrangeShort', 'asArrange2']
-const NO_BAND_FOR_REVENGE_OFF = '`revenge` を使わない開き方（読めない・parent だけ）は revengeOf を持たないので、預かりの番号がちがうことも、「アレンジ版として投稿する」の帯もない'
-const AFTER_AS_ARRANGE_SAME = '「アレンジ版として投稿する」を押したあとは revengeOf がなく、ふつうのアレンジの投稿と同じ動き（screen-design-arrange.md のマスと、「アレンジ版として」の行の 201 で確かめる）'
-const row = (name: string, クエリ: string[], 親: string[], 状況: string[], 結果: string[], extra: { impossible?: string; same?: string } = {}): MRow => ({
+const ROAD = 'POST /api/recipes'
+const row = (name: string, クエリ: string[], 親: string[], 状況: string[], 結果: string[], extra: Partial<Row> = {}): Row => ({
   name,
   m: { クエリ, 親, 状況, 結果 },
   ...extra,
 })
 const without = (xs: string[], ...ys: string[]) => xs.filter((x) => !ys.includes(x))
-const NO_FORM = '親が読めない画面には入力欄がなく、投稿・離れる・「新しいレシピとして投稿する」などの操作がない'
-const NO_PENDING = '預かりを作るのは、結果が分からない失敗と札切れ（401）だけ。ほかの結果には、預かりが無く、人が変わっても・開き直しても戻すものがない'
-const SAME_AS_OK = '`revenge` が 2 つのときは最初の値を使うだけで、あとは「正しい」と同じ動き（「正しい」の行で確かめる）'
-const ROWS: MRow[] = [
+const NO_FORM = '押せない：親が読めない画面には入力欄がなく、投稿・離れる・「新しいレシピとして投稿する」などの操作がない'
+const NOT_RESTORED =
+  '定義上ない：状況「預かりから戻した」「預かりの番号と URL の番号がちがう」は、預かりを戻すときの状況。預かりができるのは、結果が分からない失敗（200 の送り直しの道もふくむ）と札切れ（401）だけ'
+const NO_BAND_FOR_REVENGE_OFF = '押せない：`revenge` を使わない開き方（読めない・parent だけ）は revengeOf を持たないので、「アレンジ版として投稿する」の帯もボタンもない'
+const NO_REVENGE_FIELD = '返らない：`revenge` を無視する開き方は `revengeOf` を送らないので、`fields.revengeOf` の 400・404 が返らず、その帯も出ない（表の下の注のとおり）'
+const IGN_REV: Partial<Row> = { impossible: NO_REVENGE_FIELD, never: { road: ROAD, status: [400, 404], field: 'revengeOf', when: 'revengeOf を送らない' } }
+const ROWS: Row[] = [
   // ---- ありえない（理由つき。ありえないマスは実行しない）
-  row('ありえない：parent なし×親の読み込み', NOP, BAD, AXES.状況 as unknown as string[], R_ALL, { impossible: '`parent` がないときは親を読まない（ふつうの投稿画面が開く）。親の 404・失敗がない' }),
+  row('ありえない：parent なし×親の読み込み', NOP, BAD, AXES.状況 as unknown as string[], R_ALL, { impossible: '定義上ない：`parent` がないときは親を読まない（ふつうの投稿画面が開く）。親の 404・失敗がない' }),
   row('ありえない：親が読めない×投稿', PARQ, BAD, ['plain'], R_POST, { impossible: NO_FORM }),
   row('ありえない：親が読めない×離れる・帯のボタン', PARQ, BAD, ['left', 'asNew', 'asArrange'], R_ALL, { impossible: NO_FORM }),
-  row('ありえない：親が読めない×預かりのない結果', PARQ, BAD, ['changed', 'restored'], NON_PEND, { impossible: NO_PENDING }),
-  row('ありえない：親あり×親が読める×離れる×投稿しない', PARQ, OK, ['left'], ['none'], { impossible: '離れるのは「送っている間」なので、投稿しない結果では起きない' }),
-  row('ありえない：親あり×親が読める×預かりのない結果', PARQ, OK, ['changed', 'restored'], NON_PEND, { impossible: NO_PENDING }),
+  row('ありえない：親が読めない×「アレンジ版として」', PARQ, BAD, NEW2, R_ALL, { impossible: NO_FORM }),
+  row('ありえない：親が読めない×預かりから戻した×預かりのない結果', PARQ, BAD, ['restored'], NON_PEND, { impossible: NOT_RESTORED }),
+  row('ありえない：親あり×親が読める×離れる×投稿しない', PARQ, OK, ['left'], ['none'], { impossible: '定義上ない：離れるのは「送っている間」の状況なので、投稿しない結果では起きない' }),
+  row('ありえない：親あり×親が読める×預かりから戻した×預かりのない結果', PARQ, OK, ['restored'], NON_PEND, { impossible: NOT_RESTORED }),
   row('ありえない：親あり×親が読める×「新しいレシピとして」の帯が出ない結果', PARQ, OK, ['asNew'], without(R_ALL, '404', '400parent'), {
-    impossible: '「新しいレシピとして投稿する」が出るのは、親の 404 の帯・親の欄の 400 の帯・世代の上限のとき（screen-design-arrange.md の 3 節）。ほかの結果には、押す所がない',
+    impossible: '押せない：「新しいレシピとして投稿する」が出るのは、親の 404 の帯・親の欄の 400 の帯・世代の上限のとき（screen-design-arrange.md の 3 節）。ほかの結果には、押す所がない',
   }),
   row('ありえない：親あり×親が読める×「アレンジ版として」の帯が出ない結果', PARQ, OK, ['asArrange'], without(R_ALL, '400rev'), {
-    impossible: '「アレンジ版として投稿する」が出るのは 400 `fields.revengeOf` の帯だけ（G5）。ほかの結果には、押す所がない',
+    impossible: '押せない：「アレンジ版として投稿する」が出るのは 400 `fields.revengeOf` の帯だけ（G5）。ほかの結果には、押す所がない',
   }),
-  row('ありえない：revenge を送らない開き方×400 revengeOf・「アレンジ版として」', IGN, OK, ['plain', 'left', 'asArrange'], ['400rev'], {
-    impossible: '`revenge` を無視する開き方は `revengeOf` を送らないので、`fields.revengeOf` の 400 が返らず、その帯も出ない（表の下の注のとおり）',
-  }),
-  row('ありえない：parent なし×親に関する結果', NOP, OK, ['plain', 'left'], ['400rev', '400parent', '404'], {
-    impossible: '`parent` がない投稿は、親の欄も `revengeOf` も送らない。親・記録に関する 400・404 が返らない',
-  }),
-  row('ありえない：parent なし×離れる×投稿しない', NOP, OK, ['left'], ['none'], { impossible: '離れるのは「送っている間」なので、投稿しない結果では起きない' }),
-  row('ありえない：parent なし×預かりのない結果', NOP, OK, ['changed', 'restored'], NON_PEND, { impossible: NO_PENDING }),
-  row('ありえない：parent なし×帯のボタン', NOP, OK, ['asNew', 'asArrange'], R_ALL, { impossible: '`parent` がない画面は、親の欄がなく、親の帯もない（「新しいレシピとして」「アレンジ版として」のボタンがない）' }),
-  // ---- 預かりの番号と URL の番号がちがう・「アレンジ版として」のあと（指摘 2・5）
-  row('ありえない：parent なし×預かりの番号がちがう・「アレンジ版として」のあと', NOP, OK, NEWS, R_ALL, {
-    impossible: '`parent` がない画面は、親の欄も revengeOf もなく、預かりの revengeOf と比べる番号も、「アレンジ版として投稿する」の帯もない',
-  }),
-  row('ありえない：預かりのない結果×番号がちがう', [...ACT1, ...DBL], ALL_P, ['mismatch'], NON_PEND, { impossible: NO_PENDING }),
-  row('ありえない：revenge を使わない×預かりのない結果×番号がちがう', IGN, ALL_P, ['mismatch'], NON_PEND, { impossible: NO_PENDING }),
-  row('ありえない：入力が足りなくて送れなかった×投稿しない以外', [...ACT1, ...DBL], OK, ['asArrangeShort'], without(R_ALL, 'none'), {
-    impossible: '入力が足りなくて送れなかったときは、何も送らない（結果は「投稿しない」だけ）',
-  }),
-  row('ありえない：「アレンジ版として」のあと×revengeOf の 400・投稿しない', [...ACT1, ...DBL], OK, ['asArrange2'], ['none', '400rev'], {
-    impossible: '押したあとの 2 回目は revengeOf を外して送るので、fields.revengeOf の 400 は返らない。投稿しない（入力が足りない）は「入力が足りなくて送れなかった」の状況で確かめる',
-  }),
+  row('ありえない：revenge を送らない開き方×400 revengeOf', IGN, OK, ['plain', 'left', 'asArrange', 'changed'], ['400rev'], IGN_REV),
+  row('ありえない：revenge を送らない開き方×親が読めない×人が変わった×400 revengeOf', IGN, BAD, ['changed'], ['400rev'], IGN_REV),
   row('ありえない：revenge を使わない×「アレンジ版として」', IGN, OK, NEW2, R_ALL, { impossible: NO_BAND_FOR_REVENGE_OFF }),
-  row('ありえない：親が読めない×「アレンジ版として」', PARQ, BAD, NEW2, R_ALL, { impossible: NO_FORM }),
-  // ---- 同じ動き（実行しない）
-  row('同じ：revenge が 2 つ×番号がちがう', DBL, ALL_P, ['mismatch'], PEND, { same: SAME_AS_OK }),
-  row('同じ：revenge が 2 つ×入力が足りなくて送れなかった', DBL, OK, ['asArrangeShort'], ['none'], { same: SAME_AS_OK }),
-  row('同じ：revenge が 2 つ×「アレンジ版として」のあと×429・分からない・401', DBL, OK, ['asArrange2'], ['429', 'unsure', '401n'], { same: SAME_AS_OK }),
-  row('同じ：「アレンジ版として」のあと×ふつうのアレンジの結果', [...ACT1, ...DBL], OK, ['asArrange2'], ['201', '200', '404', '400parent'], { same: AFTER_AS_ARRANGE_SAME }),
-  row('同じ：revenge が 2 つ×親が読めない', DBL, BAD, ['plain'], ['none'], { same: SAME_AS_OK }),
-  row('同じ：revenge が 2 つ×親が読めない×預かり', DBL, BAD, ['changed', 'restored'], PEND, { same: SAME_AS_OK }),
-  row('同じ：revenge が 2 つ×そのまま×201 以外', DBL, OK, ['plain'], without(R_ALL, 'none', '201'), { same: SAME_AS_OK }),
-  row('同じ：revenge が 2 つ×離れた', DBL, OK, ['left'], R_POST, { same: SAME_AS_OK }),
-  row('同じ：revenge が 2 つ×預かり', DBL, OK, ['changed', 'restored'], PEND, { same: SAME_AS_OK }),
-  row('同じ：revenge が 2 つ×「新しいレシピとして」', DBL, OK, ['asNew'], ['404', '400parent'], { same: SAME_AS_OK }),
-  row('同じ：revenge が 2 つ×「アレンジ版として」', DBL, OK, ['asArrange'], ['400rev'], { same: SAME_AS_OK }),
+  row('ありえない：parent なし×revengeOf の 400・404', NOP, OK, ['plain', 'left', 'changed'], ['400rev'], {
+    impossible: '返らない：`parent` がない投稿は `revengeOf` を送らないので、`fields.revengeOf` の 400・404 が返らない',
+    never: { road: ROAD, status: [400, 404], field: 'revengeOf', when: 'parent も revengeOf も送らない' },
+  }),
+  row('ありえない：parent なし×親の欄の 400・親の 404', NOP, OK, ['plain', 'left', 'changed'], ['400parent', '404'], {
+    impossible: '返らない：`parent` がない投稿は親の欄を送らないので、`fields.parentRecipeId` の 400・404 が返らない',
+    never: { road: ROAD, status: [400, 404], field: 'parentRecipeId', when: 'parent も revengeOf も送らない' },
+  }),
+  row('ありえない：parent なし×離れる×投稿しない', NOP, OK, ['left'], ['none'], { impossible: '定義上ない：離れるのは「送っている間」の状況なので、投稿しない結果では起きない' }),
+  row('ありえない：parent なし×預かりから戻した×預かりのない結果', NOP, OK, ['restored'], NON_PEND, { impossible: NOT_RESTORED }),
+  row('ありえない：parent なし×帯のボタン', NOP, OK, ['asNew', 'asArrange'], R_ALL, { impossible: '押せない：`parent` がない画面は、親の欄がなく、親の帯もない（「新しいレシピとして」「アレンジ版として」のボタンがない）' }),
+  row('ありえない：parent なし×預かりの番号がちがう', NOP, OK, ['mismatch'], R_ALL, {
+    impossible:
+      '定義上ない：`parent` がない画面は、親のある預かり（revengeOf を持つもの）を戻さない（views/NewView.vue の isMine：URL の parent が同じ画面の預かりだけ。決めたこと 9）ので、番号を比べる預かりがない',
+  }),
+  row('ありえない：parent なし×「アレンジ版として」のあと', NOP, OK, NEW2, R_ALL, { impossible: '押せない：`parent` がない画面には「アレンジ版として投稿する」の帯がない' }),
+  row('ありえない：預かりのない結果×番号がちがう', P2, ALL_P, ['mismatch'], NON_PEND, { impossible: NOT_RESTORED }),
+  row('ありえない：revenge を使わない×預かりのない結果×番号がちがう', IGN, ALL_P, ['mismatch'], NON_PEND, { impossible: NOT_RESTORED }),
+  row('ありえない：入力が足りなくて送れなかった×投稿しない以外', P2, OK, ['asArrangeShort'], without(R_ALL, 'none'), {
+    impossible: '定義上ない：「入力が足りなくて送れなかった」は何も送らない状況（結果は「投稿しない」だけ）',
+  }),
+  row('ありえない：「アレンジ版として」のあと×投稿しない', P2, OK, ['asArrange2'], ['none'], { impossible: '定義上ない：「アレンジ版として投稿する」を押したあとの 2 回目の投稿の状況なので、投稿がある' }),
+  row('ありえない：「アレンジ版として」のあと×revengeOf の 400', P2, OK, ['asArrange2'], ['400rev'], {
+    impossible: '返らない：押したあとの 2 回目は revengeOf を外して送るので、`fields.revengeOf` の 400・404 は返らない',
+    never: { road: ROAD, status: [400, 404], field: 'revengeOf', when: '「アレンジ版として」のあと（revengeOf を外して送る）' },
+  }),
   // ---- ある（1 マスずつ画面で実行する）
-  row('預かりの番号と URL の番号がちがう×預かり', ACT1, ALL_P, ['mismatch'], PEND),
+  row('預かりの番号と URL の番号がちがう×預かり', P2, ALL_P, ['mismatch'], PEND),
   // 再レビュー 1 回目の推奨 2（決め＝A）：URL に revenge がない・読めないときも、預かりに revengeOf があれば、番号がちがうとして、「別の」と言わない一言（「リベンジ版として戻しました」。再レビュー 2 回目の推奨 3 で文言を分けた）を出す（G4 の一言は出さない）
   row('預かりの番号と URL の番号がちがう（URL に revenge がない・読めない）×預かり', IGN, ALL_P, ['mismatch'], PEND),
-  row('入力が足りなくて送れなかった', ACT1, OK, ['asArrangeShort'], ['none']),
-  row('「アレンジ版として」のあと×429・分からない・401', ACT1, OK, ['asArrange2'], ['429', 'unsure', '401n']),
-  row('開いただけ・親が読めない（revenge を使う・使わないで親あり）', [...ACT1, ...IGN], BAD, ['plain'], ['none']),
-  row('親が読めない×預かり', [...ACT1, ...IGN], BAD, ['changed', 'restored'], PEND),
-  row('revenge が 2 つ×そのまま（開いた・201）', DBL, OK, ['plain'], ['none', '201']),
-  row('revenge が正しい×そのまま', ACT1, OK, ['plain'], R_ALL),
+  row('入力が足りなくて送れなかった', P2, OK, ['asArrangeShort'], ['none']),
+  row('「アレンジ版として」のあと×2 回目の結果', P2, OK, ['asArrange2'], ['201', '200', '404', '400parent', '429', 'unsure', '401n']),
+  row('開いただけ・親が読めない', PARQ, BAD, ['plain'], ['none']),
+  row('親が読めない×人が変わった（revenge を使う）', P2, BAD, ['changed'], R_ALL),
+  row('親が読めない×人が変わった（revenge を使わない）', IGN, BAD, ['changed'], without(R_ALL, '400rev')),
+  row('親が読めない×預かりから戻した', PARQ, BAD, ['restored'], PEND),
+  row('revenge が正しい・2 つ×そのまま', P2, OK, ['plain'], R_ALL),
   row('revenge を使わない×そのまま', IGN, OK, ['plain'], without(R_ALL, '400rev')),
-  row('revenge が正しい×離れた', ACT1, OK, ['left'], R_POST),
+  row('revenge が正しい・2 つ×離れた', P2, OK, ['left'], R_POST),
   row('revenge を使わない×離れた', IGN, OK, ['left'], without(R_POST, '400rev')),
-  row('親あり×預かり', [...ACT1, ...IGN], OK, ['changed', 'restored'], PEND),
-  row('親あり×「新しいレシピとして」', [...ACT1, ...IGN], OK, ['asNew'], ['404', '400parent']),
-  row('revenge が正しい×「アレンジ版として」', ACT1, OK, ['asArrange'], ['400rev']),
+  row('親あり×人が変わった（revenge を使う）', P2, OK, ['changed'], R_ALL),
+  row('親あり×人が変わった（revenge を使わない）', IGN, OK, ['changed'], without(R_ALL, '400rev')),
+  row('親あり×預かりから戻した', PARQ, OK, ['restored'], PEND),
+  row('親あり×「新しいレシピとして」', PARQ, OK, ['asNew'], ['404', '400parent']),
+  row('revenge が正しい・2 つ×「アレンジ版として」', P2, OK, ['asArrange'], ['400rev']),
   row('parent なし×そのまま', NOP, OK, ['plain'], ['none', '201', '200', '429', 'unsure', '401n']),
   row('parent なし×離れた', NOP, OK, ['left'], ['201', '200', '429', 'unsure', '401n']),
-  row('parent なし×預かり', NOP, OK, ['changed', 'restored'], PEND),
+  row('parent なし×人が変わった', NOP, OK, ['changed'], ['none', '201', '200', '429', 'unsure', '401n']),
+  row('parent なし×預かりから戻した', NOP, OK, ['restored'], PEND),
 ]
 const label = (c: Cell) => `${c.クエリ}×親${c.親}×${c.結果}×${c.状況}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
 const result = classify(cells, ROWS)
 const rowByName = new Map(ROWS.map((r) => [r.name, r]))
-const cellsOf = (kind: 'impossible' | 'same' | 'real') =>
-  ROWS.filter((r) => (kind === 'impossible' ? !!r.impossible : kind === 'same' ? !!r.same : !r.impossible && !r.same)).flatMap((r) => result.byRow.get(r.name)!)
+const cellsOf = (kind: 'impossible' | 'real') => ROWS.filter((r) => (kind === 'impossible' ? !!r.impossible : !r.impossible)).flatMap((r) => result.byRow.get(r.name)!)
 const realCells = cellsOf('real')
+// 「返らない」の主張（欄つき）：偽のサーバーの createRecipe は revengeOf・親の一致を確かめない（返事はテストが仕込む）ので、本物のサーバーの Go のテストで確かめる
+describeNeverProofs('リベンジ版の入口の全マスの表', ROWS, {
+  'ありえない：revenge を送らない開き方×400 revengeOf': { goTest: 'TestNever_RecipePostWithoutRevengeOf' },
+  'ありえない：revenge を送らない開き方×親が読めない×人が変わった×400 revengeOf': { goTest: 'TestNever_RecipePostWithoutRevengeOf' },
+  'ありえない：「アレンジ版として」のあと×revengeOf の 400': { goTest: 'TestNever_RecipePostWithoutRevengeOf' },
+  'ありえない：parent なし×revengeOf の 400・404': { goTest: 'TestNever_RecipePostWithoutParent' },
+  'ありえない：parent なし×親の欄の 400・親の 404': { goTest: 'TestNever_RecipePostWithoutParent' },
+})
 
 describe('全マスの表：軸と行（検査の部品と表そのものの確かめ）', () => {
   it('設計書の軸の表（4 つの軸）と、ここの軸の値が、1 つずつ同じ（値が増える・減る・並びがちがうと落ちる）。none ＝設計書の「投稿しない」', () => {
@@ -187,17 +198,19 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
     const imp = ROWS.filter((r) => r.impossible !== undefined)
     expect(imp.length).toBeGreaterThan(0)
     for (const r of imp) expect(r.impossible!.trim(), r.name).not.toBe('')
-    for (const r of ROWS.filter((x) => x.same !== undefined)) expect(r.same!.trim(), r.name).not.toBe('')
   })
-  it('数：ありえない 1030・同じ動き（実行しない）50・実行する 135（合わせて 1215）', () => {
-    expect(cellsOf('impossible')).toHaveLength(1030)
-    expect(cellsOf('same')).toHaveLength(50)
-    expect(realCells).toHaveLength(135)
-    expect(cellsOf('impossible').length + cellsOf('same').length + realCells.length).toBe(cells.length)
+  it('数：ありえない 923・実行する 292（合わせて 1215）', () => {
+    expect(cellsOf('impossible')).toHaveLength(923)
+    expect(realCells).toHaveLength(292)
+    expect(cellsOf('impossible').length + realCells.length).toBe(cells.length)
   })
-  it('実行するマスの数を、軸ごとに分けても合う（クエリ別：ok 24+10+10・double 2・revOnly 15・unreadable 21+10+6・parentOnly 21+10+6）', () => {
+  it('実行するマスの数を、軸ごとに分けても合う（クエリ別：ok・double 75・revOnly 20・unreadable・parentOnly 61）', () => {
+    // revenge を使う 75 ＝ 番号がちがう 9・送れなかった 1・アレンジ版としてのあと 7・親が読めない（開いただけ 2・人が変わった 18・戻した 6）・
+    //   そのまま 9・離れた 8・人が変わった 9・戻した 3・新しいレシピとして 2・アレンジ版として 1
+    // revenge を使わない 61 ＝ 番号がちがう 9・親が読めない（開いただけ 2・人が変わった 16・戻した 6）・そのまま 8・離れた 7・人が変わった 8・戻した 3・新しいレシピとして 2
+    // parent なし 20 ＝ そのまま 6・離れた 5・人が変わった 6・戻した 3
     const n = (q: string) => realCells.filter((c) => c.クエリ === q).length
-    expect([n('ok'), n('double'), n('revOnly'), n('unreadable'), n('parentOnly')]).toEqual([44, 2, 15, 37, 37])
+    expect([n('ok'), n('double'), n('revOnly'), n('unreadable'), n('parentOnly')]).toEqual([75, 75, 20, 61, 61])
   })
   it('行の名前から行が引ける（rowByName の確かめ。名前の重複は classify が例外にする）', () => {
     expect(rowByName.size).toBe(ROWS.length)
@@ -493,6 +506,51 @@ async function makePending(w: World, q: Q, r: string, url: string) {
   if (r === '401n') expect(ctx.pathname()).toBe('/login')
   return ctx
 }
+/** 結果が分からない預かり（開き直して戻す）か。200 は、1 回目の返事が消えた（結果が分からない）あとの送り直しの道なので同じ */
+const viaReload = (r: string) => r === 'unsure' || r === '200'
+
+/**
+ * 人が変わった × 預かりのない結果（201・400・404・429・投稿しない）：別の人が使う端末になった（ログインの札を消して開き直し、別の人がログイン）。
+ * 前の人の入力・番号札・revengeOf が残らず、捨てる預かりがないので一言も出さない（まちがって預かりを作っていれば、ここで見える）
+ */
+async function assertChangedNoPending(c: Cell) {
+  const q = c.クエリ as Q
+  const p = c.親 as P
+  const r = c.結果
+  const w = world()
+  const url = urlFor(q, w.parent.id)
+  const ctx = await openAt(w, url, 'ok')
+  await ctx.fill(EDITED)
+  if (r !== 'none') {
+    arm(w.api, r, r === '400rev' ? 'p400' : r === '400parent' ? 'badinfo' : undefined)
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(posts(w.api), '1 回送った').toHaveLength(1)
+    assertBody(bodies(w.api)[0], q, w)
+  }
+  const keys = posts(w.api).map((x) => x.headers['idempotency-key'])
+  changeParent(w, p)
+  ctx.localStorage.clear() // 別の人が使う端末になった
+  await ctx.reload(url)
+  expect(ctx.pathname()).toBe('/login')
+  await ctx.logIn(w.taro)
+  expect(ctx.pathname()).toBe('/recipes/new')
+  expect(ctx.has(ARR.MISMATCH), '捨てる預かりがないので、一言も出さない').toBe(false)
+  expect(ctx.sessionStorage.holds('カレー粉'), '前の人の入力が残らない').toBe(false)
+  for (const k of keys) expect(ctx.sessionStorage.holds(k), '前の人の番号札が残らない').toBe(false)
+  expect(storedRaw(ctx), '前の人の revengeOf が残らない').not.toContain('"revengeOf"')
+  if (p === 'ok') {
+    assertOpened(ctx, q, w, { note: false })
+    expect(ctx.read().title, '前の人の入力を出さない').not.toBe(EDITED.title)
+  } else if (p === 'notfound') {
+    expect(ctx.has(ARR.NOT_FOUND)).toBe(true)
+    expect(ctx.find('投稿する')).toBeNull()
+  } else {
+    expect(ctx.has(ARR.LOAD_FAIL)).toBe(true)
+    expect(ctx.find('投稿する')).toBeNull()
+  }
+}
+
 /** 預かりを作ったあと、親の状態を変える（親の読み込みの軸） */
 function changeParent(w: World, p: string) {
   if (p === 'notfound') w.api.removeBehindTheScenes(w.parent.id)
@@ -503,12 +561,13 @@ async function assertChanged(c: Cell) {
   const q = c.クエリ as Q
   const p = c.親 as P
   const r = c.結果
+  if (!PEND.includes(r)) return assertChangedNoPending(c) // 預かりのない結果（NON_PEND）
   const w = world()
   const url = urlFor(q, w.parent.id)
   const ctx = await makePending(w, q, r, url)
   const oldKey = ctx.randomIds[0]
   changeParent(w, p)
-  if (r === 'unsure') {
+  if (viaReload(r)) {
     ctx.localStorage.clear() // 別の人が使う端末になった
     await ctx.reload(url)
     expect(ctx.pathname()).toBe('/login')
@@ -550,13 +609,13 @@ async function assertRestored(c: Cell) {
   const first = posts(w.api)[0]
   changeParent(w, p)
   w.api.clearCalls()
-  if (r === 'unsure') await ctx.reload(url)
+  if (viaReload(r)) await ctx.reload(url)
   else await ctx.logIn(w.me)
   await settle(6)
   expect(ctx.pathname()).toBe('/recipes/new')
   if (hasParentQ(q)) expect(w.api.detailGets(w.parent.id), '親を読まず、預かりの値で開く（親が消えていても・読み込みが失敗しても開ける）').toHaveLength(0)
   expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
-  if (r === 'unsure') expect(ctx.has(ARR.RESTORED)).toBe(true)
+  if (viaReload(r)) expect(ctx.has(ARR.RESTORED)).toBe(true)
   expect(hasMark(ctx), '親の欄と revengeOf が組で戻る').toBe(act)
   expect(draftOtherCount(ctx), '同じ番号（URL の revenge と預かりの revengeOf が同じ）・預かりに revengeOf がないときは、「別の失敗の記録のリベンジ版として戻しました」を出さない').toBe(0)
   expect(draftRestoredCount(ctx), '同じ番号・預かりに revengeOf がないときは、「…リベンジ版として戻しました」も出さない').toBe(0)
@@ -679,7 +738,7 @@ async function assertMismatch(c: Cell) {
   if (r === '401n') expect(ctx.pathname()).toBe('/login')
   changeParent(w, p)
   w.api.clearCalls()
-  if (r === 'unsure') await ctx.reload(urlNow)
+  if (viaReload(r)) await ctx.reload(urlNow)
   else {
     // ログイン画面にいる間に、別の記録（7）の URL を開く：ログインのあと、その URL で戻る
     await ctx.router.push(urlNow)
@@ -690,13 +749,14 @@ async function assertMismatch(c: Cell) {
   expect(ctx.pathname()).toBe('/recipes/new')
   // URL の revenge：正しい（7）・読めない・ない。どれも預かりの番号（8）とちがう
   if (c.クエリ === 'ok') expect(String(ctx.query().revenge), '開いた URL は 7').toBe(String(REVENGE_ID))
+  else if (c.クエリ === 'double') expect([ctx.query().revenge].flat().map(String), '開いた URL は 7 と 8（最初の 7 を使う）').toEqual([String(REVENGE_ID), String(REVENGE_ID_2)])
   else if (c.クエリ === 'parentOnly') expect(ctx.query().revenge, '開いた URL に revenge はない').toBeUndefined()
   else expect(String(ctx.query().revenge), '開いた URL の revenge は読めない値').toBe('abc')
   expect(w.api.detailGets(w.parent.id), '親を読まず、預かりの値で開く').toHaveLength(0)
   expect(ctx.read().title, '入力が戻る').toBe(EDITED.title)
   expect(hasMark(ctx), '預かりのまま、リベンジ版で戻る').toBe(true)
   // URL に別の番号の revenge がある：「別の失敗の記録の…」。URL に revenge がない・読めない：「別の」と言わず「リベンジ版として戻しました」（推奨 3・決め＝A）
-  const otherNum = c.クエリ === 'ok'
+  const otherNum = c.クエリ === 'ok' || c.クエリ === 'double' // 2 つのときは最初の値（7）を使うので、預かりの 8 とちがう番号がある
   expect(draftOtherCount(ctx), '「…別の失敗の記録のリベンジ版として戻しました」は、URL に別の番号の revenge があるときだけ 1 つ').toBe(otherNum ? 1 : 0)
   expect(draftRestoredCount(ctx), '「…リベンジ版として戻しました」は、URL に revenge がない・読めないときだけ 1 つ').toBe(otherNum ? 0 : 1)
   expect(noteCount(ctx), '「リベンジ版としては開いていません」は出さない（事実でない）').toBe(0)
@@ -761,6 +821,34 @@ async function assertAsArrange2(c: Cell) {
   const second = posts(w.api)[1]
   expect('revengeOf' in (second.body as Record<string, unknown>), 'revengeOf を外して送る').toBe(false)
   expect(second.headers['idempotency-key'], '番号札は新しい').not.toBe(firstKey)
+  // 201・200・404・400（親の欄）：ふつうのアレンジの投稿と同じ動き。revengeOf は外れたまま（印・リベンジの帯に戻らない）
+  if (res === '201') {
+    expect(ctx.pathname(), '作ったレシピへ').toBe(`/recipes/${newRecipeId(w)}`)
+    expect(mineCount(w), '1 件').toBe(1)
+    return
+  }
+  if (res === '200') {
+    // 2 回目の返事が消えた（結果が分からない）→ 同じ札で送り直すと 200（2 件にならない）
+    expect(alertText(ctx)).toContain(ARR.UNSURE)
+    expect(hasMark(ctx), 'revengeOf は外れたまま').toBe(false)
+    await ctx.press('投稿する')
+    await settle(6)
+    expect(posts(w.api)).toHaveLength(3)
+    expect(posts(w.api)[2].headers['idempotency-key'], '同じ番号札').toBe(second.headers['idempotency-key'])
+    expect('revengeOf' in (posts(w.api)[2].body as Record<string, unknown>)).toBe(false)
+    expect(mineCount(w), '2 回目は 200 で、2 件にならない').toBe(1)
+    expect(ctx.pathname()).toBe(`/recipes/${newRecipeId(w)}`)
+    return
+  }
+  if (res === '404' || res === '400parent') {
+    expect(bandOf(ctx, 'alert', res === '404' ? ARR.NOT_FOUND : ARR.BAD_INFO), 'ふつうのアレンジの帯').toBeTruthy()
+    expect(ctx.find(REV.AS_NEW), '「新しいレシピとして投稿する」').not.toBeNull()
+    expect(bandOf(ctx, 'alert', REV.BAND), 'リベンジの帯は出し直さない').toBeFalsy()
+    expect(hasMark(ctx), 'revengeOf は外れたまま').toBe(false)
+    expect(ctx.read().title, '入力は消えない').toBe(EDITED.title)
+    expect(mineCount(w)).toBe(0)
+    return
+  }
   if (res === '429') {
     expect(noteCount(ctx), '事実でない一言を出さない').toBe(0)
     expect(alertText(ctx)).toContain(SERVER.limit.replace(/\s+/g, ''))
@@ -837,8 +925,8 @@ async function assertCell(c: Cell) {
 const runs = realCells
 describe('全マスの表：実行するマスを 1 つずつ画面で確かめる（実装がまだ無い間は revenge を使うマスが落ちる）', () => {
   it('実行するマスの数と、ここで回す数が同じ（回し忘れ・余計に回すがない）', () => {
-    expect(runs).toHaveLength(135)
-    expect(new Set(runs.map(label)).size).toBe(135)
+    expect(runs).toHaveLength(292)
+    expect(new Set(runs.map(label)).size).toBe(292)
   })
   it.each(runs.map((c) => [label(c), c] as const))('%s', async (_name, c) => {
     await assertCell(c)

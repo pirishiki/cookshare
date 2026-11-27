@@ -13,7 +13,8 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { settle, click, isDisabled, squash } from './testing/harness'
-import { MINE_LIMIT_DETAIL, MSG, type Gate } from './testing/fakeApi'
+import { MINE_LIMIT, MINE_LIMIT_DETAIL, MSG, type Gate } from './testing/fakeApi'
+import { describeNeverProofs, fakeLogin, send } from './testing/neverProofs'
 import { sectionOf, matrixAxesAfter } from './testing/tipsDoc'
 import { crossProduct, classify, type Cell, type Row } from './testing/matrixRows'
 import {
@@ -76,50 +77,54 @@ function withOrder(rows: Row[]): Row[] {
       : [
           { name: `${r.name}×読み直さない`, m: { ...r.m, 状況: PLAIN, 順番: ['none'] } },
           { name: `${r.name}×読み直した`, m: { ...r.m, 状況: ['reread'], 順番: ['before', 'after'] } },
-          { name: `ありえない：${r.name}×読み直さないのに順番`, m: { ...r.m, 状況: PLAIN, 順番: ['before', 'after'] }, impossible: '読み直していない状況には、読み直しの返事がないので、前・あとの順番がない' },
-          { name: `ありえない：${r.name}×読み直したのに順番なし`, m: { ...r.m, 状況: ['reread'], 順番: ['none'] }, impossible: '読み直した状況には、読み直しの返事が必ずあり、外す・戻すの返事の前か・あとかのどちらか' },
+          { name: `ありえない：${r.name}×読み直さないのに順番`, m: { ...r.m, 状況: PLAIN, 順番: ['before', 'after'] }, impossible: '定義上ない：読み直していない状況には、読み直しの返事がないので、前・あとの順番がない' },
+          { name: `ありえない：${r.name}×読み直したのに順番なし`, m: { ...r.m, 状況: ['reread'], 順番: ['none'] }, impossible: '定義上ない：読み直した状況には、読み直しの返事が必ずあり、外す・戻すの返事の前か・あとかのどちらか' },
         ],
   )
 }
 const ROWS: Row[] = withOrder([
   // ありえない（理由つき。ありえないマスは実行しない）
-  {
-    name: 'ありえない：外すの 429',
-    m: { 出来事: ['remove'], 結果: ['429'] },
-    impossible: '外す道は上限で断らない（api-design-stage3.md の 5 節・8 節。外す（DELETE）は常に通る）。設計書の表の結果の注：外すはありえない',
-  },
+  // 外すの 429：道（定番・作りたい）ごとに主張を書く。本物の外す道（backend/mine.go の deleteMark）は上限・満杯・速さを見ない
+  ...(['staples', 'wants'] as const).map(
+    (tab): Row => ({
+      name: `ありえない：外すの 429（${tab}）`,
+      m: { タブ: [tab], 出来事: ['remove'], 結果: ['429'] },
+      impossible: '返らない：外す道は上限で断らない（api-design-stage3.md の 5 節・8 節。外す（DELETE）は常に通る）。設計書の表の結果の注：外すはありえない',
+      never: { road: `DELETE /api/recipes/{id}/${tab === 'staples' ? 'staple' : 'want'}`, status: [429] },
+    }),
+  ),
   {
     name: 'ありえない：外す×外したレシピが戻す前に消された',
     m: { 出来事: ['remove'], 対象: ['gone'], 結果: ['204', 'unsure', '404', '401r', '401n'] },
-    impossible: '「外したレシピが、戻す前に消された」は戻すの対象（戻す：404）。外すには「戻す前」がない（外すでレシピが消えていれば、自分の行（普通）への 404）',
-  },
-  {
-    name: 'ありえない：外す×別のタブで先に外されていた×204 以外',
-    m: { 出来事: ['remove'], 対象: ['first'], 結果: ['unsure', '404', '401r', '401n'] },
-    impossible:
-      '画面から見えるのは返事だけで、別のタブで先に外されていたかどうかは、返事が 204（同じ状態）のときだけ区別がつく。ほかの結果は「自分の行（普通）」のマスと同じ動き（そちらで確かめる）',
+    impossible: '定義上ない：対象「外したレシピが、戻す前に消された」は戻すの対象（戻す：404）。外すには「戻す前」がない（外すでレシピが消えていれば、自分の行（普通）への 404）',
   },
   {
     name: 'ありえない：戻す×別のタブで先に外されていた',
     m: { 出来事: ['restore'], 対象: ['first'] },
-    impossible: '「別のタブで先に外されていた（外す：204 で同じ状態）」は外すの対象。戻すにはない',
+    impossible: '定義上ない：対象「別のタブで先に外されていた（外す：204 で同じ状態）」は外すの対象。戻すにはない',
   },
-  {
-    name: 'ありえない：戻す×自分の行（普通）×404',
-    m: { 出来事: ['restore'], 対象: ['own'], 結果: ['404'] },
-    impossible: 'レシピが生きていれば、戻す（PUT）は 404 を返さない。消えていれば、対象は「外したレシピが、戻す前に消された」になる',
-  },
-  {
-    name: 'ありえない：戻す×外したレシピが戻す前に消された×404・401（取り直せる）以外',
-    m: { 出来事: ['restore'], 対象: ['gone'], 結果: ['204', '429', 'unsure', '401n'] },
-    impossible:
-      '消えたレシピへの戻すは、204・429 にならない（レシピの確認が先で 404）。結果が分からない・401（取り直せない）は、レシピが消えているかどうかが画面から見えず、「自分の行（普通）」のマスと同じ動き',
-  },
-  // ある
+  ...(['staples', 'wants'] as const).flatMap((tab): Row[] => {
+    const road = `PUT /api/recipes/{id}/${tab === 'staples' ? 'staple' : 'want'}`
+    return [
+      {
+        name: `ありえない：戻す×自分の行（普通）×404（${tab}）`,
+        m: { タブ: [tab], 出来事: ['restore'], 対象: ['own'], 結果: ['404'] },
+        impossible: '返らない：レシピが生きていれば、戻す（PUT）は 404 を返さない。消えていれば、対象は「外したレシピが、戻す前に消された」になる',
+        never: { road, status: [404], when: 'レシピが生きている' },
+      },
+      {
+        name: `ありえない：戻す×外したレシピが戻す前に消された×204・429（${tab}）`,
+        m: { タブ: [tab], 出来事: ['restore'], 対象: ['gone'], 結果: ['204', '429'] },
+        impossible: '返らない：消えたレシピへの戻すは、204・429 にならない（レシピの確認が先で 404）',
+        never: { road, status: [204, 429], when: 'レシピが消えた（上限の数まで付けてある）' },
+      },
+    ]
+  }),
+  // ある（2026-11-27：別のタブで先に外されていた × 204 以外、消された × 結果が分からない・401（取り直せない）は、「普通のマスと同じ動き」で除いていたが、起きるので確かめる）
   { name: '外す×自分の行×204・分からない・404・401', m: { 出来事: ['remove'], 対象: ['own'], 結果: ['204', 'unsure', '404', '401r', '401n'] } },
-  { name: '外す×別のタブで先に外されていた×204', m: { 出来事: ['remove'], 対象: ['first'], 結果: ['204'] } },
+  { name: '外す×別のタブで先に外されていた', m: { 出来事: ['remove'], 対象: ['first'], 結果: ['204', 'unsure', '404', '401r', '401n'] } },
   { name: '戻す×自分の行×204・分からない・401・429', m: { 出来事: ['restore'], 対象: ['own'], 結果: ['204', 'unsure', '401r', '401n', '429'] } },
-  { name: '戻す×消された×404・401（取り直せる）', m: { 出来事: ['restore'], 対象: ['gone'], 結果: ['404', '401r'] } },
+  { name: '戻す×消された×404・分からない・401', m: { 出来事: ['restore'], 対象: ['gone'], 結果: ['404', 'unsure', '401r', '401n'] } },
 ])
 const label = (c: Cell) => `${c.タブ}×${c.出来事}×${c.結果}×${c.状況}×${c.順番}×${c.対象}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
@@ -128,7 +133,30 @@ const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => resul
 const realCells = cells.filter((c) => !impossible.has(label(c)))
 /** 実行の単位：1 マスが 1 回の実行（順番の軸が設計書に入ったので、マスと実行は同じ数） */
 type Run = { name: string; c: Cell; order: 'before' | 'after' | null }
-const runs: Run[] = realCells.map((c): Run => ({ name: label(c), c, order: c.順番 === 'none' ? null : (c.順番 as 'before' | 'after') }))
+// 「返らない」の主張の確かめ：外す（DELETE）は本物の Go のテスト（上限 200 件・満杯でも外す）、戻す（PUT）は偽のサーバー（本物と同じ判定の順：レシピの確認 404 → 上限 429）
+async function restoreStatuses(tab: 'staples' | 'wants', gone: boolean): Promise<number[]> {
+  const w = mineWorld()
+  const kind = kindOfTab(tab)
+  const target = w.api.seedRecipe({ author: w.owner, title: '外したレシピ' })
+  const token = await fakeLogin(w.api, w.me)
+  const put = () => send(w.api, 'PUT', `/api/recipes/${target.id}/${kind}`, { token })
+  const got: number[] = []
+  if (!gone) got.push(await put(), await put()) // 生きているレシピ：付ける・もう付いている
+  seedMineList(w, kind, MINE_LIMIT) // 上限の数まで付けてある
+  if (gone) w.api.removeBehindTheScenes(target.id)
+  got.push(await put())
+  if (gone) expect(got, '前提：消えたレシピは 404').toEqual([404])
+  return got
+}
+describeNeverProofs('外す・戻すの全マスの表', ROWS, {
+  'ありえない：外すの 429（staples）': { goTest: ['TestMine_MR11_Limit', 'TestMine_MR24_FullStorageDoesNotBlockMarks'] },
+  'ありえない：外すの 429（wants）': { goTest: ['TestMine_MR11_Limit', 'TestMine_MR24_FullStorageDoesNotBlockMarks'] },
+  'ありえない：戻す×自分の行（普通）×404（staples）': () => restoreStatuses('staples', false),
+  'ありえない：戻す×自分の行（普通）×404（wants）': () => restoreStatuses('wants', false),
+  'ありえない：戻す×外したレシピが戻す前に消された×204・429（staples）': () => restoreStatuses('staples', true),
+  'ありえない：戻す×外したレシピが戻す前に消された×204・429（wants）': () => restoreStatuses('wants', true),
+})
+const runs: Run[] =realCells.map((c): Run => ({ name: label(c), c, order: c.順番 === 'none' ? null : (c.順番 as 'before' | 'after') }))
 
 describe('全マスの表：軸と行（検査の部品と表そのものの確かめ）', () => {
   it('設計書の軸の表（5 つの軸）と、ここの軸の値が、1 つずつ同じ（値が増える・減る・並びがちがうと落ちる）', () => {
@@ -162,10 +190,10 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
   })
 
   it('ありえないマスと実際に確かめるマスの数（ちょうど）。ありえない行には、どれも理由がある（空でない）', () => {
-    // 確かめるマス：（外す 5＋1・戻す 5＋2 の 13 通り）×（読み直さない状況 4×none ＋ 読み直した 1×前・あと 2）6×タブ 2 ＝ 156。実行は 1 マス 1 回
-    expect(realCells).toHaveLength(156)
-    expect(impossible.size).toBe(924)
-    expect(runs).toHaveLength(156)
+    // 確かめるマス：（外す 自分の行 5＋別のタブで先に 5・戻す 自分の行 5＋消された 4 の 19 通り）×（読み直さない状況 4×none ＋ 読み直した 1×前・あと 2）6×タブ 2 ＝ 228。実行は 1 マス 1 回
+    expect(realCells).toHaveLength(228)
+    expect(impossible.size).toBe(852)
+    expect(runs).toHaveLength(228)
     for (const r of ROWS.filter((x) => x.name.startsWith('ありえない'))) {
       expect(r.impossible?.trim().length ?? 0, `${r.name} の理由`).toBeGreaterThan(20)
     }
@@ -176,10 +204,10 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
   it('確かめるマスは、全部の値に当たる（どの値も空振りでない）。タブごとに同じ数', () => {
     for (const axis of ['タブ', '出来事', '結果', '状況', '順番', '対象'] as const)
       for (const v of AXES[axis]) expect(realCells.filter((c) => c[axis] === v).length, `${axis}=${v}`).toBeGreaterThan(0)
-    expect(realCells.filter((c) => c.タブ === 'staples')).toHaveLength(78)
-    expect(realCells.filter((c) => c.タブ === 'wants')).toHaveLength(78)
-    expect(realCells.filter((c) => c.出来事 === 'remove')).toHaveLength(72)
-    expect(realCells.filter((c) => c.出来事 === 'restore')).toHaveLength(84)
+    expect(realCells.filter((c) => c.タブ === 'staples')).toHaveLength(114)
+    expect(realCells.filter((c) => c.タブ === 'wants')).toHaveLength(114)
+    expect(realCells.filter((c) => c.出来事 === 'remove')).toHaveLength(120)
+    expect(realCells.filter((c) => c.出来事 === 'restore')).toHaveLength(108)
     // 順番は、読み直した状況のときだけ前・あと（ほかは none）
     expect(realCells.filter((c) => c.順番 !== 'none').every((c) => c.状況 === 'reread')).toBe(true)
     expect(realCells.filter((c) => c.状況 === 'reread' && c.順番 === 'none')).toEqual([])
@@ -265,7 +293,8 @@ async function assertRemoveCell(run: Run) {
       expect(head.pending, '読み直しの要求が本当に止まっている').toBe(1)
       const stale = w.api.mineBody(kind, w.me) // 押した時点の中身（外す・戻すの成功より古い）
       if (lateRemoval) {
-        expect(stale.items.map((i: { id: number }) => i.id), '前提：古い返事には、外す行がまだある').toContain(target)
+        // 別のタブで先に外されていたときは、古い返事にも行はない（サーバーがもう外している）
+        if (tg !== 'first') expect(stale.items.map((i: { id: number }) => i.id), '前提：古い返事には、外す行がまだある').toContain(target)
         w.api.removeBehindTheScenes(target)
       }
       finishReread = async () => {
@@ -379,14 +408,21 @@ async function assertRemoveCell(run: Run) {
       expect(noteText(ctx, tab, target)).toContain(squash(MINE_RECIPE_GONE))
       expect(restoreBtn(ctx, tab, target), '「戻す」は出さない').toBeNull()
       expect(noteText(ctx, tab, target), '「外しました」とは言わない').not.toContain(squash(mineRemoved(kind, title)))
+    } else if (st === 'reread' && rowGoneFromList) {
+      // 結果が分からない × 別のタブで先に外されていた × 読み直した：読み直した一覧（サーバーのいまの中身）に行がないので、
+      // 行も一言も出さない（外れているのが事実。結果が分からない一言を、ない行に付けない）
+      expect(meRows(ctx, tab), '読み直した一覧のとおり、行はない').toEqual(restSame(newest))
+      expect(meNotes(ctx, tab), '戻すの一言は出さない').toEqual([])
+      expect(strayMeMessages(ctx), '行のない一言を出さない').toEqual([])
+      expect(w.api.mineHas(kind, w.me, targetRecipe), '別のタブで外したまま').toBe(false)
     } else {
-      // 結果が分からない：行は残り、行の中に一言。押す前の状態に戻って、もう一度押せる。サーバーは変わらない
+      // 結果が分からない：行は残り、行の中に一言。押す前の状態に戻って、もう一度押せる。サーバーは変わらない（別のタブで先に外されていれば、外れたまま）
       expect(meRows(ctx, tab), '外れたか分からないので、行は残す').toContain(target)
       expect(rowText(ctx, tab, target)).toContain(squash(mineUnsure(kind, false)))
       expect(rowText(ctx, tab, target)).not.toContain('できませんでした')
       expect(isDisabled(needRemoveBtn(ctx, tab, target)), 'もう一度押せる').toBe(false)
       expect(meNotes(ctx, tab), '外せていないので、戻すの一言は出さない').toEqual([])
-      expect(w.api.mineHas(kind, w.me, targetRecipe)).toBe(true)
+      expect(w.api.mineHas(kind, w.me, targetRecipe)).toBe(tg !== 'first')
     }
     // 順番「あと」で成功したときは、読み直しの返事（外した行がまだある古い中身）を捨てて、読み直し直している
     if (st === 'reread' && order === 'after' && success) expect(listReads().length - readsAfterAction, '読み直し直すのは 1 回だけ').toBe(1)

@@ -58,11 +58,11 @@ func tmImpossible(actor tmActor, thanked bool) (string, bool) {
 	}
 	switch actor {
 	case actNone:
-		return "ログインしていない人は「付けている」人になれない（人がいない）", true
+		return "定義上ない：ログインしていない人は「付けている」人になれない（人がいない）", true
 	case actAuthor:
-		return "コツの作者は自分のコツに付けられない（PUT は 403。行はできない）", true
+		return "製品にない道：コツの作者は自分のコツに付けられない（PUT は 403。行はできない）", true
 	case actBoth:
-		return "コツの作者＝レシピの作者も、自分のコツには付けられない（PUT は 403。行はできない）", true
+		return "製品にない道：コツの作者＝レシピの作者も、自分のコツには付けられない（PUT は 403。行はできない）", true
 	}
 	return "", false
 }

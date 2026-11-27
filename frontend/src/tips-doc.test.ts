@@ -116,7 +116,7 @@ describe('crossProduct・classify（全マスの表の部品）', () => {
   const good: Row[] = [
     { name: 'a の行', m: { x: ['a'] } },
     { name: 'b の 1', m: { x: ['b'], y: ['1'] } },
-    { name: 'b の残り（ありえない）', m: { x: ['b'], y: ['2', '3'] }, impossible: '理由' },
+    { name: 'b の残り（ありえない）', m: { x: ['b'], y: ['2', '3'] }, impossible: '定義上ない：b のときは y が 1 だけ（テスト用の理由の文）' },
   ]
   it('直積は軸の値の組み合わせを全部作る（2 × 3 = 6）。重複はない', () => {
     const cells = crossProduct(axes)

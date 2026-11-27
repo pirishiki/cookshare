@@ -13,6 +13,7 @@ import { settle, click, isDisabled, squash } from './testing/harness'
 import { MSG, DISMISS_429_DETAIL, type Gate } from './testing/fakeApi'
 import { sectionOf, matrixAxesAfter } from './testing/tipsDoc'
 import { crossProduct, classify, type Cell, type Row } from './testing/matrixRows'
+import { describeNeverProofs, fakeLogin, send } from './testing/neverProofs'
 import {
   mineWorld, seedTabList, openMe, mePath, tabBtn, meRows, meNotes, needRemoveBtn, rowText, noteText, needRestoreBtn, restoreBtn, meNote, needReload, isTabHeadRead, tabReads, tabHead,
   pressDismissHeld, pressUndoHeld, dismissRow, switchUserTo, everyMeTrace, strayMeMessages, strayRevengeMessages, meTraceCount, selectedTabs, urlOf, alertText, shownRevengeLeft, revengeLeftFor,
@@ -61,79 +62,53 @@ function withOrder(rows: Row[]): Row[] {
       : [
           { name: `${r.name}×読み直さない`, m: { ...r.m, 状況: PLAIN, 順番: ['none'] } },
           { name: `${r.name}×読み直した`, m: { ...r.m, 状況: ['reread'], 順番: ['before', 'after'] } },
-          { name: `ありえない：${r.name}×読み直さないのに順番`, m: { ...r.m, 状況: PLAIN, 順番: ['before', 'after'] }, impossible: '読み直していない状況には、読み直しの返事がないので、前・あとの順番がない' },
-          { name: `ありえない：${r.name}×読み直したのに順番なし`, m: { ...r.m, 状況: ['reread'], 順番: ['none'] }, impossible: '読み直した状況には、読み直しの返事が必ずあり、もう気にしない・戻すの返事の前か・あとかのどちらか' },
+          { name: `ありえない：${r.name}×読み直さないのに順番`, m: { ...r.m, 状況: PLAIN, 順番: ['before', 'after'] }, impossible: '定義上ない：読み直していない状況には、読み直しの返事がないので、前・あとの順番がない' },
+          { name: `ありえない：${r.name}×読み直したのに順番なし`, m: { ...r.m, 状況: ['reread'], 順番: ['none'] }, impossible: '定義上ない：読み直した状況には、読み直しの返事が必ずあり、もう気にしない・戻すの返事の前か・あとかのどちらか' },
         ],
   )
 }
 const LAST = ['last']
-const NOT_HERE = ['left', 'changed', 'tabswitch', 'reread']
-/**
- * 「全件外して空・続きあり」（先頭の 20 件の最後の 1 行を外して、行が 0 件・続きが残る。指摘 4）：この対象は、同じ画面にいる同じ人が、外す（204・404・401 取り直せる）で空にする形だけを確かめる。
- * 順番・状況の軸は、ふつうの行と同じ判定を通る（外す・戻すの成功のあとに届く返事・離れた・人が変わった・タブを替えた は、ほかの対象のマスで確かめる）。withOrder の外に置く
- */
-const LAST_ROWS: Row[] = [
-  { name: '全件外して空×もう気にしない×204・404・401（取り直せる）×この画面', m: { 出来事: ['dismiss'], 対象: LAST, 結果: ['204', '404', '401r'], 状況: ['here'], 順番: ['none'] } },
-  {
-    name: 'ありえない：全件外して空×もう気にしない×外れない結果',
-    m: { 出来事: ['dismiss'], 対象: LAST, 結果: ['unsure', '401n'] },
-    impossible: '結果が分からない・401（取り直せない）では、行が外れずに残る（ログイン画面へ移る）ので、行が 0 件にならない（空になるのは、外すが 204・404 で確定したとき）',
-  },
-  {
-    name: 'ありえない：全件外して空×もう気にしない×この画面×順番',
-    m: { 出来事: ['dismiss'], 対象: LAST, 結果: ['204', '404', '401r'], 状況: ['here'], 順番: ['before', 'after'] },
-    impossible: '読み直していない状況には、読み直しの返事がないので、前・あとの順番がない',
-  },
-  {
-    name: 'ありえない：全件外して空×もう気にしない×この画面以外',
-    m: { 出来事: ['dismiss'], 対象: LAST, 結果: ['204', '404', '401r'], 状況: NOT_HERE },
-    impossible: '離れた・人が変わった・タブを替えた・読み直した は、ふつうの行と同じ判定を通る（離れた先の一言・人が変わったとき・順番は、普通の行のマスで確かめる）。空になったあとの続きの自動読みと離れる場面は、一覧の表 A の「全件外して空で、続きを自動で読んでいる間に離れた」で確かめる',
-  },
-  {
-    name: 'ありえない：全件外して空×戻す',
-    m: { 出来事: ['restore'], 対象: LAST },
-    impossible: '「戻す」は、外したあとの一言から押す。外した直後の自動読みの間（読み込み中の表示）に押す場面は、一言の「戻す」の動き（普通の行のマス）と同じ。空の文と「もっと見る」が出ないことは、もう気にしないのマスで確かめる',
-  },
-]
-const ROWS: Row[] = [...withOrder([
+/** 記録が生きている対象（戻すが 404 を返さない）：普通・削除済みのレシピ・別の記録の一言・全件外して空 */
+const ALIVE = [...LIVE, ...LAST]
+// 2026-11-27：「全件外して空（続きあり）」の対象は、もう気にしないの 3 マス（この画面×204・404・401 取り直せる）だけを流し、ほかの結果・状況・戻すは
+// 「ふつうの行と同じ判定を通る」で除いていた。「別のタブで先に外されていた × 204 以外」「消された × 分からない・401（取り直せない）」も「普通の行と同じ動き」で除いていた。
+// どれも起きるので、ほかの対象と同じ withOrder の行に入れて確かめる（全件外して空は assertLastCell が流し、続きの自動読みとの重なりも見る）
+const ROWS: Row[] = withOrder([
   // ありえない（理由つき。ありえないマスは実行しない）
   {
     name: 'ありえない：もう気にしないの 429',
     m: { 出来事: ['dismiss'], 結果: ['429'] },
-    impossible: '設計書 2.3 節の B の結果は「429（戻すだけ）」。もう気にしない（PUT）は上限で断らない（api-design-stage3.md の 5 節：dismiss は L1・上限で断らない）',
+    impossible: '返らない：もう気にしない（PUT）は上限で断らない（api-design-stage3.md の 5 節：dismiss は L1・上限で断らない。backend/mine.go の handleDismissRoute に 429 の道がない）',
+    never: { road: 'PUT /api/cooks/{id}/dismiss', status: [429] },
   },
   {
     name: 'ありえない：もう気にしない×外した記録が戻す前に消された',
     m: { 出来事: ['dismiss'], 対象: ['gone'], 結果: ['204', 'unsure', '404', '401r', '401n'] },
-    impossible: '「外した記録が戻す前に消された」は戻すの対象（戻す：404）。もう気にしないには「戻す前」がない（記録が消えていれば、普通の行への 404）',
-  },
-  {
-    name: 'ありえない：もう気にしない×別のタブで先に外されていた×204 以外',
-    m: { 出来事: ['dismiss'], 対象: ['first'], 結果: ['unsure', '404', '401r', '401n'] },
-    impossible: '画面から見えるのは返事だけで、別のタブで先に外されていたかどうかは、返事が 204（同じ状態）のときだけ区別がつく。ほかの結果は「普通の行」のマスと同じ動き',
+    impossible: '定義上ない：対象「外した記録が戻す前に消された」は戻すの対象（戻す：404）。もう気にしないには「戻す前」がない（記録が消えていれば、普通の行への 404）',
   },
   {
     name: 'ありえない：戻す×別のタブで先に外されていた',
     m: { 出来事: ['restore'], 対象: ['first'] },
-    impossible: '「別のタブで先に外されていた（204 で同じ状態）」はもう気にしないの対象。戻すにはない',
+    impossible: '定義上ない：対象「別のタブで先に外されていた（204 で同じ状態）」はもう気にしないの対象。戻すにはない',
   },
   {
     name: 'ありえない：戻す×生きている記録×404',
-    m: { 出来事: ['restore'], 対象: LIVE, 結果: ['404'] },
-    impossible: '記録が生きていれば、戻す（DELETE）は 404 を返さない。消えていれば、対象は「外した記録が戻す前に消された」になる',
+    m: { 出来事: ['restore'], 対象: ALIVE, 結果: ['404'] },
+    impossible: '返らない：記録が生きていれば、戻す（DELETE）は 404 を返さない。消えていれば、対象は「外した記録が戻す前に消された」になる',
+    never: { road: 'DELETE /api/cooks/{id}/dismiss', status: [404], when: '記録が生きている' },
   },
   {
-    name: 'ありえない：戻す×外した記録が戻す前に消された×404・401（取り直せる）以外',
-    m: { 出来事: ['restore'], 対象: ['gone'], 結果: ['204', '429', 'unsure', '401n'] },
-    impossible:
-      '消えた記録への戻すは、204・429 にならない（記録の確認が先で 404）。結果が分からない・401（取り直せない）は、記録が消えているかどうかが画面から見えず、「普通の行」のマスと同じ動き',
+    name: 'ありえない：戻す×外した記録が戻す前に消された×204・429',
+    m: { 出来事: ['restore'], 対象: ['gone'], 結果: ['204', '429'] },
+    impossible: '返らない：消えた記録への戻すは、204・429 にならない（記録の確認が先で 404）',
+    never: { road: 'DELETE /api/cooks/{id}/dismiss', status: [204, 429], when: '記録が消えた' },
   },
   // ある
-  { name: 'もう気にしない×普通・削除済みのレシピ・別の記録の一言×204・分からない・404・401', m: { 出来事: ['dismiss'], 対象: LIVE, 結果: ['204', 'unsure', '404', '401r', '401n'] } },
-  { name: 'もう気にしない×別のタブで先に外されていた×204', m: { 出来事: ['dismiss'], 対象: ['first'], 結果: ['204'] } },
-  { name: '戻す×普通・削除済みのレシピ・別の記録の一言×204・分からない・401・429', m: { 出来事: ['restore'], 対象: LIVE, 結果: ['204', 'unsure', '401r', '401n', '429'] } },
-  { name: '戻す×消された×404・401（取り直せる）', m: { 出来事: ['restore'], 対象: ['gone'], 結果: ['404', '401r'] } },
-]), ...LAST_ROWS]
+  { name: 'もう気にしない×生きている記録×204・分からない・404・401', m: { 出来事: ['dismiss'], 対象: ALIVE, 結果: ['204', 'unsure', '404', '401r', '401n'] } },
+  { name: 'もう気にしない×別のタブで先に外されていた', m: { 出来事: ['dismiss'], 対象: ['first'], 結果: ['204', 'unsure', '404', '401r', '401n'] } },
+  { name: '戻す×生きている記録×204・分からない・401・429', m: { 出来事: ['restore'], 対象: ALIVE, 結果: ['204', 'unsure', '401r', '401n', '429'] } },
+  { name: '戻す×消された×404・分からない・401', m: { 出来事: ['restore'], 対象: ['gone'], 結果: ['404', 'unsure', '401r', '401n'] } },
+])
 const label = (c: Cell) => `${c.出来事}×${c.結果}×${c.状況}×${c.順番}×${c.対象}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
 const result = classify(cells, ROWS)
@@ -141,6 +116,26 @@ const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => resul
 const realCells = cells.filter((c) => !impossible.has(label(c)))
 type Run = { name: string; c: Cell; order: 'before' | 'after' | null }
 const runs: Run[] = realCells.map((c): Run => ({ name: label(c), c, order: c.順番 === 'none' ? null : (c.順番 as 'before' | 'after') }))
+
+// 「返らない」の主張の確かめ：もう気にしない（PUT）の 429 は本物の Go のテスト、戻す（DELETE）は偽のサーバー（本物と同じ判定の順：札 → 自分の fail の記録 404 → 204）
+async function undismissStatuses(gone: boolean): Promise<number[]> {
+  const w = mineWorld()
+  const cook = w.api.seedCook({ user: w.me, recipe: w.r1, result: 'fail' })
+  const token = await fakeLogin(w.api, w.me)
+  const path = `/api/cooks/${cook.id}/dismiss`
+  const got: number[] = []
+  if (!gone) got.push(await send(w.api, 'DELETE', path, { token })) // 外していない記録を戻す
+  expect(await send(w.api, 'PUT', path, { token }), '前提：外した').toBe(204)
+  if (gone) w.api.removeCookBehindTheScenes(cook.id)
+  got.push(await send(w.api, 'DELETE', path, { token }))
+  if (gone) expect(got, '前提：消えた記録は 404').toEqual([404])
+  return got
+}
+describeNeverProofs('もう気にしない・戻すの全マスの表', ROWS, {
+  'ありえない：もう気にしないの 429': { goTest: 'TestNever_DismissNo429' },
+  'ありえない：戻す×生きている記録×404': () => undismissStatuses(false),
+  'ありえない：戻す×外した記録が戻す前に消された×204・429': () => undismissStatuses(true),
+})
 
 describe('全マスの表：軸と行（検査の部品と表そのものの確かめ）', () => {
   it('設計書の軸の表（2.3 節の B の 4 つの軸と、2.2 節の「外す・戻すの全マスの表」の順番）と、ここの軸の値が、1 つずつ同じ。タブの軸は「タブ `リベンジ待ち` を足し」', () => {
@@ -175,11 +170,10 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
   })
 
   it('ありえないマスと実際に確かめるマスの数（ちょうど）。ありえない行には、どれも理由がある（空でない）', () => {
-    // 確かめるマス：（もう気にしない 3×5＋1＝16・戻す 3×5＋2＝17 の 33 通り）×（読み直さない状況 4×none ＋ 読み直した 1×前・あと 2）6 ＝ 198。実行は 1 マス 1 回
-    // ＋ 全件外して空（続きあり）：もう気にしない×204・404・401（取り直せる）×この画面 3 ＝ 201
-    expect(realCells).toHaveLength(201)
-    expect(impossible.size).toBe(879)
-    expect(runs).toHaveLength(201)
+    // 確かめるマス：（もう気にしない 生きている記録 4×5＋別のタブ 5＝25・戻す 生きている記録 4×5＋消された 4＝24 の 49 通り）×（読み直さない状況 4×none ＋ 読み直した 1×前・あと 2）6 ＝ 294。実行は 1 マス 1 回
+    expect(realCells).toHaveLength(294)
+    expect(impossible.size).toBe(786)
+    expect(runs).toHaveLength(294)
     for (const r of ROWS.filter((x) => x.name.startsWith('ありえない'))) expect(r.impossible?.trim().length ?? 0, `${r.name} の理由`).toBeGreaterThan(20)
     expect(ROWS.filter((r) => !r.name.startsWith('ありえない') && r.impossible)).toEqual([])
     expect(ROWS.filter((r) => r.impossible)).toHaveLength(ROWS.filter((r) => r.name.startsWith('ありえない')).length)
@@ -188,12 +182,11 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
   it('確かめるマスは、全部の値に当たる（どの値も空振りでない）。対象ごとの数もちょうど。順番は、読み直した状況のときだけ前・あと', () => {
     for (const axis of ['出来事', '結果', '状況', '順番', '対象'] as const)
       for (const v of AXES[axis]) expect(realCells.filter((c) => c[axis] === v).length, `${axis}=${v}`).toBeGreaterThan(0)
-    expect(realCells.filter((c) => c.出来事 === 'dismiss')).toHaveLength(99)
-    expect(realCells.filter((c) => c.対象 === 'last')).toHaveLength(3)
-    expect(realCells.filter((c) => c.出来事 === 'restore')).toHaveLength(102)
-    for (const t of LIVE) expect(realCells.filter((c) => c.対象 === t), t).toHaveLength(60)
-    expect(realCells.filter((c) => c.対象 === 'first')).toHaveLength(6)
-    expect(realCells.filter((c) => c.対象 === 'gone')).toHaveLength(12)
+    expect(realCells.filter((c) => c.出来事 === 'dismiss')).toHaveLength(150)
+    expect(realCells.filter((c) => c.出来事 === 'restore')).toHaveLength(144)
+    for (const t of ALIVE) expect(realCells.filter((c) => c.対象 === t), t).toHaveLength(60)
+    expect(realCells.filter((c) => c.対象 === 'first')).toHaveLength(30)
+    expect(realCells.filter((c) => c.対象 === 'gone')).toHaveLength(24)
     expect(realCells.filter((c) => c.順番 !== 'none').every((c) => c.状況 === 'reread')).toBe(true)
     expect(realCells.filter((c) => c.状況 === 'reread' && c.順番 === 'none')).toEqual([])
   })
@@ -202,41 +195,154 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
 // ---------------------------------------------------------------- 1 マスの実行
 const unauthorized = { code: 'unauthorized', detail: MSG.unauthorized }
 
-/** 先頭の 20 件の最後の 1 行を外して、行が 0 件・続きが残る：空の文も「もっと見る」も出さず、続きを自動で読む（設計書 2.2 節「読み進め」の末尾） */
-async function assertLastCell(res: string) {
+/**
+ * 全件外して空（続きあり）：先頭の 20 件のうち 19 件を外し、最後の 1 行に、もう気にしない・戻すを流す（設計書 2.2 節「読み進め」の末尾の続きの自動読み）。
+ * もう気にしない：最後の 1 行を外す（成功すれば行が 0 件・続きが残り、空の文も「もっと見る」も出さず、続きを自動で読む）。
+ * 戻す：最後の 1 行を外して空にし、続きの自動読みを止めておいて、外した直後の一言の「戻す」を押す（自動読みの最中の戻す）。
+ * 状況・順番は、ほかの対象と同じ作り（離れた・人が変わった・タブを替えた・読み直しの返事が前／あと）。終わりの一覧は、場合ごとにちょうどで比べる
+ */
+async function assertLastCell(run: Run) {
+  const { c, order } = run
   const tab = TAB
+  const otherTab: MineTab = 'staples'
+  const [ev, res, st] = [c.出来事, c.結果, c.状況]
+  const removing = ev === 'dismiss'
   const w = mineWorld()
   const list = seedTabList(w, tab, 45)
+  const others = seedTabList(w, otherTab, 2)
   const ctx = await openMe(w, tab)
   for (const id of list.ids.slice(0, 19)) await dismissRow(ctx, id) // 19 件を先に外す（行が 1 件残る）
   const last = list.ids[19]
   const lastTitle = list.recipes[19].title
+  const after20 = list.ids.slice(20, 40) // 続きの 1 ページ（最後の行を外したあとの、サーバーの先頭の 20 件と同じ）
   expect(meRows(ctx, tab), '前提：行が 1 件残っている').toEqual([last])
   expect(moreBtn(ctx), '前提：続きがある（「もっと見る」が出ている）').not.toBeNull()
-  const moreGate = w.api.hold(isTabMoreRead(tab))
-  if (res === '404') w.api.removeCookBehindTheScenes(last) // 記録が消えた古い画面から
+  const moreGate = w.api.hold(isTabMoreRead(tab)) // 続きの自動読み（止めておき、最後に返す）
+  if (!removing) {
+    await dismissRow(ctx, last) // 外して空にする：続きの自動読みが始まる
+    expect(meRows(ctx, tab), '前提：行が 0 件').toEqual([])
+    expect(moreGate.pending, '前提：続きを自動で読んでいる').toBe(1)
+    expect(needRestoreBtn(ctx, tab, last), '前提：外した一言の「戻す」が押せる').not.toBeNull()
+  }
+  const lateRemoval = removing && res === '404' && st === 'reread' && order === 'after'
+  if (res === '404' && !lateRemoval) w.api.removeCookBehindTheScenes(last)
   w.api.clearCalls()
-  const gate = await pressDismissHeld(ctx, w.api, last)
-  if (res === '204') gate.release()
-  else if (res === '404') gate.respond(404, { code: 'not_found', detail: MSG.notFound })
-  else gate.respond(401, unauthorized) // 取り直せる 401：取り直してやり直し、204
+  const gate: Gate = removing ? await pressDismissHeld(ctx, w.api, last) : await pressUndoHeld(ctx, w.api, last)
+  const calls = () => w.api.dismissCalls().length
+
+  // ---- 状況（ほかの対象と同じ作り）
+  let finishReread = async () => {}
+  if (st === 'left') {
+    await ctx.router.push(urlOf(w.r2))
+    await settle(6)
+  } else if (st === 'changed') {
+    await switchUserTo(ctx, w.owner, mePath(tab))
+    await settle(6)
+  } else if (st === 'tabswitch') {
+    click(tabBtn(ctx, otherTab))
+    await settle(8)
+    expect(meRows(ctx, otherTab)).toEqual(others.ids)
+  } else if (st === 'reread') {
+    if (order === 'before') {
+      click(needReload(ctx))
+      await settle(8)
+    } else {
+      const head = w.api.hold(isTabHeadRead(tab))
+      click(needReload(ctx))
+      await settle(4)
+      expect(head.pending, '読み直しの要求が本当に止まっている').toBe(1)
+      const stale = w.api.revengeBody(w.me)
+      if (lateRemoval) w.api.removeCookBehindTheScenes(last)
+      finishReread = async () => {
+        head.respond(200, stale)
+        await settle(10)
+      }
+    }
+  }
+
+  // ---- 結果
+  switch (res) {
+    case '204':
+      if (st === 'changed') gate.respond(204)
+      else gate.release()
+      break
+    case 'unsure':
+      gate.fail()
+      break
+    case '404':
+      gate.respond(404, { code: 'not_found', detail: MSG.notFound })
+      break
+    case '401r':
+      gate.respond(401, unauthorized)
+      break
+    case '401n':
+      if (st !== 'changed') w.api.revokeAllSessions()
+      gate.respond(401, unauthorized)
+      break
+    default:
+      gate.respond(429, { code: 'write_rate', detail: DISMISS_429_DETAIL })
+  }
   await settle(12)
-  expect(meRows(ctx, tab), '行が 0 件').toEqual([])
-  expect(noteText(ctx, tab, last), '外した一言').toContain(squash(res === '404' ? MINE_RECORD_GONE : mineDismissed(lastTitle)))
-  expect(moreGate.pending, '続きを自動で読んでいる（要求が止まっている）').toBe(1)
-  expect(panelHas(ctx, MINE_LOADING), '読み込み中の表示').toBe(true)
-  expect(panelHas(ctx, mineEmpty(tab)), '空の文を出さない（続きが残っているのに「ない」と言わない）').toBe(false)
-  expect(moreBtn(ctx), '「もっと見る」と同時に出さない').toBeNull()
-  moreGate.releaseAll()
+  await finishReread()
+  const morePendingBeforeRelease = moreGate.pending
+  moreGate.releaseAll() // 続きの自動読みの返事（止めていたもの）を、最後に返す
   await settle(10)
-  expect(meRows(ctx, tab), '続きの中身が出る').toEqual(list.ids.slice(20, 40))
-  expect(tabReads(w.api, tab).filter((r) => r.query.before !== undefined), '続きの自動読みは 1 回').toHaveLength(1)
-  expect(panelHas(ctx, mineEmpty(tab))).toBe(false)
+  const success = res === '204' || res === '401r' || (removing && res === '404')
+  const shown = shownTitle(lastTitle, false)
+
+  // ---- 期待
+  if (st === 'changed') {
+    expect(calls(), '新しい人の札で送り直さない').toBe(1)
+    expect(everyMeTrace(ctx).filter((t) => t.startsWith('mine-note-')), '前の人の一言を出さない').toEqual([])
+    expect([...strayMeMessages(ctx), ...strayRevengeMessages(ctx)], '前の人の失敗の言葉を出さない').toEqual([])
+    expect(ctx.path(), 'ログイン画面へ動かさない').toBe(mePath(tab))
+    expect(meRows(ctx, tab), '新しい人の一覧（サーバーの中身）だけ').toEqual(tabHead(w.api, tab, w.owner))
+    return
+  }
+  if (st === 'left') {
+    expect(ctx.pathname(), '離れた先のまま').toBe(urlOf(w.r2))
+    expect(meTraceCount(ctx)).toBe(0)
+    const leftRes = res === 'unsure' || res === '404' || res === '429' ? res : 'none'
+    expect(shownRevengeLeft(ctx, [shown]), `${label(c)}：離れた先の一言`).toEqual(revengeLeftFor(leftRes, shown))
+    // もう気にしない：離れたあとの返事では、もとの画面の続きを自動で読まない（要求を出さない）
+    if (removing) expect(morePendingBeforeRelease, '離れたあとに、続きの自動読みを始めない').toBe(0)
+    const dismissed = res === '404' ? false : removing ? success : !success
+    expect(w.api.isDismissed(last), 'サーバーの外した印').toBe(dismissed)
+    return
+  }
+  if (res === '401n') {
+    expect(ctx.pathname(), '取り直せなければ、ログイン画面へ').toBe('/login')
+    expect(calls(), '送り直さない').toBe(1)
+    expect(w.api.isDismissed(last), 'サーバーは変わらない').toBe(!removing)
+    return
+  }
+  if (st === 'tabswitch') {
+    expect([...strayMeMessages(ctx), ...strayRevengeMessages(ctx)]).toEqual([])
+    click(tabBtn(ctx, tab))
+    await settle(10)
+    expect(selectedTabs(ctx)).toEqual([tab])
+  }
+  expect(calls(), '要求の数').toBe(res === '401r' ? 2 : 1)
+  expect(panelHas(ctx, mineEmpty(tab)), '続きが残っているのに、空の文を出さない').toBe(false)
+  // 終わりの一覧（ちょうど）。headNow＝サーバーのいまの先頭の 20 件
+  const headNow = tabHead(w.api, tab, w.me)
+  let want: number[]
+  if (removing) {
+    // 読み直しが先なら、読み直した 20 件から外した行を除いた 19 件（404 は記録を先に消してあるので、読み直した一覧にもともとなく 20 件）
+    if (success) want = st === 'reread' && order === 'before' && res !== '404' ? list.ids.slice(20, 39) : after20
+    else want = st === 'reread' ? [last, ...list.ids.slice(20, 39)] : [last] // 外れていない：読み直した一覧のまま／最後の 1 行が残る
+  } else if (success) want = headNow // 戻した：先頭から読み直す（自動読みの古い返事は捨てる）
+  else want = after20 // 戻っていない：続きの自動読み（または読み直し）の中身
+  expect(meRows(ctx, tab), `${label(c)}：終わりの一覧`).toEqual(want)
+  if (removing && success) expect(meRows(ctx, tab)).not.toContain(last)
+  if (!removing && success) expect(meRows(ctx, tab), '戻した行が出る').toContain(last)
+  if (removing && !success) expect(rowText(ctx, tab, last)).toContain(squash(MINE_DISMISS_UNSURE))
+  if (!removing && !success) expect(noteText(ctx, tab, last)).toContain(squash(res === 'unsure' ? MINE_RESTORE_UNSURE : DISMISS_429_DETAIL))
 }
 
 async function assertDismissCell(run: Run) {
   const { c, order } = run
-  if (c.対象 === 'last') return assertLastCell(c.結果)
+  if (c.対象 === 'last') return assertLastCell(run)
   const tab = TAB
   const otherTab: MineTab = 'staples'
   const [ev, res, st, tg] = [c.出来事, c.結果, c.状況, c.対象]
@@ -324,7 +430,8 @@ async function assertDismissCell(run: Run) {
       expect(head.pending, '読み直しの要求が本当に止まっている').toBe(1)
       const stale = w.api.revengeBody(w.me) // 押した時点の中身（外す・戻すの成功より古い）
       if (lateRemoval) {
-        expect(stale.items.map((i: { cook: { id: number } }) => i.cook.id), '前提：古い返事には、外す行がまだある').toContain(target)
+        // 別のタブで先に外されていたときは、古い返事にも行はない（サーバーがもう外している）
+        if (tg !== 'first') expect(stale.items.map((i: { cook: { id: number } }) => i.cook.id), '前提：古い返事には、外す行がまだある').toContain(target)
         w.api.removeCookBehindTheScenes(target)
       }
       finishReread = async () => {
@@ -416,7 +523,7 @@ async function assertDismissCell(run: Run) {
     expect(ctx.pathname()).toBe('/login')
     expect(ctx.query().redirect, '戻る先は同じ /me?tab=…').toBe(mePath(tab))
     expect(calls(), '送り直さない').toBe(1)
-    expect(w.api.isDismissed(target), 'サーバーは変わらない').toBe(removing && tg === 'first' ? true : !removing)
+    expect(w.api.isDismissed(target), 'サーバーは変わらない').toBe((removing && tg === 'first') || (!removing && tg !== 'gone'))
     await ctx.logIn(w.me)
     await settle(8)
     expect(ctx.path()).toBe(mePath(tab))
@@ -439,14 +546,20 @@ async function assertDismissCell(run: Run) {
       expect(noteText(ctx, tab, target)).toContain(squash(MINE_RECORD_GONE))
       expect(restoreBtn(ctx, tab, target), '「戻す」は出さない').toBeNull()
       expect(noteText(ctx, tab, target), '「外しました」とは言わない').not.toContain(squash(mineDismissed(shown)))
+    } else if (st === 'reread' && rowGoneFromList) {
+      // 結果が分からない × 別のタブで先に外されていた × 読み直した：読み直した一覧（サーバーのいまの中身）に行がないので、行も一言も出さない（外れているのが事実）
+      expect(meRows(ctx, tab), '読み直した一覧のとおり、行はない').toEqual(restSame(base))
+      expect(meNote(ctx, tab, target), '戻すの一言は出さない').toBeNull()
+      expect([...strayMeMessages(ctx), ...strayRevengeMessages(ctx)], '行のない一言を出さない').toEqual([])
+      expect(w.api.isDismissed(target), '別のタブで外したまま').toBe(true)
     } else {
-      // 結果が分からない：行は残り、行の中に一言。押す前の状態に戻って、もう一度押せる。サーバーは変わらない
+      // 結果が分からない：行は残り、行の中に一言。押す前の状態に戻って、もう一度押せる。サーバーは変わらない（別のタブで先に外されていれば、外れたまま）
       expect(meRows(ctx, tab), '外れたか分からないので、行は残す').toContain(target)
       expect(rowText(ctx, tab, target)).toContain(squash(MINE_DISMISS_UNSURE))
       expect(rowText(ctx, tab, target)).not.toContain('できませんでした')
       expect(isDisabled(needRemoveBtn(ctx, tab, target)), 'もう一度押せる').toBe(false)
       expect(meNote(ctx, tab, target), '外せていないので、戻すの一言は出さない').toBeNull()
-      expect(w.api.isDismissed(target)).toBe(false)
+      expect(w.api.isDismissed(target)).toBe(tg === 'first')
     }
     // 順番「あと」で成功したときは、読み直しの返事（外した行がまだある古い中身）を捨てて、読み直し直している
     if (st === 'reread' && order === 'after' && success) expect(listReads().length - readsAfterAction, '読み直し直すのは 1 回だけ').toBe(1)
@@ -470,7 +583,7 @@ async function assertDismissCell(run: Run) {
       expect(noteText(ctx, tab, target)).toContain(squash(MINE_RESTORE_UNSURE))
       expect(isDisabled(needRestoreBtn(ctx, tab, target)), 'もう一度押せる').toBe(false)
       expect(meRows(ctx, tab), '戻せたか分からないので、一覧には戻さない').not.toContain(target)
-      expect(w.api.isDismissed(target)).toBe(true)
+      expect(w.api.isDismissed(target), '記録が消えていれば、外した印もない').toBe(tg !== 'gone')
     } else {
       expect(noteText(ctx, tab, target), 'detail をそのまま').toContain(squash(DISMISS_429_DETAIL))
       expect(noteText(ctx, tab, target), '「分かりません」を付けない').not.toContain('分かりません')

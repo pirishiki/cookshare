@@ -11,6 +11,8 @@ import { COMMENT_TEXT, KEY_CONFLICT_DETAIL, MSG, errorResponse, isCommentDelete,
 import { UNCERTAIN_KINDS, domHas } from './testing/cooksScenes'
 import { sectionOf, matrixAxesAfter } from './testing/tipsDoc'
 import { crossProduct, classify, type Cell, type Row } from './testing/matrixRows'
+import { describeNeverProofs, fakeLogin, send, type NeverProof } from './testing/neverProofs'
+import { COMMENT_LIMIT } from './testing/fakeApi' // 1 つのレシピのコメントの数の上限（文字数の上限 validate.ts の COMMENT_LIMIT とは別）
 import {
   commentsWorld, seedComments, needSection, rowIds, byTestId, urlOf, needReload, isHead, headIdsNow, CM,
   needInput, needSubmit, typeComment, inputValue, bandText, errorText, sentKeys, pendingOf, deleteBtn, rowMsg, pressDelete,
@@ -36,6 +38,8 @@ const HEADS: Record<keyof typeof AXES, readonly string[]> = {
   対象: ['普通', '送り直し', 'レシピが消えた', '自分のレシピのコメント'],
   順番: ['読み直しなし', '読み直しの返事が書く／消すの返事の前', 'あと'],
 }
+const POST_ROAD = 'POST /api/recipes/{id}/comments'
+const DEL_ROAD = 'DELETE /api/comments/{id}'
 const PLAIN = ['same', 'left', 'aba', 'changed', 'more']
 /** 消すの「読み直しなし」の状況（「欄を打ち足した」は書くだけ） */
 const PLAIN_D = ['same', 'left', 'aba', 'changed']
@@ -49,17 +53,20 @@ function deleteRows(tag: string, m: Record<string, readonly string[]>): Row[] {
     {
       name: `ありえない：消す・${tag}：201・200・400・409・429`,
       m: { ...D, 結果: ['c201', 'c200', 'c400', 'c409', 'rate', 'full', 'coll'] },
-      impossible: '消す道は 401・404・403・204 だけを返す（backend/social.go。上限・満杯では断らない）',
+      impossible: '返らない：消す道は 401・404・403・204 だけを返す（backend/social.go。上限・満杯では断らない）',
+      never: { road: DEL_ROAD, status: [201, 200, 400, 409, 429] },
     },
     {
       name: `ありえない：消す・${tag}：送り直し`,
       m: { ...D, 対象: ['resend'], 結果: ['c204', 'c404', 'c403', 'r401ok', 'r401ng', 'unc'] },
-      impossible: '消すに番号札はない（結果が分からなかったあとも、もう一度押すだけ＝404 は成功と同じ）',
+      // 結果が分からなかったあとにもう一度「削除」を押すのは、ふつうの削除（対象「普通」のマス。comment-delete.test.ts の手書きの場面でも確かめる）
+      impossible: '定義上ない：対象「送り直し」は、前の送信の結果が分からない番号札で送り直すこと（設計書の対象の軸）。消すは番号札を持たない',
     },
     {
       name: `ありえない：消す・${tag}：レシピが消えた × 403・204`,
       m: { ...D, 対象: ['gone'], 結果: ['c403', 'c204'] },
-      impossible: 'コメントもレシピと一緒に消える（コメントがあるかの 404 が先）',
+      impossible: '返らない：コメントもレシピと一緒に消えるので、コメントがあるかの確認で 404 になる（自分のか・他人のかの確認より前）',
+      never: { road: DEL_ROAD, status: [403, 204], when: 'レシピが消えた（コメントはレシピと一緒に消えた）' },
     },
   ]
 }
@@ -70,21 +77,29 @@ function resultRows(tag: string, m: Record<string, readonly string[]>): Row[] {
     { name: `${tag}：普通・自分のレシピ`, m: { ...W, 対象: ['normal', 'own'], 結果: ['c201', 'c400', 'rate', 'full', 'coll', 'r401ok', 'r401ng', 'unc'] } },
     { name: `${tag}：送り直し`, m: { ...W, 対象: ['resend'], 結果: ['c201', 'c200', 'c400', 'c404', 'c409', 'rate', 'full', 'coll', 'r401ok', 'r401ng', 'unc'] } },
     { name: `${tag}：レシピが消えた`, m: { ...W, 対象: ['gone'], 結果: ['c404', 'c400', 'r401ok', 'r401ng', 'unc'] } },
-    { name: `ありえない：${tag}：書く × 403・204`, m: { ...W, 結果: ['c403', 'c204'] }, impossible: '書く道は 403・204 を返さない（backend/social.go）' },
+    {
+      name: `ありえない：${tag}：書く × 403・204`,
+      m: { ...W, 結果: ['c403', 'c204'] },
+      impossible: '返らない：書く道は 403・204 を返さない（backend/social.go）',
+      never: { road: POST_ROAD, status: [403, 204] },
+    },
     {
       name: `ありえない：${tag}：200・409 × 送り直し以外`,
       m: { ...W, 結果: ['c200', 'c409'], 対象: ['normal', 'own', 'gone'] },
-      impossible: '200・409 は済みの番号札があるときだけ起きる（この画面は 1 回の書き込みにつき新しい札を作る）',
+      impossible: '返らない：200・409 は済みの番号札があるときだけ返る。この画面は、送り直し以外では 1 回の書き込みにつき新しい札を作る',
+      never: { road: POST_ROAD, status: [200, 409], when: '新しい番号札' },
     },
     {
       name: `ありえない：${tag}：404 × 普通・自分のレシピ`,
       m: { ...W, 結果: ['c404'], 対象: ['normal', 'own'] },
-      impossible: 'レシピがあり札が新しいと 404 は返らない（レシピが消えたときは対象「レシピが消えた」）',
+      impossible: '返らない：レシピがあり番号札が新しいと 404 は返らない（レシピが消えたときは対象「レシピが消えた」）',
+      never: { road: POST_ROAD, status: [404], when: 'レシピがあり、番号札が新しい' },
     },
     {
       name: `ありえない：${tag}：レシピが消えた × 201・429`,
       m: { ...W, 結果: ['c201', 'rate', 'full', 'coll'], 対象: ['gone'] },
-      impossible: 'レシピがなければ保存できない。レシピの確認（404）は上限（429）より前',
+      impossible: '返らない：レシピがなければ保存できない。レシピの確認（404）は上限（429）より前（本物の判定の順は social_matrix_test.go の CP9 が CP10〜12 より上）',
+      never: { road: POST_ROAD, status: [201, 429], when: 'レシピが消えた（コメントが上限の数あった）' },
     },
   ]
 }
@@ -92,27 +107,27 @@ const ROWS: Row[] = [
   {
     name: 'ありえない：同じ画面のまま別の人がログイン',
     m: { 状況: ['login'] },
-    impossible: '同じ画面のままログインする道が製品にない（ログインはログイン画面＝別のルートで行うので部品が外れる＝離れた）',
+    impossible: '製品にない道：同じ画面のままログインする道がない（ログインはログイン画面＝別のルートで行うので部品が外れる＝離れた）',
   },
   {
     name: 'ありえない：読み直しなし × 送っている間に先頭から読み直した',
     m: { 状況: ['reread'], 順番: ['none'] },
-    impossible: '読み直したなら、その返事は書く・消すの返事の前かあとのどちらか（みんなのコツの表と同じ形）',
+    impossible: '定義上ない：読み直したなら、その返事は書く・消すの返事の前かあとのどちらか（みんなのコツの表と同じ形）',
   },
   {
     name: 'ありえない：書く・前・あと × 読み直していない状況',
     m: { 出来事: ['write'], 状況: PLAIN, 順番: ORDERED },
-    impossible: '読み直していないので、読み直しの返事との順番がない（みんなのコツの表と同じ形）',
+    impossible: '定義上ない：読み直していないので、読み直しの返事との順番がない（みんなのコツの表と同じ形）',
   },
   {
     name: 'ありえない：消す・前・あと × 読み直していない状況',
     m: { 出来事: ['delete'], 状況: PLAIN_D, 順番: ORDERED },
-    impossible: '読み直していないので、読み直しの返事との順番がない（みんなのコツの表と同じ形）',
+    impossible: '定義上ない：読み直していないので、読み直しの返事との順番がない（みんなのコツの表と同じ形）',
   },
   {
     name: 'ありえない：消す × 送っている間に欄を打ち足した',
     m: { 出来事: ['delete'], 状況: ['more'] },
-    impossible: '消すに欄はない（打ち足すのは書くだけ）',
+    impossible: '定義上ない：「欄を打ち足した」は書く欄の状況。消すには欄がない',
   },
   ...resultRows('読み直しなし', { 状況: PLAIN, 順番: ['none'] }),
   ...resultRows('先頭から読み直した', { 状況: ['reread'], 順番: ORDERED }),
@@ -125,6 +140,52 @@ const result = classify(cells, ROWS)
 const namesOf = (pred: (r: Row) => boolean) => new Set(ROWS.filter(pred).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const impossible = namesOf((r) => !!r.impossible)
 const real = cells.filter((c) => !impossible.has(label(c)))
+
+// 「返らない」の条件つきの主張を、偽のサーバー（本物と同じ判定の順。testing/fakeApi.ts の createComment・deleteComment）で流して確かめる
+const proofFor: Record<string, NeverProof> = {
+  // レシピが消えたあと：自分のコメント・他人のコメントを消す
+  'レシピが消えた（コメントはレシピと一緒に消えた）': async () => {
+    const w = commentsWorld()
+    const mine = w.api.seedComment(w.r1, w.me, '私の')
+    const theirs = w.api.seedComment(w.r1, w.other, '他人の')
+    w.api.removeBehindTheScenes(w.r1.id)
+    const token = await fakeLogin(w.api, w.me)
+    return [await send(w.api, 'DELETE', `/api/comments/${mine}`, { token }), await send(w.api, 'DELETE', `/api/comments/${theirs}`, { token })]
+  },
+  // 新しい番号札：普通・自分のレシピ・レシピが消えた
+  新しい番号札: async () => {
+    const w = commentsWorld()
+    const own = w.api.seedRecipe({ author: w.me, title: '自分の' })
+    const token = await fakeLogin(w.api, w.me)
+    const post = (id: number) => send(w.api, 'POST', `/api/recipes/${id}/comments`, { token, body: { body: 'おいしい' }, key: true })
+    const got = [await post(w.r1.id), await post(own.id)]
+    w.api.removeBehindTheScenes(w.r2.id)
+    got.push(await post(w.r2.id))
+    return got
+  },
+  'レシピがあり、番号札が新しい': async () => {
+    const w = commentsWorld()
+    const own = w.api.seedRecipe({ author: w.me, title: '自分の' })
+    const token = await fakeLogin(w.api, w.me)
+    const post = (id: number) => send(w.api, 'POST', `/api/recipes/${id}/comments`, { token, body: { body: 'おいしい' }, key: true })
+    return [await post(w.r1.id), await post(own.id)]
+  },
+  // 上限の数のコメントがあるレシピが消えた：上限より先にレシピの確認で 404
+  'レシピが消えた（コメントが上限の数あった）': async () => {
+    const w = commentsWorld()
+    for (let i = 0; i < COMMENT_LIMIT; i++) w.api.seedComment(w.r1, w.other, `c${i}`)
+    const token = await fakeLogin(w.api, w.me)
+    const before = await send(w.api, 'POST', `/api/recipes/${w.r1.id}/comments`, { token, body: { body: 'おいしい' }, key: true })
+    expect(before, '前提：消える前は上限で断られる').toBe(429)
+    w.api.removeBehindTheScenes(w.r1.id)
+    return [await send(w.api, 'POST', `/api/recipes/${w.r1.id}/comments`, { token, body: { body: 'おいしい' }, key: true })]
+  },
+}
+describeNeverProofs(
+  '書く・消すの全マスの表',
+  ROWS,
+  Object.fromEntries(ROWS.filter((r) => r.never?.when).map((r) => [r.name, proofFor[r.never!.when!]])),
+)
 
 const doc = readFileSync(`${__dirname}/../../docs/screen-design-social.md`, 'utf8')
 const sec2 = sectionOf(doc, '## 2. ')

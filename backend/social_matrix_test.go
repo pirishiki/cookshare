@@ -212,14 +212,20 @@ var favRules = []soRule[favCell]{
 	{"FP6", 204, "-", func(c favCell) bool { return true }},
 }
 
-func favImpossible(c favCell) bool {
-	return c.hasRow && (favNoPerson(c) || c.target == stMissing || c.target == stUnreadable)
+// favImpossible は、ありえないマスの理由（空ならありえる）。理由の頭の種類は impossible_kinds_test.go が確かめる
+func favImpossible(c favCell) string {
+	if c.hasRow && favNoPerson(c) {
+		return "定義上ない：お気に入りの行は、ログインした人の行。ログインなし・正しくない札の呼ぶ人には、その人の行がない"
+	}
+	if c.hasRow && (c.target == stMissing || c.target == stUnreadable) {
+		return "定義上ない：お気に入りの行は、あるレシピに付く。作られたことがない番号・番号として読めないものには、行がない（消えたレシピ×行ありは、行を付けてからレシピを消す形で流す）"
+	}
+	return ""
 }
 
-func TestSocialMatrix_Favorite(t *testing.T) {
-	s := newSoWorld(t)
-	used := map[string]int{}
-	cells := 0
+// favCells は、お気に入りの表の全部のマス（ありえないマスもふくむ）。道ごとの状態の一覧（impossible_kinds_test.go）も使う
+func favCells() []favCell {
+	var out []favCell
 	bools := []bool{false, true}
 	for _, ev := range []string{"PUT", "DELETE"} {
 		for _, actor := range []string{soNone, soBad, soSelf, soOwner} {
@@ -227,19 +233,28 @@ func TestSocialMatrix_Favorite(t *testing.T) {
 				for _, hasRow := range bools {
 					for _, atCap := range bools {
 						for _, full := range bools {
-							c := favCell{ev, actor, target, hasRow, atCap, full}
-							if favImpossible(c) {
-								continue
-							}
-							cells++
-							t.Run(fmt.Sprintf("%s/%s/%s/行%v/上限%v/満杯%v", ev, actor, target, hasRow, atCap, full), func(t *testing.T) {
-								s.runFav(t, c, soFirst(t, favRules, c, used))
-							})
+							out = append(out, favCell{ev, actor, target, hasRow, atCap, full})
 						}
 					}
 				}
 			}
 		}
+	}
+	return out
+}
+
+func TestSocialMatrix_Favorite(t *testing.T) {
+	s := newSoWorld(t)
+	used := map[string]int{}
+	cells := 0
+	for _, c := range favCells() {
+		if favImpossible(c) != "" {
+			continue
+		}
+		cells++
+		t.Run(fmt.Sprintf("%s/%s/%s/行%v/上限%v/満杯%v", c.event, c.actor, c.target, c.hasRow, c.atCap, c.full), func(t *testing.T) {
+			s.runFav(t, c, soFirst(t, favRules, c, used))
+		})
 	}
 	soAllUsed(t, favRules, used)
 	// 全部で 2×4×4×2×2×2＝256 マス。ありえないのは「行あり」のうち、人がいない（2 人×4 対象）と、人がいて対象がない・読めない（2 人×2 対象）の 12 組 × 出来事 2 × 上限 2 × 満杯 2 ＝ 96
@@ -344,19 +359,21 @@ var postRules = []soRule[postCell]{
 	{"CP13", 201, "-", func(c postCell) bool { return true }},
 }
 
-func postImpossible(c postCell) bool {
-	// 「済みでコメントがある」は、宛先のレシピにそのコメントがある形。宛先がほかのレシピなら「済みで別のレシピ」。
+// postImpossible は、ありえないマスの理由（空ならありえる）
+func postImpossible(c postCell) string {
 	// 消した・レシピごと消えた番号札は、どの宛先にも送れる（前のコメントを書いたレシピと、宛先は別の軸）
 	if c.key == keyDone && c.target != stOK {
-		return true
+		return "定義上ない：「済みでコメントがある」の札は、宛先のレシピにそのコメントがある形。宛先がない・消えた・読めないときの同じ札は、「済みで別のレシピ」「レシピごと消えた」の札の値で流す"
 	}
-	return c.atCap && c.target != stOK
+	if c.atCap && c.target != stOK {
+		return "定義上ない：上限は宛先のレシピのコメントの数。宛先のレシピがない・消えた・読めないときは、数えるコメントがなく、上限に達した状態を作れない"
+	}
+	return ""
 }
 
-func TestSocialMatrix_CommentPost(t *testing.T) {
-	s := newSoWorld(t)
-	used := map[string]int{}
-	cells := 0
+// postCells は、書くの表の全部のマス（ありえないマスもふくむ）
+func postCells() []postCell {
+	var out []postCell
 	bools := []bool{false, true}
 	for _, actor := range []string{soNone, soBad, soSelf, soOwner} {
 		for _, key := range []string{keyNone, keyNew, keyBad, keyDone, keyDeleted, keyRecipeGone, keyElsewhere} {
@@ -365,20 +382,29 @@ func TestSocialMatrix_CommentPost(t *testing.T) {
 					for _, full := range bools {
 						for _, atCap := range bools {
 							for _, atRate := range bools {
-								c := postCell{actor, key, target, body, full, atCap, atRate}
-								if postImpossible(c) {
-									continue
-								}
-								cells++
-								t.Run(fmt.Sprintf("%s/%s/%s/%s/満杯%v/上限%v/速さ%v", actor, key, target, body, full, atCap, atRate), func(t *testing.T) {
-									s.runPost(t, c, soFirst(t, postRules, c, used))
-								})
+								out = append(out, postCell{actor, key, target, body, full, atCap, atRate})
 							}
 						}
 					}
 				}
 			}
 		}
+	}
+	return out
+}
+
+func TestSocialMatrix_CommentPost(t *testing.T) {
+	s := newSoWorld(t)
+	used := map[string]int{}
+	cells := 0
+	for _, c := range postCells() {
+		if postImpossible(c) != "" {
+			continue
+		}
+		cells++
+		t.Run(fmt.Sprintf("%s/%s/%s/%s/満杯%v/上限%v/速さ%v", c.actor, c.key, c.target, c.body, c.full, c.atCap, c.atRate), func(t *testing.T) {
+			s.runPost(t, c, soFirst(t, postRules, c, used))
+		})
 	}
 	soAllUsed(t, postRules, used)
 	// （番号札, 対象）で行けるのは、「済みでコメントがある」の 1 組と、ほかの 6 種の各 4 組 ＝ 25 組。
@@ -516,18 +542,26 @@ var delRules = []soRule[delCell]{
 	{"CD5", 204, "-", func(c delCell) bool { return true }},
 }
 
-func TestSocialMatrix_CommentDelete(t *testing.T) {
-	s := newSoWorld(t)
-	used := map[string]int{}
+// delCells は、消すの表の全部のマス（ありえないマスはない）
+func delCells() []delCell {
+	var out []delCell
 	for _, actor := range []string{soNone, soBad, soSelf, soOther, soOwner, soSelfOwns} {
 		for _, target := range []string{stOK, stMissing, stDeleted, stRecipeGone, stUnreadable} {
 			for _, full := range []bool{false, true} {
-				c := delCell{actor, target, full}
-				t.Run(fmt.Sprintf("%s/%s/満杯%v", actor, target, full), func(t *testing.T) {
-					s.runDel(t, c, soFirst(t, delRules, c, used))
-				})
+				out = append(out, delCell{actor, target, full})
 			}
 		}
+	}
+	return out
+}
+
+func TestSocialMatrix_CommentDelete(t *testing.T) {
+	s := newSoWorld(t)
+	used := map[string]int{}
+	for _, c := range delCells() {
+		t.Run(fmt.Sprintf("%s/%s/満杯%v", c.actor, c.target, c.full), func(t *testing.T) {
+			s.runDel(t, c, soFirst(t, delRules, c, used))
+		})
 	}
 	soAllUsed(t, delRules, used)
 }
@@ -613,51 +647,59 @@ func TestSocialMatrix_CommentList(t *testing.T) {
 	s := newSoWorld(t)
 	used := map[string]int{}
 	queries := map[string]string{beforeNone: "", beforeOK: "?before=999999999", beforeWrong: "?before=abc", beforeUnparsing: "?before=%zz"}
+	for _, c := range listCells() {
+		t.Run(fmt.Sprintf("%s/%s/%s", c.actor, c.target, c.before), func(t *testing.T) {
+			want := soFirst(t, listRules, c, used)
+			s.wipe(t)
+			token, _ := s.who(c.actor)
+			recipe := s.newRecipe(t)
+			cid := s.mustComment(t, s.w.access, recipe, nextKey())
+			if c.target == stGone {
+				s.removeRecipe(t, recipe)
+			}
+			id := strconv.FormatInt(recipe, 10)
+			switch c.target {
+			case stMissing:
+				id = "999999"
+			case stUnreadable:
+				id = "abc"
+			}
+			req := s.call("GET", "/api/recipes/"+id+"/comments", nil, token)
+			if q := queries[c.before]; q != "" {
+				// %zz は httptest.NewRequest が URL として受けつけないので、RawQuery に直接入れる
+				req = s.callRawQuery("GET", "/api/recipes/"+id+"/comments", strings.TrimPrefix(q, "?"), token)
+			}
+			soCheck(t, req, want.id, want.status, want.code)
+			switch want.id {
+			case "CL3":
+				if f := assertErr(t, req, 400, "invalid"); len(f) != 0 {
+					t.Errorf("URL として読めないのに fields がある：%v", f)
+				}
+			case "CL4":
+				assertFieldErr(t, req, "before", "")
+			case "CL6":
+				items, next := tipListOf(t, req)
+				if len(items) != 1 || asInt(items[0]["id"]) != cid || next != nil {
+					t.Fatalf("一覧 = %v・next %v、期待 1 件（id %d）・next null", items, next, cid)
+				}
+				if got, wantMine := items[0]["mine"], c.actor == soSelf; got != wantMine {
+					t.Errorf("mine = %v、期待 %v", got, wantMine)
+				}
+			}
+		})
+	}
+	soAllUsed(t, listRules, used)
+}
+
+// listCells は、一覧の表の全部のマス（ありえないマスはない）
+func listCells() []listCell {
+	var out []listCell
 	for _, actor := range []string{soNone, soBad, soSelf, soOther} {
 		for _, target := range []string{stOK, stMissing, stGone, stUnreadable} {
 			for _, before := range []string{beforeNone, beforeOK, beforeWrong, beforeUnparsing} {
-				c := listCell{actor, target, before}
-				t.Run(fmt.Sprintf("%s/%s/%s", actor, target, before), func(t *testing.T) {
-					want := soFirst(t, listRules, c, used)
-					s.wipe(t)
-					token, _ := s.who(c.actor)
-					recipe := s.newRecipe(t)
-					cid := s.mustComment(t, s.w.access, recipe, nextKey())
-					if c.target == stGone {
-						s.removeRecipe(t, recipe)
-					}
-					id := strconv.FormatInt(recipe, 10)
-					switch c.target {
-					case stMissing:
-						id = "999999"
-					case stUnreadable:
-						id = "abc"
-					}
-					req := s.call("GET", "/api/recipes/"+id+"/comments", nil, token)
-					if q := queries[c.before]; q != "" {
-						// %zz は httptest.NewRequest が URL として受けつけないので、RawQuery に直接入れる
-						req = s.callRawQuery("GET", "/api/recipes/"+id+"/comments", strings.TrimPrefix(q, "?"), token)
-					}
-					soCheck(t, req, want.id, want.status, want.code)
-					switch want.id {
-					case "CL3":
-						if f := assertErr(t, req, 400, "invalid"); len(f) != 0 {
-							t.Errorf("URL として読めないのに fields がある：%v", f)
-						}
-					case "CL4":
-						assertFieldErr(t, req, "before", "")
-					case "CL6":
-						items, next := tipListOf(t, req)
-						if len(items) != 1 || asInt(items[0]["id"]) != cid || next != nil {
-							t.Fatalf("一覧 = %v・next %v、期待 1 件（id %d）・next null", items, next, cid)
-						}
-						if got, wantMine := items[0]["mine"], c.actor == soSelf; got != wantMine {
-							t.Errorf("mine = %v、期待 %v", got, wantMine)
-						}
-					}
-				})
+				out = append(out, listCell{actor, target, before})
 			}
 		}
 	}
-	soAllUsed(t, listRules, used)
+	return out
 }

@@ -16,6 +16,7 @@ import { isThanksAny, isTipsGet, isTipDelete, json, MSG, type FakeRequest } from
 import { alertText, switchUser, CK } from './testing/cooksScenes'
 import { sectionOf, matrixAxesAfter } from './testing/tipsDoc'
 import { crossProduct, classify, type Cell, type Row } from './testing/matrixRows'
+import { describeNeverProofs, fakeLogin, send } from './testing/neverProofs'
 import {
   tipsWorld, needSection, needRow, needThanksBtn, thanksBtn, deleteBtn, isPressed, thanksCountOf, rowIds, rowText, tipRow, sectionText, urlOf, expectRowMatchesServer,
 } from './testing/tipsScenes'
@@ -114,8 +115,8 @@ function withOrder(rows: Row[]): Row[] {
       : [
           { name: `${r.name}×読み直しなし`, m: { ...r.m, 状況: PLAIN, 順番: ['none'] } },
           { name: `${r.name}×読み直した`, m: { ...r.m, 状況: REREADS, 順番: ['before', 'after'] } },
-          { name: `ありえない：${r.name}×読み直さないのに順番`, m: { ...r.m, 状況: PLAIN, 順番: ['before', 'after'] }, impossible: '読み直していない状況には、読み直しの返事がないので、前・あとの順番がない' },
-          { name: `ありえない：${r.name}×読み直したのに順番なし`, m: { ...r.m, 状況: REREADS, 順番: ['none'] }, impossible: '読み直した状況には、読み直しの返事が必ずあり、なるほど・消すの返事の前か・あとかのどちらか' },
+          { name: `ありえない：${r.name}×読み直さないのに順番`, m: { ...r.m, 状況: PLAIN, 順番: ['before', 'after'] }, impossible: '定義上ない：読み直していない状況には、読み直しの返事がないので、前・あとの順番がない' },
+          { name: `ありえない：${r.name}×読み直したのに順番なし`, m: { ...r.m, 状況: REREADS, 順番: ['none'] }, impossible: '定義上ない：読み直した状況には、読み直しの返事が必ずあり、なるほど・消すの返事の前か・あとかのどちらか' },
         ],
   )
   return [...mapped, LOGIN_IN_PLACE]
@@ -128,17 +129,35 @@ const LOGIN_IN_PLACE: Row = {
   name: 'ありえない：同じ画面のまま別の人がログイン',
   m: { 状況: ['login'] },
   impossible:
-    '同じ画面のままログインする道が製品にない（ログインはログイン画面＝別のルートへ移って行うので部品が外れる＝離れた。別のタブとの同期もない）。判定の関数と tips-thanks.test.ts の手書きの場面で、念のための守りとして確かめる',
+    '製品にない道：同じ画面のままログインする道がない（ログインはログイン画面＝別のルートへ移って行うので部品が外れる＝離れた。別のタブとの同期もない）。判定の関数と tips-thanks.test.ts の手書きの場面で、念のための守りとして確かめる',
 }
 
 // ---------------------------------------------------------------- 行の表（どのマスも、ちょうど 1 行に当たる）
 const NOT_OWN = ['other', 'gone']
 const ROWS: Row[] = withOrder([
   // ありえない（理由つき。ありえないマスは実行しない）
-  { name: 'ありえない：自分のコツ', m: { 対象: ['own'] }, impossible: '自分のコツには「なるほど」を押せるボタンがないので押せない（設計書の表の注：ありえない）。403 の守りは、対象「他人のコツ」×結果 403 で確かめる' },
-  { name: 'ありえない：生きているコツへの 404', m: { 対象: ['other'], 結果: ['404tip', '404recipe'] }, impossible: 'コツが生きていれば、サーバーは 404 を返さない（コツの確認と付け外しは 1 つのトランザクション。api-design-stage3.md の 4 節）。消えていれば対象は「もう消えたコツ」になる' },
-  { name: 'ありえない：消えたコツへの 204・403', m: { 対象: ['gone'], 結果: ['204', '403'] }, impossible: 'コツがなければ、付けるも外すも 404（自分のコツへの DELETE の 204 は、コツがあるとき）。403 は自分のコツがあるときだけ' },
-  { name: 'ありえない：外すの 403', m: { 出来事: ['delete'], 対象: ['other'], 結果: ['403'] }, impossible: '自分のコツへの DELETE は 204 で何も起きない（api-design-stage3.md の 4 節）。サーバーは外すときに 403 を返さない' },
+  { name: 'ありえない：自分のコツ', m: { 対象: ['own'] }, impossible: '押せない：自分のコツには「なるほど」を押せるボタンがない（設計書の表の注：ありえない）。403 の守りは、対象「他人のコツ」×結果 403 で確かめる' },
+  // 「返らない」の主張は道ごと（付ける PUT・外す DELETE）に書く。コツの道は本物の一覧にないので、偽のサーバーで流して確かめる（下の describeNeverProofs）
+  ...(['put', 'delete'] as const).flatMap((ev): Row[] => [
+    {
+      name: `ありえない：生きているコツへの 404（${ev}）`,
+      m: { 出来事: [ev], 対象: ['other'], 結果: ['404tip', '404recipe'] },
+      impossible: '返らない：コツが生きていれば、サーバーは 404 を返さない（コツの確認と付け外しは 1 つのトランザクション。api-design-stage3.md の 4 節）。消えていれば対象は「もう消えたコツ」',
+      never: { road: `${ev === 'put' ? 'PUT' : 'DELETE'} /api/tips/{id}/thanks`, status: [404], when: '他人のコツが生きている' },
+    },
+    {
+      name: `ありえない：消えたコツへの 204・403（${ev}）`,
+      m: { 出来事: [ev], 対象: ['gone'], 結果: ['204', '403'] },
+      impossible: '返らない：コツがなければ、付けるも外すも 404（自分のコツへの DELETE の 204 は、コツがあるとき）。403 は自分のコツがあるときだけ',
+      never: { road: `${ev === 'put' ? 'PUT' : 'DELETE'} /api/tips/{id}/thanks`, status: [204, 403], when: 'コツが消えた' },
+    },
+  ]),
+  {
+    name: 'ありえない：外すの 403',
+    m: { 出来事: ['delete'], 対象: ['other'], 結果: ['403'] },
+    impossible: '返らない：自分のコツへの DELETE は 204 で何も起きない（api-design-stage3.md の 4 節）。サーバーは外すときに 403 を返さない',
+    never: { road: 'DELETE /api/tips/{id}/thanks', status: [403] },
+  },
   // 他人のコツ
   { name: '他人×204', m: { 対象: ['other'], 結果: ['204'] } },
   { name: '他人×結果が分からない', m: { 対象: ['other'], 結果: ['unsure'] } },
@@ -157,6 +176,36 @@ const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
 const result = classify(cells, ROWS)
 const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const realCells = cells.filter((c) => !impossible.has(label(c)))
+
+// 「返らない」の主張を、偽のサーバー（本物と同じ判定の順。testing/fakeApi.ts の thanks の道）で流して確かめる
+async function thanksStatuses(alive: boolean, roads: ('PUT' | 'DELETE')[]): Promise<number[]> {
+  const w = tipsWorld()
+  const a = w.api.seedTip({ user: w.other, recipe: w.r1, body: '付けていないコツ' })
+  const b = w.api.seedTip({ user: w.other, recipe: w.r2, body: '付けてあるコツ', thankedBy: [w.me] })
+  if (!alive) {
+    // コツを消す（作者が、本物と同じ道で消す）
+    const author = await fakeLogin(w.api, w.other)
+    for (const t of [a, b]) expect(await send(w.api, 'DELETE', `/api/cooks/${t.cook.id}/tip`, { token: author }), '前提：コツを消した').toBe(204)
+  }
+  const token = await fakeLogin(w.api, w.me)
+  const got: number[] = []
+  for (const m of roads) for (const t of [a, b]) got.push(await send(w.api, m, `/api/tips/${t.tipId}/thanks`, { token }))
+  return got
+}
+describeNeverProofs('なるほどの全マスの表', ROWS, {
+  'ありえない：生きているコツへの 404（put）': () => thanksStatuses(true, ['PUT']),
+  'ありえない：生きているコツへの 404（delete）': () => thanksStatuses(true, ['DELETE']),
+  'ありえない：消えたコツへの 204・403（put）': () => thanksStatuses(false, ['PUT']),
+  'ありえない：消えたコツへの 204・403（delete）': () => thanksStatuses(false, ['DELETE']),
+  // 外すの 403：他人のコツ（付けていない・付けてある）と、自分のコツへの DELETE
+  'ありえない：外すの 403': async () => {
+    const w = tipsWorld()
+    const mine = w.api.seedTip({ user: w.me, recipe: w.r2, body: '自分のコツ' })
+    const got = await thanksStatuses(true, ['DELETE'])
+    got.push(await send(w.api, 'DELETE', `/api/tips/${mine.tipId}/thanks`, { token: await fakeLogin(w.api, w.me) }))
+    return got
+  },
+})
 
 describe('全マスの表：軸と行（検査の部品と表そのものの確かめ）', () => {
   it('設計書の軸の表（5 つの軸）と、ここの軸の値が、1 つずつ同じ（値が増える・減る・並びがちがうと落ちる）', () => {
@@ -623,39 +672,17 @@ const HEAD_READ: Record<keyof typeof AXES_READ, readonly string[]> = {
   順番: ['なるほどの成功なし', '返事がなるほどの成功の前', '返事がなるほどの成功のあと'],
 }
 const OK_FAIL = ['ok', 'fail']
+// 2026-11-27：「別のマスで確かめる」「札切れでも結果が同じ」で除いていたマス（ほかの状況 × 順番・札切れ、読み直し中の続き × 順番・札切れ、
+// 札切れ × そのまま × 順番）は、どれも起きるので確かめる行に移した（assertReadCombined が流す）
 const ROWS_READ: Row[] = [
-  { name: '読み進め×そのまま', m: { 結果: OK_FAIL, 状況: ['as_is'] } },
-  { name: '読み進め×ほかの状況×成功なし', m: { 結果: OK_FAIL, 状況: ['changed', 'overlap', 'left'], 順番: ['none'] } },
-  {
-    name: 'ありえない：ほかの状況×なるほどの成功との順番',
-    m: { 結果: OK_FAIL, 状況: ['changed', 'overlap', 'left'], 順番: ['before', 'after'] },
-    impossible:
-      '人が変わった・重なった・離れたときは、その返事をもとから捨て、あとから始まった先頭からの読み直しの結果が出る。その読み直しと成功の順番は、「そのまま」のマスの先頭からの読み直し×前・あとで確かめる（設計書の表の期待）',
-  },
+  { name: '読み進め×そのまま', m: { 状況: ['as_is'] } },
+  { name: '読み進め×ほかの状況', m: { 状況: ['changed', 'overlap', 'left'] } },
   // 読み直し中の続き（2026-11-23。再レビュー 2 回目の必須 1。ユーザーが A で決定：先頭から読み直している間は「もっと見る」を押せない）
-  { name: '読み進め×読み直し中の続き', m: { 読み方: ['more'], 結果: OK_FAIL, 状況: ['during_head'], 順番: ['none'] } },
-  {
-    name: 'ありえない：読み直し中の続き×なるほどの成功との順番',
-    m: { 読み方: ['more'], 結果: OK_FAIL, 状況: ['during_head'], 順番: ['before', 'after'] },
-    impossible: '読み直し中の続きは、要求を送らない（押せない）ので、続きの返事となるほどの成功の順番がない。先頭からの読み直しと成功の順番は「そのまま」のマスで確かめる',
-  },
+  { name: '読み進め×読み直し中の続き', m: { 読み方: ['more'], 状況: ['during_head'] } },
   {
     name: 'ありえない：先頭から読み直している間に、先頭からを重ねて押す',
-    m: { 読み方: ['head', 'moreFailHead'], 結果: OK_FAIL, 状況: ['during_head'] },
-    impossible: '先頭から読み直している間は「先頭から読み直す」も押せない（2 回押しは 1 回）ので、読み直し中に先頭からを重ねられない',
-  },
-  // 札切れ（2026-11-23。再レビュー 4 回目の R1）：そのまま × なるほどの成功なし だけで確かめる
-  { name: '読み進め×札切れ×そのまま', m: { 結果: ['expired'], 状況: ['as_is'], 順番: ['none'] } },
-  {
-    name: 'ありえない：札切れ×なるほどの成功との順番',
-    m: { 結果: ['expired'], 状況: ['as_is'], 順番: ['before', 'after'] },
-    impossible: '札切れでログアウトの状態になるので、同じ人のなるほども札切れで送れず、読み込みの前後になるほどの成功が確定しない',
-  },
-  {
-    name: 'ありえない：札切れ×ほかの状況',
-    m: { 結果: ['expired'], 状況: ['changed', 'overlap', 'left', 'during_head'] },
-    impossible:
-      '人が変わった・重なった・離れたときは、その返事をもとから捨てる（札切れでも結果が同じ）。読み直し中の続きは要求を送らないので、続きの札切れがない（先頭からの札切れは「そのまま」で確かめる）',
+    m: { 読み方: ['head', 'moreFailHead'], 状況: ['during_head'] },
+    impossible: '押せない：先頭から読み直している間は「先頭から読み直す」も押せない（2 回押しは 1 回）ので、読み直し中に先頭からを重ねられない',
   },
   // 同じ画面のまま別の人がログイン：製品にない道（3 つの表で同じ理由。LOGIN_IN_PLACE）
   { ...LOGIN_IN_PLACE, name: 'ありえない：同じ画面のまま別の人がログイン（読み進め）' },
@@ -670,13 +697,14 @@ describe('読み進めの全マスの表：軸と行', () => {
   it('設計書の「読み進め」の表の軸と、ここの軸が 1 つずつ同じ', () => {
     expectAxesMatch(matrixAxesAfter(sec21, '読み進めの全マスの表'), AXES_READ, HEAD_READ)
   })
-  it('読み方 × 結果 × 状況 × 順番 のマス。どのマスもちょうど 1 行に当たる。確かめるマス＝成功・失敗 ×（そのまま 3 ＋ ほか 3）× 読み方 ＋ 読み直し中の続き 2 ＋ 札切れ × 読み方（ちょうど）', () => {
+  it('読み方 × 結果 × 状況 × 順番 のマス。どのマスもちょうど 1 行に当たる。確かめるマス＝（そのまま 1 ＋ ほか 3）× 読み方 3 × 結果 3 × 順番 3 ＋ 読み直し中の続き 9（ちょうど）', () => {
+    // 確かめる：4 × 27 ＋ 9 ＝ 117。ありえない：読み直し中 × 先頭から 2 × 9 ＝ 18・同じ画面のまま別の人がログイン 27 ＝ 45
     expect(cellsRead).toHaveLength(162)
     expect(resultRead.unmatched.map(labelRead)).toEqual([])
     expect(resultRead.multi).toEqual([])
     expect(resultRead.unusedRows).toEqual([])
-    expect(impossibleRead.size).toBe(121)
-    expect(realRead).toHaveLength(41)
+    expect(impossibleRead.size).toBe(45)
+    expect(realRead).toHaveLength(117)
   })
 })
 
@@ -853,8 +881,184 @@ async function assertRead(c: Cell) {
   expect(rowIds(ctx), 'あとから始まった先頭からの読み直しの結果').toEqual(await headNow())
 }
 
+/** assertRead の道（札切れ・順番・状況を別々に流す）に乗らない組み合わせ：状況 × 順番・状況 × 札切れ・そのまま × 札切れ × 順番 */
+const isCombinedRead = (c: Cell) =>
+  (c.状況 !== 'as_is' && (c.順番 !== 'none' || c.結果 === 'expired')) || (c.状況 === 'as_is' && c.結果 === 'expired' && c.順番 !== 'none')
+/** ヘッダーの「＋ 投稿」はログインしている間だけ出る（AppHeader.vue） */
+const headerLoggedIn = (ctx: Ctx) => ctx.container.querySelector('a[href="/recipes/new"]') !== null
+
+/** なるほどの返事だけを止める（サーバーは届いた時点で付ける。止めている間にログアウト・札の無効があっても、付けは済んでいる） */
+function holdThanksReply(w: ReturnType<typeof tipsWorld>) {
+  let open!: () => void
+  const opened = new Promise<void>((r) => (open = r))
+  let hits = 0
+  w.api.intercept(
+    isThanksAny,
+    async (_req, next) => {
+      hits++
+      const early = next()
+      early.catch(() => {})
+      await opened
+      return early
+    },
+    { times: 1 },
+  )
+  return {
+    release: () => open(),
+    get hits() {
+      return hits
+    },
+  }
+}
+
+/**
+ * 組み合わせのマスを画面で流す（コメントの一覧の comment-list-matrix.test.ts の assertCombined と同じ決まり。screen-design-stage3.md の 2.1 節「読み進め」）：
+ *  - 離れた・人が変わった・追い越された読み込みの返事は、中身を見ずに捨てる。いまの一覧は、あとから始まった読み直し（または離れた先）の結果
+ *  - 札切れ（取り直しもだめ）は、捨てる返事でもログアウトの状態にする（札そのものが使えない。決まりの本体は screen-design-stage3.md の 2.1 節「読み進め」の S34）
+ *  - なるほどの成功より前に送った読み込みの返事は捨て、先頭から読み直す
+ */
+async function assertReadCombined(c: Cell) {
+  const w = tipsWorld()
+  const ids = Array.from({ length: 45 }, (_v, i) => w.api.seedTip({ user: w.other, recipe: w.r1, body: `コツ${i + 1}` }).tipId)
+  const r2tips = Array.from({ length: 3 }, (_v, i) => w.api.seedTip({ user: w.other, recipe: w.r2, body: `別${i + 1}` }).tipId)
+  const ctx = await mountAt(urlOf(w.r1), { api: w.api, user: w.me })
+  const more = () => click(ctx.container.querySelector<HTMLElement>('[data-testid="tips-more"]'))
+  const target = ids[ids.length - 1]
+  const isMoreReq = (r: FakeRequest) => isTipsGet(r) && r.query.before !== undefined
+  let gate: ReturnType<typeof w.api.hold>
+  if (c.状況 === 'during_head') {
+    gate = w.api.hold(isHead)
+    const gMore = w.api.hold(isMoreReq)
+    pressReload(ctx)
+    await settle(4)
+    more()
+    await settle(4)
+    expect(gMore.pending, '続きの要求は送らない').toBe(0)
+    gMore.remove()
+  } else {
+    if (c.読み方 === 'head') {
+      more()
+      await settle(6)
+      expect(rowIds(ctx)).toHaveLength(40)
+    } else if (c.読み方 === 'moreFailHead') {
+      const down = w.api.networkDown(isMoreReq)
+      more()
+      await settle(6)
+      down.remove()
+      expect(needSection(ctx).textContent, '前提：続きが失敗した').toContain(TIPS_MORE_FAIL)
+    }
+    gate = w.api.hold((r: FakeRequest) => isTipsGet(r) && (c.読み方 === 'more' ? r.query.before !== undefined : r.query.before === undefined))
+    if (c.読み方 === 'more') more()
+    else pressReload(ctx)
+  }
+  await settle(4)
+  expect(gate.pending, '読み込みの要求が本当に止まっている').toBe(1)
+  const held = gate.requests[0]
+  const staleBody = await (await w.api.fetch(`${held.path}${held.search}`)).json()
+
+  // ---- なるほど（返事だけを止める）。状況を作る前に押す
+  const withThanks = c.順番 !== 'none'
+  const tg = withThanks ? holdThanksReply(w) : null
+  if (tg) {
+    click(needThanksBtn(ctx, target))
+    await settle(4)
+    expect(tg.hits, 'なるほどの要求が本当に止まっている').toBe(1)
+    expect(w.api.thankedBy(target), '前提：サーバーは付けた').toHaveLength(1)
+  }
+
+  // ---- 状況
+  if (c.状況 === 'changed') {
+    await ctx.openMenu()
+    await ctx.press('ログアウト')
+    await settle(8)
+  } else if (c.状況 === 'overlap') {
+    if (c.読み方 === 'more') pressReload(ctx)
+    else {
+      await ctx.press(CK.GOOD)
+      await ctx.type(CK.TIP_LABEL, '重なりのコツ')
+      await ctx.press(CK.TIP_SEND)
+    }
+    await settle(8)
+  } else if (c.状況 === 'left') {
+    await ctx.router.push(urlOf(w.r2))
+    await settle(6)
+  }
+
+  // ---- 返事の順番
+  const expired = c.結果 === 'expired'
+  const answer = async () => {
+    if (c.結果 === 'ok') gate.respond(200, staleBody)
+    else if (c.結果 === 'fail') gate.fail()
+    else {
+      w.api.revokeAllSessions()
+      gate.respond(401, { code: 'unauthorized', detail: MSG.unauthorized })
+    }
+    await settle(10)
+  }
+  if (c.順番 === 'after') {
+    tg!.release()
+    await settle(8)
+  }
+  await answer()
+  if (c.順番 === 'before') {
+    tg!.release()
+    await settle(8)
+  }
+
+  // ---- 期待
+  const sec = needSection(ctx).textContent ?? ''
+  const headNow = async () => ((await (await w.api.fetch(`/api/recipes/${w.r1.id}/tips`)).json()) as { items: { id: number }[] }).items.map((x) => x.id)
+  const noStale = (why: string) => {
+    expect(sec, `${why}：続きの失敗の一言を出さない`).not.toContain(TIPS_MORE_FAIL)
+    expect(sec, `${why}：読み込みの失敗の一言を出さない`).not.toContain(TIPS_LOAD_FAIL)
+  }
+  const loginState = (why: string) => expect(headerLoggedIn(ctx), `${why}：札切れのときだけログアウトの状態`).toBe(!expired && c.状況 !== 'changed')
+  if (c.状況 === 'left') {
+    expect(ctx.pathname(), '離れたあとの返事（札切れも）で、ログイン画面へ動かさない').toBe(`/recipes/${w.r2.id}`)
+    noStale('離れた')
+    loginState('離れた先')
+    expect(rowIds(ctx), '離れた先の一覧は、そのレシピのコツだけ').toEqual([...r2tips].reverse())
+    return
+  }
+  expect(ctx.pathname(), '同じ画面のまま（詳細はログインなしでも読める）').toBe(`/recipes/${w.r1.id}`)
+  loginState('この画面')
+  if (c.状況 === 'changed' || c.状況 === 'overlap') {
+    // 人が変わった・重なった：古い返事を混ぜず、あとから始まった読み直し（札切れ・ログアウトならログインなし）の結果
+    noStale(c.状況 === 'changed' ? '人が変わった' : '追い越された')
+    expect(rowIds(ctx)).toEqual(await headNow())
+    return
+  }
+  // そのまま・読み直し中の続き（止めたのは、そのまま×続きのときだけ続き。ほかは先頭から）
+  if (expired) {
+    // 読み込みの札切れ：なるほどの成功の前でもあとでも、先頭からはログアウトの状態で「読み込めませんでした」、続きはログインなしで読み直す
+    if (c.読み方 === 'more' && c.状況 === 'as_is') {
+      noStale('続きの札切れ')
+      expect(rowIds(ctx)).toEqual(await headNow())
+    } else {
+      expect(sec).toContain(TIPS_LOAD_FAIL)
+      expect(rowIds(ctx), '前の人のなるほどの成功で行を出さない').toEqual([])
+    }
+    return
+  }
+  // 読み直し中の続き × 成功・失敗 × 前・あと（先頭からの読み直しと、なるほどの成功の重なり。そのまま×先頭からと同じ決まり）
+  if (c.順番 === 'after') {
+    noStale('成功より古い返事')
+    expect(rowIds(ctx), '先頭から読み直し直した 1 ページ目').toEqual(await headNow())
+    expect(isPressed(ctx, target), '古い中身で、付けたなるほどを消さない').toBe(true)
+    return
+  }
+  if (c.結果 === 'ok') {
+    expect(rowIds(ctx), '読んだ 20 件').toEqual(ids.slice(-20).reverse())
+    expect(isPressed(ctx, target), '返事のあとに成功が当たる').toBe(true)
+    expectRowMatchesServer(ctx, w.api, target, w.me)
+  } else {
+    expect(sec).toContain(TIPS_LOAD_FAIL)
+    expect(rowIds(ctx), '先頭からの失敗は行を消す').toEqual([])
+  }
+}
+
 describe('読み進めの全マスの表：確かめるマスを 1 つずつ画面で実行する', () => {
   it.each(realRead.map((c) => [labelRead(c), c] as const))('%s', async (_name, c) => {
-    await assertRead(c)
+    await (isCombinedRead(c) ? assertReadCombined(c) : assertRead(c))
   })
 })

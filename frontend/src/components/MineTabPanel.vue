@@ -347,6 +347,7 @@ async function loadHead(focusTicket?: FocusTicket) {
       nextBefore.value = null
       phase.value = 'error'
     } else if (v === 'redo') after = 'redo' // 失敗の返事も、成功のあとに届いたものは使わない（行を消さず、読み直し直す）
+    else if (v === 'superseded') expiredWhileSuperseded(expired, ticket)
   } finally {
     // 読んでいる間の印は、いちばん新しい先頭からの読み込みの終わりに必ず戻す（世代が人の変化で進んでも、戻し忘れない）
     if (myHead === latestHead) headLoading.value = false
@@ -356,6 +357,16 @@ async function loadHead(focusTicket?: FocusTicket) {
     }
   }
   if (focusTicket && alive && gen === listGen) await settleFocus(focusTicket)
+}
+
+/**
+ * 追い越された読み込みの返事（別の先頭からの読み直しが始まった）が、札切れ（取り直しもだめ）だったとき：
+ * 返事の中身は捨てるが、札そのものが使えず、ログアウトの状態になっている。ログインが要る画面なので、ふつうの札切れと同じくログイン画面へ移す
+ * （移さないと、タブだけの空の画面になり、理由も出ない。2026-11-27 に、全件外して空 × 札切れ × 戻すの成功が先 のマスで見つけた。決まりの本体は screen-design-stage3.md の 2.1 節「読み進め」の S34）。
+ * 明示のログアウトのあと・別の人がログインしたあとは、judgeExpiry が ignore を返すので移さない
+ */
+function expiredWhileSuperseded(expired: boolean, ticket: LoadTicket) {
+  if (expired && alive && judgeExpiry(ticket, loadNow()) === 'login') void cs.goLogin()
 }
 
 /** 初めて見せたときに読む */
@@ -429,6 +440,7 @@ async function more() {
       if (expired) after = 'expired'
       else moreFailed.value = true // すでに出した行は消さない
     } else if (v === 'redo') after = 'redo'
+    else if (v === 'superseded') expiredWhileSuperseded(expired, ticket)
   } finally {
     // 世代が進んでいたら（先頭から読み直し・人が変わった）、moreLoading はその読み直しが戻した
     if (alive && ticket.listGen === listGen) {

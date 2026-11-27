@@ -11,7 +11,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { mountAt, settle, click, isDisabled, controls, type Ctx } from './testing/harness'
-import { MSG, type FakeRequest } from './testing/fakeApi'
+import { MSG, isCommentPost, type FakeRequest } from './testing/fakeApi'
 import { sectionOf, matrixAxesAfter } from './testing/tipsDoc'
 import { crossProduct, classify, type Cell, type Row } from './testing/matrixRows'
 import {
@@ -36,68 +36,33 @@ const HEADS: Record<keyof typeof AXES, readonly string[]> = {
   状況: ['そのまま', '人が変わった', '別の読み直しが重なった', '離れた', 'A→B→A', '読み直し中の続き', '同じ画面のまま別の人がログイン'],
   順番: ['書く／消すの成功なし', '読み直しの返事が成功の前', 'あと'],
 }
-const OK_FAIL_GONE = ['ok', 'fail', 'gone']
 const OTHERS = ['changed', 'left', 'aba']
 const HEAD_KINDS = ['open', 'head', 'moreFailHead']
 const ORDERED = ['before', 'after']
+// 2026-11-27：「結果が同じ」「順番は別のマスで確かめる」で除いていたマス（札切れ × 書くの成功との順番・人が変わった／離れた／A→B→A × 順番・札切れ、
+// 重なった × 続き × 順番・札切れ、読み直し中の続き × 順番・札切れ）は、どれも起きるので確かめる行に移した（assertCombined が流す）。
 const ROWS: Row[] = [
   { name: 'そのまま×成功なし', m: { 状況: ['as_is'], 順番: ['none'] } },
-  { name: 'そのまま×書くの成功との順番', m: { 状況: ['as_is'], 結果: OK_FAIL_GONE, 順番: ORDERED } },
-  {
-    name: 'ありえない：札切れ×成功との順番',
-    m: { 状況: ['as_is'], 結果: ['expired'], 順番: ORDERED },
-    impossible: '札切れでログアウトの状態になるので、同じ人の書く・消すも札切れで送れず、読み込みの前後に成功が確定しない（みんなのコツの表と同じ）',
-  },
-  { name: '人が変わった・離れた・A→B→A×成功なし', m: { 状況: OTHERS, 結果: OK_FAIL_GONE, 順番: ['none'] } },
-  {
-    name: 'ありえない：人が変わった・離れた・A→B→A×成功との順番',
-    m: { 状況: OTHERS, 結果: OK_FAIL_GONE, 順番: ORDERED },
-    impossible:
-      'その返事をもとから捨て、人が変わったなら新しい人で先頭から読み直し、離れた・A→B→A なら新しい部品が読む。その読み直しと成功の順番は、「そのまま」のマスの先頭から×前・あとで確かめる（みんなのコツの表と同じ）',
-  },
-  {
-    name: 'ありえない：札切れ×人が変わった・離れた・A→B→A',
-    m: { 状況: OTHERS, 結果: ['expired'] },
-    impossible: 'その返事をもとから捨てるので、札切れでも結果が同じ（返事を見る前に捨てる。みんなのコツの表と同じ）',
-  },
-  { name: '重なった×続き×成功なし', m: { 状況: ['overlap'], 読み方: ['more'], 結果: OK_FAIL_GONE, 順番: ['none'] } },
-  {
-    name: 'ありえない：重なった×続き×成功との順番',
-    m: { 状況: ['overlap'], 読み方: ['more'], 結果: OK_FAIL_GONE, 順番: ORDERED },
-    impossible: '続きの返事は、重なった先頭からの読み直しに追い越されて捨てる。その読み直しと成功の順番は「そのまま」の先頭から×前・あとで確かめる',
-  },
-  {
-    name: 'ありえない：重なった×続き×札切れ',
-    m: { 状況: ['overlap'], 読み方: ['more'], 結果: ['expired'] },
-    impossible: '追い越された続きの返事は、見る前に捨てる（札切れでも結果が同じ）',
-  },
+  { name: 'そのまま×書くの成功との順番', m: { 状況: ['as_is'], 順番: ORDERED } },
+  { name: '人が変わった・離れた・A→B→A', m: { 状況: OTHERS } },
+  { name: '重なった×続き', m: { 状況: ['overlap'], 読み方: ['more'] } },
   {
     name: 'ありえない：開く・先頭からの読み込み中に、別の先頭からを重ねる',
     m: { 状況: ['overlap'], 読み方: HEAD_KINDS },
     impossible:
-      '先頭から読んでいる間は「もう一度読む」「先頭から読み直す」を押せない（2 回押しは 1 回）。ほかに先頭からを始める道は、人が変わった（状況の軸）と書く・消すの成功（順番の軸）だけ',
+      '押せない：先頭から読んでいる間は「もう一度読む」「先頭から読み直す」を押せない（2 回押しは 1 回）。ほかに先頭からを始める道は、人が変わった（状況の軸）と書く・消すの成功（順番の軸）だけ',
   },
-  { name: '読み直し中の続き×成功なし', m: { 状況: ['during_head'], 読み方: ['more'], 結果: OK_FAIL_GONE, 順番: ['none'] } },
-  {
-    name: 'ありえない：読み直し中の続き×成功との順番',
-    m: { 状況: ['during_head'], 読み方: ['more'], 結果: OK_FAIL_GONE, 順番: ORDERED },
-    impossible: '読み直し中の続きは要求を送らない（押せない）ので、続きの返事と成功の順番がない。先頭からの読み直しと成功の順番は「そのまま」のマスで確かめる',
-  },
-  {
-    name: 'ありえない：読み直し中の続き×札切れ',
-    m: { 状況: ['during_head'], 読み方: ['more'], 結果: ['expired'] },
-    impossible: '読み直し中の続きは要求を送らないので、続きの札切れがない（先頭からの札切れは「そのまま」で確かめる）',
-  },
+  { name: '読み直し中の続き', m: { 状況: ['during_head'], 読み方: ['more'] } },
   {
     name: 'ありえない：開く・先頭からの読み込み中に、先頭からを重ねて押す',
     m: { 状況: ['during_head'], 読み方: HEAD_KINDS },
-    impossible: '先頭から読んでいる間は「先頭から読み直す」も押せない。開いた直後の読み込み中は、「もっと見る」も「先頭から読み直す」もまだ出ていない',
+    impossible: '押せない：先頭から読んでいる間は「先頭から読み直す」も押せない。開いた直後の読み込み中は、「もっと見る」も「先頭から読み直す」もまだ出ていない',
   },
   {
     name: 'ありえない：同じ画面のまま別の人がログイン',
     m: { 状況: ['login'] },
     impossible:
-      '同じ画面のままログインする道が製品にない（ログインはログイン画面＝別のルートへ移って行うので部品が外れる＝離れた。別のタブとの同期もない）。判定の関数の表（tipsLoadGuard.test.ts）で、念のための守りとして確かめる',
+      '製品にない道：同じ画面のままログインする道がない（ログインはログイン画面＝別のルートへ移って行うので部品が外れる＝離れた。別のタブとの同期もない）。判定の関数の表（tipsLoadGuard.test.ts）で、念のための守りとして確かめる',
   },
 ]
 const label = (c: Cell) => `${c.読み方}×${c.結果}×${c.状況}×${c.順番}`
@@ -119,13 +84,15 @@ describe('コメントの一覧の全マスの表：軸と行', () => {
       docAxes[axis].forEach((v, i) => expect(v.startsWith(HEADS[axis][i]), `設計書の「${axis}」の ${i + 1} つ目「${v}」は「${HEADS[axis][i]}」で始まる`).toBe(true))
     }
   })
-  it('4 × 4 × 7 × 3 ＝ 336 マス。どのマスもちょうど 1 行に当たる。確かめる 82・ありえない 254（ちょうど）', () => {
+  it('4 × 4 × 7 × 3 ＝ 336 マス。どのマスもちょうど 1 行に当たる。確かめる 216・ありえない 120（ちょうど）', () => {
+    // 確かめる：そのまま 4×4×3＝48・人が変わった／離れた／A→B→A 3×4×4×3＝144・重なった×続き 4×3＝12・読み直し中の続き 4×3＝12 ＝ 216
+    // ありえない：重なった・読み直し中 × 開く／先頭から 2×3×4×3＝72・同じ画面のまま別の人がログイン 4×4×3＝48 ＝ 120
     expect(cells).toHaveLength(336)
     expect(result.unmatched.map(label)).toEqual([])
     expect(result.multi).toEqual([])
     expect(result.unusedRows).toEqual([])
-    expect(real).toHaveLength(82)
-    expect(impossible.size).toBe(254)
+    expect(real).toHaveLength(216)
+    expect(impossible.size).toBe(120)
   })
 })
 
@@ -358,9 +325,232 @@ async function assertRead(c: Cell) {
   expect(rowIds(ctx)).toEqual(await headIdsNow(w))
 }
 
+/** assertRead の道（札切れ・順番・状況を別々に流す）に乗らない組み合わせ：状況 × 順番・状況 × 札切れ・そのまま × 札切れ × 順番 */
+const isCombined = (c: Cell) =>
+  (c.状況 !== 'as_is' && (c.順番 !== 'none' || c.結果 === 'expired')) || (c.状況 === 'as_is' && c.結果 === 'expired' && c.順番 !== 'none')
+
+/**
+ * 書くの返事だけを止める（サーバーは届いた時点で保存する。止めている間に札を無効にしても、保存は済んでいる）。
+ * 書くの成功を「状況を作ったあと」に届けるため。comments-matrix.test.ts の gateWrite と同じ考え方
+ */
+function holdWriteReply(w: ReturnType<typeof commentsWorld>) {
+  let open!: () => void
+  const opened = new Promise<void>((r) => (open = r))
+  let hits = 0
+  w.api.intercept(
+    isCommentPost,
+    async (_req, next) => {
+      hits++
+      const early = next()
+      early.catch(() => {})
+      await opened
+      return early
+    },
+    { times: 1 },
+  )
+  return {
+    release: () => open(),
+    get hits() {
+      return hits
+    },
+  }
+}
+
+/**
+ * 組み合わせのマスを画面で流す。決まり（screen-design-social.md の 2 節「一覧」・screen-design-stage3.md の 2.1 節「読み進め」）：
+ *  - 離れた・人が変わった・A→B→A・追い越された（重なった）読み込みの返事は、中身・札切れを見ずに捨てる（judgeReply）
+ *  - 書くの成功より前に送った読み込みの返事は捨て、先頭から読み直す。読み込みの返事が先なら当ててから、書いたコメントを先頭に足す
+ *  - 札を無効にしたあとに送る新しい要求は、札切れ（取り直しもだめ）として扱う
+ */
+async function assertCombined(c: Cell) {
+  const w = commentsWorld()
+  const ids = seedComments(w, 45)
+  const r2ids = seedComments(w, 3, w.r2)
+  const first20 = ids.slice(-20).reverse()
+  const press = (el: HTMLElement | null) => click(el)
+  let ctx: Ctx
+  let gate: ReturnType<typeof w.api.hold>
+  // ---- 読み方ごとの前置き（assertRead と同じ）。止めるのは、その読み方の最初の 1 本だけ
+  if (c.読み方 === 'open') {
+    gate = w.api.hold(isHead)
+    ctx = await mountAt(urlOf(w.r1), { api: w.api, user: w.me })
+  } else {
+    ctx = await mountAt(urlOf(w.r1), { api: w.api, user: w.me })
+    if (c.読み方 === 'head') {
+      press(needMore(ctx))
+      await settle(6)
+      expect(rowIds(ctx)).toHaveLength(40)
+    } else if (c.読み方 === 'moreFailHead') {
+      const down = w.api.networkDown(isCont)
+      press(needMore(ctx))
+      await settle(6)
+      down.remove()
+      expect(sectionText(ctx), '前提：続きが失敗した').toContain(MINE_MORE_FAIL)
+    }
+    if (c.状況 === 'during_head') {
+      // 読み直し中の続き：先頭からを止めて「先頭から読み直す」→「もっと見る」（続きは送らない）
+      gate = w.api.hold(isHead)
+      const gMore = w.api.hold(isCont)
+      press(needReload(ctx))
+      await settle(4)
+      press(byTestId(ctx, CM.MORE))
+      await settle(4)
+      expect(gMore.pending, '続きの要求は送らない').toBe(0)
+      gMore.remove()
+    } else {
+      gate = w.api.hold(c.読み方 === 'more' ? isCont : isHead)
+      press(c.読み方 === 'more' ? needMore(ctx) : needReload(ctx))
+    }
+  }
+  await settle(4)
+  expect(gate.pending, '読み込みの要求が本当に止まっている').toBe(1)
+  const held = gate.requests[0]
+  // 読み始めた時点の中身（書くより前に処理された返事）。成功の返事として、止めた要求に返す
+  const staleBody = await (await w.api.fetch(`${held.path}${held.search}`)).json()
+
+  // ---- 書く（返事だけを止める）。状況を作る前に送る
+  const withWrite = c.順番 !== 'none'
+  let wg: ReturnType<typeof holdWriteReply> | null = null
+  if (withWrite) {
+    await typeComment(ctx, '重なりのコメント')
+    wg = holdWriteReply(w)
+    press(needSubmit(ctx))
+    await settle(4)
+    expect(wg.hits, '書くの要求が本当に止まっている').toBe(1)
+    expect(w.api.commentCount(w.r1), '前提：サーバーは書くを保存した').toBe(46)
+  }
+
+  // ---- 状況
+  let reread: ReturnType<typeof w.api.hold> | null = null
+  let overlapRows: number[] = []
+  if (c.状況 === 'changed') {
+    reread = w.api.hold(isHead) // 人が変わったための読み直しは最後に返す（前の人の返事を混ぜたら見えるように）
+    await ctx.openMenu()
+    await ctx.press('ログアウト')
+    await settle(8)
+  } else if (c.状況 === 'overlap') {
+    press(needReload(ctx))
+    await settle(8)
+    // 重なった読み直しは、書くの保存のあとにサーバーへ届くので、書いたコメントも入る（あとの書くの成功は、同じ番号の行を足さない）
+    overlapRows = rowIds(ctx)
+    expect(overlapRows, '前提：重なった先頭からの読み直しの結果').toEqual(await headIdsNow(w))
+    if (withWrite) expect(overlapRows[0]).toBe(w.api.commentIds(w.r1)[0])
+  } else if (c.状況 === 'left' || c.状況 === 'aba') {
+    await ctx.router.push(urlOf(w.r2))
+    await settle(6)
+    if (c.状況 === 'aba') {
+      await ctx.router.push(urlOf(w.r1))
+      await settle(8)
+    }
+  }
+
+  // ---- 返事の順番
+  const answer = async () => {
+    if (c.結果 === 'ok') gate.respond(200, staleBody)
+    else if (c.結果 === 'fail') gate.fail()
+    else if (c.結果 === 'gone') gate.respond(404, { code: 'not_found', detail: MSG.notFound })
+    else {
+      w.api.revokeAllSessions() // 取り直しもだめ
+      gate.respond(401, { code: 'unauthorized', detail: MSG.unauthorized })
+    }
+    await settle(10)
+  }
+  if (c.順番 === 'after') {
+    wg!.release()
+    await settle(10)
+  }
+  await answer()
+  if (c.順番 === 'before') {
+    wg!.release()
+    await settle(10)
+  }
+  if (reread) {
+    expect(rowIds(ctx), '前の人の返事を、いまの画面に混ぜない').toEqual([])
+    reread.releaseAll()
+    await settle(8)
+  }
+
+  // ---- 期待
+  const sec = sectionText(ctx)
+  const newId = withWrite ? w.api.commentIds(w.r1)[0] : null
+  const noStale = (why: string) => {
+    expect(sec, `${why}：続きの失敗の一言を出さない`).not.toContain(MINE_MORE_FAIL)
+    expect(sec, `${why}：読み込みの失敗の一言を出さない`).not.toContain(COMMENTS_LOAD_FAIL)
+    expect(byTestId(ctx, CM.GONE), `${why}：404 で欄を置きかえない`).toBeNull()
+  }
+  // 札切れ（401 で取り直しもだめ）は、捨てる返事（離れた・追い越された・成功より古い）でも、札そのものが使えないので、ログアウトの状態になる。
+  // そのあとの一覧は「人が変わった」と同じに、ログインなしで読み直す（今の画面の先頭からの札切れだけは「読み込めませんでした」）。決まりの本体は screen-design-stage3.md の 2.1 節「読み進め」の S34
+  const expired = c.結果 === 'expired'
+  const loggedIn = (why: string) => {
+    if (expired) expect(byTestId(ctx, CM.LOGIN), `${why}：札切れでログアウトの状態（ログインのリンク）`).not.toBeNull()
+    else expect(byTestId(ctx, CM.INPUT), `${why}：ログインしたままの欄`).not.toBeNull()
+  }
+  if (c.状況 === 'left') {
+    expect(ctx.pathname(), '離れたあとの返事（札切れも）で、ログイン画面へ動かさない').toBe(`/recipes/${w.r2.id}`)
+    noStale('離れた')
+    loggedIn('離れた先')
+    expect(rowIds(ctx), '離れた先の一覧は、そのレシピのコメントだけ').toEqual([...r2ids].reverse())
+    return
+  }
+  if (c.状況 === 'changed') {
+    expect(ctx.pathname()).toBe(`/recipes/${w.r1.id}`)
+    noStale('人が変わった')
+    expect(byTestId(ctx, CM.LOGIN), 'ログインなしの欄').not.toBeNull()
+    expect(rowIds(ctx), 'ログインなしで読み直した 1 ページ目').toEqual(await headIdsNow(w))
+    return
+  }
+  if (c.状況 === 'aba') {
+    expect(ctx.pathname()).toBe(`/recipes/${w.r1.id}`)
+    noStale('A→B→A の古い返事')
+    loggedIn('戻った画面')
+    if (withWrite) {
+      expect(rowIds(ctx), '戻った画面は、書くの成功（札切れならログインなし）で読み直す。書いたコメントが先頭').toEqual(await headIdsNow(w))
+      expect(rowIds(ctx)[0]).toBe(newId)
+    } else expect(rowIds(ctx), '戻った画面は、新しく読んだ最初の 20 件だけ').toEqual(first20)
+    return
+  }
+  if (c.状況 === 'overlap') {
+    noStale('追い越された続き')
+    loggedIn('重なった')
+    // 札切れでないとき：重なった読み直しの結果のまま（書くの成功で、同じコメントを 2 行にしない）。札切れ：ログインなしで読み直した 1 ページ目
+    expect(rowIds(ctx)).toEqual(expired ? await headIdsNow(w) : overlapRows)
+    return
+  }
+  // そのまま・読み直し中の続き（止めたのは先頭からの読み直し。読み直し中は続きを送っていない）
+  if (expired) {
+    // 読み込みの札切れ：書くの成功の前でもあとでも、先頭からはログアウトの状態で「読み込めませんでした」、続きはログインなしで読み直す。
+    // 前の人の書くの成功（ログアウトのあとに届く）で、行を足さない
+    if (c.読み方 === 'more' && c.状況 === 'as_is') {
+      expect(sec).not.toContain(COMMENTS_LOAD_FAIL)
+      expect(rowIds(ctx)).toEqual(await headIdsNow(w))
+    } else {
+      expect(sec).toContain(COMMENTS_LOAD_FAIL)
+      expect(rowIds(ctx), '前の人の書くの成功で行を足さない').toEqual([])
+    }
+    expect(byTestId(ctx, CM.LOGIN)).not.toBeNull()
+    return
+  }
+  // 読み直し中の続き × 成功・失敗・404 × 前・あと（先頭からの読み直しと書くの成功の重なり。そのまま×先頭からと同じ決まり）
+  if (c.順番 === 'after') {
+    noStale('成功より古い返事')
+    expect(rowIds(ctx), '先頭から読み直し直した 1 ページ目').toEqual(await headIdsNow(w))
+    expect(rowIds(ctx)[0]).toBe(newId)
+    return
+  }
+  if (c.結果 === 'gone') {
+    expect(byTestId(ctx, CM.GONE)?.textContent?.trim()).toBe(COMMENTS_RECIPE_GONE)
+    expect(rowIds(ctx)).toEqual([])
+    return
+  }
+  if (c.結果 === 'ok') expect(rowIds(ctx), '読んだ 20 件の先頭に、書いたコメント').toEqual([newId, ...first20])
+  else {
+    expect(sec).not.toContain(COMMENTS_LOAD_FAIL)
+    expect(rowIds(ctx), '一覧が読めていないときの成功は、先頭から読み直す（S22）').toEqual(await headIdsNow(w))
+  }
+}
 describe('コメントの一覧の全マスの表：確かめるマスを 1 つずつ画面で実行する', () => {
   it.each(real.map((c) => [label(c), c] as const))('%s', async (_name, c) => {
-    await assertRead(c)
+    await (isCombined(c) ? assertCombined(c) : assertRead(c))
   })
 })
 

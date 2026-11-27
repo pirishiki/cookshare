@@ -65,104 +65,45 @@ const LISTY = ['more', 'head', 'moreFailHead']
 const RES2 = ['ok', 'fail']
 const ALL_R = ['ok', 'fail', 'expired']
 const BA = ['before', 'after']
-const NO_ORDER_FOR_STORIES = '物語は読むだけの一覧で、外す・戻すのボタンがない（設計書 2.3 節「物語の 1 行」。ボタンはない）。外す・戻すの成功が起きないので、成功との順番がない'
+const NO_ORDER_FOR_STORIES = '押せない：物語は読むだけの一覧で、外す・戻すのボタンがない（設計書 2.3 節「物語の 1 行」。ボタンはない）。外す・戻すの成功が起きないので、成功との順番がない'
+const PLAIN4 = ['as_is', 'changed', 'left', 'tabswitch']
+const LOGIN_ROW = (T: string[], n: (s: string) => string): Row => ({
+  name: n('ありえない：同じ画面のまま別の人がログイン'),
+  m: { タブ: T, 状況: ['login'] },
+  impossible:
+    '製品にない道：同じ画面のままログインする道がない（ログインはログイン画面＝別のルートへ移って行うので部品が外れる＝「離れた」。別のタブとの同期もない）。念のための守りは mine-page.test.ts の手書きの場面で確かめる',
+})
+const DURING_OTHERS = (T: string[], n: (s: string) => string): Row => ({
+  name: n('ありえない：読み直し中の続き×続き以外'),
+  m: { タブ: T, 状況: ['during_head'], 読み方: ['open', 'head', 'moreFailHead'] },
+  impossible: '定義上ない：「読み直し中の続き」は、先頭から読み直している間に「もっと見る」を押す状況なので、読み方は「続き」だけ（先頭から読み直している間は「先頭から読み直す」も押せない）',
+})
+// 2026-11-27：「結果に効かない」「同じ判定を通る」「区別がつかない」「別のマスで確かめる」で除いていたマス（札切れ × 順番・人が変わった／重なった／離れた／タブを替えた × 順番・札切れ、
+// 読み直し中の続き × 順番・札切れ、全件外して空 × 順番・開く以外の読み方）は、どれも起きるので確かめる行に移した（mine-list-matrix.test.ts と同じ作り）
 
 /** リベンジ待ちのタブの行（②-1 の mine-list-matrix.test.ts の ROWS と同じ。戻すの一言があるので、順番も、先頭からの読み直しの重なりもある） */
 function revengeRows(): Row[] {
   const T = ['revenge']
   const n = (s: string) => `リベンジ待ち：${s}`
   return [
-    { name: n('そのまま×全部の読み方×成功・失敗×成功なし'), m: { タブ: T, 状況: ['as_is'], 読み方: ALL_M, 結果: RES2, 順番: ['none'] } },
-    { name: n('そのまま×続き・先頭から×成功・失敗×成功との順番'), m: { タブ: T, 状況: ['as_is'], 読み方: LISTY, 結果: RES2, 順番: BA } },
     {
       name: n('ありえない：開く×成功との順番'),
-      m: { タブ: T, 状況: ['as_is'], 読み方: ['open'], 結果: RES2, 順番: BA },
-      impossible: '最初の読み込みが返るまで、そのタブには行がなく「もう気にしない」「戻す」を押せない。外す・戻すの成功が、最初の読み込みの返事の前後に確定することがない',
+      m: { タブ: T, 状況: PLAIN4, 読み方: ['open'], 順番: BA },
+      impossible: '押せない：最初の読み込みが返るまで、そのタブには行がなく「もう気にしない」「戻す」を押せない。外す・戻すの成功が、最初の読み込みの返事の前後に確定することがない',
     },
-    { name: n('そのまま×札切れ×成功なし'), m: { タブ: T, 状況: ['as_is'], 読み方: ALL_M, 結果: ['expired'], 順番: ['none'] } },
-    {
-      name: n('ありえない：札切れ×成功との順番'),
-      m: { タブ: T, 状況: ['as_is'], 読み方: ALL_M, 結果: ['expired'], 順番: BA },
-      impossible: '札切れ（取り直しもだめ）は、ログイン画面へ移って部品が外れる。そのあとの外す・戻すの成功の返事は「離れたあとの返事」で、順番は結果に効かない（「離れた」のマスで確かめる）',
-    },
-    { name: n('人が変わった×全部の読み方×成功・失敗×成功なし'), m: { タブ: T, 状況: ['changed'], 読み方: ALL_M, 結果: RES2, 順番: ['none'] } },
-    {
-      name: n('ありえない：人が変わった×成功との順番'),
-      m: { タブ: T, 状況: ['changed'], 読み方: ALL_M, 結果: ALL_R, 順番: BA },
-      impossible: '人が変わったときは、その返事（成功も失敗も）をもとから捨てる。外す・戻すの成功との順番は結果に効かない（順番は「そのまま」のマスで確かめる）',
-    },
-    {
-      name: n('ありえない：人が変わった×札切れ'),
-      m: { タブ: T, 状況: ['changed'], 読み方: ALL_M, 結果: ['expired'], 順番: ['none'] },
-      impossible: 'ログアウトのあとに届く返事が 401 になるのは当たり前で、「札切れ」と「人が変わった」の区別がつかない。どちらも前の人の行を出さず、出ていくだけ（「人が変わった×失敗」と同じ見え方）',
-    },
-    { name: n('重なった×続き・先頭から×成功・失敗×成功なし'), m: { タブ: T, 状況: ['overlap'], 読み方: LISTY, 結果: RES2, 順番: ['none'] } },
+    { name: n('そのまま・人が変わった・離れた・タブを替えた×成功なし'), m: { タブ: T, 状況: PLAIN4, 順番: ['none'] } },
+    { name: n('そのまま・人が変わった・離れた・タブを替えた×続き・先頭から×成功との順番'), m: { タブ: T, 状況: PLAIN4, 読み方: LISTY, 順番: BA } },
     {
       name: n('ありえない：重なった×開く'),
       m: { タブ: T, 状況: ['overlap'], 読み方: ['open'] },
-      impossible: '最初の読み込みの間は、そのタブに「先頭から読み直す」も「戻す」もなく、2 本目の先頭からの読み直しを始められない',
+      impossible: '押せない：最初の読み込みの間は、そのタブに「先頭から読み直す」も「戻す」もなく、2 本目の先頭からの読み直しを始められない',
     },
-    {
-      name: n('ありえない：重なった×成功との順番'),
-      m: { タブ: T, 状況: ['overlap'], 読み方: LISTY, 結果: RES2, 順番: BA },
-      impossible: '重なったときは、古いほうの返事をもとから捨てる（あとから始まった読み直しが結果を出す）。外す・戻すの成功との順番は効かない（「そのまま」のマスで確かめる）',
-    },
-    {
-      name: n('ありえない：重なった×札切れ'),
-      m: { タブ: T, 状況: ['overlap'], 読み方: LISTY, 結果: ['expired'] },
-      impossible: '札切れはログイン画面へ移って部品が外れる。重なっていたもう 1 本の返事は「離れたあとの返事」になり、「離れた」のマスで確かめる',
-    },
-    { name: n('離れた×全部の読み方×成功・失敗・札切れ×成功なし'), m: { タブ: T, 状況: ['left'], 読み方: ALL_M, 結果: ALL_R, 順番: ['none'] } },
-    {
-      name: n('ありえない：離れた×成功との順番'),
-      m: { タブ: T, 状況: ['left'], 読み方: ALL_M, 結果: ALL_R, 順番: BA },
-      impossible: '離れたあとの返事（成功も失敗も）は、もとから捨てる。外す・戻すの成功との順番は効かない（「そのまま」のマスで確かめる）',
-    },
-    { name: n('タブを替えた×全部の読み方×成功・失敗×成功なし'), m: { タブ: T, 状況: ['tabswitch'], 読み方: ALL_M, 結果: RES2, 順番: ['none'] } },
-    { name: n('タブを替えた×続き・先頭から×成功・失敗×成功との順番'), m: { タブ: T, 状況: ['tabswitch'], 読み方: LISTY, 結果: RES2, 順番: BA } },
-    {
-      name: n('ありえない：タブを替えた×開く×成功との順番'),
-      m: { タブ: T, 状況: ['tabswitch'], 読み方: ['open'], 結果: RES2, 順番: BA },
-      impossible: '最初の読み込みが返るまで、そのタブには行がなく「もう気にしない」「戻す」を押せない（そのままの「開く×成功との順番」と同じ理由）',
-    },
-    {
-      name: n('ありえない：タブを替えた×札切れ'),
-      m: { タブ: T, 状況: ['tabswitch'], 読み方: ALL_M, 結果: ['expired'] },
-      impossible: '札切れはログイン画面へ移る（タブを替えても替えなくても同じ。戻る先が、いまの fullPath になるだけ）。「そのまま×札切れ」のマスで確かめる',
-    },
-    { name: n('読み直し中の続き×続き×成功・失敗×成功なし'), m: { タブ: T, 状況: ['during_head'], 読み方: ['more'], 結果: RES2, 順番: ['none'] } },
-    {
-      name: n('ありえない：読み直し中の続き×続き×成功との順番・札切れ'),
-      m: { タブ: T, 状況: ['during_head'], 読み方: ['more'], 結果: ALL_R, 順番: BA },
-      impossible: '読み直している間の「もっと見る」は押せず、続きの要求を送らないので、続きの返事と成功の順番がない。先頭からの読み直しと成功の順番は「そのまま」のマスで確かめる',
-    },
-    {
-      name: n('ありえない：読み直し中の続き×続き×札切れ×成功なし'),
-      m: { タブ: T, 状況: ['during_head'], 読み方: ['more'], 結果: ['expired'], 順番: ['none'] },
-      impossible: '読み直し中の続きは要求を送らないので、続きの札切れがない（先頭からの札切れは「そのまま×札切れ」で確かめる）',
-    },
-    {
-      name: n('ありえない：読み直し中の続き×続き以外'),
-      m: { タブ: T, 状況: ['during_head'], 読み方: ['open', 'head', 'moreFailHead'] },
-      impossible: '読み直し中の続きは、読み方が「続き」のときだけ。先頭から読み直している間は「先頭から読み直す」も押せず（2 回押しは 1 回）、重ねて押せない。最初の読み込みの間には「もっと見る」がない',
-    },
-    {
-      name: n('ありえない：同じ画面のまま別の人がログイン'),
-      m: { タブ: T, 状況: ['login'] },
-      impossible: '同じ画面のままログインする道が製品にない（ログインはログイン画面＝別のルートへ移って行うので部品が外れる＝「離れた」。別のタブとの同期もない）。念のための守りは mine-page.test.ts の手書きの場面で確かめる',
-    },
-    // 全件外して空・続きあり（指摘 4。設計書 2.2 節「読み進め」の末尾）：続きの自動読み。部品は testing/mineEmptyScenes.ts（定番・作りたいの表と同じ）
-    { name: n('全件外して空（続きあり）×開く×成功・失敗・札切れ×成功なし'), m: { タブ: T, 状況: ['emptied', 'emptied_left'], 読み方: ['open'], 結果: ALL_R, 順番: ['none'] } },
-    {
-      name: n('ありえない：全件外して空×開く×成功との順番'),
-      m: { タブ: T, 状況: ['emptied', 'emptied_left'], 読み方: ['open'], 結果: ALL_R, 順番: BA },
-      impossible: "続きの自動読みは、外す・戻すの成功が確定した「あと」に要求を出す（全件外して空になった結果、読み始める）ので、返事の前に成功が確定する場面がない。成功のあとに届く返事の扱いは「そのまま」のマスで確かめる",
-    },
-    {
-      name: n('ありえない：全件外して空×開く以外の読み方'),
-      m: { タブ: T, 状況: ['emptied', 'emptied_left'], 読み方: LISTY },
-      impossible: "全件外して空になる形は、読み方によらず MineTabPanel の同じ 1 つの判定を通る。読み方「開く」（先頭の 20 件を出したあとに全部外す）のマスで確かめる",
-    },
+    { name: n('重なった×続き・先頭から'), m: { タブ: T, 状況: ['overlap'], 読み方: LISTY } },
+    { name: n('読み直し中の続き×続き'), m: { タブ: T, 状況: ['during_head'], 読み方: ['more'] } },
+    DURING_OTHERS(T, n),
+    LOGIN_ROW(T, n),
+    // 全件外して空・続きあり（指摘 4。設計書 2.2 節「読み進め」の末尾）：どの読み方のあとでも空にでき、自動読みの間に「戻す」を押せる。部品は testing/mineEmptyScenes.ts
+    { name: n('全件外して空（続きあり）'), m: { タブ: T, 状況: ['emptied', 'emptied_left'] } },
   ]
 }
 
@@ -171,61 +112,24 @@ function storiesRows(): Row[] {
   const T = ['stories']
   const n = (s: string) => `物語：${s}`
   return [
-    { name: n('そのまま×全部の読み方×成功・失敗×成功なし'), m: { タブ: T, 状況: ['as_is'], 読み方: ALL_M, 結果: RES2, 順番: ['none'] } },
-    { name: n('ありえない：そのまま×成功との順番'), m: { タブ: T, 状況: ['as_is'], 読み方: ALL_M, 結果: RES2, 順番: BA }, impossible: NO_ORDER_FOR_STORIES },
-    { name: n('そのまま×札切れ×成功なし'), m: { タブ: T, 状況: ['as_is'], 読み方: ALL_M, 結果: ['expired'], 順番: ['none'] } },
-    { name: n('ありえない：札切れ×成功との順番'), m: { タブ: T, 状況: ['as_is'], 読み方: ALL_M, 結果: ['expired'], 順番: BA }, impossible: NO_ORDER_FOR_STORIES },
-    { name: n('人が変わった×全部の読み方×成功・失敗×成功なし'), m: { タブ: T, 状況: ['changed'], 読み方: ALL_M, 結果: RES2, 順番: ['none'] } },
-    { name: n('ありえない：人が変わった×成功との順番'), m: { タブ: T, 状況: ['changed'], 読み方: ALL_M, 結果: ALL_R, 順番: BA }, impossible: NO_ORDER_FOR_STORIES },
-    {
-      name: n('ありえない：人が変わった×札切れ'),
-      m: { タブ: T, 状況: ['changed'], 読み方: ALL_M, 結果: ['expired'], 順番: ['none'] },
-      impossible: 'ログアウトのあとに届く返事が 401 になるのは当たり前で、「札切れ」と「人が変わった」の区別がつかない（リベンジ待ちの同じ行と同じ理由）',
-    },
-    { name: n('重なった×続き×成功・失敗×成功なし'), m: { タブ: T, 状況: ['overlap'], 読み方: ['more'], 結果: RES2, 順番: ['none'] } },
-    { name: n('ありえない：重なった×続き×成功との順番'), m: { タブ: T, 状況: ['overlap'], 読み方: ['more'], 結果: RES2, 順番: BA }, impossible: NO_ORDER_FOR_STORIES },
-    {
-      name: n('ありえない：重なった×続き×札切れ'),
-      m: { タブ: T, 状況: ['overlap'], 読み方: ['more'], 結果: ['expired'] },
-      impossible: '札切れはログイン画面へ移って部品が外れる。重なっていたもう 1 本の返事は「離れたあとの返事」になり、「離れた」のマスで確かめる',
-    },
+    { name: n('ありえない：成功との順番'), m: { タブ: T, 状況: ['as_is', 'changed', 'overlap', 'left', 'tabswitch', 'during_head'], 順番: BA }, impossible: NO_ORDER_FOR_STORIES },
+    { name: n('そのまま・人が変わった・離れた・タブを替えた×成功なし'), m: { タブ: T, 状況: PLAIN4, 順番: ['none'] } },
+    { name: n('重なった×続き×成功なし'), m: { タブ: T, 状況: ['overlap'], 読み方: ['more'], 順番: ['none'] } },
     {
       name: n('ありえない：重なった×続き以外'),
-      m: { タブ: T, 状況: ['overlap'], 読み方: ['open', 'head', 'moreFailHead'] },
+      m: { タブ: T, 状況: ['overlap'], 読み方: ['open', 'head', 'moreFailHead'], 順番: ['none'] },
       impossible:
-        '物語には「戻す」がなく、先頭からの読み直しを重ねて始められるのは「続きを待っている間に『先頭から読み直す』を押す」形だけ（先頭から読んでいる間は押せず、最初の読み込みの間にはボタンがない）',
+        '押せない：物語には「戻す」がなく、先頭からの読み直しを重ねて始められるのは「続きを待っている間に『先頭から読み直す』を押す」形だけ（先頭から読んでいる間は押せず、最初の読み込みの間にはボタンがない）',
     },
-    { name: n('離れた×全部の読み方×成功・失敗・札切れ×成功なし'), m: { タブ: T, 状況: ['left'], 読み方: ALL_M, 結果: ALL_R, 順番: ['none'] } },
-    { name: n('ありえない：離れた×成功との順番'), m: { タブ: T, 状況: ['left'], 読み方: ALL_M, 結果: ALL_R, 順番: BA }, impossible: NO_ORDER_FOR_STORIES },
-    { name: n('タブを替えた×全部の読み方×成功・失敗×成功なし'), m: { タブ: T, 状況: ['tabswitch'], 読み方: ALL_M, 結果: RES2, 順番: ['none'] } },
-    { name: n('ありえない：タブを替えた×成功との順番'), m: { タブ: T, 状況: ['tabswitch'], 読み方: ALL_M, 結果: RES2, 順番: BA }, impossible: NO_ORDER_FOR_STORIES },
+    { name: n('読み直し中の続き×続き×成功なし'), m: { タブ: T, 状況: ['during_head'], 読み方: ['more'], 順番: ['none'] } },
+    { ...DURING_OTHERS(T, n), m: { タブ: T, 状況: ['during_head'], 読み方: ['open', 'head', 'moreFailHead'], 順番: ['none'] } },
+    LOGIN_ROW(T, n),
     {
-      name: n('ありえない：タブを替えた×札切れ'),
-      m: { タブ: T, 状況: ['tabswitch'], 読み方: ALL_M, 結果: ['expired'] },
-      impossible: '札切れはログイン画面へ移る。「そのまま×札切れ」のマスで確かめる（リベンジ待ちの同じ行と同じ理由）',
+      name: n('ありえない：全件外して空（物語は外す道がない）'),
+      m: { タブ: T, 状況: ['emptied', 'emptied_left'] },
+      impossible:
+        '押せない：物語には外す道がない（読むだけの一覧。設計書 2.3 節「物語の 1 行」）ので、利用者の操作で 0 件にならない。サーバーが「0 件・続きあり」を返したときの画面は、mine-empty-more.test.ts が物語でも確かめる',
     },
-    { name: n('読み直し中の続き×続き×成功・失敗×成功なし'), m: { タブ: T, 状況: ['during_head'], 読み方: ['more'], 結果: RES2, 順番: ['none'] } },
-    {
-      name: n('ありえない：読み直し中の続き×続き×成功との順番・札切れ'),
-      m: { タブ: T, 状況: ['during_head'], 読み方: ['more'], 結果: ALL_R, 順番: BA },
-      impossible: '読み直している間の「もっと見る」は押せず、続きの要求を送らない。物語には成功の順番もない',
-    },
-    {
-      name: n('ありえない：読み直し中の続き×続き×札切れ×成功なし'),
-      m: { タブ: T, 状況: ['during_head'], 読み方: ['more'], 結果: ['expired'], 順番: ['none'] },
-      impossible: '読み直し中の続きは要求を送らないので、続きの札切れがない',
-    },
-    {
-      name: n('ありえない：読み直し中の続き×続き以外'),
-      m: { タブ: T, 状況: ['during_head'], 読み方: ['open', 'head', 'moreFailHead'] },
-      impossible: '読み直し中の続きは、読み方が「続き」のときだけ（リベンジ待ちの同じ行と同じ理由）',
-    },
-    {
-      name: n('ありえない：同じ画面のまま別の人がログイン'),
-      m: { タブ: T, 状況: ['login'] },
-      impossible: '同じ画面のままログインする道が製品にない（ログインは別のルートへ移って行うので部品が外れる＝「離れた」）',
-    },
-    { name: n('ありえない：全件外して空（物語は外す道がない）'), m: { タブ: T, 状況: ['emptied', 'emptied_left'] }, impossible: "物語には外す道がない（読むだけの一覧。設計書 2.3 節「物語の 1 行」）ので、利用者の操作で 0 件にならない。サーバーが「0 件・続きあり」を返したときの画面は、mine-empty-more.test.ts が物語でも確かめる" },
   ]
 }
 const ROWS: Row[] = [...revengeRows(), ...storiesRows()]
@@ -258,13 +162,13 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
   })
 
   it('ありえないマスと実際に確かめるマスの数（ちょうど）。ありえない行には、どれも理由がある（空でない）', () => {
-    // リベンジ待ち：そのまま 8＋12＋4・人が変わった 8・重なった 6・離れた 12・タブを替えた 8＋12・読み直し中の続き 2 ＝ 72。
-    // 物語：順番が none だけ：そのまま 8＋4・人が変わった 8・重なった（続きだけ）2・離れた 12・タブを替えた 8・読み直し中の続き 2 ＝ 44
-    // さらにリベンジ待ちは、全件外して空（続きあり）3＋離れた 3 ＝ 78。物語は、外す道がないのでありえない（mine-empty-more.test.ts が手書きの場面で確かめる）
-    expect(realCells.filter((c) => c.タブ === 'revenge')).toHaveLength(78)
-    expect(realCells.filter((c) => c.タブ === 'stories')).toHaveLength(44)
-    expect(realCells).toHaveLength(122)
-    expect(impossible.size).toBe(526)
+    // リベンジ待ち（mine-list-matrix.test.ts の 1 タブと同じ）：そのまま・人が変わった・離れた・タブを替えた 各 30 ＝ 120・重なった 27・読み直し中の続き 9・全件外して空 72 ＝ 228。
+    // 物語（順番は none だけ）：そのまま・人が変わった・離れた・タブを替えた 各 12（読み方 4×結果 3）＝ 48・重なった（続きだけ）3・読み直し中の続き 3 ＝ 54。
+    // 物語の全件外して空は、外す道がないのでありえない（mine-empty-more.test.ts が手書きの場面で確かめる）
+    expect(realCells.filter((c) => c.タブ === 'revenge')).toHaveLength(228)
+    expect(realCells.filter((c) => c.タブ === 'stories')).toHaveLength(54)
+    expect(realCells).toHaveLength(282)
+    expect(impossible.size).toBe(366)
     for (const r of ROWS.filter((x) => x.impossible)) expect(r.impossible!.trim().length, `${r.name} の理由`).toBeGreaterThan(20)
     expect(ROWS.filter((r) => r.impossible).every((r) => r.name.includes('ありえない'))).toBe(true)
     expect(ROWS.filter((r) => !r.impossible).every((r) => !r.name.includes('ありえない'))).toBe(true)
@@ -278,9 +182,13 @@ describe('全マスの表：軸と行（検査の部品と表そのものの確�
         else expect(n, `${axis}=${v}`).toBeGreaterThan(0)
       }
     expect(realCells.filter((c) => c.タブ === 'stories' && c.順番 !== 'none'), '物語に成功との順番のマスはない').toEqual([])
-    expect(realCells.filter((c) => c.タブ === 'revenge' && c.順番 !== 'none')).toHaveLength(24)
-    expect(realCells.filter((c) => c.タブ === 'revenge' && c.読み方 === 'open' && c.順番 !== 'none')).toEqual([])
-    expect(realCells.filter((c) => c.タブ === 'stories' && c.状況 === 'overlap').map((c) => c.読み方), '物語の重なりは、続きを待っている間だけ').toEqual(['more', 'more'])
+    // リベンジ待ちの順番あり：4 つの状況 72・重なった 18・読み直し中の続き 6・全件外して空 48 ＝ 144
+    expect(realCells.filter((c) => c.タブ === 'revenge' && c.順番 !== 'none')).toHaveLength(144)
+    expect(
+      realCells.filter((c) => c.タブ === 'revenge' && c.読み方 === 'open' && c.順番 !== 'none').every((c) => c.状況 === 'emptied' || c.状況 === 'emptied_left'),
+      '「開く」の成功との順番は、全件外して空のときだけ（最初の読み込みの間は押せない）',
+    ).toBe(true)
+    expect(realCells.filter((c) => c.タブ === 'stories' && c.状況 === 'overlap').map((c) => c.読み方), '物語の重なりは、続きを待っている間だけ').toEqual(['more', 'more', 'more'])
   })
 })
 
@@ -291,7 +199,11 @@ const unauthorized = { code: 'unauthorized', detail: MSG.unauthorized }
 async function assertRevengeCell(c: Cell, del404 = false) {
   const tab = c.タブ as MineTab
   // 全件外して空・続きあり：20 件を全部外し、続きを自動で読む（部品は testing/mineEmptyScenes.ts。4 つのタブで同じ）
-  if (c.状況 === 'emptied' || c.状況 === 'emptied_left') return runEmptied(tab, c.結果 === 'ok' ? 'ok' : c.結果 === 'fail' ? 'fail' : 'expired', c.状況 === 'emptied_left')
+  if (c.状況 === 'emptied' || c.状況 === 'emptied_left')
+    return runEmptied(tab, c.結果 === 'ok' ? 'ok' : c.結果 === 'fail' ? 'fail' : 'expired', c.状況 === 'emptied_left', {
+      read: c.読み方 as 'open' | 'more' | 'head' | 'moreFailHead',
+      order: c.順番 as 'none' | 'before' | 'after',
+    })
   const otherTab: MineTab = 'staples'
   const [m, r, st, o] = [c.読み方, c.結果, c.状況, c.順番]
   const w = mineWorld()
@@ -301,9 +213,12 @@ async function assertRevengeCell(c: Cell, del404 = false) {
   const target = newest[0] // 1 ページ目のいちばん上の行（外す・戻すの相手。リベンジ待ちだけ）
   const headReads = () => tabReads(w.api, tab).filter((q) => q.query.before === undefined).length
   const stray = (ctx: Awaited<ReturnType<typeof openMe>>) => [...new Set([...strayMeMessages(ctx), ...strayRevengeMessages(ctx)])]
+  // 読み直し中の続き × 順番・札切れは、ほかの状況と同じ流れで流す（止めるのは先頭からの読み直し。「もっと見る」は押しても送らない）。期待は「先頭から」の読み方と同じ
+  const during = st === 'during_head'
+  const mm = during ? 'head' : m
 
-  // ---- 読み直し中の続き（先頭からの読み直しと続きの両方を止める）
-  if (st === 'during_head') {
+  // ---- 読み直し中の続き × 成功・失敗 × 順番なし（先頭からの読み直しと続きの両方を止める。目印がずれる場面も見る）
+  if (during && o === 'none' && r !== 'expired') {
     const ctx = await openMe(w, tab)
     const gHead = w.api.hold(isTabHeadRead(tab))
     const gMore = w.api.hold(isTabMoreRead(tab))
@@ -347,6 +262,18 @@ async function assertRevengeCell(c: Cell, del404 = false) {
     gate = w.api.hold(isTabHeadRead(tab))
     await ctx.router.push(mePath(tab))
     await settle(6)
+  } else if (during) {
+    // 読み直し中の続き：先頭からの読み直しを止め、「もっと見る」を押す（読み直している間は押せず、続きを送らない）
+    ctx = await openMe(w, tab)
+    gate = w.api.hold(isTabHeadRead(tab))
+    const gMore = w.api.hold(isTabMoreRead(tab))
+    click(needReload(ctx))
+    await settle(6)
+    expect(isDisabled(needMore(ctx)), '読み直している間は「もっと見る」を押せない').toBe(true)
+    click(needMore(ctx))
+    await settle(4)
+    expect(gMore.pending, '続きの要求は送らない').toBe(0)
+    gMore.remove()
   } else {
     ctx = await openMe(w, tab)
     if (needRestore) await dismissRow(ctx, target) // 戻すの一言を出しておく
@@ -370,7 +297,9 @@ async function assertRevengeCell(c: Cell, del404 = false) {
   // 返事（成功）の中身：読み始めた時点の中身（外す・戻すの成功より古い）
   const stale = tabBody(w.api, tab, w.me, held.query.before)
   // 順番の軸：もう気にしない（要求は止めておき、返事の前か・あとかで成功を確定させる）。リベンジ待ちだけ
-  const del = o !== 'none' ? await pressDismissHeld(ctx, w.api, target) : null
+  // 重なった × 先頭から は、2 本目の読み直しを始めるために target を外して戻すので、順番の「もう気にしない」は次の行に押す
+  const delTarget = needRestore ? newest[1] : target
+  const del = o !== 'none' ? await pressDismissHeld(ctx, w.api, delTarget) : null
 
   // ---- 状況
   if (st === 'changed') await logoutInPlace(ctx)
@@ -388,6 +317,7 @@ async function assertRevengeCell(c: Cell, del404 = false) {
     await settle(10)
     expect(meRows(ctx, tab), '前提：あとから始まった先頭からの読み直しの結果').toEqual(tabHead(w.api, tab, w.me, 20))
   }
+  const overlapRows = st === 'overlap' ? meRows(ctx, tab) : []
 
   // ---- 返事（順番「あと」は、外すの成功を先に確定させる）
   const readsBefore = tabReads(w.api, tab).length
@@ -414,14 +344,15 @@ async function assertRevengeCell(c: Cell, del404 = false) {
   const headsAfterAnswer = headReads() - headsBeforeAnswer
 
   // ---- 期待
-  // 札切れ（取り直しもだめ）：ログイン画面へ（戻る先は fullPath）。読み直しを繰り返さない。離れたあとなら、動かさない
-  if (r === 'expired') {
+  // 札切れ（取り直しもだめ）：ログイン画面へ（戻る先は fullPath＝タブを替えていれば、いま見えているタブ）。読み直しを繰り返さない。離れたあとなら、動かさない。
+  // 追い越された返事（重なった）の札切れも、ログイン画面へ（S34）。人が変わった（ログアウトを押した）あとの 401 は、前の人の札の返事なので札切れにしない（下の「人が変わった」）
+  if (r === 'expired' && st !== 'changed') {
     if (st === 'left') {
       expect(ctx.pathname(), '離れたあとの札切れで、ログイン画面へ動かさない').toBe(urlOf(w.r2))
       expect(meTraceCount(ctx)).toBe(0)
     } else {
       expect(ctx.pathname()).toBe('/login')
-      expect(ctx.query().redirect, '戻る先は同じ /me?tab=…').toBe(mePath(tab))
+      expect(ctx.query().redirect, '戻る先は、いま見えている /me?tab=…').toBe(mePath(st === 'tabswitch' ? otherTab : tab))
     }
     const settled = tabReads(w.api, tab).length
     await settle(20)
@@ -432,8 +363,10 @@ async function assertRevengeCell(c: Cell, del404 = false) {
   }
 
   if (st === 'changed') {
+    // 人が変わった：前の人の行・返事（成功も失敗も・札切れの 401 も）を出さない。ログイン画面へも動かさない（ログアウトを押したのは本人）
     expect(everyMeTrace(ctx), '前の人の行・一言が出ていない').toEqual([])
     expect(stray(ctx)).toEqual([])
+    expect(ctx.pathname(), '前の人の札の 401 で、ログイン画面へ動かさない').toBe('/me')
     return
   }
   if (st === 'left') {
@@ -441,19 +374,20 @@ async function assertRevengeCell(c: Cell, del404 = false) {
     expect(meTraceCount(ctx), '離れた先に /me の部品はない').toBe(0)
     expect(stray(ctx), '離れた先に、読み込みの失敗の言葉を混ぜない').toEqual([])
     expect(tabReads(w.api, tab), '返事のあとに読み直さない').toHaveLength(readsBefore)
-    // 対（A→B→A）：戻ると、新しい画面は最初の 20 件。離れたあとに届いた返事は混ざっていない
+    // 対（A→B→A）：戻ると、新しい画面はサーバーの先頭の 20 件（もう気にしないが成功していれば、その行はない）。離れたあとに届いた返事は混ざっていない
     await ctx.router.push(mePath(tab))
     await settle(10)
-    expect(meRows(ctx, tab)).toEqual(newest.slice(0, 20))
+    expect(meRows(ctx, tab)).toEqual(tabHead(w.api, tab, w.me, 20))
     return
   }
   if (st === 'overlap') {
-    expect(meRows(ctx, tab), '古い返事（成功も失敗も）を混ぜない。あとから始まった読み直しの結果のまま').toEqual(tabHead(w.api, tab, w.me, 20))
+    // 古い返事（成功も失敗も）を混ぜない。あとから始まった読み直しの結果のまま（順番の「もう気にしない」が成功していれば、その行だけを外す）
+    expect(meRows(ctx, tab), '重なった読み直しの結果から、外した行だけを除いたもの').toEqual(o === 'none' ? overlapRows : overlapRows.filter((id) => id !== delTarget))
     expect(panelHas(ctx, MINE_MORE_FAIL)).toBe(false)
     expect(panelHas(ctx, mineLoadFail(tab))).toBe(false)
     expect(retryBtns(ctx)).toHaveLength(0)
     if (needRestore) expect(meNote(ctx, tab, target), '戻した行の一言は消えている').toBeNull()
-    expect(meRows(ctx, tab)[0], needRestore ? '戻した行が先頭' : '先頭の行').toBe(needRestore ? target : newest[0])
+    if (needRestore) expect(meRows(ctx, tab)[0], '戻した行が先頭').toBe(target)
     return
   }
   if (st === 'tabswitch') {
@@ -466,7 +400,7 @@ async function assertRevengeCell(c: Cell, del404 = false) {
   }
 
   // ---- そのまま・タブを替えて戻した（もとのタブの返事は、もとのタブの状態に入っている）
-  const base = m === 'more' ? newest.slice(0, 40) : newest.slice(0, 20)
+  const base = mm === 'more' ? newest.slice(0, 40) : newest.slice(0, 20)
   const rows = meRows(ctx, tab)
   if (o === 'after') {
     expect(rows, '先頭から読み直し直した 1 ページ目（外した行を出さない）').toEqual(tabHead(w.api, tab, w.me, 20))
@@ -484,11 +418,11 @@ async function assertRevengeCell(c: Cell, del404 = false) {
   const without = (ids: number[]) => (removed ? ids.filter((id) => id !== target) : ids)
   expect(headsAfterAnswer, '読み直し直さない').toBe(0)
   if (r === 'ok') {
-    expect(rows, m === 'more' ? '続きの成功は行を足す' : '先頭からの成功は 20 件に閉じる').toEqual(without(base))
+    expect(rows, mm === 'more' ? '続きの成功は行を足す' : '先頭からの成功は 20 件に閉じる').toEqual(without(base))
     expect(panelHas(ctx, MINE_MORE_FAIL)).toBe(false)
     expect(panelHas(ctx, mineLoadFail(tab))).toBe(false)
     expect(retryBtns(ctx)).toHaveLength(0)
-  } else if (m === 'more') {
+  } else if (mm === 'more') {
     expect(rows, '続きの失敗は、すでに出した行を残す').toEqual(without(newest.slice(0, 20)))
     expect(panelHas(ctx, MINE_MORE_FAIL)).toBe(true)
     expect(retryBtns(ctx)).toHaveLength(1)
@@ -502,7 +436,7 @@ async function assertRevengeCell(c: Cell, del404 = false) {
   if (removed) {
     expect(rows).not.toContain(target)
     expect(w.api.isDismissed(target), 'サーバーでは外れている').toBe(true)
-    if (r === 'ok' || m === 'more') expect(restoreBtn(ctx, tab, target)).not.toBeNull()
+    if (r === 'ok' || mm === 'more') expect(restoreBtn(ctx, tab, target)).not.toBeNull()
   } else if (tab === 'revenge') {
     expect(w.api.isDismissed(target), '外していないので、サーバーは変わらない').toBe(false)
   }

@@ -112,7 +112,7 @@ function* product(axes: Axes): Generator<Cell> {
 const nameOf = (c: Cell) => Object.entries(c).map(([k, v]) => `${k}=${v}`).join(' ')
 const hits = (r: Row, c: Cell) => Object.entries(r.m).every(([k, vs]) => vs.includes(c[k]))
 
-type Tally = { cells: number; impossible: number; designCells: Set<string> }
+type Tally = { cells: number; impossibleCells: number; designCells: Set<string> }
 /**
  * 表を全部のマスに当てる。check(cell, 期待) は計画を比べる。返すのはマスの数・ありえない数・使った設計書のマス
  */
@@ -124,13 +124,13 @@ function runTable(title: string, axes: Axes, rows: Row[], check: (c: Cell, e: st
       for (const v of vs) expect(axes[k], `${title}：軸「${k}」に値「${v}」がない`).toContain(v)
     }
   const used = new Set<Row>()
-  const t: Tally = { cells: 0, impossible: 0, designCells: new Set() }
+  const t: Tally = { cells: 0, impossibleCells: 0, designCells: new Set() }
   for (const c of product(axes)) {
     t.cells++
     const imp = rows.filter((r) => r.impossible && hits(r, c))
     if (imp.length > 0) {
       imp.forEach((r) => used.add(r))
-      t.impossible++
+      t.impossibleCells++
       continue
     }
     const hit = rows.filter((r) => !r.impossible && hits(r, c))
@@ -161,10 +161,10 @@ const COOK_REPLY_AXES = {
 } as const
 const COOK_REPLY_ROWS: Row[] = [
   // ---- ありえない
-  { m: { W: ['here'], P: ['loggedOut', 'other', 'relogin'] }, impossible: '画面にいる＝送った人がログインしたままの同じ画面（same() が sameUser を含む）。ログインし直すにはログイン画面へ移るので部品が外れる' },
-  { m: { R: ['fail'], F: ['closed'] }, impossible: '😅 はフォームの「記録する」からだけ送る。送っている間、フォームは閉じない' },
-  { m: { K: ['yes'], R: ['good'] }, impossible: 'keepInput は 😅 のときだけ（send が result === fail で求める）' },
-  { m: { K: ['yes'], O: ['uncertain', 'certain', 'gone', 'expired'] }, impossible: 'keepInput は成功のときだけ（ほかの返事の settle には false を渡す）' },
+  { m: { W: ['here'], P: ['loggedOut', 'other', 'relogin'] }, impossible: '定義上ない：画面にいる＝送った人がログインしたままの同じ画面（same() が sameUser を含む）。ログインし直すにはログイン画面へ移るので部品が外れる' },
+  { m: { R: ['fail'], F: ['closed'] }, impossible: '製品にない道：😅 はフォームの「記録する」からだけ送る。送っている間、フォームは閉じない' },
+  { m: { K: ['yes'], R: ['good'] }, impossible: '製品にない道：keepInput は 😅 のときだけ（呼ぶ側の send が result === fail で求める）' },
+  { m: { K: ['yes'], O: ['uncertain', 'certain', 'gone', 'expired'] }, impossible: '製品にない道：keepInput は成功のときだけ（呼ぶ側は、ほかの返事の settle には false を渡す）' },
   // ---- 札切れ
   { d: [DEXP, CX], m: { O: ['expired'], P: ['other'] }, e: 'なにもしない' },
   // 😋 のときの 😅 の書きかけ：前の送信の結果が分からない札（B=true）なら、札を捨てず同じ札・「送った」で（指摘 3 の A）
@@ -277,8 +277,8 @@ const COOK_EDIT_ROWS: Row[] = [
 ]
 const COOK_STASH_AXES = { I: ['none', 'good', 'fail'], E: ['no', 'yes'], F: ['closed', 'empty', 'reasons', 'memo'] } as const // I＝この画面が送っている、E＝送っている（どの画面でも）
 const COOK_STASH_ROWS: Row[] = [
-  { m: { I: ['good', 'fail'], E: ['no'] }, impossible: 'この画面が送っていれば、アプリ全体の送信中の旗（isSending）も立っている' },
-  { m: { I: ['fail'], F: ['closed'] }, impossible: '😅 はフォームから送る。送っている間、フォームは閉じない' },
+  { m: { I: ['good', 'fail'], E: ['no'] }, impossible: '製品にない道：この画面が送っていれば、アプリ全体の送信中の旗（isSending）も立っている（送る所が両方を立てる）' },
+  { m: { I: ['fail'], F: ['closed'] }, impossible: '製品にない道：😅 はフォームから送る。送っている間、フォームは閉じない' },
   // 送っている間（I が good・fail）に離れる・隠れるが、書きかけがない（😋 だけ・フォームが空）：何も書き直さず、送る直前の「送っていない」のまま
   // （2026-11-21 にユーザーが決定＝PR #39 の見直しレビュー 2-1 の A。以前はこのマスを「書きかけのまま離れる」の行に当てていて、設計書の A の行の
   //  マスと食いちがっていた〔見直しレビュー G1〕）
@@ -292,7 +292,7 @@ const COOK_STASH_ROWS: Row[] = [
 ]
 const COOK_BEFORE_AXES = { R: ['good', 'fail'], F: ['closed', 'empty', 'reasons', 'memo'] } as const
 const COOK_BEFORE_ROWS: Row[] = [
-  { m: { R: ['fail'], F: ['closed'] }, impossible: '😅 はフォームから送る' },
+  { m: { R: ['fail'], F: ['closed'] }, impossible: '製品にない道：😅 はフォームから送る（送っている間、フォームは閉じない）' },
   { d: [DA, CH], m: { R: ['fail'] }, e: 'put:event/form/false holdKey' },
   { d: [DA, CH], m: { R: ['good'], F: WR }, e: 'put:event/form/false' },
   { d: [DA, CH], m: { R: ['good'], F: NW }, e: 'put:event/good/false' },
@@ -309,8 +309,8 @@ const tipOf = (t: string): TipNow =>
         : { cookId: 2, good: true, text: 'X', blank: false, sentBody: null, gone: false, sending: false } // 別の記録の成功の画面
 const TIP_REPLY_AXES = { O: COOK_REPLY_AXES.O, W: COOK_REPLY_AXES.W, P: COOK_REPLY_AXES.P, T: ['same', 'sent', 'blank', 'other'] } as const
 const TIP_REPLY_ROWS: Row[] = [
-  { m: { W: ['here'], P: ['loggedOut', 'other', 'relogin'] }, impossible: '画面にいる＝送った人がログインしたままの同じ画面（記録と同じ）' },
-  { m: { W: ['here'], T: ['other'] }, impossible: '画面にいる＝いまの欄が送った記録の欄（sendTip の same() が panel.cookId を見る）' },
+  { m: { W: ['here'], P: ['loggedOut', 'other', 'relogin'] }, impossible: '定義上ない：画面にいる＝送った人がログインしたままの同じ画面（記録と同じ）' },
+  { m: { W: ['here'], T: ['other'] }, impossible: '定義上ない：画面にいる＝いまの欄が送った記録の欄（sendTip の same() が panel.cookId を見る）' },
   // ---- 札切れ
   { d: [DEXP, CX], m: { O: ['expired'], P: ['other'] }, e: 'なにもしない' },
   { d: [DEXP, CH], m: { O: ['expired'], W: ['here'], T: ['same'] }, e: 'put:1/T2' },
@@ -365,8 +365,8 @@ const TIP_EDIT_ROWS: Row[] = [
 ]
 const TIP_STASH_AXES = { V: ['none', 'good', 'fail'], G: ['no', 'yes'], T: ['same', 'sent', 'blank'] } as const // V＝成功の画面（なし・😋・😅）、G＝その記録が 404
 const TIP_STASH_ROWS: Row[] = [
-  { m: { V: ['none', 'fail'], T: ['same', 'sent'] }, impossible: '😋 の成功の画面がなければコツ欄がない（欄の文は空のまま）' },
-  { m: { V: ['none', 'fail'], G: ['yes'] }, impossible: '404 の印は、😋 の成功の画面の記録で見る（goneTip と panel.cookId）' },
+  { m: { V: ['none', 'fail'], T: ['same', 'sent'] }, impossible: '定義上ない：😋 の成功の画面がなければコツ欄がない（欄の文は空のまま）' },
+  { m: { V: ['none', 'fail'], G: ['yes'] }, impossible: '定義上ない：404 の印は、😋 の成功の画面の記録で見る（goneTip と panel.cookId）。成功の画面がなければ印もない' },
   { d: [DLEAVE, CL], m: { V: ['none', 'fail'] }, e: 'なにもしない' },
   { d: [DLEAVE, CL], m: { V: ['good'], G: ['yes'] }, e: 'なにもしない' },
   { d: [DLEAVE, CL], m: { V: ['good'], G: ['no'], T: ['blank', 'sent'] }, e: 'なにもしない' },
@@ -374,7 +374,7 @@ const TIP_STASH_ROWS: Row[] = [
 ]
 const TIP_BEFORE_AXES = { T: ['same', 'sent', 'blank'] } as const
 const TIP_BEFORE_ROWS: Row[] = [
-  { m: { T: ['blank'] }, impossible: '空のコツは送らない（sendTip の checkCookText が止める）' },
+  { m: { T: ['blank'] }, impossible: '定義上ない：空のコツは送らない（sendTip の checkCookText が送る前に止める。送ったあとの出来事にならない）' },
   { d: [DA, CH], m: { T: ['same'] }, e: 'put:1/T2 holdTip' },
   { d: [DA, CH], m: { T: ['sent'] }, e: 'put:1/T holdTip' },
 ]
@@ -400,11 +400,11 @@ const ALL_TABLES: Array<[string, Axes, Row[]]> = [
 ]
 /** 全部の表を、計画を比べずに数える（マスの数・ありえない数・使った設計書のマス） */
 function tallyAll() {
-  const totals = { cells: 0, impossible: 0, design: new Set<string>() }
+  const totals = { cells: 0, impossibleCells: 0, design: new Set<string>() }
   for (const [name, axes, rows] of ALL_TABLES) {
     const t = runTable(name, axes, rows, () => undefined)
     totals.cells += t.cells
-    totals.impossible += t.impossible
+    totals.impossibleCells += t.impossibleCells
     t.designCells.forEach((d) => totals.design.add(d))
   }
   return totals
@@ -502,9 +502,9 @@ describe('設計書の状態の組み合わせ表と 1 対 1', () => {
     for (const o of Object.keys(OUTSIDE)) expect(all.has(o), `OUTSIDE のマスが設計書にない：${o}`).toBe(true)
     for (const d of all) expect(totals.design.has(d) || d in OUTSIDE, `設計書のマスが、表の行にも OUTSIDE にもない：${d}`).toBe(true)
     // 数（報告用。変えたら設計書・報告の数も直す）
-    expect({ cells: totals.cells, impossible: totals.impossible, design: all.size, rowsCover: totals.design.size, outside: Object.keys(OUTSIDE).length, xRows: ALL_TABLES.reduce((n, [, , rows]) => n + rows.filter((r) => r.x).length, 0) }).toEqual({
+    expect({ cells: totals.cells, impossibleCells: totals.impossibleCells, design: all.size, rowsCover: totals.design.size, outside: Object.keys(OUTSIDE).length, xRows: ALL_TABLES.reduce((n, [, , rows]) => n + rows.filter((r) => r.x).length, 0) }).toEqual({
       cells: 2168,
-      impossible: 1436,
+      impossibleCells: 1436,
       design: 33,
       rowsCover: 25, // 「開き直す」の 1 マスを、行から OUTSIDE に移した（見直しレビュー G2）
       outside: 8,

@@ -7,6 +7,7 @@ import { settle, click, isDisabled, squash } from './testing/harness'
 import { FAVORITE_LIMIT_DETAIL, MSG, isFavoriteChange, isDetailGet } from './testing/fakeApi'
 import { sectionOf, matrixAxesAfter } from './testing/tipsDoc'
 import { crossProduct, classify, type Cell, type Row } from './testing/matrixRows'
+import { describeNeverProofs } from './testing/neverProofs'
 import { alertText, switchUser, urlOf, BAD_VALUES, UNSURE_WORD } from './testing/mineScenes'
 import {
   openFavorite, needFavBtn, isFavPressed, favCountText, countText, shownFavMessages, favRequests, TITLE_R1, type FavInit,
@@ -39,22 +40,23 @@ const ROWS: Row[] = [
   {
     name: 'ありえない：同じ画面のまま別の人がログイン',
     m: { 状況: ['login'] },
-    impossible: 'ログインはログイン画面（別のルート）で行うので、部品が外れる＝「離れた」。同じ画面のままログインする道は製品にない',
+    impossible: '製品にない道：ログインはログイン画面（別のルート）で行うので、部品が外れる＝「離れた」。同じ画面のままログインする道はない',
   },
   {
     name: 'ありえない：押している（on）のに付ける',
     m: { 状況: PLAY, 出来事: ['put'], 最初の状態: ['on'] },
-    impossible: '押している（aria-pressed が真）ボタンを押すと、外す側（DELETE）を送る。付ける向きは最初の状態で決まる',
+    impossible: '定義上ない：押している（aria-pressed が真）ボタンを押すと、外す側（DELETE）を送る。出来事（付ける・外す）は最初の状態で決まる',
   },
   {
     name: 'ありえない：押していない（off・bad・nokey）のに外す',
     m: { 状況: PLAY, 出来事: ['delete'], 最初の状態: ['off', 'bad', 'nokey'] },
-    impossible: '形が外れた値・キーなしは「押していない」扱いなので、押すと付ける側（PUT）を送る',
+    impossible: '定義上ない：形が外れた値・キーなしは「押していない」扱いなので、押すと付ける側（PUT）を送る。出来事は最初の状態で決まる',
   },
   {
     name: 'ありえない：外すの 429',
     m: { 状況: PLAY, 出来事: ['delete'], 最初の状態: ['on'], 結果: ['429'] },
-    impossible: '外す道は上限で断らない（api-design-stage3.md の 5 節。偽のサーバーの changeMine の DELETE もいつも 204＝fakeApi-social.test.ts）',
+    impossible: '返らない：外す道は上限で断らない（api-design-stage3.md の 5 節。偽のサーバーの changeMine の DELETE もいつも 204＝fakeApi-social.test.ts）',
+    never: { road: 'DELETE /api/recipes/{id}/favorite', status: [429] },
   },
   ...AXES.結果.map((r): Row => ({ name: `付ける×${r}`, m: { 状況: PLAY, 出来事: ['put'], 最初の状態: ['off', 'bad', 'nokey'], 結果: [r] } })),
   ...AXES.結果.filter((r) => r !== '429').map((r): Row => ({ name: `外す×${r}`, m: { 状況: PLAY, 出来事: ['delete'], 最初の状態: ['on'], 結果: [r] } })),
@@ -64,7 +66,9 @@ const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
 const result = classify(cells, ROWS)
 const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const realCells = cells.filter((c) => !impossible.has(label(c)))
-const runs = realCells.flatMap((c) =>
+// 「返らない」の主張は、本物のサーバーの一覧（backend/testdata/road_statuses.json）と突き合わせる（条件なしなので、偽のサーバーで流す分はない）
+describeNeverProofs('お気に入りの全マスの表', ROWS, {})
+const runs =realCells.flatMap((c) =>
   c.最初の状態 === 'bad' ? BAD_VALUES.map((v) => ({ name: `${label(c)}（${JSON.stringify(v)}）`, c, v })) : [{ name: label(c), c, v: undefined as unknown }],
 )
 
