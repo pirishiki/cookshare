@@ -10,6 +10,8 @@ import { freshSignalIds } from '../listSignal'
 import { REVENGE_EMOJI, REVENGE_LABEL, kindOf } from '../tipText'
 import RecipePhoto from '../components/RecipePhoto.vue'
 import { validPhoto } from '../photo'
+import { isCount } from '../toggleCount'
+import { favoriteCountCard } from '../socialText'
 import { createPhotoLedger } from '../photoLedger'
 import { createPhotoRetry } from '../photoRetry'
 import { ApiError } from '../session'
@@ -29,6 +31,8 @@ type Item = {
   kind?: unknown
   /** 3-5：写真。壊れた値も来うるので unknown（表示の部品が形を確かめる） */
   photo?: unknown
+  /** 3-4：お気に入りの数（そのつど数えた数）。壊れた値も来うるので unknown（favoriteMark が確かめる） */
+  favorites?: unknown
 }
 type ListRes = { items: Item[]; nextBefore: string | null }
 type HeadResult = 'ok' | 'fail' | 'stale'
@@ -111,13 +115,15 @@ const versionMark = (x: Item) => x.isArrangement === true
  * 真なら青紫の「🔁 リベンジ版」を、橙の「🌱 アレンジ版」の代わりに出す（両方は出さない）。null・ない・知らない値は今までの出し方（版の印）
  */
 const revengeMark = (x: Item) => kindOf(x.kind) === 'revenge'
+/** ♡ の数の印（3-4。screen-design-social.md の 1 節「一覧のカード」）：1 以上の整数のときだけその数、ほかは 0（印なし。0・形が外れた値は出さない） */
+const favoriteMark = (x: Item) => (isCount(x.favorites) && x.favorites >= 1 ? x.favorites : 0)
 
 // ---- 比べる値（screen-design-arrange.md 9 節の「比べる値」） ----
 // 表示する値の全部。日時は秒までしかないので、同じ秒の中で直されても気づけるよう、表示する項目も比べる。
 // 項目の境目があいまいにならないよう JSON の形にする（タイトルに : や | があっても、別の内容が同じ文字にならない）
 const shownValues = (xs: Item[]) =>
   JSON.stringify(
-    xs.map((x) => [x.id, x.updatedAt, x.title, x.authorDisplayName, x.ingredientCount, countMark(x), versionMark(x), revengeMark(x), validPhoto(x.photo)?.url ?? null]),
+    xs.map((x) => [x.id, x.updatedAt, x.title, x.authorDisplayName, x.ingredientCount, countMark(x), versionMark(x), revengeMark(x), validPhoto(x.photo)?.url ?? null, favoriteMark(x)]),
   )
 /**
  * 帯のために比べる値。新しい順・更新順は表示する値の全部、アレンジが多い順は「id・件数の印・版の印」の並びだけ
@@ -562,6 +568,8 @@ const moreBusy = computed(() => moreState.value === 'loading' || reloading.value
             <span v-if="countMark(r) > 0" class="card-mark"><span aria-hidden="true">🌱</span> アレンジ {{ countMark(r) }} 件</span>
           </span>
           <span class="card-meta">{{ r.authorDisplayName }}／材料 {{ r.ingredientCount }} 点／{{ dateLabel(r) }}</span>
+          <!-- ♡ の数（見せるだけ。押す場所は詳細だけ＝S1。0・形が外れた値は出さない） -->
+          <span v-if="favoriteMark(r) > 0" class="card-favorites">{{ favoriteCountCard(favoriteMark(r)) }}</span>
         </RouterLink>
       </li>
     </ul>

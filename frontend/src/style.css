@@ -1022,6 +1022,11 @@ fieldset.plain > .drag-hint + .rows {
 .mine-btn[aria-pressed='true']::before {
   content: '✓ ' / '';
 }
+/* 一覧のカードの ♡ の数（3-4。見せるだけ・小さく） */
+.card-favorites {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
 /* ♡ の数と、読み直しの失敗の小さな一言（3-4。screen-design-social.md の 1 節）。帯にしない。文字色は本文と同じ系統の --muted（暗い色でもコントラストを保つ） */
 .mine-count {
   font-size: 0.95rem;
