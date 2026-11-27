@@ -301,7 +301,7 @@ func (a *App) listTips(w http.ResponseWriter, r *http.Request, recipeID int64) {
 func (a *App) readTips(recipeID, viewer int64, hasBefore int, beforeN, beforeID int64) (items []tipItemJSON, recipeFound bool, err error) {
 	tx, err := a.store.db.Begin()
 	if err != nil {
-		return nil, false, err
+		return nil, false, stageErr("読み取りの開始", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // 読み取りだけ。Rollback の失敗は結果に影響しない
 	var one int
@@ -331,7 +331,7 @@ func (a *App) readTips(recipeID, viewer int64, hasBefore int, beforeN, beforeID 
 		}
 		items = append(items, it)
 	}
-	return items, true, rows.Err()
+	return items, true, stageErr("途中でエラー", rows.Err())
 }
 
 // ---------------------------------------------------------------------------
@@ -415,7 +415,7 @@ func (a *App) listReceived(w http.ResponseWriter, r *http.Request) {
 func (a *App) readReceived(query string, args ...any) ([]receivedItemJSON, error) {
 	rows, err := a.store.db.Query(query, args...)
 	if err != nil {
-		return nil, err
+		return nil, stageErr("一覧の問い合わせ", err)
 	}
 	defer rows.Close()
 	items := []receivedItemJSON{}
@@ -426,5 +426,5 @@ func (a *App) readReceived(query string, args ...any) ([]receivedItemJSON, error
 		}
 		items = append(items, it)
 	}
-	return items, rows.Err()
+	return items, stageErr("途中でエラー", rows.Err())
 }

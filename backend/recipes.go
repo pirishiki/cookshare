@@ -1063,8 +1063,8 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 	// 親が NULL のとき「偽 AND NULL」は偽になるので、値は 0 か 1 で NULL にならない
 	const cols = `SELECT ` + recipeCardColumns + `
 	                FROM recipes r JOIN users u ON u.id = r.user_id`
-	var rows *sql.Rows
-	var err error
+	var query string
+	var args []any
 	switch {
 	case byArranged:
 		// アレンジが多い順の目印は「子の数-id」。数字だけの目印（作成順の形）は、形が合わないので 400
@@ -1078,7 +1078,7 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 			hasBefore, beforeCount, beforeID = 1, c, id
 		}
 		// ?1〜?4（arrangedListQuery の説明）。①は（子の数, id）が目印より前、②は目印の子の数が 0 のときだけ id で絞る
-		rows, err = a.store.db.Query(arrangedListQuery, hasBefore, beforeCount, beforeID, pageSize+1)
+		query, args = arrangedListQuery, []any{hasBefore, beforeCount, beforeID, pageSize + 1}
 	case byUpdated:
 		// 更新順の目印は「秒-id」。数字だけの目印（作成順の形）・表せる最後の秒より先は、形が合わないので 400
 		hasBefore, beforeTS, beforeID := 0, "", int64(0)
@@ -1092,10 +1092,10 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 		}
 		// (updated_at, id) の組で「目印より前」を選ぶ。同じ秒が何件あっても、id で続きが決まるので、
 		// 飛ばし・重複が出ない。updated_at は決まった形の文字（UTC・秒まで）なので、文字の大小が時刻の大小と同じ
-		rows, err = a.store.db.Query(cols+`
+		query, args = cols+`
 		  WHERE (? = 0 OR (r.updated_at, r.id) < (?, ?))
 		  ORDER BY r.updated_at DESC, r.id DESC
-		  LIMIT ?`, hasBefore, beforeTS, beforeID, pageSize+1)
+		  LIMIT ?`, []any{hasBefore, beforeTS, beforeID, pageSize + 1}
 	default:
 		var before int64
 		if found {
@@ -1106,18 +1106,14 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 			}
 			before = n
 		}
-		rows, err = a.store.db.Query(cols+`
+		query, args = cols+`
 		  WHERE (? = 0 OR r.id < ?)
 		  ORDER BY r.id DESC
-		  LIMIT ?`, before, before, pageSize+1)
+		  LIMIT ?`, []any{before, before, pageSize + 1}
 	}
+	items, err := a.readRecipeList(query, args...)
 	if err != nil {
 		serverError(w, "一覧の読み出しに失敗", err)
-		return
-	}
-	items, err := scanRecipeList(rows)
-	if err != nil {
-		serverError(w, "一覧の行の読み出しに失敗", err)
 		return
 	}
 
@@ -1142,8 +1138,12 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextBefore": next})
 }
 
-// scanRecipeList は、一覧の行を全部読んで rows を閉じる。この関数を抜けた時点で接続は返っている（接続を持ったまま返事を書かない）
-func scanRecipeList(rows *sql.Rows) ([]recipeListItem, error) {
+// readRecipeList は、一覧を問い合わせて全部読む。この関数を抜けた時点で接続は返っている（接続を持ったまま返事を書かない）
+func (a *App) readRecipeList(query string, args ...any) ([]recipeListItem, error) {
+	rows, err := a.store.db.Query(query, args...)
+	if err != nil {
+		return nil, stageErr("一覧の問い合わせ", err)
+	}
 	defer rows.Close()
 	items := []recipeListItem{} // nil ではなく空の配列にして、JSON で null でなく [] にする
 	for rows.Next() {
@@ -1152,14 +1152,14 @@ func scanRecipeList(rows *sql.Rows) ([]recipeListItem, error) {
 		var ph listPhoto
 		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
 			&it.ChildCount, &it.IsArrangement, &revenge, &it.Favorites, &ph.key, &ph.w, &ph.h); err != nil {
-			return nil, err
+			return nil, stageErr("行の読み出し", err)
 		}
 		it.Photo = ph.json()
 		// アレンジ版か（isArrangement。親が自分の壊れた行は偽）は、詳細の「親があるか」と同じ決め方なので、そのまま使う
 		it.Kind = arrangeKind(it.IsArrangement, revenge)
 		items = append(items, it)
 	}
-	return items, rows.Err()
+	return items, stageErr("途中でエラー", rows.Err())
 }
 
 // ---------------------------------------------------------------------------

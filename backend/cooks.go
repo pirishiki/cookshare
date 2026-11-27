@@ -533,7 +533,7 @@ func (a *App) readMyCooks(userID, recipeID int64) ([]cookJSON, error) {
 	rows, err := a.store.db.Query(`SELECT id, recipe_id, result, reasons, note, created_at FROM cooks
 		WHERE user_id = ? AND recipe_id = ? ORDER BY id DESC LIMIT ?`, userID, recipeID, maxCooksMine)
 	if err != nil {
-		return nil, err
+		return nil, stageErr("一覧の問い合わせ", err)
 	}
 	defer rows.Close()
 	list := []cookJSON{}
@@ -541,12 +541,12 @@ func (a *App) readMyCooks(userID, recipeID int64) ([]cookJSON, error) {
 		var c cookJSON
 		var reasons string
 		if err := rows.Scan(&c.ID, &c.RecipeID, &c.Result, &reasons, &c.Note, &c.CreatedAt); err != nil {
-			return nil, err
+			return nil, stageErr("行の読み出し", err)
 		}
 		c.Reasons = splitReasons(reasons)
 		list = append(list, c)
 	}
-	return list, rows.Err()
+	return list, stageErr("途中でエラー", rows.Err())
 }
 
 // deleteCook は、本人の記録を消す。ほかの人の記録・ない記録は 404（あるかを教えない）。

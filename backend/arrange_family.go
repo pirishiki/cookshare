@@ -73,7 +73,9 @@ type familyMember struct {
 // ---------------------------------------------------------------------------
 
 func (a *App) getRecipeFamily(w http.ResponseWriter, id int64) {
-	f, found, err := a.loadFamily(w, id)
+	var logs heldLogs
+	f, found, err := a.loadFamily(id, &logs)
+	logs.flush(w) // loadFamily を抜けたので、接続は返っている（途中で失敗しても、ためた行は出す）
 	if err != nil {
 		serverError(w, "家系図の作成に失敗", err)
 		return
@@ -87,7 +89,7 @@ func (a *App) getRecipeFamily(w http.ResponseWriter, id int64) {
 
 // loadFamily は、家系図を 1 つの読み取りのトランザクションで作る（書いている途中の別の要求と混ざった、ちぐはぐな状態を返さない。FM13）。
 // 中では tx だけを使う（接続が 1 本なので、db を使うと止まる）。focus がない番号は found=false（404）
-func (a *App) loadFamily(w http.ResponseWriter, focusID int64) (familyJSON, bool, error) {
+func (a *App) loadFamily(focusID int64, logs *heldLogs) (familyJSON, bool, error) {
 	tx, err := a.store.db.Begin()
 	if err != nil {
 		return familyJSON{}, false, err
@@ -99,7 +101,7 @@ func (a *App) loadFamily(w http.ResponseWriter, focusID int64) (familyJSON, bool
 	report := func(id int64, what string) {
 		if !broken[id] {
 			broken[id] = true
-			reqLogger(w).Error("壊れたアレンジの行（"+what+"）", "recipe_id", id)
+			logs.add("壊れたアレンジの行（"+what+"）", "recipe_id", id)
 		}
 	}
 

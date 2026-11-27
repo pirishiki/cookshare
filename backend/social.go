@@ -410,7 +410,7 @@ func (a *App) listComments(w http.ResponseWriter, r *http.Request, recipeID int6
 func (a *App) readComments(recipeID, before, viewer int64) (items []commentJSON, found bool, err error) {
 	tx, err := a.store.db.Begin()
 	if err != nil {
-		return nil, false, err
+		return nil, false, stageErr("読み取りの開始", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // 読み取りだけ。Rollback の失敗は結果に影響しない
 	var one int
@@ -434,7 +434,7 @@ func (a *App) readComments(recipeID, before, viewer int64) (items []commentJSON,
 		}
 		items = append(items, c)
 	}
-	return items, true, rows.Err()
+	return items, true, stageErr("途中でエラー", rows.Err())
 }
 
 // ---------------------------------------------------------------------------

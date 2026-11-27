@@ -63,6 +63,35 @@ func setLogUser(r *http.Request, userID int64) {
 	}
 }
 
+// stageErr は、失敗した段の名前を付ける（500 のログで、始める前の失敗か、読んでいる途中の失敗かを分けられるように）。
+// err が nil なら nil のまま返す（nil を %w で包むと、nil でないエラーになる）
+func stageErr(stage string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s：%w", stage, err)
+}
+
+// heldLogs は、DB の接続を持つ関数が「あとで出す ERROR の行」をためる入れ物。接続を持つ関数はログを書かない
+// （ログの行き先が詰まると、1 本しかない接続を持ったまま待ち、全部の要求が止まる。決まりは conn_held_static_test.go）。
+// 呼び出し元は、読む関数を抜けて（接続が返って）から、成功でも失敗でも flush する
+type heldLogs []heldLog
+
+type heldLog struct {
+	msg   string
+	attrs []any
+}
+
+func (l *heldLogs) add(msg string, attrs ...any) {
+	*l = append(*l, heldLog{msg: msg, attrs: attrs})
+}
+
+func (l heldLogs) flush(w http.ResponseWriter) {
+	for _, e := range l {
+		reqLogger(w).Error(e.msg, e.attrs...)
+	}
+}
+
 // reqLogger は、ResponseWriter から、そのリクエストの logger を取り出す。
 // serverError・writeJSON は r を受け取らないので、包んだ ResponseWriter のほうから探す。
 // ミドルウェアを通っていない（テストが a.serve を直接呼ぶ等）ときは、全体の既定を使う

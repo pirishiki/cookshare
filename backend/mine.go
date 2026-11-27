@@ -546,7 +546,7 @@ func (a *App) readWaitingSnapshot(userID, before int64, limit int) ([]waitingJSO
 func (a *App) readMarked(k *markKind, userID int64, hasBefore int, beforeTS string, beforeID int64) ([]markedItemJSON, error) {
 	rows, err := a.store.db.Query(fmt.Sprintf(markedListQuery, k.table), userID, hasBefore, beforeTS, beforeID, pageSize+1)
 	if err != nil {
-		return nil, err
+		return nil, stageErr("一覧の問い合わせ", err)
 	}
 	defer rows.Close()
 	items := []markedItemJSON{} // 空でも null にせず []
@@ -562,5 +562,5 @@ func (a *App) readMarked(k *markKind, userID int64, hasBefore int, beforeTS stri
 		it.Kind = arrangeKind(it.IsArrangement, revenge)
 		items = append(items, it)
 	}
-	return items, rows.Err()
+	return items, stageErr("途中でエラー", rows.Err())
 }
