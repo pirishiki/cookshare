@@ -62,14 +62,15 @@ const IMPL: Record<string, string> = {
   '書くのを送っている間に離れた：結果が分からない': T.commentLeftMessage('unsure', TITLE),
   '書くのを送っている間に離れた：確かな失敗': T.commentLeftMessage('failed', TITLE),
   '消すのを送っている間に離れた：結果が分からない': T.commentDeleteLeftMessage(TITLE),
+  'コメントの送り直しで、前の文が届いていた': T.commentDifferent(TITLE),
 }
 
 describe('3-4 の画面の文言（設計書の表と 1 文字ずつ）', () => {
   const rows = docTable()
 
-  it('表はちょうど 30 行で、場面の名前は重ならない（行が消える・増える・同じ名前を止める）', () => {
-    expect(rows).toHaveLength(30)
-    expect(new Set(rows.map(([k]) => k)).size).toBe(30)
+  it('表はちょうど 31 行で、場面の名前は重ならない（行が消える・増える・同じ名前を止める）', () => {
+    expect(rows).toHaveLength(31)
+    expect(new Set(rows.map(([k]) => k)).size).toBe(31)
   })
 
   it('設計書の場面と、ここの場面の一覧が 1 つずつ同じ（どちらかにしかないものを止める）', () => {
@@ -83,6 +84,13 @@ describe('3-4 の画面の文言（設計書の表と 1 文字ずつ）', () => 
   it('404 の文は、作りたい・定番の 404 と同じ文字（同じ文を 2 か所に書き写さない）', () => {
     expect(T.FAVORITE_RECIPE_GONE).toBe(MINE_RECIPE_GONE)
     expect(T.COMMENTS_RECIPE_GONE).toBe(MINE_RECIPE_GONE)
+  })
+
+  it('書く道の 404・409 の帯の文は、api-design-stage3.md の 6 節の文言の表の「書く道の 404」の行と 1 文字ずつ同じ（409 も同じ文を出す＝S15・S16）', () => {
+    const api = readFileSync(`${__dirname}/../../docs/api-design-stage3.md`, 'utf8')
+    const row = api.split(/\r?\n/).find((l) => l.startsWith('| 書く道の 404'))
+    expect(row, 'api-design-stage3.md に「書く道の 404」の行がない').toBeDefined()
+    expect(row!.split('|').slice(1, -1).map((c) => c.trim())[1]).toBe(T.COMMENT_WRITE_GONE)
   })
 
   it('数を入れる関数は、0 と大きい数もそのまま入れる', () => {

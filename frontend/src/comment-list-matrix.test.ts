@@ -5,8 +5,8 @@
 //  1. 軸の直積を作り、設計書の表の軸と 1 つずつ突き合わせる（設計書に値が増えたら落ちる）。
 //  2. 各マスを、行の表のちょうど 1 行に当てる（matrixRows.ts）。
 //  3. 「ありえない」の行は理由つき。実行しない。
-//  4. 「手順 11・12 で確かめる」の行（順番の軸の前・あと＝書く・消すの成功との重なり。成功の道がまだない）は、数をちょうどで縛り、実行しない。
-//     手順 11・12 で、この行を確かめる行に移す（黙って抜けないよう、行の名前と数を下の describe が縛る）。
+//  4. 順番の軸の前・あと（書く・消すの成功との重なり）は、手順 11 で「書く」の成功で確かめる行に移した（手順 9 では成功の道がなく、後回しの行だった）。
+//     「消す」の成功との重なりは、手順 12 で同じマスを消すの成功でも流す。
 //  5. 確かめるマスを、1 つずつ画面で実行する（assertRead）。
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -16,6 +16,7 @@ import { sectionOf, matrixAxesAfter } from './testing/tipsDoc'
 import { crossProduct, classify, type Cell, type Row } from './testing/matrixRows'
 import {
   commentsWorld, seedComments, needSection, rowIds, sectionText, byTestId, urlOf, needMore, needReload, isHead, isCont, headIdsNow, CM,
+  typeComment, needSubmit,
 } from './testing/commentsScenes'
 import { COMMENTS_LOAD_FAIL, COMMENTS_RECIPE_GONE } from './socialText'
 import { MINE_MORE_FAIL, MINE_RETRY } from './mineText'
@@ -39,11 +40,9 @@ const OK_FAIL_GONE = ['ok', 'fail', 'gone']
 const OTHERS = ['changed', 'left', 'aba']
 const HEAD_KINDS = ['open', 'head', 'moreFailHead']
 const ORDERED = ['before', 'after']
-/** 手順 11・12 で確かめる行（書く・消すの成功が要る）。名前で数を縛る */
-const DEFERRED = '手順 11・12 で確かめる：そのまま × 書く／消すの成功との順番'
 const ROWS: Row[] = [
   { name: 'そのまま×成功なし', m: { 状況: ['as_is'], 順番: ['none'] } },
-  { name: DEFERRED, m: { 状況: ['as_is'], 結果: OK_FAIL_GONE, 順番: ORDERED } },
+  { name: 'そのまま×書くの成功との順番', m: { 状況: ['as_is'], 結果: OK_FAIL_GONE, 順番: ORDERED } },
   {
     name: 'ありえない：札切れ×成功との順番',
     m: { 状況: ['as_is'], 結果: ['expired'], 順番: ORDERED },
@@ -106,8 +105,7 @@ const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
 const result = classify(cells, ROWS)
 const namesOf = (pred: (r: Row) => boolean) => new Set(ROWS.filter(pred).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const impossible = namesOf((r) => !!r.impossible)
-const deferred = namesOf((r) => r.name === DEFERRED)
-const real = cells.filter((c) => !impossible.has(label(c)) && !deferred.has(label(c)))
+const real = cells.filter((c) => !impossible.has(label(c)))
 
 const doc = readFileSync(`${__dirname}/../../docs/screen-design-social.md`, 'utf8')
 const sec2 = sectionOf(doc, '## 2. ')
@@ -121,13 +119,12 @@ describe('コメントの一覧の全マスの表：軸と行', () => {
       docAxes[axis].forEach((v, i) => expect(v.startsWith(HEADS[axis][i]), `設計書の「${axis}」の ${i + 1} つ目「${v}」は「${HEADS[axis][i]}」で始まる`).toBe(true))
     }
   })
-  it('4 × 4 × 7 × 3 ＝ 336 マス。どのマスもちょうど 1 行に当たる。確かめる 58・手順 11・12 で確かめる 24・ありえない 254（ちょうど）', () => {
+  it('4 × 4 × 7 × 3 ＝ 336 マス。どのマスもちょうど 1 行に当たる。確かめる 82・ありえない 254（ちょうど）', () => {
     expect(cells).toHaveLength(336)
     expect(result.unmatched.map(label)).toEqual([])
     expect(result.multi).toEqual([])
     expect(result.unusedRows).toEqual([])
-    expect(real).toHaveLength(58)
-    expect(deferred.size).toBe(24)
+    expect(real).toHaveLength(82)
     expect(impossible.size).toBe(254)
   })
 })
@@ -220,6 +217,62 @@ async function assertRead(c: Cell) {
       expect(rowIds(ctx)).toEqual([])
       const anonHeads = w.api.commentGets().filter((r) => r.query.before === undefined && r.headers['authorization'] === undefined && r !== held)
       expect(anonHeads, 'ログインなしで読み直さない（テストが取った中身の 1 本だけ）').toHaveLength(1)
+    }
+    return
+  }
+
+  if (c.順番 !== 'none') {
+    // 書くの成功（201）と、止めた読み込みの返事の順番（screen-design-social.md の 2 節「書く・消すの成功と、一覧の読み直しが重なったとき」）
+    const answer = () => {
+      if (c.結果 === 'ok') gate.respond(200, staleBody)
+      else if (c.結果 === 'fail') gate.fail()
+      else gate.respond(404, { code: 'not_found', detail: MSG.notFound })
+    }
+    const writeOk = async () => {
+      await typeComment(ctx, '重なりのコメント')
+      press(needSubmit(ctx))
+      await settle(8)
+      expect(w.api.commentCount(w.r1), '前提：書くが成功した').toBe(46)
+    }
+    if (c.順番 === 'before') {
+      answer()
+      await settle(8)
+      await writeOk()
+    } else {
+      await writeOk()
+      answer()
+      await settle(10)
+    }
+    const newId = w.api.commentIds(w.r1)[0]
+    const sec = sectionText(ctx)
+    if (c.順番 === 'after') {
+      // 成功より前に送った読み込みの返事（成功より古い中身）は、成否にかかわらず捨て、先頭から読み直し直す
+      expect(sec).not.toContain(MINE_MORE_FAIL)
+      expect(sec).not.toContain(COMMENTS_LOAD_FAIL)
+      expect(byTestId(ctx, CM.GONE)).toBeNull()
+      expect(rowIds(ctx), '読み直し直した先頭の 1 ページ目（書いたコメントが先頭）').toEqual(await headIdsNow(w))
+      expect(rowIds(ctx)[0]).toBe(newId)
+      return
+    }
+    // 読み込みの返事が先：その返事を当ててから、書くの成功を当てる
+    if (c.結果 === 'gone') {
+      expect(byTestId(ctx, CM.GONE)?.textContent?.trim(), '欄の置きかえはそのまま（書くの成功で一覧を作り直さない）').toBe(COMMENTS_RECIPE_GONE)
+      expect(rowIds(ctx)).toEqual([])
+      return
+    }
+    if (c.読み方 === 'more') {
+      if (c.結果 === 'ok') expect(rowIds(ctx), '読み進めた 40 件の先頭に、書いたコメント').toEqual([newId, ...ids.slice(-40).reverse()])
+      else {
+        expect(rowIds(ctx), '出していた 20 件の先頭に、書いたコメント').toEqual([newId, ...first20])
+        expect(sec, '続きの失敗の一言は残す').toContain(MINE_MORE_FAIL)
+      }
+      return
+    }
+    if (c.結果 === 'ok') expect(rowIds(ctx), '読んだ 20 件の先頭に、書いたコメント').toEqual([newId, ...first20])
+    else {
+      // 一覧が読めていない（「読み込めませんでした」）ときの 201 は、先頭から読み直す（S22）
+      expect(sec).not.toContain(COMMENTS_LOAD_FAIL)
+      expect(rowIds(ctx)).toEqual(await headIdsNow(w))
     }
     return
   }

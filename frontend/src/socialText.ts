@@ -57,5 +57,15 @@ export const commentLeftMessage = (reason: 'unsure' | 'failed', title: string): 
   reason === 'unsure'
     ? `「${title}」へのコメントは、できたか確かめられませんでした`
     : `「${title}」へのコメントは送れませんでした（書いた文は、戻ると欄に残っています）`
+/**
+ * 同じ札の送り直しが 200 で、届いていたコメントの本文が、いま送った文とちがう（前に結果が分からなかったあとに欄を直した。S32）。
+ * 欄の文は残して新しい札にする。離れていても同じ一言（戻ると欄に残っている）
+ */
+export const commentDifferent = (title: string): string => `「${title}」へは、前に送ったコメントが届いていました。いまの文は送っていないので、欄に残しています`
+/**
+ * 書く道の 404・409 の帯。サーバーの 404 の文（本体は api-design-stage3.md の 6 節の文言の表「書く道の 404」。socialText.test.ts が突き合わせる）。
+ * 409（番号札が別のレシピで使われた）の detail はちがう文なので、どちらもこの文を出す（S15・S16）
+ */
+export const COMMENT_WRITE_GONE = 'このレシピか、前のコメントは削除されています'
 /** 消すのを送っている間に離れたあと、結果が分からないときだけ移った先に出す一言 */
 export const commentDeleteLeftMessage = (title: string): string => `「${title}」のコメントは、消せたか確かめられませんでした`

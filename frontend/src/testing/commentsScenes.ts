@@ -20,11 +20,23 @@
 //                           続きの失敗は、出した行を消さず、欄の下に MINE_MORE_FAIL と MINE_RETRY のボタン。
 //   comments-reload         一覧の下の「先頭から読み直す」（名前は MINE_RELOAD）。一覧が読めているときはいつも（0 件でも）。読んでいる間は aria-disabled="true"。
 //   comments-gone           一覧の 404 の一言（tabindex="-1"）
-// ■ 削除のボタン（comment-delete-{id}）・書く欄は、手順 11・12 で足す（手順 9 では出さない＝押しても何もしないボタンを作らない）
+// ■ 書く欄（手順 11。一覧の上。欄が置きかわった〔comments-gone〕ときは出さない）
+//   comment-form            書く欄の箱（ログインしているときだけ）
+//   comment-input           入力欄（textarea。名前は見出しの「コメント」＝aria-labelledby。送っている間も打てる＝readonly にしない）
+//                           理由があるときは aria-invalid="true"
+//   comment-count           字数「{n}/500」（n は前後の空白・見えない字を除いたコードポイントの数＝サーバーと同じ数え方）
+//   comment-submit          「コメントする」（送っている間は aria-disabled="true"。戻った画面〔A→B→A〕でも返事まで同じ）
+//   comment-error           欄の下の理由（送る前の検査・400 の fields.body）
+//   comment-band            帯（role="alert"）：429 の detail・404／409 の文・結果が分からない・400 の fields.body 以外の理由
+//   comment-resend          「もう一度送る」（結果が分からないときだけ。同じ札で送る）
+//   comment-login           ログインなしのとき、欄の代わりのリンク「ログインするとコメントできます」（/login?redirect=いまの詳細）
+// ■ 削除のボタン（comment-delete-{id}）は、手順 12 で足す（手順 11 では出さない＝押しても何もしないボタンを作らない）
+// ■ 書きかけの預かり：sessionStorage の cookshare.pendingComment（commentStore.ts。{v:1, userId, items:{[レシピ]:{key, body, sent, savedAt}}}）
 // ======================================================================================================
-import { squash, type Ctx } from './harness'
+import { setValue, settle, squash, type Ctx } from './harness'
 import { createFakeApi, isCommentsGet, type FakeApi, type FakeRecipe, type FakeRequest } from './fakeApi'
 import { byTestId, urlOf } from './cooksScenes'
+import { PENDING_COMMENT_KEY } from '../commentStore'
 
 export { byTestId, urlOf }
 
@@ -33,6 +45,47 @@ export const CM = {
   MORE: 'comments-more',
   RELOAD: 'comments-reload',
   GONE: 'comments-gone',
+  FORM: 'comment-form',
+  INPUT: 'comment-input',
+  COUNT: 'comment-count',
+  SUBMIT: 'comment-submit',
+  ERROR: 'comment-error',
+  BAND: 'comment-band',
+  RESEND: 'comment-resend',
+  LOGIN: 'comment-login',
+}
+
+// ---------------------------------------------------------------- 書く欄（手順 11）
+export function needInput(ctx: Ctx): HTMLTextAreaElement {
+  const el = byTestId(ctx, CM.INPUT)
+  if (!el) throw new Error(`コメントの入力欄（data-testid="${CM.INPUT}"）が出ていない。画面の文字：${squash(ctx.text()).slice(0, 200)}`)
+  return el as HTMLTextAreaElement
+}
+export function needSubmit(ctx: Ctx): HTMLElement {
+  const el = byTestId(ctx, CM.SUBMIT)
+  if (!el) throw new Error(`「コメントする」（data-testid="${CM.SUBMIT}"）が出ていない`)
+  return el
+}
+/** 欄に打つ（いまの文を置きかえる） */
+export async function typeComment(ctx: Ctx, text: string) {
+  setValue(needInput(ctx), text)
+  await settle(2)
+}
+export const inputValue = (ctx: Ctx) => (byTestId(ctx, CM.INPUT) as HTMLTextAreaElement | null)?.value ?? null
+export const bandText = (ctx: Ctx) => squash(byTestId(ctx, CM.BAND)?.textContent ?? '')
+export const errorText = (ctx: Ctx) => squash(byTestId(ctx, CM.ERROR)?.textContent ?? '')
+/** 送った番号札（Idempotency-Key）を、送った順に */
+export const sentKeys = (api: FakeApi) => api.commentPosts().map((r) => r.headers['idempotency-key'])
+/** 預かりの置き場をそのまま読む（なければ null） */
+export function pendingSlot(ctx: Ctx): { v: number; userId: number; items: Record<string, { key: string; body: string; sent: boolean; savedAt: number }> } | null {
+  const raw = ctx.sessionStorage.getItem(PENDING_COMMENT_KEY)
+  return raw === null ? null : JSON.parse(raw)
+}
+/** そのレシピの預かり（持ち主が who でなければ null） */
+export function pendingOf(ctx: Ctx, who: { id: number }, recipe: { id: number }) {
+  const s = pendingSlot(ctx)
+  if (!s || s.userId !== who.id) return null
+  return s.items[String(recipe.id)] ?? null
 }
 
 /** 作者 O・見る人 me・別の人 other・もう 1 人 third。レシピ R1（肉じゃが）・R2（卵焼き） */

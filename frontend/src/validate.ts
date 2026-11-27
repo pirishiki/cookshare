@@ -302,6 +302,19 @@ export function checkCookText(raw: string, kind: 'note' | 'tip'): { value: strin
   return { value }
 }
 
+// ---------------------------------------------------------------- コメント（3-4。api-design-stage3.md の 6 節「書く」・文言の表）
+// サーバーの backend/social.go（readCommentBody）と同じ規則・同じ順番・同じ文言：使えない字 → 空 → 長さ（コードポイントで数える）
+export const COMMENT_LIMIT = 500
+export const COMMENT_MSG = {
+  empty: 'コメントを入れてください',
+  long: 'コメントは500文字以内で入力してください',
+  forbidden: MSG.forbidden,
+}
+/** コメントの本文を確かめる。value は送る形（前後を取り、見えない字だけなら空） */
+export function checkCommentText(raw: string): { value: string; error?: string } {
+  return { value: raw } // 手順 11：テストを先に（赤を見てから書く）
+}
+
 /**
  * 「変えたか」を比べるための形（画面設計書 5 節）。前後の空白を取り、空の行を取りのぞく。
  * 空の行を足しただけは「変えた」と数えない。文字を入れる・消す・行を消す・並びを変えるのは「変えた」。
