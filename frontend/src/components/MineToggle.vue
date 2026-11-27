@@ -2,10 +2,9 @@
 // 「📌 作りたい」「⭐ 定番にする」の押しボタン 1 つ（第 3 段階 3-3 の ②-1。docs/screen-design-stage3.md の 2.2 節「付ける・外す」）。
 // 状態と動き（押す・送っている間・失敗・離れた・人が変わった）は持ち主が作って渡す toggle（src/mineToggle.ts）にあり、ここは見せるだけ。
 // 名前（ボタンの名前・aria-pressed・aria-disabled・role="alert"）の一覧の本体は src/testing/mineScenes.ts の先頭のコメント。
-import { mineButtonName, type MineKind } from '../mineText'
-import type { MineToggle } from '../mineToggle'
+import { toggleTexts, type MineToggle, type ToggleKind } from '../mineToggle'
 
-defineProps<{ kind: MineKind; toggle: MineToggle }>()
+defineProps<{ kind: ToggleKind; toggle: MineToggle }>()
 </script>
 
 <template>
@@ -19,7 +18,7 @@ defineProps<{ kind: MineKind; toggle: MineToggle }>()
       :aria-disabled="toggle.sending ? 'true' : undefined"
       @click="toggle.press()"
     >
-      {{ mineButtonName(kind) }}
+      {{ toggleTexts(kind).name }}
     </button>
     <!-- 失敗の帯（結果が分からない・429・404）。次に押したら消える -->
     <span v-if="toggle.band" class="banner banner-error mine-band" role="alert">{{ toggle.band }}</span>
