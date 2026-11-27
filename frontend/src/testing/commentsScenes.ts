@@ -20,7 +20,7 @@
 //                           続きの失敗は、出した行を消さず、欄の下に MINE_MORE_FAIL と MINE_RETRY のボタン。
 //   comments-reload         一覧の下の「先頭から読み直す」（名前は MINE_RELOAD）。一覧が読めているときはいつも（0 件でも）。読んでいる間は aria-disabled="true"。
 //   comments-gone           一覧の 404 の一言（tabindex="-1"）
-// ■ 書く欄（手順 11。一覧の上。欄が置きかわった〔comments-gone〕ときは出さない）
+// ■ 書く欄（手順 11。一覧の上。一覧が読めない・欄が置きかわった〔comments-gone〕ときも出す＝書いた文を見えなくしない）
 //   comment-form            書く欄の箱（ログインしているときだけ）
 //   comment-input           入力欄（textarea。名前は見出しの「コメント」＝aria-labelledby。送っている間も打てる＝readonly にしない）
 //                           理由があるときは aria-invalid="true"

@@ -102,7 +102,8 @@ const ALLOW: Allow = {
 /** E：ファイルごとの instanceof SessionExpiredError の数（ちょうど）。session.ts・saveError.ts は ALLOW_A の理由で見る */
 const EXPECTED_COUNTS: Record<string, number> = {
   // 3-4 の手順 9：コメントの一覧の先頭からの読み込み（札切れなら読み直しを繰り返さない。judgeReply に expired を渡す。みんなのコツと同じ）
-  'components/CommentsSection.vue': 1,
+  // 3-4 の手順 11：コメントを書く（行き先は judgeExpiry。ログイン画面へ・何もしない・結果が分からないと同じ）
+  'components/CommentsSection.vue': 2,
   'components/CookSection.vue': 2,
   'components/MineTabPanel.vue': 3,
   'components/PhotoSection.vue': 2,
@@ -145,9 +146,9 @@ describe('SessionExpiredError を受ける全部の所が、判定の部品を�
       ['components/CommentsSection.vue', 'components/CookSection.vue', 'components/MineTabPanel.vue', 'components/PhotoSection.vue', 'components/TipsSection.vue', 'mineToggle.ts', 'saveError.ts', 'session.ts', 'tipsLoadGuard.ts', 'views/DetailView.vue', 'views/EditView.vue', 'views/NewView.vue'].sort(),
     )
   })
-  it('ファイルごとの instanceof SessionExpiredError の数がちょうど（11 ファイル・合計 21）', () => {
+  it('ファイルごとの instanceof SessionExpiredError の数がちょうど（11 ファイル・合計 22）', () => {
     expect(countExpiredReceivers(files)).toEqual(EXPECTED_COUNTS)
-    expect(Object.values(EXPECTED_COUNTS).reduce((a, b) => a + b, 0)).toBe(21)
+    expect(Object.values(EXPECTED_COUNTS).reduce((a, b) => a + b, 0)).toBe(22)
   })
   it('許す一覧は、札なし 3・札つき 1・A 2（合計 6 行）', () => {
     expect([Object.keys(ALLOW.a).length, Object.keys(ALLOW.bNoAuth).length, Object.keys(ALLOW.bAuth).length]).toEqual([2, 3, 1])

@@ -7,6 +7,7 @@ import type { Flash } from './flash'
 import type { DraftStore, PendingEditStore, PendingPostStore } from './draft'
 import type { ListSignal } from './listSignal'
 import type { CookStore } from './cookStore'
+import type { CommentStore } from './commentStore'
 import type { PreparePhoto } from './photoPrepare'
 
 export type CookShare = {
@@ -22,6 +23,11 @@ export type CookShare = {
    * 詳細の画面を離れて戻っても、送っている間は押せず、結果が分からない失敗のあとは同じ札で送り直す
    */
   cooks: CookStore
+  /**
+   * コメント（3-4）の書きかけの置き場（commentStore.ts。sessionStorage の cookshare.pendingComment）。アプリに 1 つ
+   * （書けないときのメモリの分も、詳細を離れて戻ったときに残るように）
+   */
+  comments: CommentStore
   router: Router
   randomId: () => string
   /** 写真を送る前に縮める（photoPrepare.ts。失敗も例外でなく結果で返す） */

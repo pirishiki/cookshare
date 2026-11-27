@@ -3,7 +3,7 @@
 // 作りは comment-list-matrix.test.ts と同じ：
 //  1. 軸の直積を作り、設計書の表の軸と 1 つずつ突き合わせる（設計書に値が増えたら落ちる）。
 //  2. 各マスを、行の表のちょうど 1 行に当てる（matrixRows.ts）。ありえない行は理由つき。消すの行は「手順 12 で確かめる」で数をちょうどで縛る。
-//  3. 確かめるマスを、1 つずつ画面で実行する（runCell）。結果が分からないマスは、6 通りの作り方を全部流す。
+//  3. 確かめるマスを、1 つずつ画面で実行する（assertCell）。結果が分からないマスは、6 通りの作り方を全部流す。
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { mountAt, settle, click, isDisabled, squash } from './testing/harness'
@@ -217,7 +217,7 @@ function gateWrite(w: ReturnType<typeof commentsWorld>, c: Cell, unc: (typeof UN
   }
 }
 
-async function runCell(c: Cell, unc: (typeof UNC)[number] | null) {
+async function assertCell(c: Cell, unc: (typeof UNC)[number] | null) {
   const w = commentsWorld()
   const recipe = c.対象 === 'own' ? w.api.seedRecipe({ author: w.me, title: '自分の肉じゃが' }) : w.r1
   seedComments(w, 3, recipe)
@@ -292,7 +292,8 @@ async function runCell(c: Cell, unc: (typeof UNC)[number] | null) {
 
   const cls = clsOf(c)
   // ---- サーバーの記録の数（2 回送らない・失敗で増えない）
-  const added = cls === 'ok' ? (c.結果 === 'c200' ? 0 : 1) : cls === 'unc' && unc!.saved ? 1 : 0
+  // 結果が分からない「返事だけ消えた」は、サーバーが処理した分だけ残る（レシピが消えていれば 404 で、何も残らない）
+  const added = cls === 'ok' ? (c.結果 === 'c200' ? 0 : 1) : cls === 'unc' && unc!.saved && c.対象 !== 'gone' ? 1 : 0
   expect(w.api.commentCount(recipe) - before, '記録の数').toBe(added)
   expect(sentKeys(w.api).slice(n0), '同じ札で 2 本送らない（札の取り直しの送り直しは同じ札で 1 本だけ）').toEqual(
     c.結果 === 'r401ok' && c.状況 !== 'changed' ? [sentKey, sentKey] : [sentKey],
@@ -405,11 +406,11 @@ async function runCell(c: Cell, unc: (typeof UNC)[number] | null) {
 describe('書く・消すの全マスの表（表 3）：書くの確かめるマスを 1 つずつ画面で実行する', () => {
   const plain = real.filter((c) => c.結果 !== 'unc')
   it.each(plain.map((c) => [label(c), c] as const))('%s', async (_n, c) => {
-    await runCell(c, null)
+    await assertCell(c, null)
   })
   const uncCells = real.filter((c) => c.結果 === 'unc').flatMap((c) => UNC.map((u) => [`${label(c)}（${u.name}）`, c, u] as const))
   it.each(uncCells)('%s', async (_n, c, u) => {
-    await runCell(c, u)
+    await assertCell(c, u)
   })
 })
 

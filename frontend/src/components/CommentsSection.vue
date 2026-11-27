@@ -1,28 +1,63 @@
 <script setup lang="ts">
-// コメントの欄（3-4。docs/screen-design-social.md の 2 節「一覧」・SC122）。手順 9 は一覧の読み方と読み進めだけ（書く・消すは手順 10〜12）。
-// 名前（data-testid）の一覧の本体は src/testing/commentsScenes.ts の先頭。文言は socialText.ts と mineText.ts の定数だけを使う。
-// 読み方 × 結果 × 状況 × 順番の全マスは src/comment-list-matrix.test.ts（設計書の「コメントの一覧の全マスの表」と 1 マスずつ突き合わせてある）。
-// 返事が来たときの確かめ（C2）は、みんなのコツと同じく src/tipsLoadGuard.ts の judgeReply だけが決める。ここは理由ごとの動きだけを書く。
+// コメントの欄（3-4。docs/screen-design-social.md の 2 節「一覧」「書く」「書きかけの預かり」・SC119・SC120・SC122）。消すは手順 12。
+// 名前（data-testid）の一覧の本体は src/testing/commentsScenes.ts の先頭。文言は socialText.ts と mineText.ts・draft.ts の定数だけを使う。
+// 読み方 × 結果 × 状況 × 順番の全マスは src/comment-list-matrix.test.ts、書くの全マスは src/comments-matrix.test.ts
+// （設計書の表と 1 マスずつ突き合わせてある）。預かりの計画は commentPlan.ts、当てはめは commentExec.ts（ここで預かりを直接書かない）。
+// 返事が来たときの確かめ（C2）は、みんなのコツと同じく src/tipsLoadGuard.ts の judgeReply・judgeExpiry だけが決める。ここは理由ごとの動きだけを書く。
 // 部品は詳細の recipe.id ごとに作り直される（DetailView の :key）ので、別のレシピへ移る（A→B→A）と古い部品は外れ、alive が偽になる。
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { RouterLink, useRoute } from 'vue-router'
 import { useCookShare } from '../context'
-import { ApiError, SessionExpiredError } from '../session'
+import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { focusAfter, takeFocusTicket, type FocusTicket } from '../focus'
-import { judgeReply, takeLoadTicket, type LoadNow } from '../tipsLoadGuard'
+import { judgeExpiry, judgeReply, takeLoadTicket, type LoadNow } from '../tipsLoadGuard'
 import { localDateTime } from '../format'
+import { isUncertain } from '../saveError'
+import { checkCommentText, cleanText, cpLen } from '../validate'
+import { planComment, type CommentEventKind, type CommentNow } from '../commentPlan'
+import { applyCommentPlan, type CommentExecResult } from '../commentExec'
+import { commentInflights, type CommentDone, type CommentInflight } from '../commentInflight'
+import { PENDING_NOT_STORED } from '../draft'
 import UserText from './UserText.vue'
-import { COMMENTS_HEADING, COMMENTS_EMPTY, COMMENTS_LOAD_FAIL, COMMENTS_RECIPE_GONE } from '../socialText'
+import {
+  COMMENTS_HEADING,
+  COMMENTS_EMPTY,
+  COMMENTS_LOAD_FAIL,
+  COMMENTS_RECIPE_GONE,
+  COMMENT_LOGIN,
+  COMMENT_RESEND,
+  COMMENT_SUBMIT,
+  COMMENT_UNSURE,
+  COMMENT_WRITE_GONE,
+  commentDifferent,
+  commentLeftMessage,
+  commentLength,
+} from '../socialText'
 import { MINE_MORE, MINE_MORE_FAIL, MINE_RETRY, MINE_RELOAD } from '../mineText'
 
 const props = defineProps<{ recipe: { id: number; title: string } }>()
 
 const cs = useCookShare()
+const route = useRoute()
 const rid = props.recipe.id
+const title = props.recipe.title
 const me = () => cs.session.state.user?.id ?? null
 let alive = true
 onBeforeUnmount(() => {
   alive = false
+  // 送る前・送っている間に離れる（別の画面へ移る・ログイン画面へ・開き直し）：書きかけを預かりに書く（決まりの「離れる・隠れる」）
+  stash('leave', 'navigating')
+  window.removeEventListener('pagehide', onPageHide)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
+// 本物のブラウザの再読み込み・タブを閉じるときは、部品が外れる前に画面が消えるので、pagehide でも書く
+const onPageHide = () => stash('pagehide', 'none')
+window.addEventListener('pagehide', onPageHide)
+// スマホでアプリを切りかえたあと OS がタブを殺すときは pagehide が来ないことがあるので、隠れた時点でも書く（作ってみたと同じ）
+const onVisibilityChange = () => {
+  if (document.visibilityState === 'hidden') stash('hidden', 'none')
+}
+document.addEventListener('visibilitychange', onVisibilityChange)
 const uid = Math.random().toString(36).slice(2, 8)
 const headingId = `comments-heading-${uid}`
 
@@ -81,9 +116,12 @@ let listUser: number | null = me()
 const headLoading = ref(false)
 /**
  * 書く・消すの成功の通し番号（みんなのコツの successSeq と同じ決まり。screen-design-social.md の 2 節「書く・消すの成功と、一覧の読み直しが重なったとき」）。
- * 手順 11・12 で、書く・消すの成功を画面に当てるたびに進める。手順 9 ではまだ進む道がない（judgeReply の redo は起きない）
+ * 書く・消すの成功を画面に当てるたびに進める。読み直しの返事は、要求を出した時点の番号とちがえば捨てて読み直し直す（judgeReply の redo）
  */
-const successSeq = 0
+let successSeq = 0
+const confirmSuccess = () => {
+  successSeq++
+}
 const loadNow = (): LoadNow => ({ alive, listGen, successSeq, user: me(), logoutSeq: cs.session.state.logoutSeq })
 /** いちばん新しく始めた先頭からの読み込みの番号。headLoading を戻すのは、この読み込みの終わりだけ */
 let latestHead = 0
@@ -216,12 +254,304 @@ async function more() {
 }
 
 const rowEl = (id: number) => sectionEl.value?.querySelector<HTMLElement>(`[data-testid="comment-${id}"]`) ?? null
+
+// ================================================================ 書く（手順 11。screen-design-social.md の 2 節「書く」「書きかけの預かり」）
+const store = cs.comments
+const text = ref('')
+const fieldError = ref('')
+/** 帯（role="alert"）。unsure＝結果が分からない（「もう一度送る」を出す） */
+const band = ref<{ lines: string[]; unsure: boolean } | null>(null)
+const count = computed(() => commentLength(cpLen(cleanText(text.value))))
+// 番号札は、画面に持たない：いつも預かり（store）の札が本体（送る直前に預け、返事の後始末が札を捨てる・新しくする）。
+// 画面に写しを持つと、送っている間に離れて戻った画面（S31）などで、古い写しが届いたかもしれない札と食いちがう
+/**
+ * この画面が送っている（自分で送った・送っている間に離れて戻って引き継いだ＝S31）記録。なければ null。
+ * sending は「コメントする」を押せないかを画面に出すための写し
+ */
+let sendingRec: CommentInflight | null = null
+const sending = ref(false)
+function setSending(rec: CommentInflight | null) {
+  sendingRec = rec
+  sending.value = rec !== null
+}
+/** 欄を書いている人（最後にログインしていた人）。ログアウトしたあとも、預かりの持ち主として残す */
+let writer: number | null = me()
+/** ログアウトして欄を空にしたか。そのあとの返事の後始末では、ログアウトのときに預けた文を「欄」として比べる（決まりの「軸の意味」） */
+let fieldGone = false
+let loggedOutField = ''
+const fieldNow = () => (fieldGone ? loggedOutField : text.value)
+
+/** 預かりに書けなかったときの伝え方（作ってみたと同じ）：now＝いまの画面・navigating＝移った先・login＝ログイン画面とその先・none＝出せない（pagehide） */
+type NotStored = 'now' | 'navigating' | 'login' | 'none'
+function reportNotStored(how: NotStored) {
+  if (how === 'none') return
+  if (how === 'login') cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: 2 })
+  else if (how === 'navigating') cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true })
+  else cs.flash.show(PENDING_NOT_STORED, 'error')
+}
+
+/**
+ * 預かりを書く所は、ここだけ：出来事といまの状態を planComment に渡し、返ってきた計画を applyCommentPlan で置き場に当てはめる。
+ * owner＝欄を書いた人（置き場の持ち主）。person＝いまログインしている人が、その人と比べてどうか。field＝比べる欄の文。
+ * fieldAs は、欄の比べを上書きするときだけ（S32：届いていた本文がちがう 200 は「打ち足した」と同じに扱う）
+ */
+function run(
+  ev: CommentEventKind,
+  o: { owner: number; person: CommentNow['person']; field: string; rec: CommentInflight | null; sentBefore?: boolean; how: NotStored; fieldAs?: CommentNow['field'] },
+): CommentExecResult {
+  const r = store.read(o.owner, rid)
+  // 「送った文と同じ」は、送っている間は送った文、送っていないときは預かりの文と比べる（打ったままの字で）
+  const compareTo = o.rec ? o.rec.sentBody : r.state === 'entry' ? r.entry.body : null
+  const field: CommentNow['field'] = o.fieldAs ?? (cleanText(o.field) === '' ? 'empty' : compareTo !== null && o.field === compareTo ? 'same' : 'more')
+  const pending: CommentNow['pending'] = r.state === 'entry' ? (r.entry.sent ? 'sent' : 'unsent') : r.state
+  const p = planComment(ev, { sending: o.rec !== null, pending, field, person: o.person })
+  const res = applyCommentPlan(store, p, {
+    userId: o.owner,
+    recipeId: rid,
+    // 預かりの札を書き直すときは、預かりにある札を使う（預かりがなければ、計画は新しい札を求める）
+    key: r.state === 'entry' ? r.entry.key : null,
+    sendingKey: o.rec?.key ?? null,
+    sentBefore: o.sentBefore ?? false,
+    field: o.field,
+    sentBody: o.rec?.sentBody ?? '',
+  })
+  for (const n of res.notices) {
+    if (n === PENDING_NOT_STORED) reportNotStored(o.how)
+    else cs.flash.show(n, 'notice')
+  }
+  return res
+}
+
+/** 離れる・ページが隠れる・見えなくなる：いまの欄を預ける（ログアウトのあとは、ログアウトのときに預けてあるので何もしない） */
+function stash(ev: 'leave' | 'pagehide' | 'hidden', how: NotStored) {
+  const u = me()
+  if (u === null || fieldGone) return
+  run(ev, { owner: u, person: 'same', field: text.value, rec: sendingRec, how })
+}
+
+// 打つ：預かりがあれば、その場で書き直す（ブラウザが落ちても打った分が残る）。送っている間は何もしない（計画が決める）
+watch(text, () => {
+  const u = me()
+  if (u === null || fieldGone) return
+  run('type', { owner: u, person: 'same', field: text.value, rec: sendingRec, how: 'now' })
+})
+
+/** 開いたとき・ログインしたとき：預かりから欄に戻す（壊れた・別の人のものは捨てて一言） */
+function mountEvent(ev: 'open' | 'loginSame' | 'loginOther', u: number) {
+  const res = run(ev, { owner: u, person: 'same', field: '', rec: null, how: 'now' })
+  if (res.restored) text.value = res.restored.body // 札は預かりに残っている（送るとき預かりの札で送る）
+}
+
+/**
+ * 送っている間に離れて戻った（A→B→A。S31）：同じ人が送っている最中なら、その記録を引き継ぐ。
+ * 返事が来るまで押せない。送った画面の返事の後始末は、この画面の欄で決める（rec.field を差しかえる）。
+ * 返事のあと（札は預かりの後始末が決めてある）、成功なら一覧を先頭から読み直して、欄が送った文と同じなら空にする
+ */
+function adopt(rec: CommentInflight) {
+  setSending(rec)
+  rec.field = fieldNow
+  void rec.done.then((d: CommentDone) => {
+    if (!alive || sendingRec !== rec) return
+    setSending(null)
+    const u = me()
+    if (u === null || u !== rec.user) return // 人が変わった：何も混ぜない（ログアウトのときに欄は預けて空にしてある）
+    if (!d.ok) return
+    if (!d.differs && text.value === rec.sentBody) text.value = ''
+    confirmSuccess()
+    if (!headLoading.value) void loadHead()
+  })
+}
+
+{
+  const u = me()
+  if (u !== null) {
+    mountEvent('open', u)
+    const rec = commentInflights(cs).get(rid)
+    if (rec && rec.user === u) adopt(rec)
+  }
+}
+
+// 人が変わった（ログアウト・別の人）：前の人の欄は、預かりに書いてから空にする。ログインした人の預かりを読む（決まりの「ログイン」）
+watch(me, (id, old) => {
+  if (!alive) return
+  if (old !== null && !fieldGone) {
+    run('leave', { owner: old, person: 'same', field: text.value, rec: sendingRec, how: 'now' })
+    loggedOutField = text.value
+    fieldGone = true
+    text.value = ''
+    fieldError.value = ''
+    band.value = null
+  }
+  if (id !== null) {
+    // ログインなしで開いた画面（書いた人がまだいない）は、ログインした人が書く人
+    const ev = writer === null || id === writer ? 'loginSame' : 'loginOther'
+    fieldGone = false
+    loggedOutField = ''
+    writer = id
+    mountEvent(ev, id)
+  }
+})
+
+/** 書いたコメントを一覧に当てる：先頭に足す（同じ番号は 1 つ）。一覧が読めていないときは先頭から読み直す（S22） */
+function addRow(row: Row) {
+  // 成功が確定した：いま読み直している返事（成功より古いかもしれない）は使わせない
+  confirmSuccess()
+  if (phase.value === 'ready') {
+    if (!rows.value.some((r) => r.id === row.id)) rows.value.unshift(row)
+  } else if (phase.value === 'error' && !headLoading.value) void loadHead()
+}
+
+/** 失敗の帯・欄の下の理由（この画面にいる同じ人のときだけ）。確かな失敗は「送れませんでした」と言わず、理由だけ */
+function showFailure(kind: 'bad' | 'limit' | 'gone' | 'uncertain', e: unknown) {
+  if (kind === 'uncertain') band.value = { lines: [COMMENT_UNSURE], unsure: true }
+  else if (kind === 'gone') band.value = { lines: [COMMENT_WRITE_GONE], unsure: false }
+  else if (kind === 'limit') band.value = { lines: [e instanceof ApiError && e.detail ? e.detail : `サーバーでエラーが起きました（429）`], unsure: false }
+  else {
+    const rest: string[] = []
+    if (e instanceof ApiError) {
+      for (const [k, v] of Object.entries(e.fields ?? {})) {
+        // 欄があるもの（本文）は欄の下へ。欄がないもの（番号札など）は捨てずに帯へ
+        if (k === 'body') fieldError.value = String(v)
+        else rest.push(String(v))
+      }
+      if (Object.keys(e.fields ?? {}).length === 0) rest.push(e.detail || `サーバーでエラーが起きました（${e.status}）`)
+    }
+    band.value = rest.length > 0 ? { lines: rest, unsure: false } : null
+  }
+}
+
+/** 失敗の種類（預かりの出来事の名前）。409 は 404 と同じ（S16）。上限は 429。ほかの code のある 4xx は確かな失敗。残りは結果が分からない */
+function failureKind(e: unknown): 'bad' | 'limit' | 'gone' | 'uncertain' {
+  if (isUncertain(e)) return 'uncertain'
+  if (e instanceof ApiError && (e.status === 404 || e.status === 409)) return 'gone'
+  if (e instanceof ApiError && e.status === 429) return 'limit'
+  return 'bad'
+}
+
+async function submit() {
+  const userId = me()
+  if (userId === null || sendingRec !== null) return // 送っている間（2 回押し・戻った画面）は送らない
+  fieldError.value = ''
+  const c = checkCommentText(text.value)
+  if (c.error) {
+    fieldError.value = c.error // 送らずに欄の下へ（サーバーと同じ文）
+    return
+  }
+  band.value = null
+  const sentBody = text.value
+  // 送る前の sent（前の送信の結果が分からなかった札なら真）。サーバーが記録しなかった返事のあとは、この値に戻す
+  const before = store.read(userId, rid)
+  const sentBefore = before.state === 'entry' && before.entry.sent
+  // 送る直前に、札と文を預ける（送っている間に閉じても、同じ札で送り直せる）。書けなくても、ここでは伝えない（作ってみたと同じ）
+  // 送る札は、預けた札（預かりの札。なければ計画が新しい札を作る）
+  const sentKey = run('beforeSend', { owner: userId, person: 'same', field: sentBody, rec: null, how: 'none' }).key ?? store.newKey()
+  let resolveDone!: (d: CommentDone) => void
+  const rec: CommentInflight = { user: userId, key: sentKey, sentBody, field: fieldNow, done: new Promise((r) => (resolveDone = r)) }
+  commentInflights(cs).set(rid, rec)
+  setSending(rec)
+  const seq0 = cs.session.state.logoutSeq
+  let done: CommentDone = { ok: false, differs: false }
+  /** いまログインしている人が、送った人と比べてどうか */
+  const person = (): CommentNow['person'] => {
+    const u = me()
+    return u === userId ? 'same' : u === null ? 'loggedOut' : 'other'
+  }
+  /** 返事の後始末（預かり）。欄は引き継いだ画面のものかもしれない（rec.field） */
+  const settle = (ev: CommentEventKind, how: NotStored, fieldAs?: CommentNow['field']) =>
+    run(ev, { owner: userId, person: person(), field: rec.field(), rec, sentBefore, how, fieldAs })
+  /** この画面が、まだこの送信の画面か（離れていない・同じ人のまま） */
+  const here = () => alive && me() === userId
+  const end = () => {
+    if (commentInflights(cs).get(rid) === rec) commentInflights(cs).delete(rid)
+    if (sendingRec === rec) setSending(null)
+  }
+  try {
+    const { data } = await cs.session.call('POST', `/api/recipes/${rid}/comments`, { auth: true, body: { body: c.value }, headers: { 'Idempotency-Key': sentKey } })
+    let row: Row
+    try {
+      row = readRow(data)
+    } catch {
+      throw new NetworkError('サーバーの返事を読めませんでした') // 2xx でも読めない返事は、結果が分からない
+    }
+    // S32：同じ札の 200 で、届いていた本文が、いま送った文（前後を取った形）とちがう＝前の文が届いていた。欄の文は送っていない
+    const differs = row.body !== c.value
+    done = { ok: true, differs }
+    settle('ok', 'now', differs ? 'more' : undefined)
+    if (differs && person() === 'same') cs.flash.show(commentDifferent(title), 'notice')
+    if (!here()) return // 離れた（成功なら一言を出さない）・人が変わった（何も混ぜない）
+    if (!differs && text.value === sentBody) text.value = '' // 送っている間に打ち足した文は消さない（S10）
+    addRow(row)
+  } catch (e) {
+    if (e instanceof SessionExpiredError) {
+      // 札が切れた（取り直しもだめ）：行き先は judgeExpiry（ログイン画面へ・何もしない・結果が分からないと同じ）
+      const v = judgeExpiry({ user: userId, logoutSeq: seq0 }, { user: me(), logoutSeq: cs.session.state.logoutSeq })
+      if (v === 'unsure') {
+        settle('uncertain', 'now')
+        if (here()) showFailure('uncertain', e)
+        else if (!alive && person() === 'same') cs.flash.show(commentLeftMessage('unsure', title), 'error')
+        return
+      }
+      settle('expired', alive && v === 'login' ? 'login' : 'now')
+      if (v === 'ignore') return // ログアウトを押したあと・別の人：何も出さない（預かりは決まりのとおり書いた）
+      if (!alive) {
+        cs.flash.show(commentLeftMessage('failed', title), 'error') // 離れた画面の札切れは、ログイン画面へ動かさない
+        return
+      }
+      end() // ログイン画面へ移ると部品が外れる：外れるときの預け方を「送っていない」にする
+      await cs.goLogin()
+      return
+    }
+    const kind = failureKind(e)
+    settle(kind, 'now')
+    if (person() !== 'same') return // 人が変わった：何も混ぜない・一言も出さない
+    if (!alive) {
+      cs.flash.show(commentLeftMessage(kind === 'uncertain' ? 'unsure' : 'failed', title), 'error')
+      return
+    }
+    showFailure(kind, e)
+  } finally {
+    end()
+    resolveDone(done)
+  }
+}
+
+const loginTo = computed(() => ({ path: '/login', query: { redirect: route.fullPath } }))
+const loggedIn = computed(() => cs.session.state.user !== null)
+const uid2 = Math.random().toString(36).slice(2, 8)
+const errorId = `comment-error-${uid2}`
 </script>
 
 <template>
   <section ref="sectionEl" class="comments-section" data-testid="comments-section" :aria-labelledby="headingId" :aria-busy="phase === 'loading' ? 'true' : undefined">
     <!-- 見出しは「コメント」だけ（数を出さない＝S3）。tabindex="-1"：押したボタンが消えたとき、印をここへ移せるように（C3） -->
     <h2 :id="headingId" ref="headingEl" tabindex="-1">{{ COMMENTS_HEADING }}</h2>
+
+    <!-- 書く欄：一覧の上。一覧が読めない・欄が置きかわったときも出す（書いた文を見えなくしない） -->
+    <div v-if="loggedIn" class="comment-form" data-testid="comment-form">
+      <!-- 送っている間も打てる（readonly にしない）。名前は見出しの「コメント」 -->
+      <textarea
+        v-model="text"
+        data-testid="comment-input"
+        rows="3"
+        :aria-labelledby="headingId"
+        :aria-invalid="fieldError ? 'true' : undefined"
+        :aria-describedby="fieldError ? errorId : undefined"
+      ></textarea>
+      <p class="muted" data-testid="comment-count">{{ count }}</p>
+      <p v-if="fieldError" :id="errorId" class="field-error" data-testid="comment-error">{{ fieldError }}</p>
+      <div v-if="band" class="banner banner-error" role="alert" data-testid="comment-band">
+        <p v-for="(l, i) in band.lines" :key="i" class="banner-line">{{ l }}</p>
+        <!-- 結果が分からないときだけ：同じ札で送り直す（1 件のまま） -->
+        <button v-if="band.unsure" type="button" class="btn" data-testid="comment-resend" :aria-disabled="sending ? 'true' : undefined" @click="submit">
+          {{ COMMENT_RESEND }}
+        </button>
+      </div>
+      <!-- 送っている間は aria-disabled（disabled にすると印が先頭へ飛ぶ）。押しても何もしない -->
+      <button type="button" class="btn btn-primary btn-block" data-testid="comment-submit" :aria-disabled="sending ? 'true' : undefined" @click="submit">
+        {{ COMMENT_SUBMIT }}
+      </button>
+    </div>
+    <RouterLink v-else :to="loginTo" class="btn btn-block" data-testid="comment-login">{{ COMMENT_LOGIN }}</RouterLink>
 
     <p v-if="phase === 'recipeGone'" ref="goneBox" class="banner banner-notice" data-testid="comments-gone" tabindex="-1">{{ COMMENTS_RECIPE_GONE }}</p>
     <template v-else-if="phase === 'error'">

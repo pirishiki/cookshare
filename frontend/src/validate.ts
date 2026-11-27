@@ -312,7 +312,11 @@ export const COMMENT_MSG = {
 }
 /** コメントの本文を確かめる。value は送る形（前後を取り、見えない字だけなら空） */
 export function checkCommentText(raw: string): { value: string; error?: string } {
-  return { value: raw } // 手順 11：テストを先に（赤を見てから書く）
+  const value = cleanText(raw)
+  if (hasBadText(raw)) return { value, error: COMMENT_MSG.forbidden }
+  if (value === '') return { value, error: COMMENT_MSG.empty }
+  if (cpLen(value) > COMMENT_LIMIT) return { value, error: COMMENT_MSG.long }
+  return { value }
 }
 
 /**

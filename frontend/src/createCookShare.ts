@@ -26,6 +26,7 @@ import { parseRecipeId } from './recipeId'
 import { isTimeout } from './saveError'
 import { emptySignal, raiseSignal } from './listSignal'
 import { createCookStore } from './cookStore'
+import { createCommentStore } from './commentStore'
 import { loggedOutSince } from './tipsLoadGuard'
 import { canvasCodec, preparePhotoWith } from './photoPrepare'
 import type { PreparePhoto } from './photoPrepare'
@@ -50,6 +51,8 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   const rawDraft = createDraftStore(deps.sessionStorage)
   // 作ってみた（3-1）の送信中の旗・番号札・預かり。詳細の画面の部品の外に置く（離れて戻っても 2 回送らない）
   const cooks = createCookStore(deps.sessionStorage, deps.randomId)
+  // コメント（3-4）の書きかけの置き場。アプリに 1 つ（書けないときのメモリの分を、詳細を離れて戻っても失わない）
+  const comments = createCommentStore(deps.sessionStorage, deps.randomId, now)
 
   /**
    * ログイン画面へ移るときの預かり（1 件だけ）が、別の画面の預かりで上書きされるとき、前の預かりを一覧の預かりへ移す（推奨 5）。
@@ -179,6 +182,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     pendingPost,
     pendingEdit,
     cooks,
+    comments,
     router,
     randomId: deps.randomId,
     preparePhoto: deps.preparePhoto ?? ((file) => preparePhotoWith(file, canvasCodec)),
