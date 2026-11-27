@@ -74,7 +74,9 @@ func stageErr(stage string, err error) error {
 
 // heldLogs は、DB の接続を持つ関数が「あとで出す ERROR の行」をためる入れ物。接続を持つ関数はログを書かない
 // （ログの行き先が詰まると、1 本しかない接続を持ったまま待ち、全部の要求が止まる。決まりは conn_held_static_test.go）。
-// 呼び出し元は、読む関数を抜けて（接続が返って）から、成功でも失敗でも flush する
+// 呼び出し元は、読む関数を抜けて（接続が返って）から、成功でも失敗でも flush する。
+// **flush は defer でも呼ぶ**（途中で panic すると、すぐ後ろの flush まで来ず、ためた行が消える。conn_held_static_test.go が止める）。
+// すぐ後ろの flush も残す（ほかの行との順番を変えないため）。flush は出したあと空にするので、defer の分は 2 回目を出さない
 type heldLogs []heldLog
 
 type heldLog struct {
@@ -86,8 +88,11 @@ func (l *heldLogs) add(msg string, attrs ...any) {
 	*l = append(*l, heldLog{msg: msg, attrs: attrs})
 }
 
-func (l heldLogs) flush(w http.ResponseWriter) {
-	for _, e := range l {
+// flush はポインタで受ける（値で受けると、`defer logs.flush(w)` が defer を書いた時点の空の一覧を出してしまう）
+func (l *heldLogs) flush(w http.ResponseWriter) {
+	pending := *l
+	*l = nil // 先に空にする（出している途中で panic しても、defer の分が同じ行をもう一度出さない）
+	for _, e := range pending {
 		reqLogger(w).Error(e.msg, e.attrs...)
 	}
 }

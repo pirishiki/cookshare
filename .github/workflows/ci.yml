@@ -229,7 +229,7 @@ jobs:
   # 戻し・バックアップの script（scripts/restore.sh・backup.sh）のテスト（docs/scenarios-restore.md）と、
   # go test -race を分ける script（scripts/race-groups.sh）のテスト（場面 G1〜G12。docs/scenarios-race-groups.md。偽の go を使う）。
   # job 名は変えない（人が PR で見る印の名前を保つため。ルールセットは効かないが、作る・有料にしたときに登録できるよう名前を変えない）。
-  # 偽の aws コマンドを使うので、AWS には何もしない。終了コードは 0＝全部 PASS／1＝FAIL／2＝道具がなくて飛ばした
+  # 偽の aws コマンドを使うので、AWS には何もしない。終了コードは 0＝全部 PASS で最後まで走った／1＝FAIL か、テストが走らないまま終わりそう／2＝道具がなくて飛ばした（本体は scripts/test/run.sh の冒頭）
   # （2 も失敗として扱う。黙って通さない）。sqlite3・flock・shellcheck（S1。ubuntu の画像に入っている）が要る
   scripts-test:
     name: scripts-test（戻し・バックアップ script のテスト）

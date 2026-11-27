@@ -32,17 +32,20 @@ test_S2_strict_mode() {
       continue
     fi
     # 1 行目が bash の shebang
+    checked
     if ! head -n 1 "$f" | grep -q -E '^#!.*bash'; then
       fail "1 行目が bash の shebang でない"
     fi
     # コメントと空行を除いた最初の行が set ... であること（それより前の命令は、設定の前に走ってしまう）
     first="$(grep -v -E '^[[:space:]]*(#|$)' "$f" | head -n 1)"
+    checked
     case "$first" in
       set\ *) ;;
       *) fail "最初の命令が set ... でない（実際: $first）" ;;
     esac
     # 先頭近く（最初の 30 行）の set 行を集めて、e・u・pipefail がそろっているか見る
     sets="$(head -n 30 "$f" | grep -E '^set ' | tr '\n' ' ')"
+    checked # 下の 3 つ（e・u・pipefail）
     if ! printf '%s' "$sets" | grep -q -E -- '-[a-z]*e'; then fail "set -e がない（見た行: $sets）"; fi
     if ! printf '%s' "$sets" | grep -q -E -- '-[a-z]*u'; then fail "set -u がない（見た行: $sets）"; fi
     if ! printf '%s' "$sets" | grep -q -F -- 'pipefail'; then fail "set -o pipefail がない（見た行: $sets）"; fi

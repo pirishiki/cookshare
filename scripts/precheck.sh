@@ -82,7 +82,7 @@ else
   summary=$(grep -a '^結果: PASS' "$shell_log" | tail -n 1)
   rm -f "$shell_log"
   # 通すのは「終了コード 0 で、結果の行がある」ときだけ。Docker の中で道具が足りない（run.sh の終了コード 2）のは、
-  # テストの画像が壊れているので、失敗にする。テストが消えていないかは、run.sh が件数をちょうどで確かめる
+  # テストの画像が壊れているので、失敗にする。テストが消えていないか・最後まで走ったかは、run.sh が確かめる（件数と名前・終わりの印。scripts/test/guard.sh）
   if [ "$shell_rc" -eq 0 ] && [ -n "$summary" ]; then
     echo "--- OK: Docker のシェルのテスト"
     shell_note="Docker のシェルのテスト ${summary#結果: }（SKIP の分は確かめていない）"

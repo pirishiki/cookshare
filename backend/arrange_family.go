@@ -74,6 +74,7 @@ type familyMember struct {
 
 func (a *App) getRecipeFamily(w http.ResponseWriter, id int64) {
 	var logs heldLogs
+	defer logs.flush(w) // 途中で panic しても、ためた行を出す（ふつうは、すぐ後ろの flush で出し終えている）
 	f, found, err := a.loadFamily(id, &logs)
 	logs.flush(w) // loadFamily を抜けたので、接続は返っている（途中で失敗しても、ためた行は出す）
 	if err != nil {

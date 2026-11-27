@@ -103,6 +103,7 @@ func (a *App) listStories(w http.ResponseWriter, r *http.Request) {
 		before = id
 	}
 	var logs heldLogs
+	defer logs.flush(w) // 途中で panic しても、ためた行を出す（ふつうは、すぐ後ろの flush で出し終えている）
 	items, next, err := a.readStories(user.ID, before, &logs)
 	logs.flush(w) // readStories を抜けたので、接続は返っている（途中で失敗しても、ためた行は出す）
 	if err != nil {

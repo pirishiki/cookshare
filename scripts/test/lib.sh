@@ -209,6 +209,8 @@ FAILED_NAMES=()
 SKIPPED_NAMES=()
 CUR_FAILS=0
 CUR_SKIP=0
+CUR_CHECKS=0  # そのテストで確かめた回数（assert_* と fail と checked が数える。0 のまま終わったら FAIL）
+RAN_NAMES=()  # 動かしたテストの名前（run.sh が、定義した名前と 1 つずつ突き合わせる）
 CTX=""
 T=""
 HOLDER_FD=""
@@ -221,12 +223,19 @@ describe() {
 
 # 期待が満たされなかったとき。理由つきで FAIL を出し、そのテストの失敗として数える（テストは続ける）
 fail() {
+  CUR_CHECKS=$((CUR_CHECKS + 1))
   CUR_FAILS=$((CUR_FAILS + 1))
   if [ -n "$CTX" ]; then
     printf '    FAIL: [%s] %s\n' "$CTX" "$1"
   else
     printf '    FAIL: %s\n' "$1"
   fi
+}
+
+# 確かめを 1 回したしるし。assert_* が呼ぶ。if と fail で自分で確かめるテストは、確かめる所で呼ぶ
+# （何も確かめないテストが PASS にならないように。run_test が、PASS のときに 1 回以上あるかを見る）
+checked() {
+  CUR_CHECKS=$((CUR_CHECKS + 1))
 }
 
 # 道具が足りないなどで確かめられないとき
@@ -240,10 +249,16 @@ run_test() {
   local fn=$1
   CUR_FAILS=0
   CUR_SKIP=0
+  CUR_CHECKS=0
   CTX=""
+  RAN_NAMES+=("$fn")
   printf '[%s]\n' "$fn"
   "$fn"
   teardown_ws
+  # 失敗も SKIP もないのに、確かめが 1 回もない＝何も確かめていない。PASS にしない
+  if [ "$CUR_FAILS" -eq 0 ] && [ "$CUR_SKIP" -eq 0 ] && [ "$CUR_CHECKS" -eq 0 ]; then
+    fail "何も確かめていない（assert_* も checked も呼んでいない）"
+  fi
   if [ "$CUR_FAILS" -gt 0 ]; then
     FAIL_N=$((FAIL_N + 1))
     FAILED_NAMES+=("$fn")
@@ -1042,18 +1057,21 @@ iso_to_epoch() {
 # 検査の道具
 # ---------------------------------------------------------------------------
 assert_eq() { # 実際 期待 説明
+  checked
   if [ "$1" != "$2" ]; then
     fail "${3:-}（期待: [$2] 実際: [$1]）"
   fi
 }
 
 assert_rc() { # 期待する終了コード
+  checked
   if [ "$RC" -ne "$1" ]; then
     fail "終了コードが $1 のはずが $RC（stderr の先頭: $(head -c 300 "$RUN_ERR" 2>/dev/null | tr '\n' ' ')）"
   fi
 }
 
 assert_rc_nonzero() {
+  checked
   if [ "$RC" -eq 0 ]; then
     fail "失敗の終了コード（0 以外）のはずが 0"
   elif [ "$RC" -eq 124 ] || [ "$RC" -eq 137 ]; then
@@ -1062,10 +1080,12 @@ assert_rc_nonzero() {
 }
 
 assert_exists() { # パス 説明
+  checked
   if [ ! -e "$1" ]; then fail "$2（ない: $1）"; fi
 }
 
 assert_absent() { # パス 説明
+  checked
   if [ -e "$1" ]; then fail "$2（ある: $1）"; fi
 }
 
@@ -1081,12 +1101,14 @@ count_in_file() { # 文字列 ファイル
 }
 
 assert_file_has() { # ファイル 文字列 説明
+  checked
   if [ "$(count_in_file "$2" "$1")" -eq 0 ]; then
     fail "$3（$(basename "$1") に「$2」がない）"
   fi
 }
 
 assert_file_lacks() { # ファイル 文字列 説明
+  checked
   if [ "$(count_in_file "$2" "$1")" -ne 0 ]; then
     fail "$3（$(basename "$1") に「$2」がある）"
   fi
@@ -1094,6 +1116,7 @@ assert_file_lacks() { # ファイル 文字列 説明
 
 # ディレクトリがない、または空であること（一時ファイルが残っていない）
 assert_dir_empty_or_absent() { # ディレクトリ 説明
+  checked
   local left
   if [ -d "$1" ]; then
     left="$(find "$1" -mindepth 1 -maxdepth 1 -printf '%f ')"
@@ -1238,6 +1261,7 @@ tables_diff() { # DB1 DB2
 }
 
 assert_same_content() { # DB1 DB2 説明
+  checked
   local d
   d="$(tables_diff "$1" "$2")"
   if [ -n "$d" ]; then fail "$3（中身がちがう表: $d）"; fi
@@ -1250,6 +1274,7 @@ assert_all_revoked() { # DB 期待する行数
 }
 
 assert_has_all_tables() { # DB 説明
+  checked
   local t missing=""
   for t in "${APP_TABLES[@]}"; do
     if [ "$(db_sql "$1" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='$t';")" != 1 ]; then

@@ -64,6 +64,7 @@ type diffJSON struct {
 
 func (a *App) getRecipeDiff(w http.ResponseWriter, id int64) {
 	var logs heldLogs
+	defer logs.flush(w) // 途中で panic しても、ためた行を出す（ふつうは、すぐ後ろの flush で出し終えている）
 	d, found, err := a.loadDiff(id, &logs)
 	logs.flush(w) // loadDiff を抜けたので、接続は返っている
 	if errors.Is(err, errBrokenSnapshot) {
