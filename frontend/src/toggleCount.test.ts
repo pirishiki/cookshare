@@ -1,9 +1,11 @@
 // ♡ の数の台帳（src/toggleCount.ts）の全マスの表。決まりの本体は docs/screen-design-social.md の 1 節の「数の読み直しの全マスの表」。
 // 軸：R1 の結果 × R1 の届く順 × 次の押下の結果 × R2 の結果 × 状況 ＝ 3 × 4 × 5 × 3 × 3 ＝ 540 マス。
-// ありえないマスは、理由をちょうど 1 つ当てる（理由が当たらないマスは流す）。流すマスでは、台帳の答えを、
-// 実装とは別に書いた「答えの決まり」（下の expected）と比べる。数は「ちょうど」で縛る（ありえない 489・流す 51）。
+// ありえないマスは、classify の行（Row の impossible。理由の種類と言い回しは matrixRows.ts の検査を通る）にちょうど 1 つ当てる。
+// 流すマスでは、台帳の答えを、実装とは別に書いた「答えの決まり」（下の expected）と比べる。数は「ちょうど」で縛る（ありえない 489・流す 51）。
+// 2026-11-28（3-4 の画面の最初のレビュー M3）：前は `IMPOSSIBLE` の配列（hit の関数）で除いていて、「impossible」の欄を字で拾う検査の網から漏れていた
 import { describe, it, expect } from 'vitest'
 import { createCountLedger, isCount } from './toggleCount'
+import { crossProduct, classify, type Row } from './testing/matrixRows'
 
 const AXES = {
   r1: ['ok', 'fail', 'gone'],
@@ -14,35 +16,54 @@ const AXES = {
 } as const
 type Cell = { [K in keyof typeof AXES]: (typeof AXES)[K][number] }
 
-function allCells(): Cell[] {
-  const out: Cell[] = []
-  for (const r1 of AXES.r1)
-    for (const arrive of AXES.arrive)
-      for (const press of AXES.press)
-        for (const r2 of AXES.r2) for (const where of AXES.where) out.push({ r1, arrive, press, r2, where })
-  return out
-}
-
-/** ありえない理由（設計書の「ありえない組み合わせ」の箇条と 1 対 1） */
-const IMPOSSIBLE: { name: string; hit: (c: Cell) => boolean }[] = [
-  { name: '次の押下が 204 以外 × R2 を送る（204 のあとにしか読み直さない）', hit: (c) => c.press !== '204' && c.r2 !== 'none' },
-  { name: '次の押下が 204 × R2 を送らない（204 なら必ず読み直す）', hit: (c) => c.press === '204' && c.r2 === 'none' },
-  { name: '次の押下が「押さない」× R1 の届く順が「次の押下の前」以外', hit: (c) => c.press === 'none' && c.arrive !== 'beforePress' },
+const NOT_204 = ['unsure', '429', '404'] as const
+const AFTER_R2 = ['afterR2SentBeforeR2', 'afterR2'] as const
+const AWAY = ['left', 'changed'] as const
+/** 行の表（設計書の「ありえない組み合わせ」の箇条と同じ。どのマスもちょうど 1 行に当たる） */
+const ROWS: Row[] = [
   {
-    name: '次の押下が「結果が分からない・429・404」× R1 の届く順が「R2 より前・R2 よりあと」（R2 を送らない）',
-    hit: (c) => ['unsure', '429', '404'].includes(c.press) && (c.arrive === 'afterR2SentBeforeR2' || c.arrive === 'afterR2'),
+    name: '離れた・その場でログアウト × 次の押下がある',
+    m: { where: AWAY, press: ['204', ...NOT_204] },
+    impossible: '押せない：離れたあとは部品が外れて押せず、その場でログアウトしたあとはログインなしで、押してもログイン画面へ移るだけ（付け外しを送らない）（確かめ：「押すとログイン画面へ（要求も読み直しも送らない）」・「読み直しの間に離れた（別のレシピへ移った」）',
   },
-  { name: '状況が「離れた・人が変わった」× 次の押下が「押さない」以外（部品が外れて押せない・前の人の押下がない）', hit: (c) => c.where !== 'here' && c.press !== 'none' },
+  {
+    name: '次の押下が失敗 × R2 を送る（この画面）',
+    m: { where: ['here'], press: NOT_204, r2: ['ok', 'fail'] },
+    impossible: '定義上ない：数の読み直しは 204 のあとにしか送らないので、次の押下が失敗なら R2 はない',
+  },
+  {
+    name: '次に押さない × R2 を送る',
+    m: { press: ['none'], r2: ['ok', 'fail'] },
+    impossible: '定義上ない：数の読み直しは 204 のあとにしか送らないので、次に押さなければ R2 はない',
+  },
+  {
+    name: '次の押下が 204 × R2 を送らない（この画面）',
+    m: { where: ['here'], press: ['204'], r2: ['none'] },
+    impossible: '定義上ない：次の押下が 204 なら、必ず数を読み直す（R2 を送る）',
+  },
+  {
+    name: '次に押さない × R1 が押したあとに届く',
+    m: { press: ['none'], r2: ['none'], arrive: ['afterPressBefore204', ...AFTER_R2] },
+    impossible: '定義上ない：次に押さないなら、「次の押下のあと」「R2 の前・あと」という届く順がない',
+  },
+  {
+    name: '次の押下が失敗 × R1 が R2 の前・あとに届く（この画面）',
+    m: { where: ['here'], press: NOT_204, r2: ['none'], arrive: AFTER_R2 },
+    impossible: '定義上ない：次の押下が失敗なら R2 を送らないので、「R2 の前・あと」という届く順がない',
+  },
+  { name: '流す：次に押さない（どの状況でも）', m: { press: ['none'], r2: ['none'], arrive: ['beforePress'] } },
+  { name: '流す：次の押下が 204 で R2 を送る（この画面）', m: { where: ['here'], press: ['204'], r2: ['ok', 'fail'] } },
+  { name: '流す：次の押下が失敗（この画面）', m: { where: ['here'], press: NOT_204, r2: ['none'], arrive: ['beforePress', 'afterPressBefore204'] } },
 ]
 
 const INITIAL = 5
 const R1_N = 7
 const R2_N = 9
 
-/** 台帳に、そのマスの出来事を順に入れる（離れた・人が変わったときは、呼ぶ側が返事を捨てるので入れない） */
+/** 台帳に、そのマスの出来事を順に入れる（離れたときは、呼ぶ側が返事を捨てるので入れない。人が変わっても入れる＝数は人によらない） */
 function play(c: Cell) {
   const l = createCountLedger(INITIAL)
-  const apply = c.where === 'here'
+  const apply = c.where !== 'left'
   const s1 = l.stamp() // 1 回目の 204 のあとの読み直し
   const deliver = (seq: number, r: 'ok' | 'fail' | 'gone', n: number) => {
     if (!apply) return
@@ -68,7 +89,8 @@ function play(c: Cell) {
  *   一言＝最後に送った読み直し（R2 を送ったなら R2、でなければ R1）が失敗し、その失敗が届いたあとに押していない
  */
 function expected(c: Cell) {
-  if (c.where !== 'here') return { count: INITIAL, note: false }
+  // 離れた：数も一言も変えない。人が変わった（その場でログアウト）：この画面と同じ（2026-11-28 にユーザーが決定。設計書の「状況」の行）
+  if (c.where === 'left') return { count: INITIAL, note: false }
   const count = c.r2 === 'ok' ? R2_N : c.r1 === 'ok' ? R1_N : INITIAL
   const lastIsR2 = c.press === '204'
   let note: boolean
@@ -78,24 +100,18 @@ function expected(c: Cell) {
 }
 
 describe('♡ の数の台帳：全マスの表', () => {
-  const cells = allCells()
-  it('マスは 540・ありえないは 489・流すのは 51（ちょうど）。ありえないマスには理由がちょうど 1 つ当たり、使われない理由はない', () => {
+  const cells = crossProduct(AXES) as Cell[]
+  const { unmatched, multi, unusedRows, byRow } = classify(cells, ROWS)
+  const runRows = ROWS.filter((r) => !r.impossible)
+  const playable = runRows.flatMap((r) => byRow.get(r.name)!) as Cell[]
+  it('マスは 540・ありえないは 489・流すのは 51（ちょうど）。どのマスもちょうど 1 行に当たり、使われない行はない', () => {
     expect(cells).toHaveLength(540)
-    const used = new Map(IMPOSSIBLE.map((r) => [r.name, 0]))
-    let impossible = 0
-    for (const c of cells) {
-      const hits = IMPOSSIBLE.filter((r) => r.hit(c))
-      if (hits.length > 0) {
-        impossible++
-        used.set(hits[0].name, used.get(hits[0].name)! + 1)
-      }
-    }
-    expect(impossible).toBe(489)
-    expect(cells.length - impossible).toBe(51)
-    for (const [name, n] of used) expect(n, `使われない理由：${name}`).toBeGreaterThan(0)
+    expect(unmatched).toEqual([])
+    expect(multi).toEqual([])
+    expect(unusedRows).toEqual([])
+    expect(cells.length - playable.length).toBe(489)
+    expect(playable).toHaveLength(51)
   })
-
-  const playable = cells.filter((c) => !IMPOSSIBLE.some((r) => r.hit(c)))
   it.each(playable.map((c) => [JSON.stringify(c), c] as const))('%s', (_name, c) => {
     expect(play(c)).toEqual(expected(c))
   })

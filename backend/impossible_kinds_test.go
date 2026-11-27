@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -132,6 +133,68 @@ func TestImpossibleReason_AllServerTables(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------- 除く関数の一覧（網から漏れる表を止める）
+
+// serverExclusionFuncs は、TestImpossibleReason_AllServerTables が理由を読む、マスを除く関数の名前（足したら、ここと上のテストの両方に足す）
+var serverExclusionFuncs = []string{"favImpossible", "phImpossible", "postImpossible", "tmImpossible"}
+
+// exclusionDecls は、Go のソースの中の、マスを除くように見える最上位の宣言（func・var・const の名前に impossible・exclud・除く・ありえない を含むもの）を返す。
+// 純粋な関数。2026-11-28（3-4 の画面の最初のレビュー M3）：画面では、別の書き方で除く表が、字で拾う検査の網から漏れていた。
+// サーバーでも、除く関数を足して上のテストに入れ忘れると、その理由は種類の検査を通らない
+func exclusionDecls(src string) []string {
+	re := regexp.MustCompile(`(?mi)^(?:func|var|const)\s+(?:\([^)]*\)\s*)?([\p{L}\p{N}_]*(?:impossible|exclud|除く|除き|ありえない)[\p{L}\p{N}_]*)`)
+	var out []string
+	for _, m := range re.FindAllStringSubmatch(src, -1) {
+		if strings.HasPrefix(m[1], "Test") {
+			continue // テストの関数そのもの（マスを除く部品ではない）
+		}
+		out = append(out, m[1])
+	}
+	return out
+}
+
+func TestExclusionDecls_BadExamples(t *testing.T) {
+	src := "func fooImpossible(c x) string {\nvar excludedCells = 1\nconst 除くマス = 2\nfunc (w *world) isImpossible() bool {\n\tvar impossibleLocal = 3\n// func commentImpossible()\nfunc fine() {}\nfunc TestImpossibleThing(t *testing.T) {\n"
+	want := []string{"fooImpossible", "excludedCells", "除くマス", "isImpossible"}
+	if got := exclusionDecls(src); !reflect.DeepEqual(got, want) {
+		t.Errorf("exclusionDecls = %v、期待 %v（関数の中の宣言・コメントは見ない）", got, want)
+	}
+}
+
+// どのテストのファイルにも、上の一覧にない「除く」宣言がない（検査そのものの部品・数え用の名前は、理由つきで許す）
+func TestExclusionDecls_AllRegistered(t *testing.T) {
+	allowed := map[string]string{
+		"impossibleReasonProblems": "理由の文を調べる部品（除かない）",
+		"impossibleKinds":          "理由の種類の一覧（除かない）",
+		"exclusionDecls":           "この検査の部品",
+		"serverExclusionFuncs":     "この検査の一覧",
+	}
+	files, err := filepath.Glob("*_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range exclusionDecls(string(b)) {
+			if _, ok := allowed[name]; ok {
+				continue
+			}
+			found = append(found, name)
+			if !slices.Contains(serverExclusionFuncs, name) {
+				t.Errorf("%s：マスを除く宣言「%s」が serverExclusionFuncs にない（TestImpossibleReason_AllServerTables で理由を読み、一覧にも足す）", f, name)
+			}
+		}
+	}
+	slices.Sort(found)
+	if !reflect.DeepEqual(found, serverExclusionFuncs) {
+		t.Errorf("見つかった除く関数 %v と一覧 %v がちがう（一覧に、もうない名前が残っている）", found, serverExclusionFuncs)
+	}
+}
+
 // ---------------------------------------------------------------- 道ごとの返る状態の一覧
 
 // roadStatusesFromMatrix は、本物のサーバーの全マスの表から、道 → 返る状態の一覧を作る。
@@ -171,6 +234,79 @@ func roadStatusesFromMatrix(t *testing.T) map[string][]int {
 		slices.Sort(out[road])
 	}
 	return out
+}
+
+// ---------------------------------------------------------------- 条件つきの返る状態の一覧（2026-11-28、3-4 の画面の最初のレビュー R2）
+// 画面の表の「返らない」で、条件（never.when）つきの主張は、前は偽のサーバーで流すだけで、本物の規則の表と結びついていなかった
+// （偽のサーバーが本物とずれても緑になる）。そこで、条件ごとに本物の表で返る状態を作り、testdata/road_statuses_when.json に置く。
+// 画面の行は never.real にこの条件の名前を書き、checkNever が「返らない」と言った状態が一覧にないことを確かめる（frontend/src/testing/matrixRows.ts）。
+// 条件を足すときは、ここに足して、下のテストが出す一覧で JSON を書きかえる
+
+type whenCond struct {
+	road, name string
+	statuses   func(t *testing.T) []int
+}
+
+func statusesWhere[C any](t *testing.T, rules []soRule[C], cells []C, keep func(C) bool, impossible func(C) string) []int {
+	t.Helper()
+	set := map[int]bool{}
+	used := map[string]int{}
+	n := 0
+	for _, c := range cells {
+		if !keep(c) || (impossible != nil && impossible(c) != "") {
+			continue
+		}
+		n++
+		set[soFirst(t, rules, c, used).status] = true
+	}
+	if n == 0 {
+		t.Fatalf("条件に当たるマスが 0（条件の書きまちがい）")
+	}
+	var out []int
+	for s := range set {
+		out = append(out, s)
+	}
+	slices.Sort(out)
+	return out
+}
+
+var whenConds = []whenCond{
+	{"DELETE /api/comments/{id}", "レシピが消えた", func(t *testing.T) []int {
+		return statusesWhere(t, delRules, delCells(), func(c delCell) bool { return c.target == stRecipeGone }, nil)
+	}},
+	{"POST /api/recipes/{id}/comments", "新しい番号札", func(t *testing.T) []int {
+		return statusesWhere(t, postRules, postCells(), func(c postCell) bool { return c.key == keyNew }, postImpossible)
+	}},
+	{"POST /api/recipes/{id}/comments", "レシピがあり、番号札が新しい", func(t *testing.T) []int {
+		return statusesWhere(t, postRules, postCells(), func(c postCell) bool { return c.key == keyNew && c.target == stOK }, postImpossible)
+	}},
+	{"POST /api/recipes/{id}/comments", "レシピが消えた・番号札が新しい", func(t *testing.T) []int {
+		return statusesWhere(t, postRules, postCells(), func(c postCell) bool { return c.key == keyNew && c.target == stGone }, postImpossible)
+	}},
+}
+
+func TestRoadStatusesWhen_MatchMatrix(t *testing.T) {
+	raw, err := os.ReadFile("testdata/road_statuses_when.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file map[string]map[string][]int
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]map[string][]int{}
+	for _, w := range whenConds {
+		if want[w.road] == nil {
+			want[w.road] = map[string][]int{}
+		}
+		st := append([]int{500}, w.statuses(t)...) // 500（DB の失敗）はどの条件でも返りうる
+		slices.Sort(st)
+		want[w.road][w.name] = st
+	}
+	if !reflect.DeepEqual(file, want) {
+		b, _ := json.MarshalIndent(want, "", "  ")
+		t.Errorf("testdata/road_statuses_when.json が、全マスの表から作った一覧とちがう。表から作った一覧：\n%s", b)
+	}
 }
 
 func TestRoadStatuses_MatchMatrix(t *testing.T) {

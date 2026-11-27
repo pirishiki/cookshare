@@ -7,6 +7,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 )
@@ -126,5 +127,107 @@ func TestNever_RecipePostWithoutParent(t *testing.T) {
 	rec := e.postRecipe(e.a.access, arrangeBody(e.getRecipe(t, e.r), map[string]any{"parentRecipeId": 999999}), nextKey())
 	if _, ok := fieldsOfRec(t, rec.Body.Bytes())["parentRecipeId"]; !ok || rec.Code != 404 {
 		t.Errorf("対：ない親を送ったのに fields.parentRecipeId の 404 でない：%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// 以下 3 つ（2026-11-28、3-4 の画面の最初のレビュー R2）：画面の表の、条件つきの「返らない」の主張を、本物のサーバーで確かめる。
+// 前は偽のサーバーで流すだけで、偽のサーバーが本物とずれても緑になった。画面の行は never.realTest にこの名前を書く
+// （frontend/src/testing/neverProofs.ts が、名前・道のメソッドがあることを確かめる）。
+
+// 戻す（DELETE /api/cooks/{id}/dismiss）：生きている記録には 404 を返さない。外したあとで記録が消えたら 404 で、204・429 は返らない（満杯でも）。
+// 画面の mine-dismiss-matrix.test.ts の「戻す×生きている記録×404」「戻す×外した記録が戻す前に消された×204・429」
+func TestNever_UndismissStatuses(t *testing.T) {
+	const road = "DELETE /api/cooks/{id}/dismiss"
+	t.Logf("道：%s", road)
+	e := newRvEnv(t)
+	live := e.failCook(t, e.a.access, e.r)
+	if code := e.mrUndismiss(e.a.access, live).Code; code == 404 {
+		t.Errorf("外していない生きている記録を戻すと 404（返らないはず）")
+	}
+	assertStatus(t, e.mrDismiss(e.a.access, live), 204)
+	if code := e.mrUndismiss(e.a.access, live).Code; code == 404 {
+		t.Errorf("外した生きている記録を戻すと 404（返らないはず）")
+	}
+	gone := e.failCook(t, e.a.access, e.r)
+	assertStatus(t, e.mrDismiss(e.a.access, gone), 204)
+	assertStatus(t, e.call("DELETE", fmt.Sprintf("/api/cooks/%d", gone), nil, e.a.access), 204) // 記録を消す（本物の道）
+	for _, full := range []bool{false, true} {
+		if full {
+			newFakeStorage(t, 100, 100)
+		}
+		if code := e.mrUndismiss(e.a.access, gone).Code; code == 204 || code == 429 {
+			t.Errorf("消えた記録を戻すと %d（満杯 %v。204・429 は返らないはず）", code, full)
+		} else if code != 404 {
+			t.Errorf("消えた記録を戻すと %d、期待 404（満杯 %v）", code, full)
+		}
+	}
+}
+
+// 戻す（PUT /api/recipes/{id}/want・staple）：生きているレシピには 404 を返さない。上限の数まで付けてあっても、レシピが消えていれば 404 で、
+// 204・429 は返らない（レシピの確認が上限より先）。画面の mine-remove-matrix.test.ts の「戻す×自分の行（普通）×404」「戻す×外したレシピが戻す前に消された×204・429」
+func TestNever_MineRestoreStatuses(t *testing.T) {
+	const road = "PUT /api/recipes/{id}/want・staple"
+	t.Logf("道：%s", road)
+	for _, k := range mrKinds {
+		t.Run(k.label, func(t *testing.T) {
+			e := newRvEnv(t)
+			ids := mrFiller(t, e, mrLimit+2)
+			live, gone := ids[mrLimit], ids[mrLimit+1]
+			for i := 0; i < 2; i++ { // 付ける・もう付いている
+				if code := e.mrMark(k, "PUT", e.a.access, live).Code; code == 404 {
+					t.Errorf("生きているレシピに付けると 404（%d 回目。返らないはず）", i+1)
+				}
+			}
+			assertStatus(t, e.mrMark(k, "DELETE", e.a.access, live), 204)
+			e.mrSeedRows(t, k, e.a.id, ids[:mrLimit], e.clock.Now()) // 上限の数まで付けてある
+			assertStatus(t, e.deleteRecipe(e.o.access, gone), 204)
+			if code := e.mrMark(k, "PUT", e.a.access, gone).Code; code == 204 || code == 429 {
+				t.Errorf("消えたレシピに付けると %d（204・429 は返らないはず）", code)
+			} else if code != 404 {
+				t.Errorf("消えたレシピに付けると %d、期待 404", code)
+			}
+			// 対（ある）：同じ上限で、生きているレシピに新しく付けると 429（上限の作りが効いている）
+			if code := e.mrMark(k, "PUT", e.a.access, live).Code; code != 429 {
+				t.Errorf("対：上限の数まで付けてあるのに、新しく付けると %d、期待 429", code)
+			}
+		})
+	}
+}
+
+// なるほど（PUT・DELETE /api/tips/{id}/thanks）：他人の生きているコツには 404 を返さない。コツが消えたら 404 で、204・403 は返らない。
+// 画面の tips-matrix.test.ts の「生きているコツへの 404」「消えたコツへの 204・403」（付けていない・付けてあるの両方）
+func TestNever_ThanksStatuses(t *testing.T) {
+	const putRoad, delRoad = "PUT /api/tips/{id}/thanks", "DELETE /api/tips/{id}/thanks"
+	t.Logf("道：%s・%s", putRoad, delRoad)
+	e := newRvEnv(t)
+	cookA, tipA := e.newTip(t, e.b.access, "付けていないコツ")
+	cookB, tipB := e.newTip(t, e.b.access, "付けてあるコツ")
+	assertStatus(t, e.thank(e.a.access, tipB), 204)
+	for _, tip := range []int64{tipA, tipB} {
+		if code := e.thank(e.a.access, tip).Code; code == 404 {
+			t.Errorf("%s：生きているコツ %d に 404（返らないはず）", putRoad, tip)
+		}
+		if code := e.unthank(e.a.access, tip).Code; code == 404 {
+			t.Errorf("%s：生きているコツ %d に 404（返らないはず）", delRoad, tip)
+		}
+	}
+	assertStatus(t, e.thank(e.a.access, tipB), 204) // 付けてある状態に戻す
+	for _, cook := range []int64{cookA, cookB} {
+		assertStatus(t, e.delTip(e.b.access, cook), 204) // 作者がコツを消す
+	}
+	for _, tip := range []int64{tipA, tipB} {
+		for _, m := range []string{"PUT", "DELETE"} {
+			var code int
+			if m == "PUT" {
+				code = e.thank(e.a.access, tip).Code
+			} else {
+				code = e.unthank(e.a.access, tip).Code
+			}
+			if code == 204 || code == 403 {
+				t.Errorf("%s：消えたコツ %d に %d（204・403 は返らないはず）", m, tip, code)
+			} else if code != 404 {
+				t.Errorf("%s：消えたコツ %d に %d、期待 404", m, tip, code)
+			}
+		}
 	}
 }

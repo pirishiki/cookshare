@@ -22,7 +22,7 @@ import { validPhoto, type Photo } from '../photo'
 import { createPhotoLedger } from '../photoLedger'
 import { createPhotoRetry } from '../photoRetry'
 import { freshSignalIds } from '../listSignal'
-import { createMineToggle, type MineToggle as MineToggleState } from '../mineToggle'
+import { createMineToggle, toggleStamp, type MineToggle as MineToggleState } from '../mineToggle'
 import { KIND_REVENGE_MARK, kindOf } from '../tipText'
 import { COOK_REASONS } from '../cookStore'
 import { DETAIL_MINE_UNSURE, REASON_NAMES, lastLine } from '../cookText'
@@ -80,12 +80,13 @@ const banner = ref('')
  * 作ってみた（3-1）の、詳細の返事の最上段の欄（api-design-stage3.md の 3 節「詳細の返事の形」）。
  * viewerId：札を付けて読んだ人（ログインなしなら null）。いまの人とちがえば、その人向けの欄（前回の一言・メモ・失敗の理由のまとめ）を出さない
  */
-const cookExtras = ref<{ cookers: number | null; failReasons: unknown; myLast: unknown; myStaple: unknown; viewerId: number | null }>({
+const cookExtras = ref<{ cookers: number | null; failReasons: unknown; myLast: unknown; myStaple: unknown; viewerId: number | null; loadedAt: number }>({
   cookers: null,
   failReasons: undefined,
   myLast: undefined,
   myStaple: undefined,
   viewerId: null,
+  loadedAt: 0, // 読む前は 0（読めたら GET を送る直前の番号に置きかわる。CookSection は読めたあとにだけ出る）
 })
 /**
  * 「📌 作りたい」の状態と動き（3-3 の ②-1。src/mineToggle.ts）。レシピを読むたびに作り直す（読み直しで、前の押した状態を引き継がない）。
@@ -164,6 +165,8 @@ async function load() {
     let res: { data: DetailReply }
     let readAs = viewerId
     const photoStamp = photos.stamp()
+    // 付け外しの最初の状態のための番号（GET を送る直前。このあとに終わった付け外しの結果は、この GET の中身より正しい。mineToggle.ts の judgeToggleStart）
+    let loadedAt = toggleStamp(cs)
     try {
       res = await cs.session.call<DetailReply>('GET', `/api/recipes/${wanted}`, { auth: true })
     } catch (e) {
@@ -173,6 +176,7 @@ async function load() {
       // 詳細の GET そのものの通信切れは、今までどおり「読み込めませんでした」（取り直しの失敗だけを見分ける）
       if (!(e instanceof SessionExpiredError) && !(e instanceof RefreshUnavailableError)) throw e
       readAs = null
+      loadedAt = toggleStamp(cs) // 使うのは、この 2 本目の GET の中身
       res = await cs.session.call<DetailReply>('GET', `/api/recipes/${wanted}`)
       if (alive && id === loadId && wanted === idParam.value) {
         // 自分向けの欄が出ない理由を黙らない：札が切れた＝ログインし直し、確かめられなかった＝通信を確かめて開き直す
@@ -195,6 +199,7 @@ async function load() {
       myLast: readAs !== null ? data.myLast : undefined,
       myStaple: readAs !== null ? data.myStaple : undefined,
       viewerId: readAs,
+      loadedAt,
     }
     // 最初の状態は、詳細の myWant がちょうど true のときだけ「押している」（false・null・文字・数・配列・キーなしは「押していない」）。
     // 詳細を読んだ人がいまもログインしている人のときだけ使う（readAs が null なら使わない）
@@ -205,6 +210,7 @@ async function load() {
       kind: 'want',
       viewerId: readAs,
       loadedOn: readAs !== null && data.myWant === true,
+      loadedAt,
     })
     // ♡：最初の状態は favoritedByMe がちょうど true のときだけ。数は favorites（形が外れた値は出さない。204 のあとに読み直す）
     favoriteToggle.value = createMineToggle({
@@ -214,6 +220,7 @@ async function load() {
       kind: 'favorite',
       viewerId: readAs,
       loadedOn: readAs !== null && data.favoritedByMe === true,
+      loadedAt,
       count: { initial: data.favorites },
     })
     recipe.value ={ ...data.recipe, photo: photos.latest(data.recipe.id, data.recipe.photo ?? null) as Recipe['photo'] }
@@ -622,6 +629,7 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
       :viewer-id="cookExtras.viewerId"
       :my-last-id="myLast?.id ?? null"
       :my-staple="cookExtras.myStaple === true"
+      :loaded-at="cookExtras.loadedAt"
       @tip-sent="tipsReload++"
     />
     <!-- みんなのコツ（3-2）：「作ってみた」の下。レシピごとに作り直す（別のレシピの返事を混ぜない） -->

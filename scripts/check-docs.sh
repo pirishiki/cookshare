@@ -14,6 +14,8 @@
 #      （探す所：README.md・docs・backend/*_test.go・frontend/src/*.ts・frontend/src/testing/*.ts・frontend/src/components/*.vue・frontend/src/views/*.vue・e2e/*.mjs）
 #   7. 同じ行に「本体はここだけ」と別の「本体は」が同居していない（決まりの本体が 2 か所になる形）
 #   8. コードのコメントと文書の「X.md の N 節「題」」の題が、参照先の N 節の中にある（scripts/check-doc-refs.mjs。node が要る）
+#   9. 手順書の段の表（scripts/check-runbook.mjs）
+#  10. 「おすすめで決めた分」の範囲「S1〜Sn」「P1〜Pn」が、設計書の箇条の最大と同じ（scripts/check-decision-ranges.mjs）
 #   （上限の数・返事の文言が設計書とコードで同じかは、backend/limits_docs_test.go が確かめる）
 set -euo pipefail
 
@@ -214,6 +216,21 @@ if command -v node >/dev/null 2>&1; then
   node scripts/check-runbook.mjs || status=1
 else
   echo "NG: node がないので、手順書の検査ができません"
+  status=1
+fi
+
+# 10. 「おすすめで決めた分」（PR のときにユーザーが A/B で確認する箇条 S・P）の範囲「S1〜Sn」が、箇条の最大と同じか。
+#     古いと、足した箇条が PR の確認から漏れる（2026-11-28、3-4 の画面のレビュー M4：S1〜S28 のまま、箇条は S34 まで）。
+#     部品は scripts/check-decision-ranges.mjs。先に、わざと壊した例で部品が止まることを確かめる
+if command -v node >/dev/null 2>&1; then
+  if ! out=$(node --test scripts/check-decision-ranges.test.mjs 2>&1); then
+    echo "NG: おすすめで決めた分の範囲の検査の部品が、悪い例の表を通りません"
+    echo "$out" | tail -30
+    status=1
+  fi
+  node scripts/check-decision-ranges.mjs || status=1
+else
+  echo "NG: node がないので、おすすめで決めた分の範囲の検査ができません"
   status=1
 fi
 

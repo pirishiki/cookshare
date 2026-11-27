@@ -110,13 +110,13 @@ const ROWS: Row[] = withOrder([
         name: `ありえない：戻す×自分の行（普通）×404（${tab}）`,
         m: { タブ: [tab], 出来事: ['restore'], 対象: ['own'], 結果: ['404'] },
         impossible: '返らない：レシピが生きていれば、戻す（PUT）は 404 を返さない。消えていれば、対象は「外したレシピが、戻す前に消された」になる',
-        never: { road, status: [404], when: 'レシピが生きている' },
+        never: { road, status: [404], when: 'レシピが生きている', realTest: 'TestNever_MineRestoreStatuses' },
       },
       {
         name: `ありえない：戻す×外したレシピが戻す前に消された×204・429（${tab}）`,
         m: { タブ: [tab], 出来事: ['restore'], 対象: ['gone'], 結果: ['204', '429'] },
         impossible: '返らない：消えたレシピへの戻すは、204・429 にならない（レシピの確認が先で 404）',
-        never: { road, status: [204, 429], when: 'レシピが消えた（上限の数まで付けてある）' },
+        never: { road, status: [204, 429], when: 'レシピが消えた（上限の数まで付けてある）', realTest: 'TestNever_MineRestoreStatuses' },
       },
     ]
   }),

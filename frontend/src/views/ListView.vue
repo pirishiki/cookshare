@@ -133,8 +133,9 @@ const bandValues = (s: Sort, xs: Item[]) =>
   s === 'arranged'
     ? JSON.stringify(xs.map((x) => [x.id, countMark(x), versionMark(x)]))
     : // 写真は帯の比較に入れない（photo-design.md の 5.4 の PG6「帯は出さない」）。出ているカードの写真は refreshPhoto が直すが、
-      // 比べる相手の headPage は古いままなので、入れると自分で写真を変えただけで帯が出る
-      shownValues(xs.map((x) => ({ ...x, photo: null })))
+      // 比べる相手の headPage は古いままなので、入れると自分で写真を変えただけで帯が出る。
+      // ♡ の数も入れない（screen-design-arrange.md の 9 節「比べる値」。ほかの人がよく押すので、読み進めるたびに帯が出すぎる。2026-11-28 ユーザー決定）
+      shownValues(xs.map((x) => ({ ...x, photo: null, favorites: 0 })))
 
 function listUrl(s: Sort, before?: string | null) {
   const p = new URLSearchParams()

@@ -1,6 +1,6 @@
 // 詳細の「📌 作りたい」「⭐ 定番にする」「♡ お気に入り」1 つぶんの状態と動き（第 3 段階 3-3 の ②-1・3-4。決まりの本体は
 // docs/screen-design-stage3.md の 2.2 節「付ける・外す」とその全マスの表、♡ の数と A→B→A は docs/screen-design-social.md の 1 節。
-// 全マスは src/mine-toggle-matrix.test.ts・src/favorite-toggle-matrix.test.ts・src/favorite-count-matrix.test.ts、A→B→A は src/mine-toggle-inflight.test.ts）。
+// 全マスは src/mine-toggle-matrix.test.ts・src/favorite-toggle-matrix.test.ts・src/favorite-count-matrix.test.ts、A→B→A は src/mine-toggle-inflight.test.ts、作るときの最初の状態の決め方は src/mine-toggle-start.test.ts）。
 // 見た目は components/MineToggle.vue。文言は mineText.ts・socialText.ts の関数が返す文だけを使う（種類ごとの選び分けは toggleTexts）。
 //
 // 部品の中ではなく、ここ（持ち主が作って渡す）に状態を置く理由：「⭐」は成功の画面（記録 → 失敗 → また成功、で何度も作り直される箱）の中に出るので、
@@ -45,6 +45,8 @@ export type MineToggleOptions = {
   viewerId: number | null
   /** 詳細の返事の myWant・myStaple・favoritedByMe が「ちょうど true」だったか（false・null・文字・数・配列・キーなしは false） */
   loadedOn: boolean
+  /** その詳細の GET を送る直前に取った toggleStamp(cs)（GET のあとに終わった付け外しの結果を、古い中身より先に使う。judgeToggleStart） */
+  loadedAt: number
   /**
    * 204 のあとに数を読み直す（♡ のお気に入りの数）。initial は詳細の返事の favorites（形が外れた値は出さない）。
    * 読み直しは GET /api/recipes/{id} を札なしで 1 回（S12）。届く順の決まりは toggleCount.ts
@@ -56,13 +58,44 @@ export type MineToggleOptions = {
 // 送っている間に別のレシピへ移って戻ると（A→B→A）、戻った詳細は送る前の中身で開く。部品の中だけで旗を持つと、戻った画面が押せて 2 本目を送り、
 // 返事のあとも「送る前の状態」のまま黙る（mine-toggle-inflight.test.ts）。そこで、送っている最中の操作をアプリ（CookShare）ごとに覚え、
 // 同じ人・同じレシピ・同じ種類の部品を作り直したら、送っている間は押せなくし、返事の結果（分かったときだけ）に合わせる。
-/** done は、返事のあとの状態（204 なら押した結果・404 なら付いていない・分からない／失敗なら null＝戻った画面の中身のままにする） */
-type Inflight = { user: number; done: Promise<boolean | null> }
+/**
+ * done は、返事のあとの状態（204 なら押した結果・404 なら付いていない・分からない／失敗なら null＝戻った画面の中身のままにする）。
+ * 終わったあとも、終わった時点の通し番号（endedAt）と結果（result）を、次に同じ操作を押すまで残す（下の judgeToggleStart）
+ */
+type Inflight = { user: number; done: Promise<boolean | null>; endedAt: number | null; result: boolean | null }
 const inflights = new WeakMap<CookShare, Map<string, Inflight>>()
 const inflightOf = (cs: CookShare) => {
   let m = inflights.get(cs)
   if (!m) inflights.set(cs, (m = new Map()))
   return m
+}
+// 通し番号（アプリごと）。詳細の読み込みを送る直前（toggleStamp）と、付け外しの返事が届いた時点で 1 つずつ進める
+const clocks = new WeakMap<CookShare, { n: number }>()
+const tick = (cs: CookShare) => {
+  let c = clocks.get(cs)
+  if (!c) clocks.set(cs, (c = { n: 0 }))
+  return ++c.n
+}
+/** 詳細の読み込み（付け外しの最初の状態を読む GET）を送る直前に 1 つ取る。作る部品に loadedAt として渡す */
+export const toggleStamp = (cs: CookShare) => tick(cs)
+
+/**
+ * 部品を作るときの最初の状態の決め方（2026-11-28、3-4 の画面の最初のレビュー M2。全マスは src/mine-toggle-start.test.ts）。
+ * 読み込みの GET を送ったあとに終わった付け外しは、サーバーが GET を先に読んでいれば、GET の中身に入っていない。
+ * そのときは、終わった操作の結果のほうが正しい（GET の古い中身で「押す前」に戻すと、もう一度押したとき付けたものを外す）。
+ *   - 'loaded'：読み込みの中身を使う（記録がない・別の人の操作・結果が分からない・GET を送る前に終わっていた）
+ *   - 'wait'：同じ人の操作がまだ送っている最中。終わるまで押せなくし、終わったら結果に合わせる（A→B→A）
+ *   - 'ended'：同じ人の操作が、GET を送ったあとに終わった。その結果（on）に合わせ、数を読み直す
+ */
+export function judgeToggleStart(
+  entry: { user: number; endedAt: number | null; result: boolean | null } | undefined,
+  me: number | null,
+  loadedAt: number,
+): { kind: 'loaded' } | { kind: 'wait' } | { kind: 'ended'; on: boolean } {
+  if (!entry || me === null || entry.user !== me) return { kind: 'loaded' }
+  if (entry.endedAt === null) return { kind: 'wait' }
+  if (entry.endedAt < loadedAt || entry.result === null) return { kind: 'loaded' }
+  return { kind: 'ended', on: entry.result }
 }
 
 export function createMineToggle(o: MineToggleOptions) {
@@ -104,17 +137,20 @@ export function createMineToggle(o: MineToggleOptions) {
     return ledger ? ledger.note() : false
   })
 
-  /** 204 のあとの数の読み直し（♡ だけ）。返事は、いまの画面・同じ人のときだけ入れる（離れた・人が変わったら捨てる） */
+  /**
+   * 204 のあとの数の読み直し（♡ だけ）。返事は、いまの画面（離れていない）なら入れる。
+   * 人が変わっても入れる：数は札なしで読む、だれが見ても同じ値なので、捨てると数が知らせなしに古いまま残る
+   * （2026-11-28 にユーザーが決定。docs/screen-design-social.md の 1 節「数の合わせ方」）。404 の帯だけは押した人のもの（band が人で絞る）
+   */
   async function reread(user: number) {
     if (!ledger) return
     const seq = ledger.stamp()
-    const stillHere = () => alive && me() === user
     try {
       const { data } = await cs.session.call<{ favorites?: unknown }>('GET', `/api/recipes/${recipeId}`)
-      if (!stillHere()) return
+      if (!alive) return
       ledger.learn(seq, data?.favorites)
     } catch (e) {
-      if (!stillHere()) return
+      if (!alive) return
       if (e instanceof ApiError && e.status === 404) {
         ledger.gone(seq)
         bandNow.value = { user, text: texts.gone } // 数は前のまま。レシピが消えたことだけ帯で知らせる
@@ -123,15 +159,22 @@ export function createMineToggle(o: MineToggleOptions) {
     ledgerVersion.value++
   }
 
-  // 作り直す前に送っていた同じ操作があれば、それが終わるまで押せなくし、終わったら結果に合わせる（A→B→A）
+  // 作り直す前に送っていた同じ操作があれば、それが終わるまで押せなくし、終わったら結果に合わせる（A→B→A）。
+  // GET を送ったあとに終わっていれば、その結果に合わせる（judgeToggleStart）
   const before = inflightOf(cs).get(key)
-  if (before && before.user === me()) {
+  const start = judgeToggleStart(before, me(), o.loadedAt)
+  if (start.kind === 'ended') {
+    override.value = { user: before!.user, on: start.on }
+    void reread(before!.user) // GET の数も、付け外しより前に読んだものかもしれない
+  }
+  if (start.kind === 'wait' && before) {
     const mark = { user: before.user }
     sending.value = mark
     void before.done.then((on) => {
       if (sending.value === mark) sending.value = null
-      if (!alive || me() !== before.user || on === null) return
-      override.value = { user: before.user, on }
+      if (!alive || on === null) return
+      // 押した状態は押した人のものなので、同じ人のときだけ合わせる。数は人によらないので、人が変わっていても読み直す
+      if (me() === before.user) override.value = { user: before.user, on }
       void reread(before.user) // 前の部品は外れていて読み直さないので、こちらで数を合わせる
     })
   }
@@ -155,19 +198,25 @@ export function createMineToggle(o: MineToggleOptions) {
     override.value = { user, on: putting } // 押した瞬間に次の状態を出す。204 で確定（そのまま残す）
     // アプリ全体に「送っている最中」を覚える（作り直した部品が見る）
     let settleDone!: (on: boolean | null) => void
-    const entry: Inflight = { user, done: new Promise((r) => (settleDone = r)) }
+    const entry: Inflight = { user, done: new Promise((r) => (settleDone = r)), endedAt: null, result: null }
     inflightOf(cs).set(key, entry)
     let result: boolean | null = null
     try {
       await cs.session.call(putting ? 'PUT' : 'DELETE', `/api/recipes/${recipeId}/${kind}`, { auth: true })
       result = putting
-      if (alive && me() === user) void reread(user)
+      // 返事が届いた時点の番号（これより前に送った GET は、この結果を知らないかもしれない）。
+      // reread より先に付ける：reread が作り直しを起こしても、記録はもう終わった形になっている
+      entry.endedAt = tick(cs)
+      entry.result = putting
+      if (alive) void reread(user) // 人が変わっていても数は読み直す（上の reread の説明）
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) result = false
       fail(e, user, putting, seq)
     } finally {
       if (sending.value === mark) sending.value = null
-      if (inflightOf(cs).get(key) === entry) inflightOf(cs).delete(key)
+      // 終わった記録は消さずに残す（次に同じ操作を押すと set で入れかわる）。失敗・404 も終わった時点を付ける
+      if (entry.endedAt === null) entry.endedAt = tick(cs)
+      entry.result = result
       settleDone(result)
     }
   }

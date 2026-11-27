@@ -7,7 +7,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { settle, click } from './testing/harness'
 import { MSG, isPhotoPut, isPhotoDelete, isDetailGet, type FakeRequest } from './testing/fakeApi'
-import { crossProduct } from './testing/matrixRows'
+import { crossProduct, classify, type Row } from './testing/matrixRows'
 import {
   T, TITLE, OLD_PHOTO, openPhoto, toPreview, toConfirm, press, button, preview, fileInput, confirmBox, photoImg, sectionAlert, sectionText, has,
   assertNoPhotoMessage, urlOf, switchUser, type PhotoWorld,
@@ -106,14 +106,27 @@ function rowIdOf(op: 'put' | 'delete', result: string, s: Situation): string {
   if (!id) throw new Error(`表にないマス：${op} ${result}`)
   return id
 }
-const impossible = (c: { 結果: string; 状況: string }) =>
-  c.結果 === '401relogin' && (c.状況 === 'changed' || c.状況 === 'logout')
-    ? '同じ人が入り直した札切れは、別の人・ログアウトの状況では起きない（その状況の札切れは 401none の列で確かめる）'
-    : null
+// 行の表（classify。除く理由は Row の impossible にだけ書く＝理由の種類と言い回しの検査を通る。2026-11-28、最初のレビュー M3：
+// 前は関数 `impossible(c)` で除いていて、「impossible」の欄を字で拾う検査の網から漏れていた）
+const rowsOf = (results: readonly string[]): Row[] => [
+  {
+    name: '入り直した札切れ × 別の人・ログアウト',
+    m: { 結果: ['401relogin'], 状況: ['changed', 'logout'] },
+    impossible: '定義上ない：「入り直した」は、返事が届く前に同じ人がもう一度ログインした状況なので、別の人に変わった・ログアウトしたままの状況とは両立しない',
+  },
+  { name: '流す：入り直した札切れ（この画面・離れたあと）', m: { 結果: ['401relogin'], 状況: ['here', 'left'] } },
+  { name: '流す：ほかの結果（どの状況でも）', m: { 結果: results.filter((r) => r !== '401relogin') } },
+]
 const cellsOf = (results: readonly string[]) =>
   crossProduct({ 結果: results, 状況: SITUATIONS }).map((c) => c as { 結果: string; 状況: Situation })
-const putCells = cellsOf(PUT_RESULTS).filter((c) => !impossible(c))
-const delCells = cellsOf(DEL_RESULTS).filter((c) => !impossible(c))
+const runCells = (results: readonly string[]) => {
+  const rows = rowsOf(results)
+  const r = classify(cellsOf(results), rows)
+  if (r.unmatched.length || r.multi.length || r.unusedRows.length) throw new Error(`写真の表の行がマスをちょうど 1 回ずつ覆っていない：${JSON.stringify(r)}`)
+  return rows.filter((x) => !x.impossible).flatMap((x) => r.byRow.get(x.name)!) as { 結果: string; 状況: Situation }[]
+}
+const putCells = runCells(PUT_RESULTS)
+const delCells = runCells(DEL_RESULTS)
 
 describe('写真の結果の表と、設計書の突き合わせ', () => {
   it.each([

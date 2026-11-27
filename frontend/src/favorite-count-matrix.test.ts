@@ -1,7 +1,7 @@
 // 3-4 の画面：♡ の 204 のあとの数の読み直しを、画面に当てはめた確かめ（SC115。決まりの本体は docs/screen-design-social.md の 1 節「数の合わせ方」）。
 // 届く順の決まりそのもの（540 マス）は src/toggleCount.test.ts が純粋な関数で確かめる。ここは、画面が
 //   ①204 のたびに詳細を札なしで 1 回読み直す ②返事を台帳に入れる（成功・失敗・404・形が外れた値）③届く順を台帳に任せる
-//   ④離れた・人が変わったら入れない ⑤押したら一言を消す
+//   ④離れたら入れない・人が変わっても入れる（その場でログアウトの 12 マス。2026-11-28 にユーザーが決定）⑤押したら一言を消す
 // を、本物の画面（DetailView の上の段）で確かめる。台帳に入れる行を消すと、ここが落ちる（共通の手順 3）。
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { settle, click, isDisabled, mountAt } from './testing/harness'
@@ -94,7 +94,7 @@ describe('♡ の数：204 のあとの読み直し', () => {
     expect(favCountText(w.ctx), '送った順がいちばんあとの R2 の数のまま').toBe(countText(2))
   })
 
-  it('読み直しの間に離れた・人が変わったら、返事を入れない（移った先・新しい人の画面の数を変えない）', async () => {
+  it('読み直しの間に離れた（別のレシピへ移った・別の人でログインし直して開き直した）ら、返事を入れない（移った先・開き直した画面の数を変えない。その場でログアウトは下の 12 マス）', async () => {
     const w = await openFavorite({ init: 'off', others: 1 })
     const reread = await pressAndHoldReread(w)
     await w.ctx.router.push(urlOf(w.r2))
@@ -112,6 +112,63 @@ describe('♡ の数：204 のあとの読み直し', () => {
     await settle(6)
     expect(favNoteShown(v.ctx), '新しい人の画面に、前の人の読み直しの一言を出さない').toBe(false)
     expect(isDisabled(needFavBtn(v.ctx))).toBe(false)
+  })
+
+  // その場でログアウト（詳細の画面はそのまま）：数は札なしで読む、だれが見ても同じ値なので、人が変わっても入れる（2026-11-28 にユーザーが決定。
+  // 最初のレビュー M1：前は「人が変わったら捨てる」で、数が知らせなしに古いまま残った）。押した状態・帯は前の人のものなので出さない。
+  // 軸：止める所 2（204 のあとの読み直し・付ける要求そのもの）× 状況 2（ログアウトの通信の窓の中・終わったあと）× 返事 3（成功・失敗・404）＝ 12 マス。除くマスはない
+  describe('その場でログアウトしても、数の読み直しは入れる（人によらない値）', () => {
+    const cells = (['reread', 'put'] as const).flatMap((hold) =>
+      (['window', 'after'] as const).flatMap((situation) => (['ok', 'fail', 'gone'] as const).map((reply) => ({ hold, situation, reply }))),
+    )
+    it('マスは 2 × 2 × 3 ＝ 12（ちょうど）', () => expect(cells).toHaveLength(12))
+    it.each(cells.map((c) => [`${c.hold}／${c.situation}／${c.reply}`, c] as const))('%s', async (_n, c) => {
+      const w = await openFavorite({ init: 'off', others: 1 })
+      const reread = w.api.hold(isDetailGet(w.r1.id))
+      const put = c.hold === 'put' ? w.api.hold(isFavoriteChange('PUT')) : null
+      click(needFavBtn(w.ctx))
+      await settle(8)
+      if (put) expect(put.pending, '前提：付ける要求が止まっている').toBe(1)
+      else expect(reread.pending, '前提：204 のあとの読み直しが止まっている').toBe(1)
+      const logoutGate = w.api.hold('POST /api/auth/logout')
+      await w.ctx.openMenu()
+      click(w.ctx.get('ログアウト'))
+      await settle(6)
+      expect(logoutGate.pending, '前提：ログアウトの通信が止まっている').toBe(1)
+      if (c.situation === 'after') {
+        logoutGate.releaseAll()
+        await settle(10)
+      }
+      expect(w.ctx.pathname(), '詳細の画面のまま').toBe(`/recipes/${w.r1.id}`)
+      if (put) {
+        // サーバーはログアウトの前に付け終わっていて、204 の返事だけが遅れて届く（偽のサーバーは放した時に中身を作るので、
+        // ログアウトのあとに放すと札が無効で 401 になる。行を入れてから 204 を返して、本物の並びを作る）
+        w.api.seedMine('favorite', w.me, w.r1)
+        put.respond(204)
+        await settle(8)
+        expect(reread.pending, '人が変わっても、数の読み直しは送る').toBe(1)
+      }
+      w.api.seedMine('favorite', w.api.seedUser(), w.r1) // 読み直しまでの間に、別の人が付けた（サーバーは 自分＋2 人）
+      if (c.reply === 'ok') reread.release()
+      else if (c.reply === 'fail') reread.fail()
+      else reread.respond(404, { code: 'not_found', detail: '見つかりませんでした' })
+      await settle(8)
+      logoutGate.releaseAll()
+      await settle(8)
+      expect(reread.requests.every((r) => (r.headers['authorization'] ?? '') === ''), '読み直しに札を付けない').toBe(true)
+      if (c.reply === 'ok') {
+        expect(favCountText(w.ctx), '新しい数を入れる').toBe(countText(3))
+        expect(favNoteShown(w.ctx)).toBe(false)
+      } else if (c.reply === 'fail') {
+        expect(favCountText(w.ctx), '数は前のまま').toBe(countText(1))
+        expect(favNoteShown(w.ctx), '数の一言は、だれが見ても本当なので出す').toBe(true)
+      } else {
+        expect(favCountText(w.ctx), '数は前のまま').toBe(countText(1))
+        expect(favNoteShown(w.ctx)).toBe(false)
+      }
+      expect(isFavPressed(w.ctx), 'ログインなしは押していない').toBe(false)
+      expect(alertText(w.ctx) ?? '', '前の人の帯を出さない').not.toContain(FAVORITE_RECIPE_GONE)
+    })
   })
 
   it('対：ログインしていなくても数は出る（札なしで読む）。押すとログイン画面へ（要求も読み直しも送らない）', async () => {

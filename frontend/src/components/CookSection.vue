@@ -44,6 +44,8 @@ const props = defineProps<{
   myLastId: number | null
   /** 詳細の返事の myStaple がちょうど true だったか（読んだ人がログインしていたときだけ true にして渡す。「⭐ 定番にする」の最初の状態） */
   myStaple: boolean
+  /** その詳細の GET を送る直前に取った番号（mineToggle.ts の toggleStamp。GET のあとに終わった ⭐ の結果を、古い中身より先に使う） */
+  loadedAt: number
 }>()
 /**
  * コツを送った PUT が 204 になった合図（3-2：SC90。詳細がみんなのコツを先頭から読み直す）。成功を知らせる 1 本だけで、
@@ -81,7 +83,7 @@ const title = props.recipe.title
  * 状態は箱の中ではなくここ（レシピごとに 1 つ）に持つ（押した結果が、作り直しで最初の状態に戻って食いちがわないように）。
  * 最初の状態は、詳細の myStaple がちょうど true のときだけ「押している」（詳細を読んだ人がいまもログインしている人のときだけ）
  */
-const stapleToggle = createMineToggle({ cs, recipeId: rid, title, kind: 'staple', viewerId: props.viewerId, loadedOn: props.myStaple })
+const stapleToggle = createMineToggle({ cs, recipeId: rid, title, kind: 'staple', viewerId: props.viewerId, loadedOn: props.myStaple, loadedAt: props.loadedAt })
 /** いまログインしている人の番号 */
 const me = () => cs.session.state.user?.id ?? null
 /**

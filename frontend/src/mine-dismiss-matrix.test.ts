@@ -95,13 +95,13 @@ const ROWS: Row[] = withOrder([
     name: 'ありえない：戻す×生きている記録×404',
     m: { 出来事: ['restore'], 対象: ALIVE, 結果: ['404'] },
     impossible: '返らない：記録が生きていれば、戻す（DELETE）は 404 を返さない。消えていれば、対象は「外した記録が戻す前に消された」になる',
-    never: { road: 'DELETE /api/cooks/{id}/dismiss', status: [404], when: '記録が生きている' },
+    never: { road: 'DELETE /api/cooks/{id}/dismiss', status: [404], when: '記録が生きている', realTest: 'TestNever_UndismissStatuses' },
   },
   {
     name: 'ありえない：戻す×外した記録が戻す前に消された×204・429',
     m: { 出来事: ['restore'], 対象: ['gone'], 結果: ['204', '429'] },
     impossible: '返らない：消えた記録への戻すは、204・429 にならない（記録の確認が先で 404）',
-    never: { road: 'DELETE /api/cooks/{id}/dismiss', status: [204, 429], when: '記録が消えた' },
+    never: { road: 'DELETE /api/cooks/{id}/dismiss', status: [204, 429], when: '記録が消えた', realTest: 'TestNever_UndismissStatuses' },
   },
   // ある
   { name: 'もう気にしない×生きている記録×204・分からない・404・401', m: { 出来事: ['dismiss'], 対象: ALIVE, 結果: ['204', 'unsure', '404', '401r', '401n'] } },

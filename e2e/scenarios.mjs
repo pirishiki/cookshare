@@ -841,6 +841,12 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
               await big(page)
               await measure(page, `SC123 文字 ${scale} お気に入りの一覧`)
               await shot(page, `s13-sc123-favorites-${tag}`)
+              // マイ記録の上のリンク「お気に入りしたレシピ」（2026-11-28 の R4：/me を測っていなかった）
+              await page.goto(`${WEB}/me`)
+              await page.locator('.mine-favorites-link a').first().waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC123 文字 ${scale} マイ記録の上のリンク「お気に入りしたレシピ」`)
+              await shot(page, `s13-sc123-me-${tag}`)
               await page.goto(`${WEB}/`)
               await page.locator('.card-favorites').first().waitFor({ timeout: 8000 })
               await big(page)

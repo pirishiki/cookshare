@@ -5,10 +5,14 @@
 // 「返らない」の行がある表のファイルは、これを必ず呼ぶ（呼ばないと src/matrix-impossible.test.ts の一括の検査が落ちる）。
 import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { checkNever, proofMismatch, type RoadStatuses, type Row } from './matrixRows'
+import { checkNever, checkNeverReal, proofMismatch, type RoadStatuses, type RoadStatusesWhen, type Row } from './matrixRows'
 
 export function loadRoadStatuses(): RoadStatuses {
   return JSON.parse(readFileSync(`${__dirname}/../../../backend/testdata/road_statuses.json`, 'utf8')) as RoadStatuses
+}
+/** 条件つきの一覧（backend/testdata/road_statuses_when.json）。偽のサーバーで流す条件つきの主張を、本物の規則の表と結びつける（checkNeverReal） */
+export function loadRoadStatusesWhen(): RoadStatusesWhen {
+  return JSON.parse(readFileSync(`${__dirname}/../../../backend/testdata/road_statuses_when.json`, 'utf8')) as RoadStatusesWhen
 }
 
 type FakeFetch = { fetch: typeof fetch }
@@ -91,6 +95,19 @@ export function describeNeverProofs(title: string, rows: Row[], proofs: Record<s
     })
     it('偽のサーバーで流す確かめが、要る行とちょうど同じ（足りない・余る がない）', () => {
       expect(proofMismatch(needProof, Object.keys(proofs))).toEqual({ missing: [], extra: [] })
+    })
+    // 偽のサーバーで流す条件つきの行は、本物の側（規則の表の条件・Go のテスト）とも結びつける（2026-11-28 の R2）。
+    // Go のテストで確かめる行（GoTestProof）は、もう本物なので見ない
+    const fakeRows = needProof.map((n) => rows.find((r) => r.name === n)!).filter((r) => typeof proofs[r.name] === 'function')
+    it('偽のサーバーで流す条件つきの行は、本物の規則の表の条件（real）か Go のテスト（realTest）と結びついている', () => {
+      expect(checkNeverReal(fakeRows, loadRoadStatusesWhen())).toEqual([])
+      const src = backendTestSources()
+      const bad = fakeRows.flatMap((r) => {
+        const nv = r.never!
+        const names = nv.realTest === undefined ? [] : typeof nv.realTest === 'string' ? [nv.realTest] : nv.realTest
+        return names.flatMap((n) => goTestProblems(src, n, nv.field, nv.road.split(' ')[0]))
+      })
+      expect(bad).toEqual([])
     })
     for (const name of needProof) {
       const row = rows.find((r) => r.name === name)!

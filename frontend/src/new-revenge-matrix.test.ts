@@ -83,10 +83,10 @@ const row = (name: string, クエリ: string[], 親: string[], 状況: string[],
   ...extra,
 })
 const without = (xs: string[], ...ys: string[]) => xs.filter((x) => !ys.includes(x))
-const NO_FORM = '押せない：親が読めない画面には入力欄がなく、投稿・離れる・「新しいレシピとして投稿する」などの操作がない'
+const NO_FORM = '押せない：親が読めない画面には入力欄がなく、投稿・離れる・「新しいレシピとして投稿する」などの操作がない（確かめ：「FA3: ?parent= が読めない・親が見つからない・読み込みに失敗」）'
 const NOT_RESTORED =
   '定義上ない：状況「預かりから戻した」「預かりの番号と URL の番号がちがう」は、預かりを戻すときの状況。預かりができるのは、結果が分からない失敗（200 の送り直しの道もふくむ）と札切れ（401）だけ'
-const NO_BAND_FOR_REVENGE_OFF = '押せない：`revenge` を使わない開き方（読めない・parent だけ）は revengeOf を持たないので、「アレンジ版として投稿する」の帯もボタンもない'
+const NO_BAND_FOR_REVENGE_OFF = '押せない：`revenge` を使わない開き方（読めない・parent だけ）は revengeOf を持たないので、「アレンジ版として投稿する」の帯もボタンもない（確かめ：「帯のボタンが出るのは決まった結果だけ」）'
 const NO_REVENGE_FIELD = '返らない：`revenge` を無視する開き方は `revengeOf` を送らないので、`fields.revengeOf` の 400・404 が返らず、その帯も出ない（表の下の注のとおり）'
 const IGN_REV: Partial<Row> = { impossible: NO_REVENGE_FIELD, never: { road: ROAD, status: [400, 404], field: 'revengeOf', when: 'revengeOf を送らない' } }
 const ROWS: Row[] = [
@@ -99,10 +99,10 @@ const ROWS: Row[] = [
   row('ありえない：親あり×親が読める×離れる×投稿しない', PARQ, OK, ['left'], ['none'], { impossible: '定義上ない：離れるのは「送っている間」の状況なので、投稿しない結果では起きない' }),
   row('ありえない：親あり×親が読める×預かりから戻した×預かりのない結果', PARQ, OK, ['restored'], NON_PEND, { impossible: NOT_RESTORED }),
   row('ありえない：親あり×親が読める×「新しいレシピとして」の帯が出ない結果', PARQ, OK, ['asNew'], without(R_ALL, '404', '400parent'), {
-    impossible: '押せない：「新しいレシピとして投稿する」が出るのは、親の 404 の帯・親の欄の 400 の帯・世代の上限のとき（screen-design-arrange.md の 3 節）。ほかの結果には、押す所がない',
+    impossible: '押せない：「新しいレシピとして投稿する」が出るのは、親の 404 の帯・親の欄の 400 の帯・世代の上限のとき（screen-design-arrange.md の 3 節）。ほかの結果には、押す所がない（確かめ：「帯のボタンが出るのは決まった結果だけ」）',
   }),
   row('ありえない：親あり×親が読める×「アレンジ版として」の帯が出ない結果', PARQ, OK, ['asArrange'], without(R_ALL, '400rev'), {
-    impossible: '押せない：「アレンジ版として投稿する」が出るのは 400 `fields.revengeOf` の帯だけ（G5）。ほかの結果には、押す所がない',
+    impossible: '押せない：「アレンジ版として投稿する」が出るのは 400 `fields.revengeOf` の帯だけ（G5）。ほかの結果には、押す所がない（確かめ：「帯のボタンが出るのは決まった結果だけ」）',
   }),
   row('ありえない：revenge を送らない開き方×400 revengeOf', IGN, OK, ['plain', 'left', 'asArrange', 'changed'], ['400rev'], IGN_REV),
   row('ありえない：revenge を送らない開き方×親が読めない×人が変わった×400 revengeOf', IGN, BAD, ['changed'], ['400rev'], IGN_REV),
@@ -117,12 +117,12 @@ const ROWS: Row[] = [
   }),
   row('ありえない：parent なし×離れる×投稿しない', NOP, OK, ['left'], ['none'], { impossible: '定義上ない：離れるのは「送っている間」の状況なので、投稿しない結果では起きない' }),
   row('ありえない：parent なし×預かりから戻した×預かりのない結果', NOP, OK, ['restored'], NON_PEND, { impossible: NOT_RESTORED }),
-  row('ありえない：parent なし×帯のボタン', NOP, OK, ['asNew', 'asArrange'], R_ALL, { impossible: '押せない：`parent` がない画面は、親の欄がなく、親の帯もない（「新しいレシピとして」「アレンジ版として」のボタンがない）' }),
+  row('ありえない：parent なし×帯のボタン', NOP, OK, ['asNew', 'asArrange'], R_ALL, { impossible: '押せない：`parent` がない画面は、親の欄がなく、親の帯もない（「新しいレシピとして」「アレンジ版として」のボタンがない）（確かめ：「対照：parent なしの /recipes/new は今までの投稿画面（帯なし・空の入力欄）」・「帯のボタンが出るのは決まった結果だけ」）' }),
   row('ありえない：parent なし×預かりの番号がちがう', NOP, OK, ['mismatch'], R_ALL, {
     impossible:
       '定義上ない：`parent` がない画面は、親のある預かり（revengeOf を持つもの）を戻さない（views/NewView.vue の isMine：URL の parent が同じ画面の預かりだけ。決めたこと 9）ので、番号を比べる預かりがない',
   }),
-  row('ありえない：parent なし×「アレンジ版として」のあと', NOP, OK, NEW2, R_ALL, { impossible: '押せない：`parent` がない画面には「アレンジ版として投稿する」の帯がない' }),
+  row('ありえない：parent なし×「アレンジ版として」のあと', NOP, OK, NEW2, R_ALL, { impossible: '押せない：`parent` がない画面には「アレンジ版として投稿する」の帯がない（確かめ：「対照：parent なしの /recipes/new は今までの投稿画面（帯なし・空の入力欄）」・「帯のボタンが出るのは決まった結果だけ」）' }),
   row('ありえない：預かりのない結果×番号がちがう', P2, ALL_P, ['mismatch'], NON_PEND, { impossible: NOT_RESTORED }),
   row('ありえない：revenge を使わない×預かりのない結果×番号がちがう', IGN, ALL_P, ['mismatch'], NON_PEND, { impossible: NOT_RESTORED }),
   row('ありえない：入力が足りなくて送れなかった×投稿しない以外', P2, OK, ['asArrangeShort'], without(R_ALL, 'none'), {
@@ -324,6 +324,10 @@ async function assertPlainOnce(c: Cell, v: Variant) {
   arm(w.api, r, v)
   await ctx.press('投稿する')
   await settle(4)
+  // 帯のボタンが出るのは決まった結果だけ（表の「押せない」の行の確かめ。2026-11-28 の R3）：
+  // 「アレンジ版として投稿する」は 400 fields.revengeOf だけ、「新しいレシピとして投稿する」は親の 404・親の欄の 400・世代の上限だけ
+  expect(ctx.find(REV.AS_ARRANGE) !== null, `「アレンジ版として投稿する」が出るか（結果 ${r}）`).toBe(r === '400rev')
+  expect(ctx.find(REV.AS_NEW) !== null, `「新しいレシピとして投稿する」が出るか（結果 ${r}）`).toBe(r === '400parent' || r === '404')
   if (r === '201') {
     expect(ctx.pathname()).toBe(`/recipes/${newRecipeId(w)}`)
     expect(posts(w.api)).toHaveLength(1)
@@ -923,7 +927,7 @@ async function assertCell(c: Cell) {
 
 /** 実行の単位：1 マスが 1 回の実行 */
 const runs = realCells
-describe('全マスの表：実行するマスを 1 つずつ画面で確かめる（実装がまだ無い間は revenge を使うマスが落ちる）', () => {
+describe('全マスの表：実行するマスを 1 つずつ画面で確かめる（帯のボタンが出るのは決まった結果だけ。実装がまだ無い間は revenge を使うマスが落ちる）', () => {
   it('実行するマスの数と、ここで回す数が同じ（回し忘れ・余計に回すがない）', () => {
     expect(runs).toHaveLength(292)
     expect(new Set(runs.map(label)).size).toBe(292)

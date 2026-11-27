@@ -377,6 +377,21 @@ describe('SC122：一覧の下の「先頭から読み直す」', () => {
     expect(isDisabled(needReload(ctx))).toBe(false)
   })
 
+  it('開いた直後の読み込み中は「もっと見る」も「先頭から読み直す」もまだ出ていない（重ねて押せる所がない）。読めたら出る（対）', async () => {
+    const w = commentsWorld()
+    seedComments(w, 25)
+    const gate = w.api.hold(isHead)
+    const ctx = await open(w)
+    await settle(4)
+    expect(gate.pending, '前提：開いた直後の読み込みが止まっている').toBe(1)
+    expect(reloadBtn(ctx), '「先頭から読み直す」はまだない').toBeNull()
+    expect(moreBtn(ctx), '「もっと見る」はまだない').toBeNull()
+    gate.releaseAll()
+    await settle(6)
+    expect(reloadBtn(ctx), '対：読めたら出る').not.toBeNull()
+    expect(moreBtn(ctx), '対：25 件なら「もっと見る」も出る').not.toBeNull()
+  })
+
   it('取り戻せる：読み進めている間に新しいコメントが書かれると、ページ送りでは出ない。「先頭から読み直す」で先頭に出る', async () => {
     const w = commentsWorld()
     seedComments(w, 25)

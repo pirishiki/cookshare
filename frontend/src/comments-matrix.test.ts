@@ -66,7 +66,7 @@ function deleteRows(tag: string, m: Record<string, readonly string[]>): Row[] {
       name: `ありえない：消す・${tag}：レシピが消えた × 403・204`,
       m: { ...D, 対象: ['gone'], 結果: ['c403', 'c204'] },
       impossible: '返らない：コメントもレシピと一緒に消えるので、コメントがあるかの確認で 404 になる（自分のか・他人のかの確認より前）',
-      never: { road: DEL_ROAD, status: [403, 204], when: 'レシピが消えた（コメントはレシピと一緒に消えた）' },
+      never: { road: DEL_ROAD, status: [403, 204], when: 'レシピが消えた（コメントはレシピと一緒に消えた）', real: 'レシピが消えた' },
     },
   ]
 }
@@ -87,19 +87,19 @@ function resultRows(tag: string, m: Record<string, readonly string[]>): Row[] {
       name: `ありえない：${tag}：200・409 × 送り直し以外`,
       m: { ...W, 結果: ['c200', 'c409'], 対象: ['normal', 'own', 'gone'] },
       impossible: '返らない：200・409 は済みの番号札があるときだけ返る。この画面は、送り直し以外では 1 回の書き込みにつき新しい札を作る',
-      never: { road: POST_ROAD, status: [200, 409], when: '新しい番号札' },
+      never: { road: POST_ROAD, status: [200, 409], when: '新しい番号札', real: '新しい番号札' },
     },
     {
       name: `ありえない：${tag}：404 × 普通・自分のレシピ`,
       m: { ...W, 結果: ['c404'], 対象: ['normal', 'own'] },
       impossible: '返らない：レシピがあり番号札が新しいと 404 は返らない（レシピが消えたときは対象「レシピが消えた」）',
-      never: { road: POST_ROAD, status: [404], when: 'レシピがあり、番号札が新しい' },
+      never: { road: POST_ROAD, status: [404], when: 'レシピがあり、番号札が新しい', real: 'レシピがあり、番号札が新しい' },
     },
     {
       name: `ありえない：${tag}：レシピが消えた × 201・429`,
       m: { ...W, 結果: ['c201', 'rate', 'full', 'coll'], 対象: ['gone'] },
       impossible: '返らない：レシピがなければ保存できない。レシピの確認（404）は上限（429）より前（本物の判定の順は social_matrix_test.go の CP9 が CP10〜12 より上）',
-      never: { road: POST_ROAD, status: [201, 429], when: 'レシピが消えた（コメントが上限の数あった）' },
+      never: { road: POST_ROAD, status: [201, 429], when: 'レシピが消えた（コメントが上限の数あった）', real: 'レシピが消えた・番号札が新しい' },
     },
   ]
 }
@@ -107,7 +107,7 @@ const ROWS: Row[] = [
   {
     name: 'ありえない：同じ画面のまま別の人がログイン',
     m: { 状況: ['login'] },
-    impossible: '製品にない道：同じ画面のままログインする道がない（ログインはログイン画面＝別のルートで行うので部品が外れる＝離れた）',
+    impossible: '製品にない道：同じ画面のままログインする道がない（ログインはログイン画面＝別のルートで行うので部品が外れる＝離れた）（確かめ：「ログインなしのとき：欄の代わりに」）',
   },
   {
     name: 'ありえない：読み直しなし × 送っている間に先頭から読み直した',

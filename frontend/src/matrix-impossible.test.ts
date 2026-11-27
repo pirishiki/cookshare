@@ -3,8 +3,8 @@
 // なぜ要るか：「ありえない」で除いたマスは流さないので、除きすぎると、起きるマスが黙って確かめられない（3-4 で 2 回。review-findings の「除きすぎ」の型）。
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
-import { checkNever, impossibleProblems, classify, crossProduct, proofMismatch, sweepImpossibleSource, type Row } from './testing/matrixRows'
-import { goTestProblems, loadRoadStatuses } from './testing/neverProofs'
+import { checkNever, checkNeverReal, impossibleProblems, classify, crossProduct, proofMismatch, reasonProblems, seenOf, sweepImpossibleSource, testTitles, type Row } from './testing/matrixRows'
+import { goTestProblems, loadRoadStatuses, loadRoadStatusesWhen } from './testing/neverProofs'
 
 const roads = {
   'POST /api/recipes/{id}/comments': [201, 200, 400, 401, 404, 409, 429],
@@ -14,8 +14,8 @@ const roads = {
 describe('impossibleProblems（ありえない行の理由の形）', () => {
   const ok: Row[] = [
     { name: 'ふつうの行', m: {} },
-    { name: '押せない', m: {}, impossible: '押せない：送っている間は「コメントする」を押せない' },
-    { name: '製品にない道', m: {}, impossible: '製品にない道：同じ画面のままログインする道がない' },
+    { name: '押せない', m: {}, impossible: '押せない：送っている間は「コメントする」を押せない（確かめ：「2 回押し」）' },
+    { name: '製品にない道', m: {}, impossible: '製品にない道：同じ画面のままログインする道がない（確かめ：「ログイン画面」・「離れた」）' },
     { name: '定義上ない', m: {}, impossible: '定義上ない：読み直していない状況には、読み直しの返事がない' },
     { name: '返らない', m: {}, impossible: '返らない：書く道は 403・204 を返さない', never: { road: 'POST /api/recipes/{id}/comments', status: [403, 204] } },
   ]
@@ -48,7 +48,7 @@ describe('impossibleProblems（ありえない行の理由の形）', () => {
   it('classify は、理由の形が悪い行があると例外で止まる（classify を通る表は、全部この検査を通る）', () => {
     const axes = { x: ['a', 'b'] }
     expect(() => classify(crossProduct(axes), [{ name: 'a', m: { x: ['a'] } }, { name: 'b', m: { x: ['b'] }, impossible: '理由' }])).toThrow('種類')
-    expect(() => classify(crossProduct(axes), [{ name: 'a', m: { x: ['a'] } }, { name: 'b', m: { x: ['b'] }, impossible: '押せない：b は押すボタンがない' }])).not.toThrow()
+    expect(() => classify(crossProduct(axes), [{ name: 'a', m: { x: ['a'] } }, { name: 'b', m: { x: ['b'] }, impossible: '押せない：b は押すボタンがない（確かめ：「b」）' }])).not.toThrow()
   })
 })
 
@@ -60,7 +60,7 @@ describe('checkNever（「返らない」を、本物のサーバーの表から
     never: when ? { road, status, when } : { road, status },
   })
   it('一覧にない状態だけを「返らない」と言う行は通る。ほかの種類の行は見ない', () => {
-    const r = checkNever([row('書く403', 'POST /api/recipes/{id}/comments', [403]), { name: 'x', m: {}, impossible: '押せない：押すボタンがない行' }], roads)
+    const r = checkNever([row('書く403', 'POST /api/recipes/{id}/comments', [403]), { name: 'x', m: {}, impossible: '押せない：押すボタンがない行（確かめ：「x」）' }], roads)
     expect(r).toEqual({ wrong: [], needProof: [] })
   })
   it('悪い例：一覧にある状態を「返らない」と言う（本物は返す）→ wrong に、その状態つきで出る', () => {
@@ -84,6 +84,34 @@ describe('checkNever（「返らない」を、本物のサーバーの表から
   it('条件つきでも、一覧にない状態なら、条件によらず返らないので wrong にしない（needProof にだけ回す）', () => {
     const r = checkNever([row('条件つき 418', 'DELETE /api/comments/{id}', [418], 'いつでも')], roads)
     expect(r).toEqual({ wrong: [], needProof: ['条件つき 418'] })
+  })
+})
+
+describe('checkNeverReal（偽のサーバーで流す条件つきの主張を、本物の側と結びつける。2026-11-28 の R2）', () => {
+  const whenRoads = { 'DELETE /api/comments/{id}': { 'レシピが消えた': [401, 404, 500] } }
+  const row = (never: Row['never']): Row => ({ name: 'x', m: {}, impossible: '返らない：テスト用の理由の文（十分な長さ）', never })
+  it('良い例：表がある道は real、表がない道は realTest。条件なしの行は見ない', () => {
+    expect(checkNeverReal([row({ road: 'DELETE /api/comments/{id}', status: [403, 204], when: '消えた', real: 'レシピが消えた' })], whenRoads)).toEqual([])
+    expect(checkNeverReal([row({ road: 'PUT /api/tips/{id}/thanks', status: [404], when: '生きている', realTest: 'TestNever_X' })], whenRoads)).toEqual([])
+    expect(checkNeverReal([row({ road: 'DELETE /api/comments/{id}', status: [403] })], whenRoads)).toEqual([])
+  })
+  const bad: [string, Row['never'], string][] = [
+    ['表がある道で real がない', { road: 'DELETE /api/comments/{id}', status: [403], when: '消えた' }, 'real'],
+    ['表にない条件の名前', { road: 'DELETE /api/comments/{id}', status: [403], when: '消えた', real: 'ちがう条件' }, 'にない'],
+    ['本物の表は、その条件で返す', { road: 'DELETE /api/comments/{id}', status: [404], when: '消えた', real: 'レシピが消えた' }, '404 を返す'],
+    ['表がある道に realTest を書いた', { road: 'DELETE /api/comments/{id}', status: [403], when: '消えた', real: 'レシピが消えた', realTest: 'TestX' }, 'realTest ではなく'],
+    ['表がない道で realTest がない', { road: 'PUT /api/tips/{id}/thanks', status: [404], when: '生きている' }, 'realTest'],
+    ['表がない道に real を書いた', { road: 'PUT /api/tips/{id}/thanks', status: [404], when: '生きている', real: 'x', realTest: 'TestX' }, 'real ではなく'],
+    ['表がない道で realTest が空の一覧', { road: 'PUT /api/tips/{id}/thanks', status: [404], when: '生きている', realTest: [] }, 'realTest'],
+  ]
+  it.each(bad)('悪い例「%s」を止める', (_n, nv, want) => {
+    const p = checkNeverReal([row(nv)], whenRoads)
+    expect(p.length, JSON.stringify(nv)).toBeGreaterThan(0)
+    expect(p.join('／')).toContain(want)
+  })
+  it('loadRoadStatusesWhen（本物の表から作った条件つきの一覧）を読める。コメントを消す道の「レシピが消えた」は 403・204 を返さない', () => {
+    const w = loadRoadStatusesWhen()
+    expect(w['DELETE /api/comments/{id}']['レシピが消えた']).toEqual([401, 404, 500])
   })
 })
 
@@ -130,13 +158,13 @@ describe('loadRoadStatuses（本物のサーバーの表から作った一覧を
 describe('sweepImpossibleSource（テストのファイルの文字から、ありえない行の理由を読み出して調べる）', () => {
   it('良い例：種類つきの理由は、引用符の種類（\' " `）によらず読めて、問題なし', () => {
     const src = [
-      "{ name: 'a', m: {}, impossible: '押せない：送っている間は押せない' },",
+      "{ name: 'a', m: {}, impossible: '押せない：送っている間は押せない（確かめ：「2 回押し」）' },",
       '{ name: "b", m: {}, impossible: "定義上ない：読み直していないので返事がない" },',
-      '{ name: `c`, m: {}, impossible: `製品にない道：同じ画面のままログインする道がない` },',
+      '{ name: `c`, m: {}, impossible: `製品にない道：同じ画面のままログインする道がない（確かめ：「離れた」）` },',
       "{ name: 'd', m: {},\n    impossible:\n      '返らない：書く道は 403 を返さない', never: { road: 'POST /api/x', status: [403] } },",
       'describeNeverProofs(ROWS, {})',
     ].join('\n')
-    expect(sweepImpossibleSource(src)).toEqual({ count: 4, problems: [] })
+    expect(sweepImpossibleSource(src)).toEqual({ count: 4, problems: [], seen: ['2 回押し', '離れた'] })
   })
   it('悪い例：種類のない理由・「結果が同じ」の言い回しを、文の頭つきで出す', () => {
     const r = sweepImpossibleSource("impossible: '書く道は 403 を返さない',\nimpossible: '定義上ない：札切れでも結果が同じなので除く行'")
@@ -145,7 +173,7 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
     expect(r.problems.join('／')).toContain('結果が同じ')
   })
   it('名前 1 つの値は、同じファイルの const の文字を読んで調べる（良い文なら通り、悪い文なら止める）', () => {
-    expect(sweepImpossibleSource("const WHY = '押せない：送っている間は押せない'\nrow({ impossible: WHY })")).toEqual({ count: 1, problems: [] })
+    expect(sweepImpossibleSource("const WHY = '押せない：送っている間は押せない（確かめ：「2 回押し」）'\nrow({ impossible: WHY })")).toEqual({ count: 1, problems: [], seen: ['2 回押し'] })
     const bad = sweepImpossibleSource("const WHY = 'ボタンがない'\nrow({ impossible: WHY })")
     expect(bad.problems.join('／')).toContain('ボタンがない')
   })
@@ -166,9 +194,56 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
     }
     expect(sweepImpossibleSource('type PlanRow = Row & { want?: CommentPlan }').problems, '期待の欄（want）は止めない').toEqual([])
   })
+  it('悪い例：「impossible:」の行以外の書き方でマスを除く宣言（配列・関数・数え）を止める（2026-11-28 の M3。網から漏れた 2 つの表の形）', () => {
+    const bads = [
+      "const IMPOSSIBLE: { name: string; hit: (c: Cell) => boolean }[] = [",
+      'const impossible = (c: { 結果: string }) =>',
+      'function isImpossible(c: Cell) {',
+      'let impossible = 0',
+      'const excluded = cells.filter((c) => c.a === 1)',
+      'export const 除くマス = new Set()',
+      'const ありえない組 = [1, 2]',
+    ]
+    for (const b of bads) {
+      const r = sweepImpossibleSource(b)
+      expect(r.problems.join('／'), b).toContain('マスを除く宣言')
+    }
+  })
+  it('良い例：Row の impossible から作った一覧・読む所・型は止めない', () => {
+    const goods = [
+      'const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)))',
+      'const impossibleDel = namesOf((r) => !!r.impossible)',
+      'if (row.impossible) continue',
+      'type Row = { impossible?: string }',
+      "  // const IMPOSSIBLE はコメントの中の言葉（行頭が // なので宣言ではない）",
+    ]
+    for (const g of goods) expect(sweepImpossibleSource(g).problems, g).toEqual([])
+  })
   it('文字の中の ${…}（テンプレート）は、読んだまま調べる（頭の種類は文字で書く）', () => {
-    expect(sweepImpossibleSource('impossible: `押せない：${tag} のときは、押すボタンがない`').problems).toEqual([])
+    expect(sweepImpossibleSource('impossible: `押せない：${tag} のときは、押すボタンがない（確かめ：「押せない」）`').problems).toEqual([])
     expect(sweepImpossibleSource('impossible: `${kind}：押すボタンがない（頭が式）`').problems).toHaveLength(1)
+  })
+  it('悪い例：「押せない」「製品にない道」の理由に、確かめのテストの題がないと止める（2026-11-28 の R3）。「返らない」「定義上ない」は要らない', () => {
+    for (const why of ['押せない：送っている間は押せないボタン', '製品にない道：同じ画面のままログインする道がない', '押せない：送っている間は押せない（確かめ：）', '押せない：途中に（確かめ：「x」）があっても終わりでない']) {
+      expect(reasonProblems(why).join('／'), why).toContain('確かめ')
+    }
+    expect(reasonProblems('定義上ない：読み直していない状況には返事がない')).toEqual([])
+    expect(seenOf('押せない：ボタンがない（確かめ：「2 回押し」・「離れたあと」）')).toEqual(['2 回押し', '離れたあと'])
+  })
+})
+
+describe('testTitles（テストの題を取り出す。確かめの題がテストにあるかを見る部品）', () => {
+  it('it・describe・test と、.each(…)(…) の題を、引用符の種類によらず読む。ふつうの呼び出しの文字は題にしない', () => {
+    const src = [
+      "describe('外の題', () => {",
+      '  it("中の題 A", () => {})',
+      '  it.each([[1], [2]])(`each の題 %s`, () => {})',
+      "  it.each(cells.map((c) => [c.name, c] as const))('%s', () => {})",
+      "  test.skip('飛ばす題', () => {})",
+      "  expect(f('ただの文字')).toBe(1)",
+      '})',
+    ].join('\n')
+    expect(testTitles(src)).toEqual(['外の題', '中の題 A', 'each の題 %s', '%s', '飛ばす題'])
   })
 })
 
@@ -181,6 +256,13 @@ describe('実物：画面のテストのファイル全部の、ありえない�
   it('どのファイルの理由も、種類つきで「結果が同じ」の形がない', () => {
     const problems = files.flatMap((f) => sweepImpossibleSource(readFileSync(`${__dirname}/${f}`, 'utf8')).problems.map((p) => `${f}：${p}`))
     expect(problems).toEqual([])
+  })
+  it('「押せない」「製品にない道」の確かめの題は、どれも本当にどこかのテストの題にある（題を書きかえたら、理由の確かめも直す）', () => {
+    const titles = files.flatMap((f) => testTitles(readFileSync(`${__dirname}/${f}`, 'utf8')))
+    const missing = files.flatMap((f) =>
+      sweepImpossibleSource(readFileSync(`${__dirname}/${f}`, 'utf8')).seen.filter((s) => !titles.some((t) => t.includes(s))).map((s) => `${f}：「${s}」`),
+    )
+    expect(missing).toEqual([])
   })
   it('読んだ理由の数は、ファイルごとにちょうど（読み出しが壊れて 0 件で緑にならない。表の行を足し引きしたら、ここも直す）', () => {
     const counts = Object.fromEntries(
@@ -198,8 +280,10 @@ describe('実物：画面のテストのファイル全部の、ありえない�
       'mine-revenge-matrix.test.ts': 7,
       'mine-toggle-matrix.test.ts': 5,
       'new-revenge-matrix.test.ts': 23,
+      'photo-matrix.test.ts': 1,
       'tips-doc.test.ts': 1,
       'tips-matrix.test.ts': 8,
+      'toggleCount.test.ts': 6,
     })
   })
 })

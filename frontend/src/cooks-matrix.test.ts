@@ -162,9 +162,9 @@ const COOK_REPLY_AXES = {
 const COOK_REPLY_ROWS: Row[] = [
   // ---- ありえない
   { m: { W: ['here'], P: ['loggedOut', 'other', 'relogin'] }, impossible: '定義上ない：画面にいる＝送った人がログインしたままの同じ画面（same() が sameUser を含む）。ログインし直すにはログイン画面へ移るので部品が外れる' },
-  { m: { R: ['fail'], F: ['closed'] }, impossible: '製品にない道：😅 はフォームの「記録する」からだけ送る。送っている間、フォームは閉じない' },
-  { m: { K: ['yes'], R: ['good'] }, impossible: '製品にない道：keepInput は 😅 のときだけ（呼ぶ側の send が result === fail で求める）' },
-  { m: { K: ['yes'], O: ['uncertain', 'certain', 'gone', 'expired'] }, impossible: '製品にない道：keepInput は成功のときだけ（呼ぶ側は、ほかの返事の settle には false を渡す）' },
+  { m: { R: ['fail'], F: ['closed'] }, impossible: '製品にない道：😅 はフォームの「記録する」からだけ送る。送っている間、フォームは閉じない（確かめ：「を押しただけでは送らず、フォームが開く」・「の 2 回押し：送っている間は aria-disabled・POST は 1 回」）' },
+  { m: { K: ['yes'], R: ['good'] }, impossible: '製品にない道：keepInput は 😅 のときだけ（呼ぶ側の send が result === fail で求める）（確かめ：「200 で記録されていた中身がちがう」）' },
+  { m: { K: ['yes'], O: ['uncertain', 'certain', 'gone', 'expired'] }, impossible: '製品にない道：keepInput は成功のときだけ（呼ぶ側は、ほかの返事の settle には false を渡す）（確かめ：「200 で記録されていた中身がちがう」）' },
   // ---- 札切れ
   { d: [DEXP, CX], m: { O: ['expired'], P: ['other'] }, e: 'なにもしない' },
   // 😋 のときの 😅 の書きかけ：前の送信の結果が分からない札（B=true）なら、札を捨てず同じ札・「送った」で（指摘 3 の A）
@@ -277,8 +277,8 @@ const COOK_EDIT_ROWS: Row[] = [
 ]
 const COOK_STASH_AXES = { I: ['none', 'good', 'fail'], E: ['no', 'yes'], F: ['closed', 'empty', 'reasons', 'memo'] } as const // I＝この画面が送っている、E＝送っている（どの画面でも）
 const COOK_STASH_ROWS: Row[] = [
-  { m: { I: ['good', 'fail'], E: ['no'] }, impossible: '製品にない道：この画面が送っていれば、アプリ全体の送信中の旗（isSending）も立っている（送る所が両方を立てる）' },
-  { m: { I: ['fail'], F: ['closed'] }, impossible: '製品にない道：😅 はフォームから送る。送っている間、フォームは閉じない' },
+  { m: { I: ['good', 'fail'], E: ['no'] }, impossible: '製品にない道：この画面が送っていれば、アプリ全体の送信中の旗（isSending）も立っている（送る所が両方を立てる）（確かめ：「送っている間に、別のレシピを開いて、もとのレシピへ戻って押しても」）' },
+  { m: { I: ['fail'], F: ['closed'] }, impossible: '製品にない道：😅 はフォームから送る。送っている間、フォームは閉じない（確かめ：「を押しただけでは送らず、フォームが開く」・「の 2 回押し：送っている間は aria-disabled・POST は 1 回」）' },
   // 送っている間（I が good・fail）に離れる・隠れるが、書きかけがない（😋 だけ・フォームが空）：何も書き直さず、送る直前の「送っていない」のまま
   // （2026-11-21 にユーザーが決定＝PR #39 の見直しレビュー 2-1 の A。以前はこのマスを「書きかけのまま離れる」の行に当てていて、設計書の A の行の
   //  マスと食いちがっていた〔見直しレビュー G1〕）
@@ -292,7 +292,7 @@ const COOK_STASH_ROWS: Row[] = [
 ]
 const COOK_BEFORE_AXES = { R: ['good', 'fail'], F: ['closed', 'empty', 'reasons', 'memo'] } as const
 const COOK_BEFORE_ROWS: Row[] = [
-  { m: { R: ['fail'], F: ['closed'] }, impossible: '製品にない道：😅 はフォームから送る（送っている間、フォームは閉じない）' },
+  { m: { R: ['fail'], F: ['closed'] }, impossible: '製品にない道：😅 はフォームから送る（送っている間、フォームは閉じない）（確かめ：「を押しただけでは送らず、フォームが開く」・「の 2 回押し：送っている間は aria-disabled・POST は 1 回」）' },
   { d: [DA, CH], m: { R: ['fail'] }, e: 'put:event/form/false holdKey' },
   { d: [DA, CH], m: { R: ['good'], F: WR }, e: 'put:event/form/false' },
   { d: [DA, CH], m: { R: ['good'], F: NW }, e: 'put:event/good/false' },

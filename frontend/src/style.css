@@ -1076,6 +1076,13 @@ fieldset.plain > .drag-hint + .rows {
   flex-wrap: wrap; /* 作りたいと ♡ が並ぶ。360px・文字 200% でも横にはみ出さない */
   gap: 8px;
 }
+/* マイ記録の上のリンク「お気に入りしたレシピ」：押せる高さ 44px 以上（C4。2026-11-28 の R4：ふつうの文字のリンクで 44px 未満だった）。
+   文字が 200% でも折り返して広がるよう、高さは min-height で決める */
+.mine-favorites-link a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
 .mine-tabs {
   display: flex;
   flex-wrap: wrap;

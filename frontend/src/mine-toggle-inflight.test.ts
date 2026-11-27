@@ -6,8 +6,9 @@
 // 定番は成功の画面の中にあり、戻ったあと成功の画面を開き直すには 😋 を押し直す（記録が増える）ので、ここでは扱わない（同じ部品 mineToggle.ts）。
 import { describe, it, expect } from 'vitest'
 import { isDisabled, settle } from './testing/harness'
-import { isMineChange } from './testing/fakeApi'
+import { isMineChange, isDetailGet, isFavoriteChange } from './testing/fakeApi'
 import { openMine, needMineBtn, isMinePressed, alertText, urlOf } from './testing/mineScenes'
+import { openFavorite, needFavBtn, isFavPressed, favCountText, countText } from './testing/favoriteScenes'
 
 describe.each([
   { name: '付ける', init: 'off' as const, putting: true },
@@ -48,5 +49,53 @@ describe.each([
     await settle(6)
     expect(isMinePressed(w.ctx, 'want')).toBe(putting)
     expect(isDisabled(needMineBtn(w.ctx, 'want'))).toBe(false)
+  })
+})
+
+// 送っている間に出た詳細の GET が、204 のあとに古い中身で届く（2026-11-28、3-4 の画面の最初のレビュー M2）。
+// サーバーが GET を PUT より先に読むと、GET の返事は押す前の中身。204 で送信中の記録が消えたあとに届くと、戻った画面は
+// 「押していない」・古い数で開き、もう一度押すと付けたものを外してしまう。決まり：読み込みを送った時点より後に終わった操作の結果は、
+// 読み込みの中身より正しい（mineToggle.ts の judgeToggleStart）。軸：種類 2（作りたい・♡）× 向き 2（付ける・外す）× 届く順 2
+// （GET が 204 のあと＝古い中身・GET を 204 のあとに送る＝新しい中身）＝ 8 マス。除くマスはない
+describe('送っている間に出た詳細の GET が、204 のあとに届く', () => {
+  const cells = (['want', 'favorite'] as const).flatMap((kind) =>
+    [true, false].flatMap((putting) => (['getBefore204', 'getAfter204'] as const).map((order) => ({ kind, putting, order }))),
+  )
+  it('マスは 2 × 2 × 2 ＝ 8（ちょうど）', () => expect(cells).toHaveLength(8))
+  it.each(cells.map((c) => [`${c.kind}／${c.putting ? '付ける' : '外す'}／${c.order}`, c] as const))('%s', async (_n, c) => {
+    const fav = c.kind === 'favorite'
+    const w = fav
+      ? await openFavorite({ init: c.putting ? 'off' : 'on', others: 1 })
+      : await openMine({ kind: 'want', init: c.putting ? 'off' : 'on', ownerHas: false })
+    const btn = () => (fav ? needFavBtn(w.ctx) : needMineBtn(w.ctx, 'want'))
+    const pressed = () => (fav ? isFavPressed(w.ctx) : isMinePressed(w.ctx, 'want'))
+    const change = w.api.hold(fav ? isFavoriteChange(c.putting ? 'PUT' : 'DELETE') : isMineChange('want', c.putting ? 'PUT' : 'DELETE'))
+    btn().click()
+    await settle(4)
+    expect(change.pending, '前提：付け外しが止まっている').toBe(1)
+    await w.ctx.router.push(urlOf(w.r2))
+    await settle(6)
+    if (c.order === 'getAfter204') {
+      change.releaseAll()
+      await settle(6)
+    }
+    const get = w.api.hold(isDetailGet(w.r1.id))
+    await w.ctx.router.push(urlOf(w.r1))
+    await settle(6)
+    expect(get.pending, '前提：戻った詳細の GET が止まっている').toBe(1)
+    if (c.order === 'getBefore204') {
+      change.releaseAll()
+      await settle(6)
+    }
+    // サーバーが GET を付け外しより先に読んだ形：押す前の中身で返す（getAfter204 は、放した時点の本当の中身）
+    const stale = (b: Record<string, unknown>) =>
+      fav ? { ...b, favoritedByMe: !c.putting, favorites: c.putting ? 1 : 2 } : { ...b, myWant: !c.putting }
+    if (c.order === 'getBefore204') get.releaseMapped(stale)
+    else get.release()
+    await settle(10)
+    expect(pressed(), '押した結果の状態（古い中身で「押す前」に戻さない）').toBe(c.putting)
+    expect(isDisabled(btn()), '返事のあとは押せる').toBe(false)
+    if (fav) expect(favCountText(w.ctx), '数も、付け外しのあとの数').toBe(countText(c.putting ? 2 : 1))
+    expect(alertText(w.ctx)).toBe('')
   })
 })

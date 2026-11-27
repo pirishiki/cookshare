@@ -13,6 +13,7 @@ import {
   mineWorld, seedMineList, newestFirst, openMe, mePath, ME_TABS, kindOfTab, kindName, tabList, tabButtons, tabBtn, selectedTabs, mePanel, panelHas, meRows, everyMeTrace, needMeRow,
   needRemoveBtn, rowText, moreBtn, needMore, reloadBtn, needReload, retryBtns, isHeadRead, isMoreRead, byTestId, urlOf, alertText, loginInPlace, headerLink, addedLine, serverHead,
   strayMeMessages, meTraceCount, TITLE_R2, type MineTab,
+  seedTabList, isTabHeadRead,
 } from './testing/mineScenes'
 import { MINE_MORE, MINE_MORE_FAIL, MINE_RELOAD, MINE_REMOVE, MINE_HEADER_LINK, mineEmpty, mineLoadFail, mineTabName, type MineKindTab } from './mineText'
 
@@ -686,5 +687,23 @@ describe('SC104 ヘッダーの「マイ記録」', () => {
     await ctx.press('ログアウト')
     await settle(8)
     expect(headerLink(ctx)).toBeNull()
+  })
+})
+
+// 全マスの表（mine-list-matrix・mine-revenge-matrix）の「押せない：最初の読み込みが返るまで、そのタブには行がなく…」の確かめ（2026-11-28 の R3）
+describe('最初の読み込みの間は、そのタブに行も押すボタンもない（外す・もう気にしない・戻す・先頭から読み直す）', () => {
+  it.each(['revenge', 'staples', 'wants', 'stories'] as const)('%s：最初の読み込みの間は行もボタンもない。読めたら行と「先頭から読み直す」が出る（対）', async (tab) => {
+    const w = mineWorld()
+    seedTabList(w, tab, 3)
+    const gate = w.api.hold(isTabHeadRead(tab))
+    const ctx = await openMe(w, tab)
+    await settle(4)
+    expect(gate.pending, '前提：最初の読み込みが止まっている').toBe(1)
+    expect(meRows(ctx, tab), '行はまだない').toEqual([])
+    expect(mePanel(ctx).querySelectorAll('button'), 'そのタブに押すボタンがない').toHaveLength(0)
+    gate.releaseAll()
+    await settle(8)
+    expect(meRows(ctx, tab), '対：読めたら行が出る').toHaveLength(3)
+    expect(reloadBtn(ctx), '対：「先頭から読み直す」が出る').not.toBeNull()
   })
 })
