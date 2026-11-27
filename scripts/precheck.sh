@@ -9,9 +9,10 @@
 #   2. backend：gofmt（scripts/check-gofmt.sh。CI の backend の job も同じ台本）・go vet・go test
 #   3. frontend：npm run lint・npm run build・vitest（手元の vitest は環境の問題で --pool=vmThreads を付ける）
 #   4. 説明文のファイルと件数を渡したときだけ：scripts/check-pr-body.sh
-#   5. Docker のシェルのテスト（scripts/test/docker-run.sh）：main からの変更（コミットしていないもの・新しいファイルもふくむ）に、
-#      そのテストが読むもの（scripts/needs-shell-tests.sh が決める）があるときだけ。必要なのに Docker が動いていないときは、
-#      落とさずに、終わりの行を「全部 OK」にしないで「確かめていない」と出す（2026-11-27 にユーザーが決定。表の足し忘れが CI まで見つからない形を止める）
+#   5. Docker のシェルのテスト（scripts/test/docker-run.sh）：**何を変えたかに関係なく、いつも走らせる**。Docker が動いていないときは、
+#      落とさずに、終わりの行を「全部 OK」にしないで「確かめていない」と出す（2026-11-27 にユーザーが決定。表の足し忘れが CI まで見つからない形を止める。
+#      同じ日に、変えたファイルで走らせるかを選ぶ形はやめた。選ぶ所に、テストが読む文書の漏れ・名前の変更や日本語の名前の漏れ・
+#      main に直接コミットすると飛ばす、の 3 つの穴があったため）
 # 走らせないもの（手元で動かせない・重い）：go test -race（CI のみ）・infra の検査（infra を変えたときは、infra-check を別に）
 set -uo pipefail
 
@@ -68,25 +69,9 @@ if [ -n "$body" ]; then
   fi
 fi
 
-# Docker のシェルのテストが要るか。main との差が調べられないときは、要る側に倒す（黙って飛ばさない）
-changed_files() {
-  local base
-  base=$(git merge-base main HEAD) || return 1
-  git diff --name-only "$base" || return 1
-  git ls-files --others --exclude-standard || return 1
-}
-run "needs-shell-tests の自己確認" bash scripts/needs-shell-tests.sh --selftest
+# Docker のシェルのテストはいつも走らせる（走らせるかを選ぶ所を作らない）。走らせられないときは、終わりの行で知らせる
 shell_unverified=""
-if ! changed=$(changed_files); then
-  need_shell=1
-elif printf '%s\n' "$changed" | bash scripts/needs-shell-tests.sh; then
-  need_shell=1
-else
-  need_shell=0
-fi
-if [ "$need_shell" -eq 0 ]; then
-  shell_note="Docker のシェルのテストは、読むものを変えていないので走らせていない"
-elif ! docker info >/dev/null 2>&1; then
+if ! docker info >/dev/null 2>&1; then
   shell_note="Docker のシェルのテストは確かめていない（Docker が動いていない）"
   shell_unverified="Docker が動いていないので、Docker のシェルのテストを走らせていない"
 else
