@@ -143,7 +143,9 @@ func scanComment(row interface{ Scan(...any) error }, viewer int64) (commentJSON
 func readCommentBody(raw []byte) (body, msg string, ok bool) {
 	trimmed := bytes.TrimSpace(raw)
 	var obj map[string]json.RawMessage
-	if len(trimmed) == 0 || trimmed[0] != '{' || !decodeStrict(trimmed, &obj) {
+	// trimmed は先頭の { の確認だけに使う。読むのは元の本文（bytes.TrimSpace は全角の空白なども取るので、
+	// 取ったあとを読むと、JSON でない本文が通る。ほかの本文の読み手と同じ）
+	if len(trimmed) == 0 || trimmed[0] != '{' || !decodeStrict(raw, &obj) {
 		return "", "", false
 	}
 	v, has := obj["body"]
@@ -383,40 +385,13 @@ func (a *App) listComments(w http.ResponseWriter, r *http.Request, recipeID int6
 		}
 		before = id
 	}
-	// レシピがあるかの確認と一覧を、1 つの読むトランザクションで行う（分けると、間にレシピが消えたとき「0 件」の 200 になる）
-	tx, err := a.store.db.Begin()
+	items, found, err := a.readComments(recipeID, before, viewer)
 	if err != nil {
 		serverError(w, "コメントの一覧の読み出しに失敗", err)
 		return
 	}
-	defer tx.Rollback() //nolint:errcheck // 読み取りだけ。Rollback の失敗は結果に影響しない
-	var one int
-	err = tx.QueryRow("SELECT 1 FROM recipes WHERE id = ?", recipeID).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
+	if !found {
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
-		return
-	}
-	if err != nil {
-		serverError(w, "レシピの確認に失敗", err)
-		return
-	}
-	rows, err := tx.Query(commentListQuery, recipeID, before, pageSize+1)
-	if err != nil {
-		serverError(w, "コメントの一覧の読み出しに失敗", err)
-		return
-	}
-	defer rows.Close()
-	items := []commentJSON{} // 空でも null にせず []
-	for rows.Next() {
-		c, err := scanComment(rows, viewer)
-		if err != nil {
-			serverError(w, "コメントの一覧の行の読み出しに失敗", err)
-			return
-		}
-		items = append(items, c)
-	}
-	if err := rows.Err(); err != nil {
-		serverError(w, "コメントの一覧の途中でエラー", err)
 		return
 	}
 	var next any // 21 件目があれば続きがある。あれば、そのページの最後の番号
@@ -425,6 +400,40 @@ func (a *App) listComments(w http.ResponseWriter, r *http.Request, recipeID int6
 		next = items[len(items)-1].ID
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextBefore": next})
+}
+
+// readComments は、レシピがあるかの確認と一覧の読み出しを、1 つの読むトランザクションで行う
+// （分けると、間にレシピが消えたとき「0 件」の 200 になる）。found が偽なら、レシピがない。中では tx だけを使う（接続は 1 本）。
+// この関数を抜けた時点で接続は返っているので、呼ぶ側は返事を書いてよい（接続を持ったまま書くと、受け取りが遅い相手がいる間、
+// ほかの要求が全部待つ。conn_and_body_sweep_test.go が全部の道で確かめる）
+func (a *App) readComments(recipeID, before, viewer int64) (items []commentJSON, found bool, err error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // 読み取りだけ。Rollback の失敗は結果に影響しない
+	var one int
+	err = tx.QueryRow("SELECT 1 FROM recipes WHERE id = ?", recipeID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := tx.Query(commentListQuery, recipeID, before, pageSize+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	items = []commentJSON{} // 空でも null にせず []
+	for rows.Next() {
+		c, err := scanComment(rows, viewer)
+		if err != nil {
+			return nil, false, err
+		}
+		items = append(items, c)
+	}
+	return items, true, rows.Err()
 }
 
 // ---------------------------------------------------------------------------

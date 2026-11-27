@@ -345,10 +345,9 @@ var postRules = []soRule[postCell]{
 }
 
 func postImpossible(c postCell) bool {
-	if (c.key == keyDone || c.key == keyDeleted) && c.target != stOK {
-		return true
-	}
-	if c.key == keyRecipeGone && c.target != stGone {
+	// 「済みでコメントがある」は、宛先のレシピにそのコメントがある形。宛先がほかのレシピなら「済みで別のレシピ」。
+	// 消した・レシピごと消えた番号札は、どの宛先にも送れる（前のコメントを書いたレシピと、宛先は別の軸）
+	if c.key == keyDone && c.target != stOK {
 		return true
 	}
 	return c.atCap && c.target != stOK
@@ -382,10 +381,10 @@ func TestSocialMatrix_CommentPost(t *testing.T) {
 		}
 	}
 	soAllUsed(t, postRules, used)
-	// （番号札, 対象）で行けるのは、札なし・新しい・まちがい・別のレシピが各 4、済み 3 種が各 1 ＝ 19 組。
-	// 「上限」の軸は対象が「ある」の 6 組（上の 4 種と、済みでコメントがある・消した）だけ 2 通り（19＋6＝25）。25 × 呼ぶ人 4 × 本文 3 × 満杯 2 × 速さ 2 ＝ 1200
-	if cells != 1200 {
-		t.Errorf("流したマス = %d、期待 1200", cells)
+	// （番号札, 対象）で行けるのは、「済みでコメントがある」の 1 組と、ほかの 6 種の各 4 組 ＝ 25 組。
+	// 「上限」の軸は対象が「ある」の 7 組（番号札の 7 種）だけ 2 通り（25＋7＝32）。32 × 呼ぶ人 4 × 本文 3 × 満杯 2 × 速さ 2 ＝ 1536
+	if cells != 1536 {
+		t.Errorf("流したマス = %d、期待 1536", cells)
 	}
 }
 
@@ -398,12 +397,23 @@ func (s *soWorld) runPost(t *testing.T, c postCell, want soRule[postCell]) {
 	if c.target == stOK || c.target == stGone {
 		recipe = s.newRecipe(t)
 		s.mustComment(t, s.x.access, recipe, nextKey()) // ほかの人のコメントが 1 件（巻き込まれないこと・数える相手）
-		if c.key == keyDone || c.key == keyDeleted || c.key == keyRecipeGone {
+		if c.key == keyDone {
 			prev = s.mustComment(t, user.access, recipe, k)
 		}
-		if c.key == keyDeleted {
-			assertStatus(t, s.call("DELETE", fmt.Sprintf("/api/comments/%d", prev), nil, user.access), 204)
+	}
+	// 消した・レシピごと消えた番号札：前のコメントは、宛先があれば宛先に（なければ別のレシピに）書いてから消す
+	if c.key == keyDeleted || c.key == keyRecipeGone {
+		origin := recipe
+		if c.target == stMissing || c.target == stUnreadable || (c.key == keyRecipeGone && c.target == stOK) {
+			origin = s.newRecipe(t)
 		}
+		old := s.mustComment(t, user.access, origin, k)
+		if c.key == keyDeleted {
+			assertStatus(t, s.call("DELETE", fmt.Sprintf("/api/comments/%d", old), nil, user.access), 204)
+		} else if origin != recipe {
+			s.removeRecipe(t, origin)
+		}
+		// origin が宛先そのもの（対象が「消えた」）なら、このあとの宛先の削除でコメントも消える
 	}
 	if c.key == keyElsewhere {
 		s.mustComment(t, user.access, s.newRecipe(t), k)

@@ -276,47 +276,13 @@ func (a *App) listTips(w http.ResponseWriter, r *http.Request, recipeID int64) {
 		}
 		hasBefore, beforeN, beforeID = 1, n, id
 	}
-	// レシピがあるかの確認と一覧の読み出しを、1 つの読むトランザクションで行う
-	// （分けると、その間にレシピが消されたとき、404 ではなく「コツ 0 件」の 200 を返してしまう）。中では tx だけを使う（接続は 1 本）
-	tx, err := a.store.db.Begin()
+	items, recipeFound, err := a.readTips(recipeID, viewer, hasBefore, beforeN, beforeID)
 	if err != nil {
 		serverError(w, "コツの一覧の読み出しに失敗", err)
 		return
 	}
-	defer tx.Rollback()
-	var one int
-	err = tx.QueryRow("SELECT 1 FROM recipes WHERE id = ?", recipeID).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
+	if !recipeFound {
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
-		return
-	}
-	if err != nil {
-		serverError(w, "レシピの確認に失敗", err)
-		return
-	}
-	rows, err := tx.Query(tipListQuery, recipeID, viewer, hasBefore, beforeN, beforeID, pageSize+1)
-	if err != nil {
-		serverError(w, "コツの一覧の読み出しに失敗", err)
-		return
-	}
-	defer rows.Close()
-	items := []tipItemJSON{} // 空でも null にせず []
-	for rows.Next() {
-		var it tipItemJSON
-		var cookID int64
-		if err := rows.Scan(&it.ID, &it.Author.ID, &it.Author.DisplayName, &it.Body, &it.Thanks, &it.ThankedByMe, &cookID); err != nil {
-			serverError(w, "コツの一覧の行の読み出しに失敗", err)
-			return
-		}
-		it.Mine = viewer != 0 && it.Author.ID == viewer
-		// 記録の番号は、本人の行にだけ付ける（他人の記録の番号は返さない。他人の行は 0 のまま＝キーを出さない）
-		if it.Mine {
-			it.CookID = cookID
-		}
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
-		serverError(w, "コツの一覧の途中でエラー", err)
 		return
 	}
 	// 21 件目があれば続きがある（ちょうど 20 件で終わるときは null）。目印は、並べたのと同じ問い合わせで数えた値
@@ -327,6 +293,45 @@ func (a *App) listTips(w http.ResponseWriter, r *http.Request, recipeID int64) {
 		next = fmt.Sprintf("%d-%d", last.Thanks, last.ID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextBefore": next})
+}
+
+// readTips は、レシピがあるかの確認と一覧の読み出しを、1 つの読むトランザクションで行う
+// （分けると、その間にレシピが消されたとき、404 ではなく「コツ 0 件」の 200 を返してしまう）。中では tx だけを使う（接続は 1 本）。
+// この関数を抜けた時点で接続は返っている（接続を持ったまま返事を書かない）
+func (a *App) readTips(recipeID, viewer int64, hasBefore int, beforeN, beforeID int64) (items []tipItemJSON, recipeFound bool, err error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // 読み取りだけ。Rollback の失敗は結果に影響しない
+	var one int
+	err = tx.QueryRow("SELECT 1 FROM recipes WHERE id = ?", recipeID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := tx.Query(tipListQuery, recipeID, viewer, hasBefore, beforeN, beforeID, pageSize+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	items = []tipItemJSON{} // 空でも null にせず []
+	for rows.Next() {
+		var it tipItemJSON
+		var cookID int64
+		if err := rows.Scan(&it.ID, &it.Author.ID, &it.Author.DisplayName, &it.Body, &it.Thanks, &it.ThankedByMe, &cookID); err != nil {
+			return nil, false, err
+		}
+		it.Mine = viewer != 0 && it.Author.ID == viewer
+		// 記録の番号は、本人の行にだけ付ける（他人の記録の番号は返さない。他人の行は 0 のまま＝キーを出さない）
+		if it.Mine {
+			it.CookID = cookID
+		}
+		items = append(items, it)
+	}
+	return items, true, rows.Err()
 }
 
 // ---------------------------------------------------------------------------

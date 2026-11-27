@@ -9,7 +9,10 @@
 #   2. backend：gofmt（scripts/check-gofmt.sh。CI の backend の job も同じ台本）・go vet・go test
 #   3. frontend：npm run lint・npm run build・vitest（手元の vitest は環境の問題で --pool=vmThreads を付ける）
 #   4. 説明文のファイルと件数を渡したときだけ：scripts/check-pr-body.sh
-# 走らせないもの（手元で動かせない・重い）：go test -race（CI のみ）・scripts/test の Docker・infra の検査（infra を変えたときは、infra-check を別に）
+#   5. Docker のシェルのテスト（scripts/test/docker-run.sh）：main からの変更（コミットしていないもの・新しいファイルもふくむ）に、
+#      そのテストが読むもの（scripts/needs-shell-tests.sh が決める）があるときだけ。必要なのに Docker が動いていないときは、
+#      落とさずに、終わりの行を「全部 OK」にしないで「確かめていない」と出す（2026-11-27 にユーザーが決定。表の足し忘れが CI まで見つからない形を止める）
+# 走らせないもの（手元で動かせない・重い）：go test -race（CI のみ）・infra の検査（infra を変えたときは、infra-check を別に）
 set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 1
@@ -65,6 +68,48 @@ if [ -n "$body" ]; then
   fi
 fi
 
+# Docker のシェルのテストが要るか。main との差が調べられないときは、要る側に倒す（黙って飛ばさない）
+changed_files() {
+  local base
+  base=$(git merge-base main HEAD) || return 1
+  git diff --name-only "$base" || return 1
+  git ls-files --others --exclude-standard || return 1
+}
+run "needs-shell-tests の自己確認" bash scripts/needs-shell-tests.sh --selftest
+shell_unverified=""
+if ! changed=$(changed_files); then
+  need_shell=1
+elif printf '%s\n' "$changed" | bash scripts/needs-shell-tests.sh; then
+  need_shell=1
+else
+  need_shell=0
+fi
+if [ "$need_shell" -eq 0 ]; then
+  shell_note="Docker のシェルのテストは、読むものを変えていないので走らせていない"
+elif ! docker info >/dev/null 2>&1; then
+  shell_note="Docker のシェルのテストは確かめていない（Docker が動いていない）"
+  shell_unverified="Docker が動いていないので、Docker のシェルのテストを走らせていない"
+else
+  echo "=== Docker のシェルのテスト ==="
+  shell_log=$(mktemp)
+  bash scripts/test/docker-run.sh 2>&1 | tee "$shell_log"
+  shell_rc=${PIPESTATUS[0]}
+  summary=$(grep -a '^結果: PASS' "$shell_log" | tail -n 1)
+  rm -f "$shell_log"
+  if [ "$shell_rc" -eq 0 ] && [ -n "$summary" ]; then
+    echo "--- OK: Docker のシェルのテスト"
+    shell_note="Docker のシェルのテスト ${summary#結果: }（SKIP の分は確かめていない）"
+  elif [ "$shell_rc" -eq 2 ]; then
+    shell_note="Docker のシェルのテストは確かめていない（道具がなく飛ばした。${summary}）"
+    shell_unverified="Docker のシェルのテストが、道具がなく飛ばされた"
+  else
+    echo "--- NG: Docker のシェルのテスト"
+    echo
+    echo "precheck 失敗：Docker のシェルのテスト（終了コード ${shell_rc}）"
+    exit 1
+  fi
+fi
+
 if [ "$with_e2e" -eq 1 ]; then
   run "e2e（本物の Chrome）" bash -c "cd e2e && ${npm_cmd} run e2e"
   e2e_note="e2e も実行"
@@ -73,4 +118,8 @@ else
 fi
 
 echo
-echo "precheck 全部 OK（手元で確かめられる分。${e2e_note}。go test -race・Docker のシェルのテスト・infra は CI で）"
+if [ -n "$shell_unverified" ]; then
+  echo "precheck：ほかは OK。ただし確かめていないものがある：${shell_unverified}（${e2e_note}。go test -race・infra は CI で）"
+else
+  echo "precheck 全部 OK（手元で確かめられる分。${e2e_note}。${shell_note}。go test -race・infra は CI で）"
+fi

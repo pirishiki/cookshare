@@ -257,8 +257,8 @@ revoke_all_tokens() { # ファイル 呼び名
 # 64 ビットの上限（9223372036854775807）を超えるなら、置かずに止まる（何回戻しても、黙って桁あふれしない）
 SEQ_JUMP=1000000000
 SEQ_LIMIT=9223372036854775807
-# 進める表（recipes・users のほか、第 3 段階 3-1 で足した cooks・tips。docs/api-design-stage3.md の 12 節）。
-# cooks・tips は、足す前に取った古いバックアップには表がない。表がなければ「今の最大の番号」は 0 として、同じように 10 億進めた行を書く
+# 進める表（recipes・users のほか、第 3 段階 3-1 で足した cooks・tips と、3-4 で足した comments。docs/api-design-stage3.md の 12 節）。
+# cooks・tips・comments は、足す前に取った古いバックアップには表がない。表がなければ「今の最大の番号」は 0 として、同じように 10 億進めた行を書く
 # （サーバーが起動のときに表を作ると、番号はこの行の値から始まる。戻す前に付いていた番号を使い回さない）
 # 3-2 で足した tip_thanks・revenge_links、3-3 で足した wants・staples は番号を持たない（主キーが (tip_id, user_id)・recipe_id・(user_id, recipe_id)）ので、ここには入れない。
 # 3-5 で足した photos は番号を外に出さない（返事は url と縦横だけ。AUTOINCREMENT にしない）、photo_keys は主キーが (user_id, key) なので、どちらも入れない

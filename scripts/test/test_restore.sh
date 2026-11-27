@@ -1568,10 +1568,10 @@ test_R43_sequences_jumped() {
 }
 
 test_R43d_cooks_tips_sequences_jumped() {
-  describe "R43d（第 3 段階 3-1。api-design-stage3.md の 12 節）: 戻す DB の cooks・tips の番号も 10 億進める。行がある版は最大の番号から、足す前に取った古いバックアップ（表がない）でも 10 億から始める（戻す前に付いた記録の番号を使い回さない）"
+  describe "R43d（第 3 段階 3-1。api-design-stage3.md の 12 節）: 戻す DB の cooks・tips・comments の番号も 10 億進める。行がある版は最大の番号から、足す前に取った古いバックアップ（表がない）でも 10 億から始める（戻す前に付いた記録の番号を使い回さない）"
   new_ws
   need_script restore || return 0
-  CTX="cooks・tips に行がある（最大の番号 5・3）"
+  CTX="cooks・tips・comments に行がある（最大の番号 5・3・4）"
   prep_object
   db_sql "$FAKE_OBJECT" "INSERT INTO cooks (id, user_id, recipe_id, recipe_title, result, created_at) VALUES (5, 1, 1, 't', 'good', '2026-11-19T00:00:00Z');
 INSERT INTO tips (id, cook_id, recipe_id, user_id, body, created_at) VALUES (3, 5, 1, 1, 'コツ', '2026-11-19T00:00:00Z');

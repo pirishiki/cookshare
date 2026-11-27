@@ -17,6 +17,7 @@ import (
 //   - PUT・DELETE /api/cooks/{id}/dismiss       「もう気にしない」（dismissed_at を入れる・戻す）
 //   - GET /api/me/staples・/api/me/wants        自分の定番・作りたい
 //   - PUT・DELETE /api/recipes/{id}/staple・want  付ける・外す
+// 3-4 のお気に入り（favorite。GET /api/me/favorites・PUT・DELETE /api/recipes/{id}/favorite）も、この同じ部品を使う（markFavorite）
 // 付ける・外す・dismiss は、満杯（L1）・速さの上限で断らない（行は 1 人 200 件までの上限の中でしか増えない。8 節）。write_log にも足さない。
 
 // maxMarksPerUser は、1 人が持てる定番・作りたいの数（8 節の表。定番と作りたいは別々に数える）。
@@ -31,7 +32,7 @@ const (
 	textStapleLimit = "定番にできるレシピは 200 件までです。いらないものを外してから、もう一度入れてください"
 )
 
-// markKind は、定番と作りたいの違い。決まりは同じなので、同じ関数に流す
+// markKind は、定番・作りたい・お気に入りの違い。決まりは同じなので、同じ関数に流す
 type markKind struct {
 	table string // 表の名前。一覧の道（/api/me/<table>）の名前でもある
 	op    string // runBeforeTxHook の名前（PUT の、数えて入れるトランザクションの前で呼ぶ）。道の末尾（/staple・/want）でもある
@@ -534,15 +535,7 @@ func (a *App) listRevengeWaiting(w http.ResponseWriter, r *http.Request) {
 		}
 		before = id
 	}
-	// 窓の数・歩く形・全部集計する形は、同じ時点の DB を見る（1 つの読み取りのトランザクション。途中で別の人が書いても、1 ページの中でずれない）。
-	// 接続は 1 本なので、tx の中の問い合わせは、前の rows を閉じてから次を流す（readWaiting が閉じる）
-	tx, err := a.store.db.Begin()
-	if err != nil {
-		serverError(w, "リベンジ待ちの読み出しに失敗", err)
-		return
-	}
-	defer tx.Rollback() //nolint:errcheck // 読み取りだけ。Rollback の失敗は結果に影響しない
-	items, err := readWaitingPage(tx, user.ID, before, pageSize+1)
+	items, err := a.readWaitingSnapshot(user.ID, before, pageSize+1)
 	if err != nil {
 		serverError(w, "リベンジ待ちの読み出しに失敗", err)
 		return
@@ -553,4 +546,16 @@ func (a *App) listRevengeWaiting(w http.ResponseWriter, r *http.Request) {
 		next = items[len(items)-1].Cook.ID
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextBefore": next})
+}
+
+// readWaitingSnapshot は、窓の数・歩く形・全部集計する形が同じ時点の DB を見るように、1 つの読み取りのトランザクションで読む
+// （途中で別の人が書いても、1 ページの中でずれない）。接続は 1 本なので、tx の中の問い合わせは、前の rows を閉じてから次を流す
+// （readWaiting が閉じる）。この関数を抜けた時点で接続は返っている（接続を持ったまま返事を書かない）
+func (a *App) readWaitingSnapshot(userID, before int64, limit int) ([]waitingJSON, error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck // 読み取りだけ。Rollback の失敗は結果に影響しない
+	return readWaitingPage(tx, userID, before, limit)
 }

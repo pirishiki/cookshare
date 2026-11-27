@@ -484,6 +484,16 @@ func TestSocial_QueryPlans(t *testing.T) {
 	if !strings.Contains(list, "comments_recipe_id") || strings.Contains(list, "TEMP B-TREE") || strings.Contains(list, "SCAN c") {
 		t.Errorf("コメントの一覧の計画：\n%s", list)
 	}
+	arranged := plan(arrangedListQuery, 0, 0, 0, 21)
+	if !strings.Contains(arranged, "favorites_recipe_id") {
+		t.Errorf("アレンジが多い順の、お気に入りの数が索引を使っていない：\n%s", arranged)
+	}
+	// レシピの削除の CASCADE が引く形（recipe_id で絞る）も、索引で引く
+	for table, index := range map[string]string{"favorites": "favorites_recipe_id", "comments": "comments_recipe_id"} {
+		if p := plan("DELETE FROM "+table+" WHERE recipe_id = ?", 1); !strings.Contains(p, index) {
+			t.Errorf("%s を recipe_id で消す計画が %s を使っていない：\n%s", table, index, p)
+		}
+	}
 	mine := plan(fmt.Sprintf(markedListQuery, "favorites"), 1, 0, "", 0, 21)
 	if !strings.Contains(mine, "favorites_user_created") || strings.Contains(mine, "TEMP B-TREE") {
 		t.Errorf("お気に入りの一覧の計画：\n%s", mine)
