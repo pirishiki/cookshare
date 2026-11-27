@@ -1022,6 +1022,19 @@ fieldset.plain > .drag-hint + .rows {
 .mine-btn[aria-pressed='true']::before {
   content: '✓ ' / '';
 }
+/* ♡ の数と、読み直しの失敗の小さな一言（3-4。screen-design-social.md の 1 節）。帯にしない。文字色は本文と同じ系統の --muted（暗い色でもコントラストを保つ） */
+.mine-count {
+  font-size: 0.95rem;
+}
+.mine-count-note {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.detail-top-actions {
+  display: flex;
+  flex-wrap: wrap; /* 作りたいと ♡ が並ぶ。360px・文字 200% でも横にはみ出さない */
+  gap: 8px;
+}
 .mine-tabs {
   display: flex;
   flex-wrap: wrap;

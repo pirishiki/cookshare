@@ -1,0 +1,132 @@
+// 3-4 の画面：♡ の 204 のあとの数の読み直しを、画面に当てはめた確かめ（SC115。決まりの本体は docs/screen-design-social.md の 1 節「数の合わせ方」）。
+// 届く順の決まりそのもの（540 マス）は src/toggleCount.test.ts が純粋な関数で確かめる。ここは、画面が
+//   ①204 のたびに詳細を札なしで 1 回読み直す ②返事を台帳に入れる（成功・失敗・404・形が外れた値）③届く順を台帳に任せる
+//   ④離れた・人が変わったら入れない ⑤押したら一言を消す
+// を、本物の画面（DetailView の上の段）で確かめる。台帳に入れる行を消すと、ここが落ちる（共通の手順 3）。
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { settle, click, isDisabled, mountAt } from './testing/harness'
+import { isDetailGet, isFavoriteChange } from './testing/fakeApi'
+import { alertText, switchUser, urlOf, mineWorld } from './testing/mineScenes'
+import { openFavorite, needFavBtn, isFavPressed, favCountText, favNoteShown, countText } from './testing/favoriteScenes'
+import { FAVORITE_RECIPE_GONE } from './socialText'
+
+vi.setConfig({ testTimeout: 30000 })
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+/** ♡ を押して 204 を返し、そのあとの読み直しを止めた状態にする */
+async function pressAndHoldReread(w: Awaited<ReturnType<typeof openFavorite>>, times = 1) {
+  const reread = w.api.hold(isDetailGet(w.r1.id), { times })
+  click(needFavBtn(w.ctx))
+  await settle(8)
+  expect(reread.pending, '前提：204 のあとの読み直しが止まっている').toBe(1)
+  return reread
+}
+
+describe('♡ の数：204 のあとの読み直し', () => {
+  it('204 のたびに、詳細を札なしでちょうど 1 回読み直し、ほかの人の分もふくめた数に入れかえる（ボタンの状態は変えない）', async () => {
+    const w = await openFavorite({ init: 'off', others: 2 })
+    expect(favCountText(w.ctx)).toBe(countText(2))
+    w.api.clearCalls()
+    const reread = await pressAndHoldReread(w)
+    expect(reread.requests[0].headers['authorization'] ?? '', '読み直しに札を付けない（S12）').toBe('')
+    w.api.seedMine('favorite', w.api.seedUser(), w.r1) // 読み直しまでの間に、別の人が付けた
+    reread.release()
+    await settle(6)
+    expect(favCountText(w.ctx), '自分の分＋ほかの人 3 人').toBe(countText(4))
+    expect(isFavPressed(w.ctx)).toBe(true)
+    expect(w.api.callsTo(isDetailGet(w.r1.id))).toHaveLength(1)
+    expect(favNoteShown(w.ctx)).toBe(false)
+  })
+
+  it('読み直しが失敗したら、数は前のまま「数を更新できませんでした」。ボタンは 204 の結果のまま。次に押すと一言が消える', async () => {
+    const w = await openFavorite({ init: 'off', others: 2 })
+    const reread = await pressAndHoldReread(w)
+    reread.fail()
+    await settle(6)
+    expect(favCountText(w.ctx)).toBe(countText(2))
+    expect(favNoteShown(w.ctx)).toBe(true)
+    expect(isFavPressed(w.ctx), '204 の結果のまま').toBe(true)
+    reread.remove()
+    const gate = w.api.hold(isFavoriteChange())
+    click(needFavBtn(w.ctx))
+    await settle(4)
+    expect(favNoteShown(w.ctx), '次に押すと消える').toBe(false)
+    gate.releaseAll()
+    await settle(8)
+    expect(favCountText(w.ctx), '外したあとの読み直しの数').toBe(countText(2))
+  })
+
+  it('読み直しの数の形が外れていたら（読めない返事）、数は前のまま一言', async () => {
+    const w = await openFavorite({ init: 'off', others: 1 })
+    const reread = await pressAndHoldReread(w)
+    reread.releaseMapped((b) => ({ ...b, favorites: '3' }))
+    await settle(6)
+    expect(favCountText(w.ctx)).toBe(countText(1))
+    expect(favNoteShown(w.ctx)).toBe(true)
+  })
+
+  it('読み直しが 404（レシピが消えた）なら、数は前のまま、帯に「このレシピは削除されました」（数の一言は出さない）', async () => {
+    const w = await openFavorite({ init: 'off', others: 1 })
+    const reread = await pressAndHoldReread(w)
+    reread.respond(404, { code: 'not_found', detail: '見つかりませんでした' })
+    await settle(6)
+    expect(favCountText(w.ctx)).toBe(countText(1))
+    expect(alertText(w.ctx)).toContain(FAVORITE_RECIPE_GONE)
+    expect(favNoteShown(w.ctx)).toBe(false)
+  })
+
+  it('届く順が入れかわる：あとに送った読み直しが先に届いたら、遅れて届いた前の読み直しの数で上書きしない', async () => {
+    const w = await openFavorite({ init: 'off', others: 0 })
+    const reread = await pressAndHoldReread(w, 2) // R1（付けたあと）。R2 も止める
+    click(needFavBtn(w.ctx)) // 外す → 204 → R2
+    await settle(8)
+    expect(reread.pending, '前提：R1 と R2 の 2 本が止まっている').toBe(2)
+    w.api.seedMine('favorite', w.api.seedUser(), w.r1)
+    w.api.seedMine('favorite', w.api.seedUser(), w.r1)
+    reread.releaseLast() // R2 が先に届く（このときのサーバーは 2 人）
+    await settle(6)
+    expect(favCountText(w.ctx)).toBe(countText(2))
+    w.api.seedMine('favorite', w.me, w.r1) // R1 の返事は、別の数（3）にする
+    reread.release() // R1 が遅れて届く
+    await settle(6)
+    expect(favCountText(w.ctx), '送った順がいちばんあとの R2 の数のまま').toBe(countText(2))
+  })
+
+  it('読み直しの間に離れた・人が変わったら、返事を入れない（移った先・新しい人の画面の数を変えない）', async () => {
+    const w = await openFavorite({ init: 'off', others: 1 })
+    const reread = await pressAndHoldReread(w)
+    await w.ctx.router.push(urlOf(w.r2))
+    await settle(6)
+    reread.fail()
+    await settle(6)
+    expect(favNoteShown(w.ctx), '移った先に数の一言を出さない').toBe(false)
+    expect(favCountText(w.ctx), '移った先の数は、移った先のレシピの数').toBe(countText(0))
+
+    const v = await openFavorite({ init: 'off', others: 1 })
+    const reread2 = await pressAndHoldReread(v)
+    await switchUser(v.ctx, v.owner, urlOf(v.r1))
+    await settle(6)
+    reread2.fail()
+    await settle(6)
+    expect(favNoteShown(v.ctx), '新しい人の画面に、前の人の読み直しの一言を出さない').toBe(false)
+    expect(isDisabled(needFavBtn(v.ctx))).toBe(false)
+  })
+
+  it('対：ログインしていなくても数は出る（札なしで読む）。押すとログイン画面へ（要求も読み直しも送らない）', async () => {
+    const w = mineWorld()
+    for (let i = 0; i < 3; i++) w.api.seedMine('favorite', w.api.seedUser(), w.r1)
+    const ctx = await mountAt(urlOf(w.r1), { api: w.api }) // ログインしないで開く
+    await settle(6)
+    expect(favCountText(ctx)).toBe(countText(3))
+    expect(isFavPressed(ctx), 'ログインなしは押していない').toBe(false)
+    w.api.clearCalls()
+    click(needFavBtn(ctx))
+    await settle(6)
+    expect(ctx.pathname()).toBe('/login')
+    expect(ctx.query().redirect, '戻る先は同じレシピ').toBe(`/recipes/${w.r1.id}`)
+    expect(w.api.favoriteCalls(), '要求を送らない').toHaveLength(0)
+    expect(w.api.callsTo(isDetailGet(w.r1.id)), '読み直しも送らない').toHaveLength(0)
+  })
+})

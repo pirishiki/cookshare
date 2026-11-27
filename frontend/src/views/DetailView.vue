@@ -92,9 +92,13 @@ const cookExtras = ref<{ cookers: number | null; failReasons: unknown; myLast: u
  * 「⭐ 定番にする」は成功の画面の中なので、CookSection が自分で持つ
  */
 const wantToggle = shallowRef<MineToggleState | null>(null)
+/** 「♡ お気に入り」と数（3-4。docs/screen-design-social.md の 1 節）。作りたいと同じく、レシピを読むたびに作り直し、離れるときに dispose する */
+const favoriteToggle = shallowRef<MineToggleState | null>(null)
 function dropWantToggle() {
   wantToggle.value?.dispose()
   wantToggle.value = null
+  favoriteToggle.value?.dispose()
+  favoriteToggle.value = null
 }
 
 // 返事が来たとき「いま開いているレシピの番号と同じか」を確かめるための番号。
@@ -145,7 +149,17 @@ async function load() {
     if (!alive || id !== loadId || wanted !== idParam.value) return
     const viewerId = cs.session.state.user?.id ?? null
     const seq0 = cs.session.state.logoutSeq // 読み始めた時点の明示のログアウトの通し番号（ログアウトを押したあとの札切れに「ログインしてください」を出さない）
-    type DetailReply = { recipe: Recipe; cookers?: unknown; failReasons?: unknown; myLast?: unknown; myWant?: unknown; myStaple?: unknown }
+    type DetailReply = {
+      recipe: Recipe
+      cookers?: unknown
+      failReasons?: unknown
+      myLast?: unknown
+      myWant?: unknown
+      myStaple?: unknown
+      // 3-4：お気に入りの数（ログインなしでも）と、ログイン中だけの favoritedByMe（形は読んで確かめる。api-design-stage3.md の 6 節）
+      favorites?: unknown
+      favoritedByMe?: unknown
+    }
     let res: { data: DetailReply }
     let readAs = viewerId
     const photoStamp = photos.stamp()
@@ -190,6 +204,16 @@ async function load() {
       kind: 'want',
       viewerId: readAs,
       loadedOn: readAs !== null && data.myWant === true,
+    })
+    // ♡：最初の状態は favoritedByMe がちょうど true のときだけ。数は favorites（形が外れた値は出さない。204 のあとに読み直す）
+    favoriteToggle.value = createMineToggle({
+      cs,
+      recipeId: data.recipe.id,
+      title: data.recipe.title,
+      kind: 'favorite',
+      viewerId: readAs,
+      loadedOn: readAs !== null && data.favoritedByMe === true,
+      count: { initial: data.favorites },
     })
     recipe.value ={ ...data.recipe, photo: photos.latest(data.recipe.id, data.recipe.photo ?? null) as Recipe['photo'] }
     phase.value = 'ready'
@@ -545,7 +569,10 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
       投稿日 {{ localDate(recipe.createdAt) }}<template v-if="edited">／更新日 {{ localDate(recipe.updatedAt) }}</template>
     </p>
     <!-- 上の段（3-3）：「📌 作りたい」。本文より上・「作ってみた」の欄の外。ログインなしでも出す（押すとログイン画面へ） -->
-    <div v-if="wantToggle" class="detail-top-actions"><MineToggle kind="want" :toggle="wantToggle" /></div>
+    <div v-if="wantToggle" class="detail-top-actions">
+      <MineToggle kind="want" :toggle="wantToggle" />
+      <MineToggle v-if="favoriteToggle" kind="favorite" :toggle="favoriteToggle" />
+    </div>
     <!-- 元の作者本人にだけ。通知で急かさない（開いたとき静かに出るだけ）ので、赤の alert にはしない -->
     <p v-if="arrangeAuthors !== null" class="arrange-band" role="status">{{ arrangeAuthors }} 人がアレンジしました</p>
     <!-- 前回の一言：静かに 1 行（強調・色の帯・role にしない）。メモは本人にだけ、閉じた折りたたみで -->
