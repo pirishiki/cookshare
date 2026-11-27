@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"strings"
@@ -418,18 +419,18 @@ func (a *App) readComments(recipeID, before, viewer int64) (items []commentJSON,
 		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("レシピの確認：%w", err)
 	}
 	rows, err := tx.Query(commentListQuery, recipeID, before, pageSize+1)
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("一覧の問い合わせ：%w", err)
 	}
 	defer rows.Close()
 	items = []commentJSON{} // 空でも null にせず []
 	for rows.Next() {
 		c, err := scanComment(rows, viewer)
 		if err != nil {
-			return nil, false, err
+			return nil, false, fmt.Errorf("行の読み出し：%w", err)
 		}
 		items = append(items, c)
 	}

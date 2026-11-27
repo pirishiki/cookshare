@@ -1115,25 +1115,9 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 		serverError(w, "一覧の読み出しに失敗", err)
 		return
 	}
-	defer rows.Close()
-
-	items := []recipeListItem{} // nil ではなく空の配列にして、JSON で null でなく [] にする
-	for rows.Next() {
-		var it recipeListItem
-		var revenge bool
-		var ph listPhoto
-		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
-			&it.ChildCount, &it.IsArrangement, &revenge, &it.Favorites, &ph.key, &ph.w, &ph.h); err != nil {
-			serverError(w, "一覧の行の読み出しに失敗", err)
-			return
-		}
-		it.Photo = ph.json()
-		// アレンジ版か（isArrangement。親が自分の壊れた行は偽）は、詳細の「親があるか」と同じ決め方なので、そのまま使う
-		it.Kind = arrangeKind(it.IsArrangement, revenge)
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
-		serverError(w, "一覧の途中でエラー", err)
+	items, err := scanRecipeList(rows)
+	if err != nil {
+		serverError(w, "一覧の行の読み出しに失敗", err)
 		return
 	}
 
@@ -1156,6 +1140,26 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextBefore": next})
+}
+
+// scanRecipeList は、一覧の行を全部読んで rows を閉じる。この関数を抜けた時点で接続は返っている（接続を持ったまま返事を書かない）
+func scanRecipeList(rows *sql.Rows) ([]recipeListItem, error) {
+	defer rows.Close()
+	items := []recipeListItem{} // nil ではなく空の配列にして、JSON で null でなく [] にする
+	for rows.Next() {
+		var it recipeListItem
+		var revenge bool
+		var ph listPhoto
+		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
+			&it.ChildCount, &it.IsArrangement, &revenge, &it.Favorites, &ph.key, &ph.w, &ph.h); err != nil {
+			return nil, err
+		}
+		it.Photo = ph.json()
+		// アレンジ版か（isArrangement。親が自分の壊れた行は偽）は、詳細の「親があるか」と同じ決め方なので、そのまま使う
+		it.Kind = arrangeKind(it.IsArrangement, revenge)
+		items = append(items, it)
+	}
+	return items, rows.Err()
 }
 
 // ---------------------------------------------------------------------------

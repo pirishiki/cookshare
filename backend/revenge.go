@@ -118,6 +118,14 @@ func (a *App) listStories(w http.ResponseWriter, r *http.Request) {
 // 飛ばした分だけページが短くならないように、足りなければ、読んだ最後の good の番号から続きを読み直す。
 // 何回かに分けて読んでも、ちぐはぐにならないよう、1 つの読むトランザクションの中で読む（中では tx だけを使う。接続は 1 本）
 func (a *App) readStories(w http.ResponseWriter, userID, before int64) ([]storyJSON, int64, error) {
+	// defer は後に書いたものから動くので、ログの defer を先に書くと、tx の Rollback（接続を返す）のあとに出る。途中で失敗しても出る
+	var broken []brokenStory
+	defer func() {
+		for _, b := range broken {
+			reqLogger(w).Error("壊れたリベンジ版の行（リベンジ版の作者が、失敗の記録の本人でない）。物語に出さない",
+				"recipe_id", b.recipeID, "cook_id", b.cookID)
+		}
+	}()
 	tx, err := a.store.db.Begin()
 	if err != nil {
 		return nil, 0, err
@@ -132,7 +140,7 @@ func (a *App) readStories(w http.ResponseWriter, userID, before int64) ([]storyJ
 	//     （番号は大きい順に読むので、同じ行を 2 回読まない。壊れた行は数に上限がある〔リベンジ版はレシピの投稿の上限の中〕ので、いつか終わる）
 	for len(items) <= pageSize {
 		want := pageSize + 1 - len(items)
-		read, last, err := readStoryRows(w, tx, userID, cursor, want, &items)
+		read, last, err := readStoryRows(tx, userID, cursor, want, &items, &broken)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -149,9 +157,12 @@ func (a *App) readStories(w http.ResponseWriter, userID, before int64) ([]storyJ
 	return items, next, nil
 }
 
+// brokenStory は、飛ばした壊れた行（ERROR の行は、接続を返したあとで出す）
+type brokenStory struct{ recipeID, cookID int64 }
+
 // readStoryRows は、storiesQuery を 1 回流し、成り立つ物語を items に足す。返すのは、読んだ行の数（飛ばした行も数える）と、
 // 最後に読んだ行の good の番号（次に読み直すときの目印）
-func readStoryRows(w http.ResponseWriter, tx *sql.Tx, userID, before int64, limit int, items *[]storyJSON) (read int, last int64, err error) {
+func readStoryRows(tx *sql.Tx, userID, before int64, limit int, items *[]storyJSON, broken *[]brokenStory) (read int, last int64, err error) {
 	rows, err := tx.Query(storiesQuery, userID, before, limit)
 	if err != nil {
 		return 0, 0, err
@@ -171,8 +182,7 @@ func readStoryRows(w http.ResponseWriter, tx *sql.Tx, userID, before int64, limi
 		last = s.GoodCook.ID
 		// V が実在するのに作者が自分でない＝手で書き換えた行（リベンジ版は作者本人の記録）。成り立たないので飛ばし、行ごとに ERROR を残す
 		if vID.Valid && vAuthor.Int64 != userID {
-			reqLogger(w).Error("壊れたリベンジ版の行（リベンジ版の作者が、失敗の記録の本人でない）。物語に出さない",
-				"recipe_id", revengeID, "cook_id", s.FailCook.ID)
+			*broken = append(*broken, brokenStory{recipeID: revengeID, cookID: s.FailCook.ID})
 			continue
 		}
 		s.FailCook.Reasons = splitReasons(reasons) // 保存した順のまま

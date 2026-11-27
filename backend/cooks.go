@@ -520,11 +520,20 @@ func (a *App) listMyCooks(w http.ResponseWriter, r *http.Request, recipeID int64
 		serverError(w, "レシピの確認に失敗", err)
 		return
 	}
-	rows, err := a.store.db.Query(`SELECT id, recipe_id, result, reasons, note, created_at FROM cooks
-		WHERE user_id = ? AND recipe_id = ? ORDER BY id DESC LIMIT ?`, user.ID, recipeID, maxCooksMine)
+	list, err := a.readMyCooks(user.ID, recipeID)
 	if err != nil {
 		serverError(w, "記録の読み出しに失敗", err)
 		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cooks": list})
+}
+
+// readMyCooks は、自分のこのレシピの記録を読む。この関数を抜けた時点で接続は返っている（接続を持ったまま返事を書かない）
+func (a *App) readMyCooks(userID, recipeID int64) ([]cookJSON, error) {
+	rows, err := a.store.db.Query(`SELECT id, recipe_id, result, reasons, note, created_at FROM cooks
+		WHERE user_id = ? AND recipe_id = ? ORDER BY id DESC LIMIT ?`, userID, recipeID, maxCooksMine)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	list := []cookJSON{}
@@ -532,17 +541,12 @@ func (a *App) listMyCooks(w http.ResponseWriter, r *http.Request, recipeID int64
 		var c cookJSON
 		var reasons string
 		if err := rows.Scan(&c.ID, &c.RecipeID, &c.Result, &reasons, &c.Note, &c.CreatedAt); err != nil {
-			serverError(w, "記録の読み出しに失敗", err)
-			return
+			return nil, err
 		}
 		c.Reasons = splitReasons(reasons)
 		list = append(list, c)
 	}
-	if err := rows.Err(); err != nil {
-		serverError(w, "記録の読み出しに失敗", err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"cooks": list})
+	return list, rows.Err()
 }
 
 // deleteCook は、本人の記録を消す。ほかの人の記録・ない記録は 404（あるかを教えない）。

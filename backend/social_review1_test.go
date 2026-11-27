@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -160,8 +161,10 @@ func TestSocial_FV1_ConcurrentPutGated(t *testing.T) {
 	arrived.Add(2)
 	both := make(chan struct{})
 	go func() { arrived.Wait(); close(both) }()
+	var gated atomic.Int64
 	app.beforeTxHook = func(op string) {
 		if op == "favorite" {
+			gated.Add(1)
 			arrived.Done()
 			select {
 			case <-both:
@@ -180,6 +183,9 @@ func TestSocial_FV1_ConcurrentPutGated(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+	if got := gated.Load(); got != 2 { // 差しこみ口の名前が変わると、そろえないまま通ってしまう
+		t.Fatalf("トランザクションの前の差しこみ口に来たのは %d 回、期待 2 回", got)
+	}
 	sort.Ints(codes)
 	if fmt.Sprint(codes) != "[204 204]" {
 		t.Fatalf("状態 = %v", codes)

@@ -34,19 +34,19 @@ if [ "${#missing[@]}" -gt 0 ]; then
 fi
 
 # shellcheck source=./lib.sh
-. "$TEST_DIR/lib.sh"
+. "$TEST_DIR/lib.sh" || { echo "テストのファイルを読み込めません：lib.sh" >&2; exit 1; }
 # shellcheck source=./test_selftest.sh
-. "$TEST_DIR/test_selftest.sh"
+. "$TEST_DIR/test_selftest.sh" || { echo "テストのファイルを読み込めません：test_selftest.sh" >&2; exit 1; }
 # shellcheck source=./test_restore.sh
-. "$TEST_DIR/test_restore.sh"
+. "$TEST_DIR/test_restore.sh" || { echo "テストのファイルを読み込めません：test_restore.sh" >&2; exit 1; }
 # shellcheck source=./test_backup.sh
-. "$TEST_DIR/test_backup.sh"
+. "$TEST_DIR/test_backup.sh" || { echo "テストのファイルを読み込めません：test_backup.sh" >&2; exit 1; }
 # shellcheck source=./test_active.sh
-. "$TEST_DIR/test_active.sh"
+. "$TEST_DIR/test_active.sh" || { echo "テストのファイルを読み込めません：test_active.sh" >&2; exit 1; }
 # shellcheck source=./test_common.sh
-. "$TEST_DIR/test_common.sh"
+. "$TEST_DIR/test_common.sh" || { echo "テストのファイルを読み込めません：test_common.sh" >&2; exit 1; }
 # shellcheck source=./test_race_groups.sh
-. "$TEST_DIR/test_race_groups.sh"
+. "$TEST_DIR/test_race_groups.sh" || { echo "テストのファイルを読み込めません：test_race_groups.sh" >&2; exit 1; }
 
 # テスト全体の作業場（終わったら、自分が作ったこの 1 か所だけを消す）
 SUITE_ROOT="$(mktemp -d)"

@@ -271,28 +271,9 @@ func (a *App) listMarked(w http.ResponseWriter, r *http.Request, k *markKind) {
 		}
 		hasBefore, beforeTS, beforeID = 1, formatTS(time.Unix(sec, 0)), id
 	}
-	rows, err := a.store.db.Query(fmt.Sprintf(markedListQuery, k.table), user.ID, hasBefore, beforeTS, beforeID, pageSize+1)
+	items, err := a.readMarked(k, user.ID, hasBefore, beforeTS, beforeID)
 	if err != nil {
 		serverError(w, k.what+"の一覧の読み出しに失敗", err)
-		return
-	}
-	defer rows.Close()
-	items := []markedItemJSON{} // 空でも null にせず []
-	for rows.Next() {
-		var it markedItemJSON
-		var revenge bool
-		var ph listPhoto
-		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
-			&it.ChildCount, &it.IsArrangement, &revenge, &it.Favorites, &ph.key, &ph.w, &ph.h, &it.AddedAt); err != nil {
-			serverError(w, k.what+"の一覧の行の読み出しに失敗", err)
-			return
-		}
-		it.Photo = ph.json() // 一覧のカードと同じ欄（MR18。3-5 の写真も）
-		it.Kind = arrangeKind(it.IsArrangement, revenge)
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
-		serverError(w, k.what+"の一覧の途中でエラー", err)
 		return
 	}
 	// 21 件目があれば続きがある。目印は、最後の行の「<付けた秒>-<レシピ番号>」
@@ -558,4 +539,28 @@ func (a *App) readWaitingSnapshot(userID, before int64, limit int) ([]waitingJSO
 	}
 	defer tx.Rollback() //nolint:errcheck // 読み取りだけ。Rollback の失敗は結果に影響しない
 	return readWaitingPage(tx, userID, before, limit)
+}
+
+// readMarked は、定番・作りたい・お気に入りの 1 ページ（21 件まで）を読む。この関数を抜けた時点で接続は返っている
+// （接続を持ったまま返事を書かない）
+func (a *App) readMarked(k *markKind, userID int64, hasBefore int, beforeTS string, beforeID int64) ([]markedItemJSON, error) {
+	rows, err := a.store.db.Query(fmt.Sprintf(markedListQuery, k.table), userID, hasBefore, beforeTS, beforeID, pageSize+1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []markedItemJSON{} // 空でも null にせず []
+	for rows.Next() {
+		var it markedItemJSON
+		var revenge bool
+		var ph listPhoto
+		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
+			&it.ChildCount, &it.IsArrangement, &revenge, &it.Favorites, &ph.key, &ph.w, &ph.h, &it.AddedAt); err != nil {
+			return nil, fmt.Errorf("行の読み出し：%w", err)
+		}
+		it.Photo = ph.json() // 一覧のカードと同じ欄（MR18。3-5 の写真も）
+		it.Kind = arrangeKind(it.IsArrangement, revenge)
+		items = append(items, it)
+	}
+	return items, rows.Err()
 }

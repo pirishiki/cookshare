@@ -310,11 +310,11 @@ func (a *App) readTips(recipeID, viewer int64, hasBefore int, beforeN, beforeID 
 		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("レシピの確認：%w", err)
 	}
 	rows, err := tx.Query(tipListQuery, recipeID, viewer, hasBefore, beforeN, beforeID, pageSize+1)
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("一覧の問い合わせ：%w", err)
 	}
 	defer rows.Close()
 	items = []tipItemJSON{} // 空でも null にせず []
@@ -322,7 +322,7 @@ func (a *App) readTips(recipeID, viewer int64, hasBefore int, beforeN, beforeID 
 		var it tipItemJSON
 		var cookID int64
 		if err := rows.Scan(&it.ID, &it.Author.ID, &it.Author.DisplayName, &it.Body, &it.Thanks, &it.ThankedByMe, &cookID); err != nil {
-			return nil, false, err
+			return nil, false, fmt.Errorf("行の読み出し：%w", err)
 		}
 		it.Mine = viewer != 0 && it.Author.ID == viewer
 		// 記録の番号は、本人の行にだけ付ける（他人の記録の番号は返さない。他人の行は 0 のまま＝キーを出さない）
@@ -403,24 +403,28 @@ func (a *App) listReceived(w http.ResponseWriter, r *http.Request) {
 		}
 		query, args = receivedOneQuery, []any{user.ID, maxReceived, id}
 	}
-	rows, err := a.store.db.Query(query, args...)
+	items, err := a.readReceived(query, args...)
 	if err != nil {
 		serverError(w, "届いたことの読み出しに失敗", err)
 		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// readReceived は、届いたことを読む。この関数を抜けた時点で接続は返っている（接続を持ったまま返事を書かない）
+func (a *App) readReceived(query string, args ...any) ([]receivedItemJSON, error) {
+	rows, err := a.store.db.Query(query, args...)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	items := []receivedItemJSON{}
 	for rows.Next() {
 		var it receivedItemJSON
 		if err := rows.Scan(&it.CookID, &it.RecipeID, &it.RecipeTitle, &it.Cooker.ID, &it.Cooker.DisplayName, &it.CreatedAt); err != nil {
-			serverError(w, "届いたことの行の読み出しに失敗", err)
-			return
+			return nil, fmt.Errorf("行の読み出し：%w", err)
 		}
 		items = append(items, it)
 	}
-	if err := rows.Err(); err != nil {
-		serverError(w, "届いたことの途中でエラー", err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	return items, rows.Err()
 }

@@ -4,7 +4,9 @@ package main
 // 道を bsRoutes に足せば、ここも自動で増える。
 //   1. 本文を読む道は、JSON の前後に「JSON の空白でない空白」（全角の空白など）が付いた本文を 400 にする
 //      （bytes.TrimSpace で取ったあとの中身を読むと、通ってしまう）
-//   2. どの道も、返事を書くときに DB の接続を持っていない（接続は 1 本。持ったまま書くと、受け取りが遅い相手がいる間、ほかの要求が全部待つ）
+//   2. どの道も、返事を書くときに DB の接続を持っていない（接続は 1 本。持ったまま書くと、受け取りが遅い相手がいる間、ほかの要求が全部待つ）。
+//      ここで本物の返事を流すのは、正しい入力と、番号のある道の「ない番号」（404）だけ。500 などの失敗の道は、コードの書き方で確かめる
+//      （conn_held_static_test.go）
 
 import (
 	"bytes"
@@ -43,8 +45,9 @@ func TestBodySweep_NonJSONSpaceAroundObject(t *testing.T) {
 			}
 		}
 	}
-	if routes < 8 {
-		t.Fatalf("本文を読む道が %d しかない（拾い漏れ）", routes)
+	// 実数で「ちょうど」に縛る（道が抜けたら落ちる。本文を読む道を足したら、この数も直す）
+	if routes != 10 {
+		t.Fatalf("本文を読む道が %d、期待 10", routes)
 	}
 }
 
@@ -135,7 +138,12 @@ func TestConnSweep_NotHeldWhileWriting(t *testing.T) {
 		if r.idOf != "" {
 			req := c.base(r)
 			req.target = strings.Replace(r.tmpl, "{id}", "999999", 1)
-			if p := c.serveProbed(req); p.held > 0 {
+			// 404 ちょうどを確かめる（手前の 401・400 で終わると、読み出しまで進まないまま通ってしまう）
+			p := c.serveProbed(req)
+			if p.Code != 404 || p.probes == 0 {
+				t.Errorf("[%s] ない番号：状態 %d・確かめた回数 %d、期待 404・1 回以上。本文: %.200s", r.name, p.Code, p.probes, p.Body.String())
+			}
+			if p.held > 0 {
 				t.Errorf("[%s] ない番号（状態 %d）：DB の接続を持ったまま返事を書いた", r.name, p.Code)
 			}
 		}
