@@ -77,8 +77,9 @@ export const DRAFT_UNREADABLE = '前に書いていた内容を読み取れな�
  * sessionStorage に書けなかったとき（容量いっぱいなど）は、この画面のメモリに預ける。
  * ログイン画面へ移ってログインし直すのは同じ画面の中なので、再読み込みしない限りこれで戻せる
  * （書けなかったからといって、書いていた入力を黙って捨てない）
+ * コメントの書きかけの置き場（commentStore.ts）も、これを使う（3-4）
  */
-function createSlot(storage: Storage, slot: string) {
+export function createSlot(storage: Storage, slot: string) {
   let memory: string | null = null
   // 中身が壊れていて捨てたことがある（JSON として読めない）。画面が「読み取れなかった」の一言を出すまで覚えておく
   let broken = false
