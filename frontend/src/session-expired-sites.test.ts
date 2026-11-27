@@ -101,6 +101,8 @@ const ALLOW: Allow = {
 }
 /** E：ファイルごとの instanceof SessionExpiredError の数（ちょうど）。session.ts・saveError.ts は ALLOW_A の理由で見る */
 const EXPECTED_COUNTS: Record<string, number> = {
+  // 3-4 の手順 9：コメントの一覧の先頭からの読み込み（札切れなら読み直しを繰り返さない。judgeReply に expired を渡す。みんなのコツと同じ）
+  'components/CommentsSection.vue': 1,
   'components/CookSection.vue': 2,
   'components/MineTabPanel.vue': 3,
   'components/PhotoSection.vue': 2,
@@ -137,15 +139,15 @@ describe('SessionExpiredError を受ける全部の所が、判定の部品を�
     expect(files.length).toBeGreaterThan(30)
     expect(files.some((f) => f.name === 'components/TipsSection.vue')).toBe(true)
   })
-  it('SessionExpiredError を書いたファイルは、ちょうど 11 個（許す一覧の 2 つ・判定の部品の定義 1 つ・受け皿 8 つ）。新しい受け皿が増えたら、ここで気づく', () => {
+  it('SessionExpiredError を書いたファイルは、ちょうど 12 個（許す一覧の 2 つ・判定の部品の定義 1 つ・受け皿 9 つ）。新しい受け皿が増えたら、ここで気づく', () => {
     const names = files.filter((f) => MENTIONS(f.text)).map((f) => f.name).sort()
     expect(names).toEqual(
-      ['components/CookSection.vue', 'components/MineTabPanel.vue', 'components/PhotoSection.vue', 'components/TipsSection.vue', 'mineToggle.ts', 'saveError.ts', 'session.ts', 'tipsLoadGuard.ts', 'views/DetailView.vue', 'views/EditView.vue', 'views/NewView.vue'].sort(),
+      ['components/CommentsSection.vue', 'components/CookSection.vue', 'components/MineTabPanel.vue', 'components/PhotoSection.vue', 'components/TipsSection.vue', 'mineToggle.ts', 'saveError.ts', 'session.ts', 'tipsLoadGuard.ts', 'views/DetailView.vue', 'views/EditView.vue', 'views/NewView.vue'].sort(),
     )
   })
-  it('ファイルごとの instanceof SessionExpiredError の数がちょうど（10 ファイル・合計 20）', () => {
+  it('ファイルごとの instanceof SessionExpiredError の数がちょうど（11 ファイル・合計 21）', () => {
     expect(countExpiredReceivers(files)).toEqual(EXPECTED_COUNTS)
-    expect(Object.values(EXPECTED_COUNTS).reduce((a, b) => a + b, 0)).toBe(20)
+    expect(Object.values(EXPECTED_COUNTS).reduce((a, b) => a + b, 0)).toBe(21)
   })
   it('許す一覧は、札なし 3・札つき 1・A 2（合計 6 行）', () => {
     expect([Object.keys(ALLOW.a).length, Object.keys(ALLOW.bNoAuth).length, Object.keys(ALLOW.bAuth).length]).toEqual([2, 3, 1])
