@@ -21,6 +21,7 @@ import RegisterView from './views/RegisterView.vue'
 import DiffView from './views/DiffView.vue'
 import FamilyView from './views/FamilyView.vue'
 import MineView from './views/MineView.vue'
+import FavoritesView from './views/FavoritesView.vue'
 import { parseRecipeId } from './recipeId'
 import { isTimeout } from './saveError'
 import { emptySignal, raiseSignal } from './listSignal'
@@ -129,6 +130,8 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
       { path: '/recipes/:id/edit', component: EditView, meta: { requiresAuth: true, recipeIdParam: true } },
       // マイ記録（3-3）：ログインが要る。?tab=revenge|staples|wants|stories（既定はリベンジ待ち。②-2 で 4 タブにした）。ログインなしは /login?redirect=<同じ fullPath>
       { path: '/me', component: MineView, meta: { requiresAuth: true } },
+      // お気に入りの一覧（3-4）：ログインが要る。入口はマイ記録の上のリンク（タブにしない）
+      { path: '/me/favorites', component: FavoritesView, meta: { requiresAuth: true } },
       { path: '/register', component: RegisterView },
       { path: '/login', component: LoginView },
       // 知らない URL は一覧へ

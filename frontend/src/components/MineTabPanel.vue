@@ -52,30 +52,38 @@ import {
   type MineKind,
   type MineTab,
 } from '../mineText'
+import { FAVORITES_EMPTY, FAVORITES_LOAD_FAIL, FAVORITES_TITLE, favoriteLeftMessage, favoriteRemoved, favoriteUnsure } from '../socialText'
 
 const props = defineProps<{
-  tab: MineTab
+  /** マイ記録の 4 つのタブか、お気に入りの一覧（3-4。`/me/favorites`。タブの並びには入れない＝S2・S23） */
+  tab: MineTab | 'favorites'
   /** いま見せているタブか。初めて見せたときに一覧を読む（見せていないタブは読まない） */
   active: boolean
 }>()
 
 const cs = useCookShare()
 const tab = props.tab
-/** リベンジ待ち（もう気にしない・戻す＝/api/cooks/{記録}/dismiss）・物語（読むだけ）・作りたい／定番（付け外し＝/api/recipes/{レシピ}/{want|staple}） */
+/** リベンジ待ち（もう気にしない・戻す＝/api/cooks/{記録}/dismiss）・物語（読むだけ）・作りたい／定番／お気に入り（付け外し＝/api/recipes/{レシピ}/{want|staple|favorite}） */
 const isRevenge = tab === 'revenge'
 const isStories = tab === 'stories'
-/** 作りたい・定番の種類（リベンジ待ち・物語には種類がない。付け外しの道・文言は isRevenge で分ける） */
-const kind: MineKind = tab === 'wants' ? 'want' : 'staple'
-/** 離れた先の一言（mineLeftMessage）の種類 */
-const leftKind: MineKind | 'revenge' = isRevenge ? 'revenge' : kind
-/** 外す・戻すの道と方法（もう気にしない＝PUT・戻す＝DELETE。定番・作りたいは外す＝DELETE・戻す＝PUT）。番号は行の番号（リベンジ待ちは記録の番号） */
+/** お気に入りの一覧（タブの中身でない。文言は socialText.ts。行の形・外す・戻すは定番・作りたいと同じ） */
+const isFavorites = tab === 'favorites'
+/** 付け外しの種類（リベンジ待ち・物語には種類がない。付け外しの道・文言は isRevenge で分ける） */
+const kind: MineKind | 'favorite' = tab === 'wants' ? 'want' : isFavorites ? 'favorite' : 'staple'
+/** 離れた先の一言（種類ごとの文） */
+const leftMessage = (reason: 'unsure' | 'gone', title: string): string =>
+  isRevenge ? mineLeftMessage(reason, 'revenge', title) : kind === 'favorite' ? favoriteLeftMessage(reason, title) : mineLeftMessage(reason, kind, title)
+/** 外す・戻すの道と方法（もう気にしない＝PUT・戻す＝DELETE。定番・作りたい・お気に入りは外す＝DELETE・戻す＝PUT）。番号は行の番号（リベンジ待ちは記録の番号） */
 const changePath = (id: number): string => (isRevenge ? `/api/cooks/${id}/dismiss` : `/api/recipes/${id}/${kind}`)
 const REMOVE_METHOD = isRevenge ? 'PUT' : 'DELETE'
 const RESTORE_METHOD = isRevenge ? 'DELETE' : 'PUT'
-/** 文言：外したあとの一言・404（レシピ／記録が消えていた）・外すの結果が分からない（行の中）。リベンジ待ちだけ別の文（②-2） */
-const removedText = (title: string): string => (isRevenge ? mineDismissed(title) : mineRemoved(kind, title))
+/** 文言：外したあとの一言・404（レシピ／記録が消えていた）・外すの結果が分からない（行の中）。リベンジ待ち（②-2）とお気に入り（3-4）は別の文 */
+const removedText = (title: string): string => (isRevenge ? mineDismissed(title) : kind === 'favorite' ? favoriteRemoved(title) : mineRemoved(kind, title))
 const GONE_TEXT = isRevenge ? MINE_RECORD_GONE : MINE_RECIPE_GONE
-const REMOVE_UNSURE = isRevenge ? MINE_DISMISS_UNSURE : mineUnsure(kind, false)
+const REMOVE_UNSURE = isRevenge ? MINE_DISMISS_UNSURE : kind === 'favorite' ? favoriteUnsure(false) : mineUnsure(kind, false)
+/** 0 件・読めないときの文 */
+const EMPTY_TEXT = tab === 'favorites' ? FAVORITES_EMPTY : mineEmpty(tab)
+const LOAD_FAIL_TEXT = tab === 'favorites' ? FAVORITES_LOAD_FAIL : mineLoadFail(tab)
 const me = () => cs.session.state.user?.id ?? null
 let alive = true
 
@@ -505,7 +513,7 @@ async function remove(row: Row) {
       return
     }
     if (!f.here) {
-      cs.flash.show(f.what === 'limit' ? f.detail : mineLeftMessage(f.what === 'gone' ? 'gone' : 'unsure', leftKind, row.title), 'error')
+      cs.flash.show(f.what === 'limit' ? f.detail : leftMessage(f.what === 'gone' ? 'gone' : 'unsure', row.title), 'error')
     } else if (f.what === 'gone') {
       // レシピ（リベンジ待ちでは記録）が消えていた：行を外して一言（戻すは出さない）。404 も「成功が確定した」に数える（古い一覧の返事を捨てて読み直し直す）
       await dropRow(row, GONE_TEXT, false, focusTicket)
@@ -550,7 +558,7 @@ async function restore(id: number) {
       return
     }
     if (!f.here) {
-      cs.flash.show(f.what === 'limit' ? f.detail : mineLeftMessage(f.what === 'gone' ? 'gone' : 'unsure', leftKind, note.title), 'error')
+      cs.flash.show(f.what === 'limit' ? f.detail : leftMessage(f.what === 'gone' ? 'gone' : 'unsure', note.title), 'error')
     } else if (f.what === 'gone') {
       // 外したレシピ（リベンジ待ちでは記録）が、戻す前に消された：「外しました」の文を置きかえ、戻すは消す
       setNote({ id, title: note.title, base: GONE_TEXT, restorable: false })
@@ -584,20 +592,22 @@ const dateOf = (iso: string) => mineAddedOn(localDate(iso))
     v-show="active"
     :id="panelId"
     ref="rootEl"
-    role="tabpanel"
+    :role="isFavorites ? undefined : 'tabpanel'"
     tabindex="-1"
-    :aria-labelledby="`mine-tab-${tab}`"
+    :aria-labelledby="isFavorites ? undefined : `mine-tab-${tab}`"
+    :aria-label="isFavorites ? FAVORITES_TITLE : undefined"
+    :data-testid="isFavorites ? 'favorites-panel' : undefined"
     :aria-busy="phase === 'loading' && started ? 'true' : undefined"
     class="mine-panel"
   >
     <template v-if="started">
       <template v-if="phase === 'error'">
-        <p class="banner banner-notice">{{ mineLoadFail(tab) }}</p>
+        <p class="banner banner-notice">{{ LOAD_FAIL_TEXT }}</p>
         <button type="button" class="btn btn-block" @click="reloadHead">{{ MINE_RETRY }}</button>
       </template>
       <template v-else-if="phase === 'ready'">
         <!-- 本当に 0 件（続きもない）のときだけ空の文。行が 0 件で続きが残っているときは、空の文を出さず、続きを自動で読む（読んでいる間は読み込み中の表示。失敗したら下の「つづきを読み込めませんでした」） -->
-        <p v-if="rows.length === 0 && nextBefore === null" class="muted">{{ mineEmpty(tab) }}</p>
+        <p v-if="rows.length === 0 && nextBefore === null" class="muted">{{ EMPTY_TEXT }}</p>
         <p v-else-if="rows.length === 0 && !moreFailed" class="muted" role="status">{{ MINE_LOADING }}</p>
         <ul v-else-if="rows.length > 0" class="mine-list">
           <li v-for="r in rows" :key="r.id" :data-testid="`mine-row-${tab}-${r.id}`" class="mine-row">

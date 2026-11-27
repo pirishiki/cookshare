@@ -3,8 +3,9 @@
 // ログインが要る（createCookShare.ts のルートの meta.requiresAuth。ログインなしは /login?redirect=<同じ fullPath>）。
 // ここはタブの帯とタブの切りかえだけ。一覧の状態・読み込み・外す・戻すは、タブごとの部品（components/MineTabPanel.vue）が持つ。
 import { computed } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import MineTabPanel from '../components/MineTabPanel.vue'
+import { FAVORITES_TITLE } from '../socialText'
 import { MINE_HEADER_LINK, MINE_TABS, mineTabName, mineTabOf, type MineTab } from '../mineText'
 
 const route = useRoute()
@@ -20,6 +21,8 @@ function select(t: MineTab) {
 <template>
   <section class="mine-page">
     <h1>{{ MINE_HEADER_LINK }}</h1>
+    <!-- お気に入りの一覧への入口（3-4。タブにしない＝S2。3-6 のあとも残す） -->
+    <p class="mine-favorites-link"><RouterLink to="/me/favorites">{{ FAVORITES_TITLE }}</RouterLink></p>
     <!-- タブの帯。押した状態（aria-selected）は、色だけでなく太字・下線でも分かる（style.css の .mine-tab） -->
     <div role="tablist" :aria-label="MINE_HEADER_LINK" class="mine-tabs">
       <button
