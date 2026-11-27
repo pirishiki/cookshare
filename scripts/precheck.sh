@@ -80,15 +80,12 @@ else
   bash scripts/test/docker-run.sh 2>&1 | tee "$shell_log"
   shell_rc=${PIPESTATUS[0]}
   summary=$(grep -a '^結果: PASS' "$shell_log" | tail -n 1)
-  skipped=$(grep -ac 'SKIP（飛ばした）' "$shell_log" || true)
   rm -f "$shell_log"
+  # 通すのは「終了コード 0 で、結果の行がある」ときだけ。Docker の中で道具が足りない（run.sh の終了コード 2）のは、
+  # テストの画像が壊れているので、失敗にする。テストが消えていないかは、run.sh が件数をちょうどで確かめる
   if [ "$shell_rc" -eq 0 ] && [ -n "$summary" ]; then
     echo "--- OK: Docker のシェルのテスト"
     shell_note="Docker のシェルのテスト ${summary#結果: }（SKIP の分は確かめていない）"
-  elif [ "$shell_rc" -eq 2 ] && [ -n "$summary" ] && [ "${skipped:-0}" -gt 0 ]; then
-    # 終了コード 2 は、bash の構文エラーでも返る。結果の行と「飛ばした」の行がそろうときだけ、飛ばした扱いにする
-    shell_note="Docker のシェルのテストは確かめていない（道具がなく飛ばした。${summary}）"
-    shell_unverified="Docker のシェルのテストが、道具がなく飛ばされた"
   else
     echo "--- NG: Docker のシェルのテスト"
     echo
