@@ -198,6 +198,30 @@ const (
 	created_at TEXT NOT NULL,
 	PRIMARY KEY (user_id, recipe_id)
 )`
+	// お気に入り（3-4。docs/api-design-stage3.md の 2 節の表・6 節）。作りたい・定番と同じ作り（1 人 1 回を複合の主キーで守る・
+	// 番号を持たない・利用者とレシピが消えたら行も消える）
+	favoritesTable = `CREATE TABLE IF NOT EXISTS favorites (
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (user_id, recipe_id)
+)`
+	// コメント（3-4）。番号は画面の「消す」と読み進めの目印に出るので AUTOINCREMENT（使い回さない。戻しで番号を進める表。12 節）。
+	// 利用者・レシピが消えたら行も消える（9 節）
+	commentsTable = `CREATE TABLE IF NOT EXISTS comments (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	body       TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`
+	// コメントの番号札。comment_id には外部キーを付けない（消したコメントを同じ番号札で生き返らせないため、行を残す。Cleanup でも消さない）
+	commentKeysTable = `CREATE TABLE IF NOT EXISTS comment_keys (
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	key        TEXT NOT NULL,
+	comment_id INTEGER NOT NULL,
+	PRIMARY KEY (user_id, key)
+)`
 	// 写真（3-5。docs/photo-design.md の 2 節）。1 つのレシピに 1 枚（recipe_id が一意）。画像のバイトは入れない（置き場に置く）。
 	// 利用者・レシピが消えたら行も消える（ON DELETE CASCADE。置き場の物は、掃除が 24 時間後に消す＝P10）。
 	// 番号（id）は外に出さない（返事は url・縦横だけ）ので AUTOINCREMENT にしない（戻しで番号を進める表に入らない。12 節）
@@ -263,6 +287,15 @@ var cookTableSteps = []string{
 	photosTable,
 	"CREATE INDEX IF NOT EXISTS photos_user_id ON photos (user_id)",
 	photoKeysTable,
+	// 3-4：お気に入り・コメント。write_log の索引より前に作る（途中で失敗したとき、この 3 表も残らないように）。
+	// favorites_recipe_id は、カードごとの数とレシピの削除の CASCADE、favorites_user_created は自分の一覧の並び、
+	// comments_recipe_id は、レシピごとの一覧（番号の順）・1,000 件の数え・CASCADE を、表を全部読まずに引く
+	favoritesTable,
+	"CREATE INDEX IF NOT EXISTS favorites_recipe_id ON favorites (recipe_id)",
+	"CREATE INDEX IF NOT EXISTS favorites_user_created ON favorites (user_id, created_at, recipe_id)",
+	commentsTable,
+	"CREATE INDEX IF NOT EXISTS comments_recipe_id ON comments (recipe_id, id)",
+	commentKeysTable,
 	writeLogTable,
 	"CREATE INDEX IF NOT EXISTS write_log_user_kind_created ON write_log (user_id, kind, created_at)",
 }

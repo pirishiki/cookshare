@@ -1,0 +1,653 @@
+package main
+
+// 3-4 の全マスの表（docs/scenarios-stage3.md の 4.1 節）を機械にしたテスト。
+// 4 つの道ごとに、軸の値を全部掛け合わせて 1 マスずつ流し、「上から見て最初に当てはまる行」（下の規則の並び）の返事と DB の変わり方を確かめる。
+// 規則の「番号・状態・code」は設計書の表と突き合わせる（TestSocialMatrix_RulesMatchDoc）。使われない行があっても落ちる。
+// ありえない組み合わせは、設計書の「ありえない組み合わせ」に理由を書いたものだけを impossible で除く。
+
+import (
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// 呼ぶ人
+const (
+	soNone     = "ログインなし"
+	soBad      = "正しくない札"
+	soSelf     = "本人・書く人"
+	soOther    = "他人"
+	soOwner    = "レシピの作者"
+	soSelfOwns = "書いた人＝レシピの作者"
+)
+
+// 対象
+const (
+	stOK         = "ある"
+	stMissing    = "ない"
+	stGone       = "消えた"
+	stDeleted    = "コメントを消した"
+	stRecipeGone = "レシピごと消えた"
+	stUnreadable = "番号として読めない"
+)
+
+type soRule[C any] struct {
+	id     string
+	status int
+	code   string // 成功は "-"
+	when   func(C) bool
+}
+
+// soFirst は、上から見て最初に当てはまる行を返す。どれにも当てはまらなければ落ちる
+func soFirst[C any](t *testing.T, rules []soRule[C], c C, used map[string]int) soRule[C] {
+	t.Helper()
+	for _, r := range rules {
+		if r.when(c) {
+			used[r.id]++
+			return r
+		}
+	}
+	t.Fatalf("どの行にも当てはまらないマス：%+v", c)
+	return soRule[C]{}
+}
+
+func soAllUsed[C any](t *testing.T, rules []soRule[C], used map[string]int) {
+	t.Helper()
+	for _, r := range rules {
+		if used[r.id] == 0 {
+			t.Errorf("どのマスも当てはまらない行があります：%s", r.id)
+		}
+	}
+}
+
+func soIDs[C any](rules []soRule[C]) []string {
+	out := make([]string, len(rules))
+	for i, r := range rules {
+		out[i] = fmt.Sprintf("%s %d %s", r.id, r.status, r.code)
+	}
+	return out
+}
+
+// soDocRows は、設計書の表から「番号 状態 code」の行を、書いてある順に取り出す（prefix＋数字で始まる行だけ）
+func soDocRows(doc, prefix string) []string {
+	re := regexp.MustCompile(`(?m)^\| (` + regexp.QuoteMeta(prefix) + `[0-9]+) \|[^|\n]*\| ([0-9]{3}) \| ([a-z_]+|-) \|\r?$`)
+	var out []string
+	for _, m := range re.FindAllStringSubmatch(doc, -1) {
+		out = append(out, m[1]+" "+m[2]+" "+m[3])
+	}
+	return out
+}
+
+func TestSocialMatrix_DocRowsParser(t *testing.T) {
+	doc := "| FP1 | 条件 | 401 | unauthorized |\r\n| FP2 | 条件 | 204 | - |\n| CP1 | 条件 | 404 | not_found |\n" +
+		"| FP3 | 状態の列がない | unauthorized |\n本文の FP4 | x | 200 | - |\n"
+	if got, want := strings.Join(soDocRows(doc, "FP"), ","), "FP1 401 unauthorized,FP2 204 -"; got != want {
+		t.Errorf("表の読み方がおかしい：%q、期待 %q", got, want)
+	}
+	if got := soDocRows(doc, "CL"); len(got) != 0 {
+		t.Errorf("ない表から行が読めた：%v", got)
+	}
+}
+
+func TestSocialMatrix_RulesMatchDoc(t *testing.T) {
+	b, err := os.ReadFile("../docs/scenarios-stage3.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for prefix, rules := range map[string][]string{
+		"FP": soIDs(favRules), "CP": soIDs(postRules), "CD": soIDs(delRules), "CL": soIDs(listRules),
+	} {
+		if got, want := strings.Join(soDocRows(string(b), prefix), "\n"), strings.Join(rules, "\n"); got != want {
+			t.Errorf("%s の表が設計書とテストで食いちがっています\n設計書:\n%s\nテスト:\n%s", prefix, got, want)
+		}
+	}
+}
+
+// callRawQuery は、httptest.NewRequest が受けつけない ? の値（%zz など）を、そのまま入れて送る
+func (s *soWorld) callRawQuery(method, path, raw, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, nil)
+	req.URL.RawQuery = raw
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	s.h.ServeHTTP(rec, req)
+	return rec
+}
+
+// soWorld は、O（レシピの作者）・W（書く人）・X（他人）がいる環境。上限は外してある
+type soWorld struct {
+	*ckEnv
+	w, x session
+}
+
+func newSoWorld(t *testing.T) *soWorld {
+	t.Helper()
+	e := newCkEnv(t)
+	noRates(t)
+	swapVar(t, &maxCommentsPerHour, 1<<30)
+	return &soWorld{ckEnv: e, w: e.signup(t, 2), x: e.signup(t, 3)}
+}
+
+func (s *soWorld) who(actor string) (token string, user session) {
+	switch actor {
+	case soNone:
+		return "", s.w
+	case soBad:
+		return "bad-token", s.w
+	case soOther:
+		return s.x.access, s.x
+	case soOwner, soSelfOwns:
+		return s.o.access, s.o
+	}
+	return s.w.access, s.w
+}
+
+func (s *soWorld) newRecipe(t *testing.T) int64 {
+	t.Helper()
+	return asInt(s.mustRecipe(t, s.o.access, validRecipe())["id"])
+}
+
+func (s *soWorld) removeRecipe(t *testing.T, id int64) {
+	t.Helper()
+	assertStatus(t, s.deleteRecipe(s.o.access, id), 204)
+}
+
+// wipe は、マスごとにまっさらにする（前のマスの行で、数える結果が変わらないように）
+func (s *soWorld) wipe(t *testing.T) {
+	t.Helper()
+	for _, q := range []string{"DELETE FROM recipes", "DELETE FROM write_log", "DELETE FROM comment_keys", "DELETE FROM comments", "DELETE FROM favorites"} {
+		s.exec(t, q)
+	}
+}
+
+func (s *soWorld) comment(token string, recipe int64, body any, key string) *httptest.ResponseRecorder {
+	target := fmt.Sprintf("/api/recipes/%d/comments", recipe)
+	if key == "" {
+		return s.call("POST", target, body, token)
+	}
+	return s.call("POST", target, body, token, "Idempotency-Key", key)
+}
+
+func (s *soWorld) mustComment(t *testing.T, token string, recipe int64, key string) int64 {
+	t.Helper()
+	return asInt(okMap(t, s.comment(token, recipe, map[string]any{"body": "前のコメント"}, key), 201)["id"])
+}
+
+// soCheck は、返事が行のとおりかを確かめる
+func soCheck(t *testing.T, rec *httptest.ResponseRecorder, id string, status int, code string) {
+	t.Helper()
+	if rec.Code != status {
+		t.Fatalf("%s：状態 %d、期待 %d（%s）", id, rec.Code, status, rec.Body.String())
+	}
+	if code != "-" {
+		assertErr(t, rec, status, code)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// お気に入り
+// ---------------------------------------------------------------------------
+
+type favCell struct {
+	event, actor, target string
+	hasRow, atCap, full  bool
+}
+
+func favNoPerson(c favCell) bool { return c.actor == soNone || c.actor == soBad }
+func favNoTarget(c favCell) bool {
+	return c.target == stMissing || c.target == stGone || c.target == stUnreadable
+}
+
+var favRules = []soRule[favCell]{
+	{"FP1", 401, "unauthorized", favNoPerson},
+	{"FP2", 404, "not_found", favNoTarget},
+	{"FP3", 204, "-", func(c favCell) bool { return c.event == "DELETE" }},
+	{"FP4", 204, "-", func(c favCell) bool { return c.hasRow }},
+	{"FP5", 429, "collection_limit", func(c favCell) bool { return c.atCap }},
+	{"FP6", 204, "-", func(c favCell) bool { return true }},
+}
+
+func favImpossible(c favCell) bool {
+	return c.hasRow && (favNoPerson(c) || c.target == stMissing || c.target == stUnreadable)
+}
+
+func TestSocialMatrix_Favorite(t *testing.T) {
+	s := newSoWorld(t)
+	used := map[string]int{}
+	cells := 0
+	bools := []bool{false, true}
+	for _, ev := range []string{"PUT", "DELETE"} {
+		for _, actor := range []string{soNone, soBad, soSelf, soOwner} {
+			for _, target := range []string{stOK, stMissing, stGone, stUnreadable} {
+				for _, hasRow := range bools {
+					for _, atCap := range bools {
+						for _, full := range bools {
+							c := favCell{ev, actor, target, hasRow, atCap, full}
+							if favImpossible(c) {
+								continue
+							}
+							cells++
+							t.Run(fmt.Sprintf("%s/%s/%s/行%v/上限%v/満杯%v", ev, actor, target, hasRow, atCap, full), func(t *testing.T) {
+								s.runFav(t, c, soFirst(t, favRules, c, used))
+							})
+						}
+					}
+				}
+			}
+		}
+	}
+	soAllUsed(t, favRules, used)
+	// 全部で 2×4×4×2×2×2＝256 マス。ありえないのは「行あり」のうち、人がいない（2 人×4 対象）と、人がいて対象がない・読めない（2 人×2 対象）の 12 組 × 出来事 2 × 上限 2 × 満杯 2 ＝ 96
+	if cells != 160 {
+		t.Errorf("流したマス = %d、期待 160", cells)
+	}
+}
+
+func (s *soWorld) runFav(t *testing.T, c favCell, want soRule[favCell]) {
+	s.wipe(t)
+	token, user := s.who(c.actor)
+	filler := s.newRecipe(t)
+	s.exec(t, "INSERT INTO favorites (user_id, recipe_id, created_at) VALUES (?, ?, ?)", user.id, filler, formatTS(s.clock.Now()))
+	var recipe int64 = 999999
+	if c.target == stOK || c.target == stGone {
+		recipe = s.newRecipe(t)
+		if c.hasRow {
+			s.exec(t, "INSERT INTO favorites (user_id, recipe_id, created_at) VALUES (?, ?, ?)", user.id, recipe, "2026-11-01T00:00:00Z")
+		}
+		if c.target == stGone {
+			s.removeRecipe(t, recipe)
+		}
+	}
+	rows := func() int {
+		return s.count(t, "SELECT COUNT(*) FROM favorites WHERE user_id = ? AND recipe_id = ?", user.id, recipe)
+	}
+	total := func() int { return s.count(t, "SELECT COUNT(*) FROM favorites") }
+	beforeRows, beforeTotal := rows(), total()
+	limit := 1000
+	if c.atCap {
+		limit = s.count(t, "SELECT COUNT(*) FROM favorites WHERE user_id = ?", user.id)
+	}
+	swapVar(t, &maxFavoritesPerUser, limit)
+	if c.full {
+		newFakeStorage(t, 100, 100)
+	}
+	id := strconv.FormatInt(recipe, 10)
+	if c.target == stUnreadable {
+		id = "abc"
+	}
+	rec := s.call(c.event, "/api/recipes/"+id+"/favorite", nil, token)
+	soCheck(t, rec, want.id, want.status, want.code)
+	if want.id == "FP5" {
+		assertLimit(t, rec, "collection_limit", textFavoriteLimit, retryNone)
+	}
+	wantRows := beforeRows
+	switch want.id {
+	case "FP3":
+		wantRows = 0
+	case "FP6":
+		wantRows = 1
+	}
+	if got := rows(); got != wantRows {
+		t.Errorf("%s：対象の行 %d、期待 %d", want.id, got, wantRows)
+	}
+	if got := total(); got != beforeTotal-beforeRows+wantRows {
+		t.Errorf("%s：関係のない行が変わった（全体 %d → %d）", want.id, beforeTotal, got)
+	}
+	if want.id == "FP4" {
+		if got := s.queryString(t, "SELECT created_at FROM favorites WHERE user_id = ? AND recipe_id = ?", user.id, recipe); got != "2026-11-01T00:00:00Z" {
+			t.Errorf("2 回目の PUT で付けた日時が変わった：%s", got)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// コメントを書く
+// ---------------------------------------------------------------------------
+
+const (
+	keyNone       = "札なし"
+	keyNew        = "新しい札"
+	keyBad        = "形がまちがい"
+	keyDone       = "済みでコメントがある"
+	keyDeleted    = "済みでコメントを消した"
+	keyRecipeGone = "済みでレシピごと消えた"
+	keyElsewhere  = "済みで別のレシピ"
+
+	bodyOK        = "正しい"
+	bodyWrong     = "まちがい"
+	bodyNotObject = "オブジェクトでない"
+)
+
+type postCell struct {
+	actor, key, target, body string
+	full, atCap, atRate      bool
+}
+
+var postRules = []soRule[postCell]{
+	{"CP1", 404, "not_found", func(c postCell) bool { return c.target == stUnreadable }},
+	{"CP2", 401, "unauthorized", func(c postCell) bool { return c.actor == soNone || c.actor == soBad }},
+	{"CP3", 400, "invalid", func(c postCell) bool { return c.key == keyBad }},
+	{"CP4", 200, "-", func(c postCell) bool { return c.key == keyDone }},
+	{"CP5", 404, "not_found", func(c postCell) bool { return c.key == keyDeleted || c.key == keyRecipeGone }},
+	{"CP6", 409, "conflict", func(c postCell) bool { return c.key == keyElsewhere }},
+	{"CP7", 400, "invalid", func(c postCell) bool { return c.body == bodyNotObject }},
+	{"CP8", 400, "invalid", func(c postCell) bool { return c.body == bodyWrong }},
+	{"CP9", 404, "not_found", func(c postCell) bool { return c.target == stMissing || c.target == stGone }},
+	{"CP10", 429, "storage_full", func(c postCell) bool { return c.full }},
+	{"CP11", 429, "collection_limit", func(c postCell) bool { return c.atCap }},
+	{"CP12", 429, "write_rate", func(c postCell) bool { return c.atRate }},
+	{"CP13", 201, "-", func(c postCell) bool { return true }},
+}
+
+func postImpossible(c postCell) bool {
+	if (c.key == keyDone || c.key == keyDeleted) && c.target != stOK {
+		return true
+	}
+	if c.key == keyRecipeGone && c.target != stGone {
+		return true
+	}
+	return c.atCap && c.target != stOK
+}
+
+func TestSocialMatrix_CommentPost(t *testing.T) {
+	s := newSoWorld(t)
+	used := map[string]int{}
+	cells := 0
+	bools := []bool{false, true}
+	for _, actor := range []string{soNone, soBad, soSelf, soOwner} {
+		for _, key := range []string{keyNone, keyNew, keyBad, keyDone, keyDeleted, keyRecipeGone, keyElsewhere} {
+			for _, target := range []string{stOK, stMissing, stGone, stUnreadable} {
+				for _, body := range []string{bodyOK, bodyWrong, bodyNotObject} {
+					for _, full := range bools {
+						for _, atCap := range bools {
+							for _, atRate := range bools {
+								c := postCell{actor, key, target, body, full, atCap, atRate}
+								if postImpossible(c) {
+									continue
+								}
+								cells++
+								t.Run(fmt.Sprintf("%s/%s/%s/%s/満杯%v/上限%v/速さ%v", actor, key, target, body, full, atCap, atRate), func(t *testing.T) {
+									s.runPost(t, c, soFirst(t, postRules, c, used))
+								})
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	soAllUsed(t, postRules, used)
+	// （番号札, 対象）で行けるのは、札なし・新しい・まちがい・別のレシピが各 4、済み 3 種が各 1 ＝ 19 組。
+	// 「上限」の軸は対象が「ある」の 6 組（上の 4 種と、済みでコメントがある・消した）だけ 2 通り（19＋6＝25）。25 × 呼ぶ人 4 × 本文 3 × 満杯 2 × 速さ 2 ＝ 1200
+	if cells != 1200 {
+		t.Errorf("流したマス = %d、期待 1200", cells)
+	}
+}
+
+func (s *soWorld) runPost(t *testing.T, c postCell, want soRule[postCell]) {
+	s.wipe(t)
+	token, user := s.who(c.actor)
+	k := nextKey()
+	var recipe int64 = 999999
+	var prev int64
+	if c.target == stOK || c.target == stGone {
+		recipe = s.newRecipe(t)
+		s.mustComment(t, s.x.access, recipe, nextKey()) // ほかの人のコメントが 1 件（巻き込まれないこと・数える相手）
+		if c.key == keyDone || c.key == keyDeleted || c.key == keyRecipeGone {
+			prev = s.mustComment(t, user.access, recipe, k)
+		}
+		if c.key == keyDeleted {
+			assertStatus(t, s.call("DELETE", fmt.Sprintf("/api/comments/%d", prev), nil, user.access), 204)
+		}
+	}
+	if c.key == keyElsewhere {
+		s.mustComment(t, user.access, s.newRecipe(t), k)
+	}
+	if c.target == stGone {
+		s.removeRecipe(t, recipe)
+	}
+	// 速さの数え先が 0 件にならないように、呼ぶ人の write_log を 1 行足す
+	s.exec(t, "INSERT INTO write_log (user_id, kind, created_at) VALUES (?, 'comment', ?)", user.id, formatTS(s.clock.Now()))
+
+	capLimit, rateLimit := 1000, 1<<30
+	if c.atCap {
+		capLimit = s.count(t, "SELECT COUNT(*) FROM comments WHERE recipe_id = ?", recipe)
+	}
+	if c.atRate {
+		rateLimit = s.count(t, "SELECT COUNT(*) FROM write_log WHERE user_id = ? AND kind = 'comment'", user.id)
+	}
+	swapVar(t, &maxCommentsPerRecipe, capLimit)
+	swapVar(t, &maxCommentsPerHour, rateLimit)
+	if c.full {
+		newFakeStorage(t, 100, 100)
+	}
+
+	sendKey := k
+	switch c.key {
+	case keyNone:
+		sendKey = ""
+	case keyBad:
+		sendKey = strings.Repeat("a", 256)
+	}
+	var body any = map[string]any{"body": "おいしそうです"}
+	switch c.body {
+	case bodyWrong:
+		body = map[string]any{"body": "　 "}
+	case bodyNotObject:
+		body = `["おいしそうです"]`
+	}
+	snap := func() [3]int {
+		return [3]int{s.count(t, "SELECT COUNT(*) FROM comments"), s.count(t, "SELECT COUNT(*) FROM write_log"), s.count(t, "SELECT COUNT(*) FROM comment_keys")}
+	}
+	before := snap()
+	id := strconv.FormatInt(recipe, 10)
+	if c.target == stUnreadable {
+		id = "abc"
+	}
+	var rec *httptest.ResponseRecorder
+	if sendKey == "" {
+		rec = s.call("POST", "/api/recipes/"+id+"/comments", body, token)
+	} else {
+		rec = s.call("POST", "/api/recipes/"+id+"/comments", body, token, "Idempotency-Key", sendKey)
+	}
+	soCheck(t, rec, want.id, want.status, want.code)
+
+	wantSnap := before
+	switch want.id {
+	case "CP3":
+		assertFieldErr(t, rec, "idempotencyKey", "")
+	case "CP4":
+		if got := asInt(okMap(t, rec, 200)["id"]); got != prev {
+			t.Errorf("200 の id = %d、期待 %d（最初のコメント）", got, prev)
+		}
+	case "CP7":
+		if f := assertErr(t, rec, 400, "invalid"); len(f) != 0 {
+			t.Errorf("オブジェクトでない本文なのに fields がある：%v", f)
+		}
+	case "CP8":
+		assertFieldErr(t, rec, "body", textCommentEmpty)
+	case "CP10":
+		assertLimit(t, rec, "storage_full", limMsgStorageFull, retryNone)
+	case "CP11":
+		assertLimit(t, rec, "collection_limit", textCommentLimit, retryNone)
+	case "CP12":
+		assertLimit(t, rec, "write_rate", textCommentRate, 3600)
+	case "CP13":
+		wantSnap[0]++
+		wantSnap[1]++
+		if sendKey != "" {
+			wantSnap[2]++
+		}
+	}
+	if got := snap(); got != wantSnap {
+		t.Errorf("%s：DB（コメント・write_log・番号札の行）= %v、期待 %v", want.id, got, wantSnap)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// コメントを消す
+// ---------------------------------------------------------------------------
+
+type delCell struct {
+	actor, target string
+	full          bool
+}
+
+var delRules = []soRule[delCell]{
+	{"CD1", 404, "not_found", func(c delCell) bool { return c.target == stUnreadable }},
+	{"CD2", 401, "unauthorized", func(c delCell) bool { return c.actor == soNone || c.actor == soBad }},
+	{"CD3", 404, "not_found", func(c delCell) bool { return c.target != stOK }},
+	{"CD4", 403, "forbidden", func(c delCell) bool { return c.actor == soOther || c.actor == soOwner }},
+	{"CD5", 204, "-", func(c delCell) bool { return true }},
+}
+
+func TestSocialMatrix_CommentDelete(t *testing.T) {
+	s := newSoWorld(t)
+	used := map[string]int{}
+	for _, actor := range []string{soNone, soBad, soSelf, soOther, soOwner, soSelfOwns} {
+		for _, target := range []string{stOK, stMissing, stDeleted, stRecipeGone, stUnreadable} {
+			for _, full := range []bool{false, true} {
+				c := delCell{actor, target, full}
+				t.Run(fmt.Sprintf("%s/%s/満杯%v", actor, target, full), func(t *testing.T) {
+					s.runDel(t, c, soFirst(t, delRules, c, used))
+				})
+			}
+		}
+	}
+	soAllUsed(t, delRules, used)
+}
+
+func (s *soWorld) runDel(t *testing.T, c delCell, want soRule[delCell]) {
+	s.wipe(t)
+	token, _ := s.who(c.actor)
+	author := s.w
+	if c.actor == soSelfOwns {
+		author = s.o
+	}
+	recipe := s.newRecipe(t)
+	other := s.newRecipe(t)
+	keep := s.mustComment(t, s.x.access, other, nextKey())
+	id := s.mustComment(t, author.access, recipe, nextKey())
+	switch c.target {
+	case stDeleted:
+		assertStatus(t, s.call("DELETE", fmt.Sprintf("/api/comments/%d", id), nil, author.access), 204)
+	case stRecipeGone:
+		s.removeRecipe(t, recipe)
+	}
+	path := fmt.Sprintf("/api/comments/%d", id)
+	switch c.target {
+	case stMissing:
+		path = "/api/comments/999999"
+	case stUnreadable:
+		path = "/api/comments/abc"
+	}
+	if c.full {
+		newFakeStorage(t, 100, 100)
+		swapVar(t, &maxCommentsPerRecipe, 0)
+		swapVar(t, &maxCommentsPerHour, 0)
+	}
+	n, logs, keys := s.count(t, "SELECT COUNT(*) FROM comments"), s.count(t, "SELECT COUNT(*) FROM write_log"), s.count(t, "SELECT COUNT(*) FROM comment_keys")
+	rec := s.call("DELETE", path, nil, token)
+	soCheck(t, rec, want.id, want.status, want.code)
+	if want.id == "CD4" {
+		if d := okMap(t, rec, 403)["detail"]; d != textCommentOther {
+			t.Errorf("detail = %v、期待 %s", d, textCommentOther)
+		}
+	}
+	wantN := n
+	if want.id == "CD5" {
+		wantN = n - 1
+		if s.count(t, "SELECT COUNT(*) FROM comments WHERE id = ?", id) != 0 {
+			t.Errorf("消したはずのコメントが残った")
+		}
+	}
+	if got := s.count(t, "SELECT COUNT(*) FROM comments"); got != wantN {
+		t.Errorf("%s：コメントの数 %d、期待 %d", want.id, got, wantN)
+	}
+	if s.count(t, "SELECT COUNT(*) FROM comments WHERE id = ?", keep) != 1 {
+		t.Errorf("関係のないコメントが消えた")
+	}
+	if s.count(t, "SELECT COUNT(*) FROM write_log") != logs || s.count(t, "SELECT COUNT(*) FROM comment_keys") != keys {
+		t.Errorf("消す道で write_log か comment_keys が変わった")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// コメントを読む
+// ---------------------------------------------------------------------------
+
+const (
+	beforeNone      = "なし"
+	beforeOK        = "正しい"
+	beforeWrong     = "形がまちがい"
+	beforeUnparsing = "URL として読めない"
+)
+
+type listCell struct{ actor, target, before string }
+
+var listRules = []soRule[listCell]{
+	{"CL1", 404, "not_found", func(c listCell) bool { return c.target == stUnreadable }},
+	{"CL2", 401, "unauthorized", func(c listCell) bool { return c.actor == soBad }},
+	{"CL3", 400, "invalid", func(c listCell) bool { return c.before == beforeUnparsing }},
+	{"CL4", 400, "invalid", func(c listCell) bool { return c.before == beforeWrong }},
+	{"CL5", 404, "not_found", func(c listCell) bool { return c.target != stOK }},
+	{"CL6", 200, "-", func(c listCell) bool { return true }},
+}
+
+func TestSocialMatrix_CommentList(t *testing.T) {
+	s := newSoWorld(t)
+	used := map[string]int{}
+	queries := map[string]string{beforeNone: "", beforeOK: "?before=999999999", beforeWrong: "?before=abc", beforeUnparsing: "?before=%zz"}
+	for _, actor := range []string{soNone, soBad, soSelf, soOther} {
+		for _, target := range []string{stOK, stMissing, stGone, stUnreadable} {
+			for _, before := range []string{beforeNone, beforeOK, beforeWrong, beforeUnparsing} {
+				c := listCell{actor, target, before}
+				t.Run(fmt.Sprintf("%s/%s/%s", actor, target, before), func(t *testing.T) {
+					want := soFirst(t, listRules, c, used)
+					s.wipe(t)
+					token, _ := s.who(c.actor)
+					recipe := s.newRecipe(t)
+					cid := s.mustComment(t, s.w.access, recipe, nextKey())
+					if c.target == stGone {
+						s.removeRecipe(t, recipe)
+					}
+					id := strconv.FormatInt(recipe, 10)
+					switch c.target {
+					case stMissing:
+						id = "999999"
+					case stUnreadable:
+						id = "abc"
+					}
+					req := s.call("GET", "/api/recipes/"+id+"/comments", nil, token)
+					if q := queries[c.before]; q != "" {
+						// %zz は httptest.NewRequest が URL として受けつけないので、RawQuery に直接入れる
+						req = s.callRawQuery("GET", "/api/recipes/"+id+"/comments", strings.TrimPrefix(q, "?"), token)
+					}
+					soCheck(t, req, want.id, want.status, want.code)
+					switch want.id {
+					case "CL3":
+						if f := assertErr(t, req, 400, "invalid"); len(f) != 0 {
+							t.Errorf("URL として読めないのに fields がある：%v", f)
+						}
+					case "CL4":
+						assertFieldErr(t, req, "before", "")
+					case "CL6":
+						items, next := tipListOf(t, req)
+						if len(items) != 1 || asInt(items[0]["id"]) != cid || next != nil {
+							t.Fatalf("一覧 = %v・next %v、期待 1 件（id %d）・next null", items, next, cid)
+						}
+						if got, wantMine := items[0]["mine"], c.actor == soSelf; got != wantMine {
+							t.Errorf("mine = %v、期待 %v", got, wantMine)
+						}
+					}
+				})
+			}
+		}
+	}
+	soAllUsed(t, listRules, used)
+}

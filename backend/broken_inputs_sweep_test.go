@@ -91,6 +91,7 @@ type bsCtx struct {
 	tip     int64          // B の記録 ck のコツ（なるほどの道の番号。作者は B なので、C が付けられる）
 	ar      int64          // r のアレンジ（子。差分の道はアレンジにだけある）
 	fail    int64          // A の r への fail の記録（アレンジの投稿の revengeOf に入れる。3-2 の PR ②・RV32）
+	comment int64          // B の r へのコメント（消す道の相手。3-4）
 	parent  map[string]any // アレンジの投稿に使う、親（r）の詳細（版 1 のとき）
 }
 
@@ -116,6 +117,11 @@ func newBsCtx(t *testing.T) *bsCtx {
 	// B の記録にコツを付ける（なるほどの道の相手。ここは今ある道＝PUT /api/cooks/{id}/tip）
 	assertStatus(t, e.call("PUT", fmt.Sprintf("/api/cooks/%d/tip", c.ck), map[string]any{"body": "土台のコツ"}, c.b.access), 204)
 	c.tip = int64(e.count(t, "SELECT id FROM tips WHERE cook_id = ?", c.ck))
+	// B のコメント（コメントを消す道の相手）
+	mc := okMap(t, e.call("POST", fmt.Sprintf("/api/recipes/%d/comments", c.r), map[string]any{"body": "土台のコメント"}, c.b.access, "Idempotency-Key", "bs-seed-comment"), 201)
+	if c.comment = asInt(mc["id"]); c.comment <= 0 {
+		t.Fatalf("コメントの返事に id がない: %v", mc)
+	}
 	return c
 }
 
@@ -141,6 +147,8 @@ func (c *bsCtx) idFor(r *bsRoute) string {
 		return fmt.Sprint(c.ar)
 	case "t":
 		return fmt.Sprint(c.tip)
+	case "m":
+		return fmt.Sprint(c.comment) // B のコメント（3-4。消す道の相手）
 	case "f":
 		return fmt.Sprint(c.fail) // A の fail の記録（3-3 の dismiss の相手。本人の fail の記録だけが相手になる）
 	}
@@ -173,7 +181,8 @@ func bsCookGood(c *bsCtx) map[string]any {
 func bsCookFail(c *bsCtx) map[string]any {
 	return map[string]any{"result": "fail", "reasons": []string{"taste"}, "note": "しょっぱかった"}
 }
-func bsTip(c *bsCtx) map[string]any { return map[string]any{"body": "弱火でじっくり"} }
+func bsTip(c *bsCtx) map[string]any     { return map[string]any{"body": "弱火でじっくり"} }
+func bsComment(c *bsCtx) map[string]any { return map[string]any{"body": "おいしそうです"} }
 
 // 写真（3-5）：欄 file に、本物の小さな JPEG を 1 枚
 func bsPhoto(c *bsCtx) (string, string) {
@@ -215,6 +224,13 @@ var bsRoutes = []*bsRoute{
 	{name: "my wants", method: "GET", tmpl: "/api/me/wants", source: []string{"/api/me/wants"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
 	{name: "delete staple", method: "DELETE", tmpl: "/api/recipes/{id}/staple", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
 	{name: "delete want", method: "DELETE", tmpl: "/api/recipes/{id}/want", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
+	// 3-4：お気に入りとコメント（決まりの本体は api-design-stage3.md の 6 節）。並びは、付ける→読む→外す・書く→読む→消す（レシピ r は最後に消すので、その前）
+	{name: "put favorite", method: "PUT", tmpl: "/api/recipes/{id}/favorite", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
+	{name: "my favorites", method: "GET", tmpl: "/api/me/favorites", source: []string{"/api/me/favorites"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
+	{name: "delete favorite", method: "DELETE", tmpl: "/api/recipes/{id}/favorite", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
+	{name: "post comment", method: "POST", tmpl: "/api/recipes/{id}/comments", idOf: "r", source: []string{"/api/recipes/"}, body: bsComment, user: "B", readsAuth: true, keyed: true, want: 201},
+	{name: "list comments", method: "GET", tmpl: "/api/recipes/{id}/comments", idOf: "r", source: []string{"/api/recipes/"}, queries: []string{"before"}, user: "B", readsAuth: true, want: 200},
+	{name: "delete comment", method: "DELETE", tmpl: "/api/comments/{id}", idOf: "m", source: []string{"/api/comments/"}, user: "B", readsAuth: true, want: 204},
 	{name: "revenge waiting", method: "GET", tmpl: "/api/me/revenge-waiting", source: []string{"/api/me/revenge-waiting"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
 	{name: "put dismiss", method: "PUT", tmpl: "/api/cooks/{id}/dismiss", idOf: "f", source: []string{"/api/cooks/"}, user: "A", readsAuth: true, want: 204},
 	{name: "delete dismiss", method: "DELETE", tmpl: "/api/cooks/{id}/dismiss", idOf: "f", source: []string{"/api/cooks/"}, user: "A", readsAuth: true, want: 204},
@@ -233,13 +249,14 @@ var bsRoutes = []*bsRoute{
 // /cooks・/cooks/mine（cooks.go の cookRoute）、/api/cooks/{id}/tip（cooks.go の cookTipID）、
 // /api/recipes/{id}/tips（tips.go の recipeTipsID）、/api/tips/{id}/thanks（tips.go の tipThanksID）、
 // /api/recipes/{id}/staple・want（mine.go の recipeMarkRoute。2 つの末尾を 1 つの繰り返しで読むので、呼び出しは 1 つ）、
-// /api/cooks/{id}/dismiss（mine.go の cookDismissID）、/api/recipes/{id}/photo（photos.go の recipePhotoID。3-5）の 8 つ。
+// /api/cooks/{id}/dismiss（mine.go の cookDismissID）、/api/recipes/{id}/photo（photos.go の recipePhotoID。3-5）、
+// /api/recipes/{id}/comments（social.go の recipeCommentsID。3-4。お気に入りは recipeMarkRoute）の 9 つ。
 // 増えたら、道の読み分けが増えたということなので、bsRoutes に足してこの数を直す
-const routeSuffixCalls = 8
+const routeSuffixCalls = 9
 
 // routeReaderFuncs は、道の後ろの部分・番号を読み分ける関数（それぞれ宣言は 1 つ）。
 // 新しい読み分けの関数が足されたら、bsRoutes と一緒にここへ足す（宣言の数は、足した名前だけ確かめる）
-var routeReaderFuncs = []string{"recipeSubPath", "cookRoute", "cookItemID", "cookTipID", "recipeTipsID", "tipThanksID", "recipeMarkRoute", "cookDismissID", "recipePhotoID", "parseRecipeID"}
+var routeReaderFuncs = []string{"recipeSubPath", "cookRoute", "cookItemID", "cookTipID", "recipeTipsID", "tipThanksID", "recipeMarkRoute", "cookDismissID", "recipePhotoID", "recipeCommentsID", "commentItemID", "parseRecipeID"}
 
 // nonRouteLiterals は、"/api…" の文字列のうち、道ではないもの（画面の道かどうかの判定に使う接頭辞）
 var nonRouteLiterals = map[string]string{
@@ -251,6 +268,9 @@ var nonRouteLiterals = map[string]string{
 	"/api/recipes/{id}/staple":     "mine.go の markStaple.route（ログ用の道の名前。3-3 の ①）",
 	"/api/recipes/{id}/want":       "mine.go の markWant.route（ログ用の道の名前。3-3 の ①）",
 	"/api/recipes/{id}/photo":      "photos.go の routePhoto（ログ用の道の名前。3-5）",
+	"/api/recipes/{id}/favorite":   "mine.go の markFavorite.route（ログ用の道の名前。3-4）",
+	"/api/recipes/{id}/comments":   "social.go の routeRecipeComments（ログ用の道の名前。3-4）",
+	"/api/comments/{id}":           "social.go の routeComment（ログ用の道の名前。3-4）",
 	"/api/tips/{id}/thanks":        "logging.go のログ用の道の名前",
 	"/api/recipes/{id}/tips":       "logging.go のログ用の道の名前",
 	"/api/cooks/{id}":              "logging.go のログ用の道の名前",

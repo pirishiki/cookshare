@@ -737,6 +737,12 @@ func (a *App) cookDetailExtras(recipe recipeJSON, viewer int64) (map[string]any,
 		return nil, err
 	}
 	extras["cookers"] = cookers
+	// お気に入りの数（3-4。そのつど数える。ログインなしでも付ける）
+	favorites, err := countFavorites(a.store.db, recipe.ID)
+	if err != nil {
+		return nil, err
+	}
+	extras["favorites"] = favorites
 	if viewer == 0 {
 		return extras, nil
 	}
@@ -748,7 +754,7 @@ func (a *App) cookDetailExtras(recipe recipeJSON, viewer int64) (map[string]any,
 		extras["failReasons"] = fr
 	}
 	// 自分が作りたい・定番にしているか（3-3。ログイン中だけ。ほかの人が付けたかは返さない。5 節「定番・作りたいの決まり」）
-	for _, m := range []struct{ key, table string }{{"myWant", "wants"}, {"myStaple", "staples"}} {
+	for _, m := range []struct{ key, table string }{{"myWant", "wants"}, {"myStaple", "staples"}, {"favoritedByMe", "favorites"}} {
 		var one int
 		err := a.store.db.QueryRow("SELECT 1 FROM "+m.table+" WHERE user_id = ? AND recipe_id = ?", viewer, recipe.ID).Scan(&one)
 		switch {

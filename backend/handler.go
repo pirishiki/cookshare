@@ -227,6 +227,12 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/me/wants":
 		// 自分の作りたい（mine.go）
 		a.only(w, r, http.MethodGet, func(w http.ResponseWriter, r *http.Request) { a.listMarked(w, r, markWant) })
+	case path == "/api/me/favorites":
+		// 自分のお気に入り（形は定番・作りたいと同じ。mine.go）
+		a.only(w, r, http.MethodGet, func(w http.ResponseWriter, r *http.Request) { a.listMarked(w, r, markFavorite) })
+	case strings.HasPrefix(path, "/api/comments/"):
+		// コメントを消す：DELETE /api/comments/{id}（social.go）。ほかの下の道・読めない番号は、メソッドによらず 404
+		a.handleCommentRoute(w, r)
 	case strings.HasPrefix(path, "/api/tips/"):
 		// なるほど：/api/tips/{id}/thanks（PUT・DELETE。tips.go）。ほかの下の道・読めない番号は、メソッドによらず 404
 		a.handleTipsRoute(w, r)
@@ -278,7 +284,12 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 			a.only(w, r, http.MethodGet, func(w http.ResponseWriter, r *http.Request) { a.listTips(w, r, id) })
 			return
 		}
-		// 定番・作りたい：/api/recipes/{id}/staple・want（PUT・DELETE。mine.go）。札の確認が番号の形より先（番号として読めなくても、ここで受ける）
+		// コメント：/api/recipes/{id}/comments（GET は札なしでも読める・POST。social.go）。番号として読めなければ、メソッドによらず 404
+		if id, ok := recipeCommentsID(path); ok {
+			a.handleRecipeCommentsRoute(w, r, id)
+			return
+		}
+		// 定番・作りたい・お気に入り：/api/recipes/{id}/staple・want・favorite（PUT・DELETE。mine.go）。札の確認が番号の形より先（番号として読めなくても、ここで受ける）
 		if k, id, ok := recipeMarkRoute(path); ok {
 			a.handleMarkRoute(w, r, k, id)
 			return

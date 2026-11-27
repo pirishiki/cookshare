@@ -1574,11 +1574,15 @@ test_R43d_cooks_tips_sequences_jumped() {
   CTX="cooks・tips に行がある（最大の番号 5・3）"
   prep_object
   db_sql "$FAKE_OBJECT" "INSERT INTO cooks (id, user_id, recipe_id, recipe_title, result, created_at) VALUES (5, 1, 1, 't', 'good', '2026-11-19T00:00:00Z');
-INSERT INTO tips (id, cook_id, recipe_id, user_id, body, created_at) VALUES (3, 5, 1, 1, 'コツ', '2026-11-19T00:00:00Z');"
+INSERT INTO tips (id, cook_id, recipe_id, user_id, body, created_at) VALUES (3, 5, 1, 1, 'コツ', '2026-11-19T00:00:00Z');
+INSERT INTO comments (id, recipe_id, user_id, body, created_at) VALUES (4, 1, 1, 'コメント', '2026-11-27T00:00:00Z');"
   run_script restore
   assert_restore_success "$FAKE_DB"
   assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000005" "cooks の番号"
   assert_eq "$(seq_of "$FAKE_DB" tips)" "1000000003" "tips の番号"
+  assert_eq "$(seq_of "$FAKE_DB" comments)" "1000000004" "comments の番号（第 3 段階 3-4）"
+  assert_eq "$(seq_of "$FAKE_DB" favorites)" "なし" "番号を持たない favorites の番号の行ができた"
+  assert_eq "$(seq_of "$FAKE_DB" comment_keys)" "なし" "番号を持たない comment_keys の番号の行ができた"
   assert_eq "$(seq_of "$FAKE_DB" recipes)" "1000000002" "recipes の番号（今までどおり）"
   assert_eq "$(seq_of "$FAKE_OBJECT" cooks)" "5" "S3 の版の cooks の番号が変わった"
 
@@ -1603,17 +1607,19 @@ DELETE FROM sqlite_sequence WHERE name = 'cooks';"
   assert_restore_success "$FAKE_DB"
   assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000007" "行がなかった cooks の番号"
 
-  CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log・tip_thanks・revenge_links・wants・staples の表がない）"
+  CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log・tip_thanks・revenge_links・wants・staples・favorites・comments・comment_keys の表がない）"
   reset_restore_state
   reset_fake_logs
   prep_object
-  db_sql "$FAKE_OBJECT" "DROP TABLE revenge_links; DROP TABLE tip_thanks; DROP TABLE tips; DROP TABLE cook_keys; DROP TABLE cooks; DROP TABLE write_log; DROP TABLE wants; DROP TABLE staples;"
+  db_sql "$FAKE_OBJECT" "DROP TABLE revenge_links; DROP TABLE tip_thanks; DROP TABLE tips; DROP TABLE cook_keys; DROP TABLE cooks; DROP TABLE write_log; DROP TABLE wants; DROP TABLE staples; DROP TABLE favorites; DROP TABLE comments; DROP TABLE comment_keys;"
   assert_eq "$(seq_of "$FAKE_OBJECT" cooks)" "なし" "（準備）cooks の行が消えていない"
+  assert_eq "$(seq_of "$FAKE_OBJECT" comments)" "なし" "（準備）comments の行が消えていない"
   run_script restore
   assert_rc 0
   assert_exists "$FAKE_DB" "DB が本物の場所に置かれている"
   assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000000" "表がなかった cooks の番号"
   assert_eq "$(seq_of "$FAKE_DB" tips)" "1000000000" "表がなかった tips の番号"
+  assert_eq "$(seq_of "$FAKE_DB" comments)" "1000000000" "表がなかった comments の番号"
   assert_eq "$(seq_of "$FAKE_DB" recipes)" "1000000002" "recipes の番号（今までどおり）"
 }
 
@@ -1731,10 +1737,10 @@ test_R43c_sequence_not_advanced_with_big_seq() {
   install_fake_sqlite3
   export FAKE_SQLITE_MODE=seq_noop
   prep_object
-  # cooks・tips も 10 億以上にそろえる（行がない表は 0 のままだと、確かめが「10 億以上」に戻っても、その表の行で止まって緑のままになる）
+  # cooks・tips・comments も 10 億以上にそろえる（行がない表は 0 のままだと、確かめが「10 億以上」に戻っても、その表の行で止まって緑のままになる）
   db_sql "$FAKE_OBJECT" "UPDATE sqlite_sequence SET seq = 1000000002 WHERE name IN ('recipes', 'users');
-DELETE FROM sqlite_sequence WHERE name IN ('cooks', 'tips');
-INSERT INTO sqlite_sequence (name, seq) VALUES ('cooks', 1000000002), ('tips', 1000000002);"
+DELETE FROM sqlite_sequence WHERE name IN ('cooks', 'tips', 'comments');
+INSERT INTO sqlite_sequence (name, seq) VALUES ('cooks', 1000000002), ('tips', 1000000002), ('comments', 1000000002);"
   run_script restore
   assert_file_has "$FAKE_DIR/sqlite3.log" "UPDATE sqlite_sequence" "（準備）script が番号の更新を呼んでいない"
   assert_restore_stopped

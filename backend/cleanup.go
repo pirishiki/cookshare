@@ -20,6 +20,7 @@ const (
 //     ロックされないまま最後の失敗から failureMemoryTTL たったもの
 //   - idempotency_keys: idempotencyKeyTTL たったもの（レシピは消さない）
 //   - cook_keys は消さない（消した記録を同じ番号札で生き返らせないため。api-design-stage3.md の 9 節。記録 1 件につき 1 行なので、増え方は記録と同じ）
+//   - comment_keys も消さない（消したコメントを同じ番号札で生き返らせないため。コメント 1 件につき 1 行まで）
 //   - write_log: 作ってみた・コツ・コメントの速さ（8 節。api-design-stage3.md）の数に入らなくなったもの（post_log と同じ境目）
 //   - post_log: 投稿の速さ（L3）の数に入らなくなったもの（created_at <= 今 − 1 時間。数える側の「より後」と同じ境目）。
 //     数に入る行は消さないので、投稿のトランザクションと順番が前後しても、数える結果は同じ

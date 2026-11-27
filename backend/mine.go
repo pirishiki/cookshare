@@ -38,11 +38,14 @@ type markKind struct {
 	route string // アクセスログの道の名前
 	text  string // 上限に当たったときの detail
 	what  string // ログの文
+	max   *int   // 1 人が持てる数（テストが差しかえられるよう、変数を指す）
 }
 
 var (
-	markStaple = &markKind{table: "staples", op: "staple", route: "/api/recipes/{id}/staple", text: textStapleLimit, what: "定番"}
-	markWant   = &markKind{table: "wants", op: "want", route: "/api/recipes/{id}/want", text: textWantLimit, what: "作りたい"}
+	markStaple = &markKind{table: "staples", op: "staple", route: "/api/recipes/{id}/staple", text: textStapleLimit, what: "定番", max: &maxMarksPerUser}
+	markWant   = &markKind{table: "wants", op: "want", route: "/api/recipes/{id}/want", text: textWantLimit, what: "作りたい", max: &maxMarksPerUser}
+	// お気に入り（3-4）。付ける・外す・一覧の決まりは定番・作りたいと同じで、上限の数と文言だけがちがう（6 節・8 節）
+	markFavorite = &markKind{table: "favorites", op: "favorite", route: "/api/recipes/{id}/favorite", text: textFavoriteLimit, what: "お気に入り", max: &maxFavoritesPerUser}
 )
 
 // recipeMarkRoute は、/api/recipes/{id}/staple・/api/recipes/{id}/want の道か調べる。この形でなければ ok=false。
@@ -52,7 +55,7 @@ func recipeMarkRoute(path string) (k *markKind, id int64, ok bool) {
 	if !found {
 		return nil, 0, false
 	}
-	for _, c := range []*markKind{markStaple, markWant} {
+	for _, c := range []*markKind{markStaple, markWant, markFavorite} {
 		idPart, hit := strings.CutSuffix(rest, "/"+c.op)
 		if !hit {
 			continue
@@ -170,7 +173,7 @@ func (a *App) addMark(k *markKind, userID, recipeID int64) (markOutcome, error) 
 	if err := tx.QueryRow("SELECT COUNT(*) FROM "+k.table+" WHERE user_id = ?", userID).Scan(&n); err != nil {
 		return 0, err
 	}
-	if n >= maxMarksPerUser {
+	if n >= *k.max {
 		return markLimit, nil
 	}
 	if _, err := tx.Exec("INSERT INTO "+k.table+" (user_id, recipe_id, created_at) VALUES (?, ?, ?)",
@@ -279,7 +282,7 @@ func (a *App) listMarked(w http.ResponseWriter, r *http.Request, k *markKind) {
 		var revenge bool
 		var ph listPhoto
 		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
-			&it.ChildCount, &it.IsArrangement, &revenge, &ph.key, &ph.w, &ph.h, &it.AddedAt); err != nil {
+			&it.ChildCount, &it.IsArrangement, &revenge, &it.Favorites, &ph.key, &ph.w, &ph.h, &it.AddedAt); err != nil {
 			serverError(w, k.what+"の一覧の行の読み出しに失敗", err)
 			return
 		}

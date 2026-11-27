@@ -19,12 +19,12 @@ STORE_GO="$REPO_ROOT/backend/store.go"
 BASH_BIN="$(command -v bash)"
 ORIG_PATH="$PATH"
 
-# アプリの表 20 こ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes・post_log・cooks・cook_keys・tips・write_log・tip_thanks・revenge_links・wants・staples・photos・photo_keys は migrate が作る）。
+# アプリの表 23 こ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes・post_log・cooks・cook_keys・tips・write_log・tip_thanks・revenge_links・wants・staples・photos・photo_keys・favorites・comments・comment_keys は migrate が作る）。
 # 増えたら ここ・APP_SCHEMA・script の ADDED_LATER_TABLES を直す（infrastructure.md 4.5）
 # （S3 のテストが store.go と照らして、足し忘れを見つける）
-APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples photos photo_keys)
+APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples photos photo_keys favorites comments comment_keys)
 # 中身を比べる表（refresh_tokens は revoked が変わるので別に比べる）
-PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples photos photo_keys)
+PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples photos photo_keys favorites comments comment_keys)
 
 # 戻した DB の持ち主（C4）。root（Docker）で動くときは nobody にして、持ち主を変える処理が本当に効いたかを見る
 if [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
@@ -158,6 +158,25 @@ CREATE TABLE IF NOT EXISTS staples (
 	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
 	created_at TEXT NOT NULL,
 	PRIMARY KEY (user_id, recipe_id)
+);
+CREATE TABLE IF NOT EXISTS favorites (
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (user_id, recipe_id)
+);
+CREATE TABLE IF NOT EXISTS comments (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	body       TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS comment_keys (
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	key        TEXT NOT NULL,
+	comment_id INTEGER NOT NULL,
+	PRIMARY KEY (user_id, key)
 );
 CREATE TABLE IF NOT EXISTS photos (
 	id           INTEGER PRIMARY KEY,
@@ -1128,6 +1147,9 @@ INSERT INTO wants(user_id,recipe_id,created_at) VALUES (2,1,'2026-11-07T00:00:00
 INSERT INTO staples(user_id,recipe_id,created_at) VALUES (1,2,'2026-11-07T00:00:00Z');
 INSERT INTO photos(id,user_id,recipe_id,key,bytes,width,height,content_type,created_at) VALUES (1,1,1,'photos/0123456789abcdef0123456789abcdef.jpg',1234,640,480,'image/jpeg','2026-11-07T00:00:00Z');
 INSERT INTO photo_keys(key,user_id,recipe_id,photo_json,created_at) VALUES ('pk-$tag',1,1,'{"url":"/photos/0123456789abcdef0123456789abcdef.jpg","width":640,"height":480}','2026-11-07T00:00:00Z');
+INSERT INTO favorites(user_id,recipe_id,created_at) VALUES (2,1,'2026-11-07T00:00:00Z');
+INSERT INTO comments(id,recipe_id,user_id,body,created_at) VALUES (1,1,2,'コメント-$tag','2026-11-07T00:00:00Z');
+INSERT INTO comment_keys(user_id,key,comment_id) VALUES (2,'cm-$tag',1);
 INSERT INTO write_log(user_id,kind,created_at) VALUES (2,'cook','2026-11-07T00:00:00Z'),(2,'tip','2026-11-07T00:00:00Z');
 SQL
 }

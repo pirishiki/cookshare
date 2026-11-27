@@ -96,6 +96,8 @@ type recipeListItem struct {
 	// 詳細の arrange.kind と同じ決まりの kind（"arrange"・"revenge"・null。arrangeKind が決める）。
 	// 一覧の 1 件にも入れる（2026-11-22 にユーザーが決定。docs/api-design-stage3.md の 3 節「`arrange.kind`（詳細）と枝の `kind`（家系図）」）
 	Kind *string `json:"kind"`
+	// お気に入りの数（3-4。そのつど数える）。見ている人がお気に入りにしたかは、一覧には付けない（6 節）
+	Favorites int64 `json:"favorites"`
 	// 写真（3-5）。一覧のカードにも出す。なければ null
 	Photo *photoJSON `json:"photo"`
 }
@@ -103,6 +105,10 @@ type recipeListItem struct {
 // listRevengeCol は、一覧の 1 件が revenge_links に行を持つか（0/1）。行ごとに主キー（recipe_id）で 1 行だけ見るので、
 // revenge_links を全部は読まない（TestRevenge_ListKindPlanUsesPrimaryKey が計画を確かめる。別名 rl はそのテストが見分けに使う）
 const listRevengeCol = `EXISTS (SELECT 1 FROM revenge_links rl WHERE rl.recipe_id = r.id)`
+
+// listFavoritesCol は、一覧の 1 件のお気に入りの数（3-4）。行ごとに索引 favorites_recipe_id だけで数える。
+// recipeCardColumns と、アレンジが多い順（arrangedListQuery。列を別に書いている）の両方で使う
+const listFavoritesCol = `(SELECT COUNT(*) FROM favorites f WHERE f.recipe_id = r.id)`
 
 // recipeCardColumns は、一覧の 1 件（recipeListItem）の列。レシピの一覧（listRecipes）と、定番・作りたいの一覧（mine.go）が同じ列を使う
 // （別々に書くと、欄が食いちがう。MR18 が「カードと同じ欄＋addedAt」を確かめる）。FROM は `recipes r JOIN users u ON u.id = r.user_id` が前提。
@@ -114,6 +120,7 @@ const recipeCardColumns = `r.id, r.title, u.display_name,
 		                     (SELECT COUNT(*) FROM recipes k WHERE k.parent_recipe_id = r.id AND k.id <> r.id),
 		                     (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id),
 		                     ` + listRevengeCol + `,
+		                     ` + listFavoritesCol + `,
 		                     ` + listPhotoCols
 
 // listPhotoCols は、一覧の 1 件の写真（キー・幅・高さ。なければ NULL）。行ごとに photos の recipe_id の一意の索引で 1 行だけ引く
@@ -987,6 +994,7 @@ const arrangedListQuery = `SELECT r.id, r.title, u.display_name,
        s.cnt,
        (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id),
        ` + listRevengeCol + `,
+       ` + listFavoritesCol + `,
        ` + listPhotoCols + `
   FROM (
     SELECT * FROM (
@@ -1115,7 +1123,7 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 		var revenge bool
 		var ph listPhoto
 		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
-			&it.ChildCount, &it.IsArrangement, &revenge, &ph.key, &ph.w, &ph.h); err != nil {
+			&it.ChildCount, &it.IsArrangement, &revenge, &it.Favorites, &ph.key, &ph.w, &ph.h); err != nil {
 			serverError(w, "一覧の行の読み出しに失敗", err)
 			return
 		}
