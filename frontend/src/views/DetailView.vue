@@ -166,7 +166,9 @@ async function load() {
     let readAs = viewerId
     const photoStamp = photos.stamp()
     // 付け外しの最初の状態のための番号（GET を送る直前。このあとに終わった付け外しの結果は、この GET の中身より正しい。mineToggle.ts の judgeToggleStart）
-    let loadedAt = toggleStamp(cs)
+    // 札なしで読み直す 2 本目の GET（下）でも、この番号のまま使う：2 本目は 1 本目よりあとに送るので、この番号で比べると「自分の操作の結果を使う」側に
+    // 寄るだけで、その結果は操作の直後のサーバーの中身と同じ（2026-11-28、再レビュー 1 回目の F10：取り直しの 1 行は、確かめられる形でなかったので外した）
+    const loadedAt = toggleStamp(cs)
     try {
       res = await cs.session.call<DetailReply>('GET', `/api/recipes/${wanted}`, { auth: true })
     } catch (e) {
@@ -176,7 +178,6 @@ async function load() {
       // 詳細の GET そのものの通信切れは、今までどおり「読み込めませんでした」（取り直しの失敗だけを見分ける）
       if (!(e instanceof SessionExpiredError) && !(e instanceof RefreshUnavailableError)) throw e
       readAs = null
-      loadedAt = toggleStamp(cs) // 使うのは、この 2 本目の GET の中身
       res = await cs.session.call<DetailReply>('GET', `/api/recipes/${wanted}`)
       if (alive && id === loadId && wanted === idParam.value) {
         // 自分向けの欄が出ない理由を黙らない：札が切れた＝ログインし直し、確かめられなかった＝通信を確かめて開き直す

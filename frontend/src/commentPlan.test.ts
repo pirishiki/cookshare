@@ -176,7 +176,7 @@ const ROWS: PlanRow[] = [
 
 const label = (c: Cell) => `${c.出来事}×${c.送信}×${c.預かりの状態}×${c.欄}×${c.人}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
-const result = classify(cells, ROWS)
+const result = classify(cells, ROWS, { timed: [] }) // 時点の入る軸はない：どの軸も「その出来事が起きた瞬間の値」（送信・預かり・欄・人）で、前後の順番を持たない
 const rowOf = new Map<string, PlanRow>()
 for (const r of ROWS) for (const c of result.byRow.get(r.name) ?? []) rowOf.set(label(c), r)
 const real = cells.filter((c) => !rowOf.get(label(c))?.impossible)

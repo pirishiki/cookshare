@@ -98,26 +98,20 @@ func TestImpossibleReason_SameAsFrontend(t *testing.T) {
 // サーバーの全マスの表の、ありえないマスの理由が全部、種類つきで「結果が同じ」の形でない（数もちょうど）
 func TestImpossibleReason_AllServerTables(t *testing.T) {
 	reasons := map[string]int{} // 理由 → 除いたマスの数
-	add := func(table, why string) {
-		if why != "" {
-			reasons[table+"｜"+why]++
+	// 読む表は serverExclusionTables から引く（一覧に名前だけ足して、ここで読み忘れる形を作らない。2026-11-28、再レビュー 1 回目の F3）
+	for _, name := range serverExclusionFuncs {
+		read, ok := serverExclusionTables[name]
+		if !ok {
+			t.Fatalf("除く関数 %s の理由を読む部品が serverExclusionTables にない", name)
 		}
-	}
-	for _, c := range favCells() {
-		add("お気に入り", favImpossible(c))
-	}
-	for _, c := range postCells() {
-		add("コメントを書く", postImpossible(c))
-	}
-	for _, c := range phAllCells() {
-		add("写真", phImpossible(c))
-	}
-	for _, a := range tmActors {
-		for _, s := range tmStates {
-			if why, imp := tmImpossible(a, s); imp {
-				add("コツ", why)
+		for _, why := range read() {
+			if why != "" {
+				reasons[name+"｜"+why]++
 			}
 		}
+	}
+	if len(serverExclusionTables) != len(serverExclusionFuncs) {
+		t.Errorf("serverExclusionTables（%d）と serverExclusionFuncs（%d）の数がちがう", len(serverExclusionTables), len(serverExclusionFuncs))
 	}
 	total := 0
 	for k, n := range reasons {
@@ -138,15 +132,83 @@ func TestImpossibleReason_AllServerTables(t *testing.T) {
 // serverExclusionFuncs は、TestImpossibleReason_AllServerTables が理由を読む、マスを除く関数の名前（足したら、ここと上のテストの両方に足す）
 var serverExclusionFuncs = []string{"favImpossible", "phImpossible", "postImpossible", "tmImpossible"}
 
+// serverExclusionTables は、除く関数ごとに、全部のマスの理由（除かないマスは空）を返す部品。TestImpossibleReason_AllServerTables はここから読む
+var serverExclusionTables = map[string]func() []string{
+	"favImpossible": func() []string {
+		var out []string
+		for _, c := range favCells() {
+			out = append(out, favImpossible(c))
+		}
+		return out
+	},
+	"postImpossible": func() []string {
+		var out []string
+		for _, c := range postCells() {
+			out = append(out, postImpossible(c))
+		}
+		return out
+	},
+	"phImpossible": func() []string {
+		var out []string
+		for _, c := range phAllCells() {
+			out = append(out, phImpossible(c))
+		}
+		return out
+	},
+	"tmImpossible": func() []string {
+		var out []string
+		for _, a := range tmActors {
+			for _, s := range tmStates {
+				if why, imp := tmImpossible(a, s); imp {
+					out = append(out, why)
+				}
+			}
+		}
+		return out
+	},
+}
+
 // exclusionDecls は、Go のソースの中の、マスを除くように見える最上位の宣言（func・var・const の名前に impossible・exclud・除く・ありえない を含むもの）を返す。
 // 純粋な関数。2026-11-28（3-4 の画面の最初のレビュー M3）：画面では、別の書き方で除く表が、字で拾う検査の網から漏れていた。
 // サーバーでも、除く関数を足して上のテストに入れ忘れると、その理由は種類の検査を通らない
+// exclusionWords は、マスを除くように見える名前の語（小文字で比べる）。2026-11-28、再レビュー 1 回目の F4 で足した：除外・対象外・skip・omit・unreachable・notpossible
+var exclusionWords = []string{"impossible", "exclud", "除く", "除き", "ありえない", "除外", "対象外", "skip", "omit", "unreachable", "notpossible"}
+
+func exclusionName(name string) bool {
+	low := strings.ToLower(name)
+	for _, w := range exclusionWords {
+		if strings.Contains(low, w) {
+			return true
+		}
+	}
+	return false
+}
+
 func exclusionDecls(src string) []string {
-	re := regexp.MustCompile(`(?mi)^(?:func|var|const)\s+(?:\([^)]*\)\s*)?([\p{L}\p{N}_]*(?:impossible|exclud|除く|除き|ありえない)[\p{L}\p{N}_]*)`)
+	head := regexp.MustCompile(`^(?:func|var|const)\s+(?:\([^)]*\)\s*)?([\p{L}\p{N}_]+)`)
+	blockOpen := regexp.MustCompile(`^(?:var|const)\s*\(\s*$`)
+	blockItem := regexp.MustCompile(`^\t([\p{L}\p{N}_]+)`)
 	var out []string
-	for _, m := range re.FindAllStringSubmatch(src, -1) {
-		if strings.HasPrefix(m[1], "Test") {
-			continue // テストの関数そのもの（マスを除く部品ではない）
+	inBlock := false
+	for _, line := range strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n") {
+		if inBlock {
+			if strings.HasPrefix(line, ")") {
+				inBlock = false
+				continue
+			}
+			// var ( … ) の中の名前（一番外の段だけ。関数の中の var は見ない）
+			if m := blockItem.FindStringSubmatch(line); m != nil && exclusionName(m[1]) {
+				out = append(out, m[1])
+			}
+			continue
+		}
+		if blockOpen.MatchString(line) {
+			inBlock = true
+			continue
+		}
+		m := head.FindStringSubmatch(line)
+		if m == nil || strings.HasPrefix(m[1], "Test") || !exclusionName(m[1]) {
+			continue // テストの関数そのもの（マスを除く部品ではない）・除く語のない名前
 		}
 		out = append(out, m[1])
 	}
@@ -154,8 +216,9 @@ func exclusionDecls(src string) []string {
 }
 
 func TestExclusionDecls_BadExamples(t *testing.T) {
-	src := "func fooImpossible(c x) string {\nvar excludedCells = 1\nconst 除くマス = 2\nfunc (w *world) isImpossible() bool {\n\tvar impossibleLocal = 3\n// func commentImpossible()\nfunc fine() {}\nfunc TestImpossibleThing(t *testing.T) {\n"
-	want := []string{"fooImpossible", "excludedCells", "除くマス", "isImpossible"}
+	src := "func fooImpossible(c x) string {\nvar excludedCells = 1\nconst 除くマス = 2\nfunc (w *world) isImpossible() bool {\n\tvar impossibleLocal = 3\n// func commentImpossible()\nfunc fine() {}\nfunc TestImpossibleThing(t *testing.T) {\n" +
+		"var (\n\tskipCells = 1\n\tfine2 = 2\n)\nconst (\n\t除外マス = 1\n)\nfunc unreachableRows() {}\nvar omitted = 1\nvar 対象外 = 1\nfunc notPossible() {}\n"
+	want := []string{"fooImpossible", "excludedCells", "除くマス", "isImpossible", "skipCells", "除外マス", "unreachableRows", "omitted", "対象外", "notPossible"}
 	if got := exclusionDecls(src); !reflect.DeepEqual(got, want) {
 		t.Errorf("exclusionDecls = %v、期待 %v（関数の中の宣言・コメントは見ない）", got, want)
 	}
@@ -168,6 +231,11 @@ func TestExclusionDecls_AllRegistered(t *testing.T) {
 		"impossibleKinds":          "理由の種類の一覧（除かない）",
 		"exclusionDecls":           "この検査の部品",
 		"serverExclusionFuncs":     "この検査の一覧",
+		"serverExclusionTables":    "この検査の一覧（理由を読む部品）",
+		"exclusionWords":           "この検査の語の一覧",
+		"exclusionName":            "この検査の部品",
+		"allowedSkips":             "テストの t.Skip を数える検査（test_quality_test.go）の一覧。マスを除かない",
+		"countSkips":               "テストの t.Skip を数える検査（test_quality_test.go）の部品。マスを除かない",
 	}
 	files, err := filepath.Glob("*_test.go")
 	if err != nil {

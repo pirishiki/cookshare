@@ -60,15 +60,110 @@ export function reasonProblems(why: string): string[] {
   for (const w of SAME_RESULT_WORDS) if (why.includes(w)) p.push(`「${w}」は除く理由にならない（起きるマスなら流して確かめる）`)
   if ((NEED_SEEN_KINDS as readonly string[]).includes(kind) && seenOf(why).length === 0)
     p.push(`「${kind}」の理由の終わりに、それを確かめるテストの題を「（確かめ：「題の一部」）」で書く`)
+  // 短い題の一部は、別のテストの題に偶然当たる（2026-11-28 の F5）。8 字以上で、どのテストかが決まる長さにする
+  for (const s of seenOf(why)) if ([...s].length < 8) p.push(`確かめの題の一部「${s}」が短い（8 字以上。別のテストの題に偶然当たらないように）`)
   return p
 }
 
 /** テストのファイルの文字から、テストの題（it・test・describe と、その .each の題）を全部取り出す。純粋な関数 */
 export function testTitles(src: string): string[] {
+  // 2026-11-28、再レビュー 1 回目の F5：前の正規表現は、コメント・文字列の中の it('…')・飛ばしている it.skip・ふつうの関数の f(a)('…') まで
+  // 題と読み、「確かめ」が偽に通った。いまは、コメントと文字列を飛ばしながら読み、it・test・describe の呼び出し（.each(…) のあとも）の
+  // 1 つ目の文字だけを題にする。.skip・.only・.todo の題は数えない（流れていないテストは、確かめにならない）
   const out: string[] = []
-  // it('題'・describe("題"・it.each(...)('題'。.each の引数は複数行にまたがるので、閉じかっこのすぐあとの '(' 文字 ' も題として拾う
-  const re = /(?:\b(?:it|test|describe)(?:\.(?:skip|only))?\(|\)\()\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g
-  for (const m of src.matchAll(re)) out.push(m[2])
+  const n = src.length
+  let i = 0
+  /** i が引用符の上のとき、その文字列の中身を返し、i を閉じる引用符のあとへ進める */
+  const readString = (): string => {
+    const q = src[i]
+    let s = ''
+    i++
+    while (i < n && src[i] !== q) {
+      if (src[i] === '\\') {
+        s += src[i + 1] ?? ''
+        i += 2
+        continue
+      }
+      s += src[i++]
+    }
+    i++
+    return s
+  }
+  const skipSpace = () => {
+    while (i < n && /\s/.test(src[i])) i++
+  }
+  /** i が ( の上のとき、対応する ) のあとへ進める（中の文字列・コメントも飛ばす） */
+  const skipParens = () => {
+    let depth = 0
+    while (i < n) {
+      const ch = src[i]
+      if (ch === "'" || ch === '"' || ch === '`') {
+        readString()
+        continue
+      }
+      if (ch === '/' && src[i + 1] === '/') {
+        while (i < n && src[i] !== '\n') i++
+        continue
+      }
+      if (ch === '/' && src[i + 1] === '*') {
+        const e = src.indexOf('*/', i + 2)
+        i = e < 0 ? n : e + 2
+        continue
+      }
+      if (ch === '(') depth++
+      else if (ch === ')') {
+        depth--
+        if (depth === 0) {
+          i++
+          return
+        }
+      }
+      i++
+    }
+  }
+  while (i < n) {
+    const ch = src[i]
+    if (ch === "'" || ch === '"' || ch === '`') {
+      readString() // 文字列の中の it('…') は題ではない
+      continue
+    }
+    if (ch === '/' && src[i + 1] === '/') {
+      while (i < n && src[i] !== '\n') i++
+      continue
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      const e = src.indexOf('*/', i + 2)
+      i = e < 0 ? n : e + 2
+      continue
+    }
+    const w = /^(?:it|test|describe)\b/.exec(src.slice(i, i + 9))
+    const prev = i > 0 ? src[i - 1] : ''
+    if (!w || /[\w$.]/.test(prev)) {
+      i++
+      continue
+    }
+    i += w[0].length
+    // .each(…)・.skip・.only・.todo
+    let skipped = false
+    while (src[i] === '.') {
+      const mod = /^\.(each|skip|only|todo|concurrent|sequential)\b/.exec(src.slice(i, i + 12))
+      if (!mod) break
+      i += mod[0].length
+      if (mod[1] === 'skip' || mod[1] === 'only' || mod[1] === 'todo') skipped = true
+      if (mod[1] === 'each') {
+        skipSpace()
+        if (src[i] === '(') skipParens()
+      }
+    }
+    skipSpace()
+    if (src[i] !== '(') continue
+    i++
+    skipSpace()
+    const q = src[i]
+    if (q !== "'" && q !== '"' && q !== '`') continue
+    const title = readString()
+    if (!skipped) out.push(title)
+  }
   return out
 }
 
@@ -132,13 +227,71 @@ export function sweepImpossibleSource(src: string): { count: number; problems: s
  */
 export function otherExclusionProblems(src: string): string[] {
   const out: string[] = []
-  const decl = /^[ \t]*(?:export\s+)?(?:const|let|var|function)\s+([\p{L}\p{N}_$]*(?:impossible|exclud|除く|除き|ありえない)[\p{L}\p{N}_$]*)/gimu
-  for (const line of src.split('\n')) {
-    decl.lastIndex = 0
-    const m = decl.exec(line)
+  // 宣言の行（行頭の空白のあとに const・let・var・function）。コメントの行は見ない
+  const head = /^[ \t]*(?:export\s+)?(const|let|var|function)\s+(.*)$/u
+  for (const raw of src.split('\n')) {
+    const m = head.exec(raw.replace(/\r$/, ''))
     if (!m) continue
-    if (/\.impossible\b/.test(line)) continue // Row の impossible から作った一覧（除く理由は行の検査を通っている）
-    out.push(`「impossible:」の行以外で、マスを除く宣言「${m[1]}」がある（除くのは classify の Row の impossible だけ。理由の種類と言い回しの検査を通らない）`)
+    for (const d of declarators(m[1], m[2])) {
+      if (!isExclusionName(d.name)) continue
+      if (EXCLUSION_NAME_ALLOWED.includes(d.name)) continue
+      // 許すのは、Row の impossible から作った一覧だけ：.filter((r) => r.impossible) か namesOf((r) => !!r.impossible) の形
+      // （同じ行のどこかに .impossible があれば許す、だと、コメントや別の式で抜けられた。2026-11-28、再レビュー 1 回目の F4）
+      if (/(?:\.filter|namesOf)\(\s*\(?([A-Za-z_$][\w$]*)\)?\s*=>\s*!*\1\.impossible\b/.test(d.init)) continue
+      out.push(`「impossible:」の行以外で、マスを除く宣言「${d.name}」がある（除くのは classify の Row の impossible だけ。理由の種類と言い回しの検査を通らない）`)
+    }
+  }
+  return out
+}
+
+/** マスを除くように見える名前の語（小文字・_ を外して比べる） */
+const EXCLUSION_WORDS = ['impossible', 'exclud', '除く', '除き', 'ありえない', '除外', '対象外', 'skip', 'omit', 'unreachable', 'notpossible']
+const isExclusionName = (name: string) => {
+  const low = name.toLowerCase().replaceAll('_', '')
+  return EXCLUSION_WORDS.some((w) => low.includes(w))
+}
+/** 名前に語を含むが、マスを除かないもの（理由つき）。足すときは理由を書く */
+const EXCLUSION_NAME_ALLOWED: readonly string[] = [
+  'skip', // testing/harness.ts：ボタンの名前の一覧から、記号だけのものを飛ばす正規表現（マスではない）
+]
+
+/** 宣言の行の、名前と初めの値（= のあと）の組を返す。const a = 1, b = 2・const { a, b } = x・function f( の形 */
+function declarators(kw: string, rest: string): { name: string; init: string }[] {
+  if (kw === 'function') {
+    const f = /^([\p{L}\p{N}_$]+)/u.exec(rest)
+    return f ? [{ name: f[1], init: rest }] : []
+  }
+  // 深さ 0 の , で分ける（かっこ・引用符の中の , では分けない）
+  const parts: string[] = []
+  let depth = 0
+  let q = ''
+  let cur = ''
+  for (let i = 0; i < rest.length; i++) {
+    const ch = rest[i]
+    if (q) {
+      cur += ch
+      if (ch === '\\') cur += rest[++i] ?? ''
+      else if (ch === q) q = ''
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') q = ch
+    else if ('([{'.includes(ch)) depth++
+    else if (')]}'.includes(ch)) depth--
+    else if (ch === ',' && depth === 0) {
+      parts.push(cur)
+      cur = ''
+      continue
+    }
+    else if (ch === '/' && rest[i + 1] === '/' && depth === 0) break // 行の終わりのコメント
+    cur += ch
+  }
+  parts.push(cur)
+  const out: { name: string; init: string }[] = []
+  for (const p of parts) {
+    const eq = p.search(/=(?![=>])/)
+    const lhs = (eq < 0 ? p : p.slice(0, eq)).replace(/:[^=]*$/, '') // 型の注釈（: T）を外す
+    const init = eq < 0 ? '' : p.slice(eq + 1)
+    for (const n of lhs.matchAll(/[\p{L}_$][\p{L}\p{N}_$]*/gu)) out.push({ name: n[0], init })
   }
   return out
 }
@@ -248,9 +401,32 @@ export const rowMatches = (row: Row, cell: Cell): boolean =>
     return vals.includes(cell[axis])
   })
 
-export function classify(cells: Cell[], rows: Row[]): { unmatched: Cell[]; multi: { cell: Cell; rows: string[] }[]; unusedRows: string[]; byRow: Map<string, Cell[]> } {
+/**
+ * 時点の入る軸（timed）に触れる「ありえない」の行の問題（2026-11-28、再レビュー 1 回目の F1。除きすぎの 4 回目）。純粋な関数。
+ * 状況・届く順のような軸は「いつの状況か」で意味が変わる（「離れたあとは押せない」と書いて、離れる前に済ませた押下まで除いていた）。
+ * その軸に触れて除く行は、理由に「（時点：…）」で、その軸の値がいつのものか・ほかの出来事とどちらが先かを書く。
+ * timed は表ごとに必ず書く（なければ [] と書き、時点の入る軸がないことを、表を作る人が言い切る）
+ */
+export function timedProblems(rows: readonly Row[], timed: readonly string[], axes: readonly string[]): string[] {
+  const out: string[] = []
+  for (const t of timed) if (!axes.includes(t)) out.push(`時点の軸「${t}」が、表の軸にない`)
+  for (const r of rows) {
+    if (r.impossible === undefined) continue
+    const hit = Object.keys(r.m).filter((k) => timed.includes(k))
+    if (hit.length > 0 && !r.impossible.includes('（時点：'))
+      out.push(`行「${r.name}」：時点の入る軸（${hit.join('・')}）に触れて除くので、理由に「（時点：…）」で、その値がいつのものかを書く`)
+  }
+  return out
+}
+
+export function classify(
+  cells: Cell[],
+  rows: Row[],
+  opts: { timed: readonly string[] },
+): { unmatched: Cell[]; multi: { cell: Cell; rows: string[] }[]; unusedRows: string[]; byRow: Map<string, Cell[]> } {
   // ありえない行の理由の形を、表を分ける前に確かめる（classify を通る表は全部この検査を通る）
-  const bad = rows.flatMap((r) => impossibleProblems(r).map((p) => `行「${r.name}」：${p}`))
+  const axes = cells.length > 0 ? Object.keys(cells[0]) : []
+  const bad = [...rows.flatMap((r) => impossibleProblems(r).map((p) => `行「${r.name}」：${p}`)), ...timedProblems(rows, opts.timed, axes)]
   if (bad.length > 0) throw new Error(`ありえない行の理由の種類・形が悪い：\n${bad.join('\n')}`)
   const byRow = new Map<string, Cell[]>(rows.map((r) => [r.name, []]))
   const unmatched: Cell[] = []

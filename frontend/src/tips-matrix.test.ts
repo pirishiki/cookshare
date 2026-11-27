@@ -115,8 +115,8 @@ function withOrder(rows: Row[]): Row[] {
       : [
           { name: `${r.name}×読み直しなし`, m: { ...r.m, 状況: PLAIN, 順番: ['none'] } },
           { name: `${r.name}×読み直した`, m: { ...r.m, 状況: REREADS, 順番: ['before', 'after'] } },
-          { name: `ありえない：${r.name}×読み直さないのに順番`, m: { ...r.m, 状況: PLAIN, 順番: ['before', 'after'] }, impossible: '定義上ない：読み直していない状況には、読み直しの返事がないので、前・あとの順番がない' },
-          { name: `ありえない：${r.name}×読み直したのに順番なし`, m: { ...r.m, 状況: REREADS, 順番: ['none'] }, impossible: '定義上ない：読み直した状況には、読み直しの返事が必ずあり、なるほど・消すの返事の前か・あとかのどちらか' },
+          { name: `ありえない：${r.name}×読み直さないのに順番`, m: { ...r.m, 状況: PLAIN, 順番: ['before', 'after'] }, impossible: '定義上ない：読み直していない状況には、読み直しの返事がないので、前・あとの順番がない（時点：状況は、送ってから返事が届くまでの間に起きたこと。その間に読み直していなければ、比べる返事がない）' },
+          { name: `ありえない：${r.name}×読み直したのに順番なし`, m: { ...r.m, 状況: REREADS, 順番: ['none'] }, impossible: '定義上ない：読み直した状況には、読み直しの返事が必ずあり、なるほど・消すの返事の前か・あとかのどちらか（時点：順番は、送っている間に出した読み直しの返事が届いた時点と、この返事が届いた時点の前後。読み直しの失敗も返事として数える）' },
         ],
   )
   return [...mapped, LOGIN_IN_PLACE]
@@ -129,33 +129,33 @@ const LOGIN_IN_PLACE: Row = {
   name: 'ありえない：同じ画面のまま別の人がログイン',
   m: { 状況: ['login'] },
   impossible:
-    '製品にない道：同じ画面のままログインする道がない（ログインはログイン画面＝別のルートへ移って行うので部品が外れる＝離れた。別のタブとの同期もない）。判定の関数と tips-thanks.test.ts の手書きの場面で、念のための守りとして確かめる（確かめ：「SC87：ログインなし・札切れ（401）」）',
+    '製品にない道：同じ画面のままログインする道がない（ログインはログイン画面＝別のルートへ移って行うので部品が外れる＝離れた。別のタブとの同期もない）。判定の関数と tips-thanks.test.ts の手書きの場面で、念のための守りとして確かめる（時点：送っている間でも返事のあとでも、同じ画面のままではログインできない）（確かめ：「SC87：ログインなし・札切れ（401）」）',
 }
 
 // ---------------------------------------------------------------- 行の表（どのマスも、ちょうど 1 行に当たる）
 const NOT_OWN = ['other', 'gone']
 const ROWS: Row[] = withOrder([
   // ありえない（理由つき。ありえないマスは実行しない）
-  { name: 'ありえない：自分のコツ', m: { 対象: ['own'] }, impossible: '押せない：自分のコツには「なるほど」を押せるボタンがない（設計書の表の注：ありえない）。403 の守りは、対象「他人のコツ」×結果 403 で確かめる（確かめ：「SC88：自分のコツ・人が変わる・403」）' },
+  { name: 'ありえない：自分のコツ', m: { 対象: ['own'] }, impossible: '押せない：自分のコツには「なるほど」を押せるボタンがない（設計書の表の注：ありえない）。403 の守りは、対象「他人のコツ」×結果 403 で確かめる（時点：自分のコツかどうかは、コツを書いた人で決まり、時点によらない）（確かめ：「SC88：自分のコツ・人が変わる・403」）' },
   // 「返らない」の主張は道ごと（付ける PUT・外す DELETE）に書く。コツの道は本物の一覧にないので、偽のサーバーで流して確かめる（下の describeNeverProofs）
   ...(['put', 'delete'] as const).flatMap((ev): Row[] => [
     {
       name: `ありえない：生きているコツへの 404（${ev}）`,
       m: { 出来事: [ev], 対象: ['other'], 結果: ['404tip', '404recipe'] },
-      impossible: '返らない：コツが生きていれば、サーバーは 404 を返さない（コツの確認と付け外しは 1 つのトランザクション。api-design-stage3.md の 4 節）。消えていれば対象は「もう消えたコツ」',
+      impossible: '返らない：コツが生きていれば、サーバーは 404 を返さない（コツの確認と付け外しは 1 つのトランザクション。api-design-stage3.md の 4 節）。消えていれば対象は「もう消えたコツ」（時点：対象は、サーバーがこの要求を読んだ時点のコツの状態）',
       never: { road: `${ev === 'put' ? 'PUT' : 'DELETE'} /api/tips/{id}/thanks`, status: [404], when: '他人のコツが生きている', realTest: 'TestNever_ThanksStatuses' },
     },
     {
       name: `ありえない：消えたコツへの 204・403（${ev}）`,
       m: { 出来事: [ev], 対象: ['gone'], 結果: ['204', '403'] },
-      impossible: '返らない：コツがなければ、付けるも外すも 404（自分のコツへの DELETE の 204 は、コツがあるとき）。403 は自分のコツがあるときだけ',
+      impossible: '返らない：コツがなければ、付けるも外すも 404（自分のコツへの DELETE の 204 は、コツがあるとき）。403 は自分のコツがあるときだけ（時点：対象は、サーバーがこの要求を読んだ時点のコツの状態）',
       never: { road: `${ev === 'put' ? 'PUT' : 'DELETE'} /api/tips/{id}/thanks`, status: [204, 403], when: 'コツが消えた', realTest: 'TestNever_ThanksStatuses' },
     },
   ]),
   {
     name: 'ありえない：外すの 403',
     m: { 出来事: ['delete'], 対象: ['other'], 結果: ['403'] },
-    impossible: '返らない：自分のコツへの DELETE は 204 で何も起きない（api-design-stage3.md の 4 節）。サーバーは外すときに 403 を返さない',
+    impossible: '返らない：自分のコツへの DELETE は 204 で何も起きない（api-design-stage3.md の 4 節）。サーバーは外すときに 403 を返さない（時点：対象は、サーバーがこの要求を読んだ時点のコツの状態）',
     never: { road: 'DELETE /api/tips/{id}/thanks', status: [403] },
   },
   // 他人のコツ
@@ -173,7 +173,7 @@ const ROWS: Row[] = withOrder([
 ])
 const label = (c: Cell) => `${c.出来事}×${c.結果}×${c.状況}×${c.対象}×${c.順番}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
-const result = classify(cells, ROWS)
+const result = classify(cells, ROWS, { timed: ['状況', '順番', '対象'] }) // 状況＝送ってから返事までに起きたこと・順番＝読み直しの返事との前後・対象＝サーバーが読んだ時点のコツ
 const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const realCells = cells.filter((c) => !impossible.has(label(c)))
 
@@ -512,7 +512,7 @@ const HEAD_DEL: Record<keyof typeof AXES_DEL, readonly string[]> = {
 const ROWS_DEL: Row[] = withOrder(AXES_DEL.結果.map((r) => ({ name: `消す×${r}`, m: { 結果: [r] } })))
 const labelDel = (c: Cell) => `消す×${c.結果}×${c.状況}×${c.順番}`
 const cellsDel = crossProduct(AXES_DEL as unknown as Record<string, readonly string[]>)
-const resultDel = classify(cellsDel, ROWS_DEL)
+const resultDel = classify(cellsDel, ROWS_DEL, { timed: ['状況', '順番'] }) // 状況＝送ってから返事までに起きたこと・順番＝読み直しの返事との前後
 const impossibleDel = new Set(ROWS_DEL.filter((r) => r.impossible).flatMap((r) => resultDel.byRow.get(r.name)!.map(labelDel)))
 const realDel = cellsDel.filter((c) => !impossibleDel.has(labelDel(c)))
 
@@ -682,14 +682,14 @@ const ROWS_READ: Row[] = [
   {
     name: 'ありえない：先頭から読み直している間に、先頭からを重ねて押す',
     m: { 読み方: ['head', 'moreFailHead'], 状況: ['during_head'] },
-    impossible: '押せない：先頭から読み直している間は「先頭から読み直す」も押せない（2 回押しは 1 回）ので、読み直し中に先頭からを重ねられない（確かめ：「読んでいる間は押せない（aria-disabled）。2 回押しても要求は 1 つ。読み終えたら、また押せる」）',
+    impossible: '押せない：先頭から読み直している間は「先頭から読み直す」も押せない（2 回押しは 1 回）ので、読み直し中に先頭からを重ねられない（時点：先頭からの読み直しを待っている間に、もう 1 本の先頭からを始める操作）（確かめ：「読んでいる間は押せない（aria-disabled）。2 回押しても要求は 1 つ。読み終えたら、また押せる」）',
   },
   // 同じ画面のまま別の人がログイン：製品にない道（3 つの表で同じ理由。LOGIN_IN_PLACE）
   { ...LOGIN_IN_PLACE, name: 'ありえない：同じ画面のまま別の人がログイン（読み進め）' },
 ]
 const labelRead = (c: Cell) => `${c.読み方}×${c.結果}×${c.状況}×${c.順番}`
 const cellsRead = crossProduct(AXES_READ as unknown as Record<string, readonly string[]>)
-const resultRead = classify(cellsRead, ROWS_READ)
+const resultRead = classify(cellsRead, ROWS_READ, { timed: ['状況', '順番'] }) // 状況＝この読み込みを待っている間に起きたこと・順番＝なるほど・消すの成功との前後
 const impossibleRead = new Set(ROWS_READ.filter((r) => r.impossible).flatMap((r) => resultRead.byRow.get(r.name)!.map(labelRead)))
 const realRead = cellsRead.filter((c) => !impossibleRead.has(labelRead(c)))
 

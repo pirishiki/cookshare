@@ -802,3 +802,27 @@ describe.each(MINE_KINDS)('SC103 離れる・人が変わる・タブを替え�
   })
 })
 
+
+// 外す・戻すを送っている間に離れて戻り（A→B→A）、戻った画面の最初の読み込みが、前の画面の外す・戻すより先にサーバーで読まれた
+// （2026-11-28、再レビュー 1 回目の時点の見直しで見つけた。一覧の表で「最初の読み込みの間は外せないので、成功との順番はない」と除いていたが、
+// 成功は前の画面の操作で、戻った画面の読み込みの前後に届く）。届いた順によらず、戻った画面はサーバーと同じ（外した行は出ない・戻した行は出る）
+describe.each(MINE_KINDS)('A→B→A：前の画面の外す・戻すと、戻った画面の最初の読み込みの順番（%s）', (kind) => {
+  it.each(['remove', 'restore'] as const)('%s：戻った画面の読み込みが先に読まれ、そのあと前の画面の成功が届く：戻った画面はサーバーと同じになる', async (op) => {
+    const o = await openWith(kind, 3)
+    const target = o.newest[0]
+    if (op === 'restore') await removeRow(o.ctx, kind, target) // 外してから「戻す」を送る
+    const gate = op === 'remove' ? await pressRemoveHeld(o.ctx, o.w.api, kind, target) : await pressRestoreHeld(o.ctx, o.w.api, kind, target)
+    await o.ctx.router.push(urlOf(o.w.r2))
+    await settle(6)
+    const head = o.w.api.hold(isHeadRead(kind))
+    await o.ctx.router.push(mePath(o.tab))
+    await settle(6)
+    expect(head.pending, '前提：戻った画面の最初の読み込みが止まっている').toBe(1)
+    head.releaseAll() // サーバーはまだ外す・戻すの前（読み込みの中身は前の状態）
+    await settle(8)
+    expect(meRows(o.ctx, o.tab).includes(target), '前提：読み込みの中身は、前の状態').toBe(op === 'remove')
+    gate.release() // 前の画面の成功が、あとから届く
+    await settle(12)
+    expect(meRows(o.ctx, o.tab), 'サーバーと同じ並び（外した行は出ない・戻した行は出る）').toEqual(serverHead(o.w.api, kind, o.w.me))
+  })
+})

@@ -66,7 +66,7 @@ export type GoTestProof = { goTest: string | readonly string[] }
  * Go のテストのソース（全部をつないだ文字）に、その名前のテストがあり、本体（次の func まで）に欄の名前・道のメソッドがあるか。純粋な関数。
  * method を渡すと、本体に DELETE などの文字があるかも見る（ほかの道のテストを指していないか。部品で送るテストは、道の名前の文字を本体に置く）
  */
-export function goTestProblems(src: string, name: string, field: string | undefined, method?: string): string[] {
+export function goTestProblems(src: string, name: string, field: string | undefined, method?: string, statuses?: readonly number[]): string[] {
   const head = `func ${name}(t *testing.T) {`
   const i = src.indexOf(head)
   if (i < 0) return [`Go のテスト ${name} がない`]
@@ -76,6 +76,10 @@ export function goTestProblems(src: string, name: string, field: string | undefi
   const p: string[] = []
   if (field && !body.includes(`"${field}"`)) p.push(`Go のテスト ${name} の本体に、欄「${field}」がない`)
   if (method && !body.includes(method)) p.push(`Go のテスト ${name} の本体に、メソッド「${method}」がない`)
+  // 主張した状態（返らないはずの 404 など）の数字が本体にあるか（2026-11-28、再レビュー 1 回目の F7：名前とメソッドだけでは、中身が空に近くても通った）。
+  // コメントの中の数字は数えない（// のあとを外して見る）
+  const code = body.replace(/\/\/[^\n]*/g, '')
+  for (const s of statuses ?? []) if (!new RegExp(`(?<![0-9])${s}(?![0-9])`).test(code)) p.push(`Go のテスト ${name} の本体（コメントを除く）に、状態「${s}」がない`)
   return p
 }
 
@@ -105,7 +109,7 @@ export function describeNeverProofs(title: string, rows: Row[], proofs: Record<s
       const bad = fakeRows.flatMap((r) => {
         const nv = r.never!
         const names = nv.realTest === undefined ? [] : typeof nv.realTest === 'string' ? [nv.realTest] : nv.realTest
-        return names.flatMap((n) => goTestProblems(src, n, nv.field, nv.road.split(' ')[0]))
+        return names.flatMap((n) => goTestProblems(src, n, nv.field, nv.road.split(' ')[0], nv.field ? undefined : nv.status))
       })
       expect(bad).toEqual([])
     })
@@ -119,7 +123,7 @@ export function describeNeverProofs(title: string, rows: Row[], proofs: Record<s
         it(`${name}：${nv.road}${nv.field ? `（fields.${nv.field}）` : ''} は、本物のサーバーの ${names.join('・')} で確かめる`, () => {
           const src = backendTestSources()
           const method = nv.road.split(' ')[0]
-          expect(names.flatMap((n) => goTestProblems(src, n, nv.field, method))).toEqual([])
+          expect(names.flatMap((n) => goTestProblems(src, n, nv.field, method, nv.field ? undefined : nv.status))).toEqual([])
         })
         continue
       }

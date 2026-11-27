@@ -712,7 +712,11 @@ func TestMine_MR24_FullStorageDoesNotBlockMarks(t *testing.T) {
 			if ids, _, _, _ := e.mrReadAll(t, k, e.a.access); !idsEqual(ids, []int64{e.r}) {
 				t.Errorf("満杯のとき、付けたものを読めない（%v）", ids)
 			}
-			mrNoBody(t, e.mrMark(k, "DELETE", e.a.access, e.r))
+			del := e.mrMark(k, "DELETE", e.a.access, e.r)
+			if del.Code == 429 { // 画面の表の「外すの 429 は返らない」の確かめ（mine-remove-matrix.test.ts）。満杯でも上限で断らない
+				t.Errorf("満杯のとき、外すが 429 になった")
+			}
+			mrNoBody(t, del)
 			if e.mrRows(t, k, e.a.id) != 0 {
 				t.Errorf("満杯のとき、外せない")
 			}

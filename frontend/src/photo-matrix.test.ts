@@ -112,7 +112,7 @@ const rowsOf = (results: readonly string[]): Row[] => [
   {
     name: '入り直した札切れ × 別の人・ログアウト',
     m: { 結果: ['401relogin'], 状況: ['changed', 'logout'] },
-    impossible: '定義上ない：「入り直した」は、返事が届く前に同じ人がもう一度ログインした状況なので、別の人に変わった・ログアウトしたままの状況とは両立しない',
+    impossible: '定義上ない：「入り直した」は、返事が届く前に同じ人がもう一度ログインした状況なので、別の人に変わった・ログアウトしたままの状況とは両立しない（時点：状況は、返事が届いた時点の人。入り直したは、その時点に同じ人がログインしていること）',
   },
   { name: '流す：入り直した札切れ（この画面・離れたあと）', m: { 結果: ['401relogin'], 状況: ['here', 'left'] } },
   { name: '流す：ほかの結果（どの状況でも）', m: { 結果: results.filter((r) => r !== '401relogin') } },
@@ -121,7 +121,7 @@ const cellsOf = (results: readonly string[]) =>
   crossProduct({ 結果: results, 状況: SITUATIONS }).map((c) => c as { 結果: string; 状況: Situation })
 const runCells = (results: readonly string[]) => {
   const rows = rowsOf(results)
-  const r = classify(cellsOf(results), rows)
+  const r = classify(cellsOf(results), rows, { timed: ['状況'] }) // 状況＝返事が届く時点の状況
   if (r.unmatched.length || r.multi.length || r.unusedRows.length) throw new Error(`写真の表の行がマスをちょうど 1 回ずつ覆っていない：${JSON.stringify(r)}`)
   return rows.filter((x) => !x.impossible).flatMap((x) => r.byRow.get(x.name)!) as { 結果: string; 状況: Situation }[]
 }

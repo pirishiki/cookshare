@@ -12,6 +12,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useCookShare } from '../context'
+import { announceMineChanged, mineChangedKey, mineChangedSignals } from '../mineChanged'
 import { ApiError, SessionExpiredError } from '../session'
 import { isLimitError } from '../saveError'
 import { focusAfter, focusLost, focusQuietly, takeFocusTicket, type FocusTicket } from '../focus'
@@ -378,6 +379,22 @@ function start() {
 watch(() => props.active, (a) => a && start(), { immediate: true })
 
 /**
+ * 外れた画面（A→B→A の前の画面）の外す・戻すが成功した合図（mineChanged.ts）：同じタブ・いまの人の一覧なら、先頭から読み直す。
+ * 最初の読み込みが、その外す・戻すより先にサーバーで読まれていると、外した行が残る・戻した行が出ないため。
+ * 読み込み中に合図が来ても読み直す（loadHead が世代を進めるので、前の読み込みの返事は捨てられる）。まだ見せていないタブは、見せたときに読むので何もしない
+ */
+watch(
+  () => {
+    const u = me()
+    return u === null ? 0 : (mineChangedSignals(cs)[mineChangedKey(tab, u)] ?? 0)
+  },
+  (now, before) => {
+    if (!alive || !started.value || now === 0 || now === before) return
+    void loadHead()
+  },
+)
+
+/**
  * 人が変わった（ログアウト・別の人のログイン）：前の人の行・一言・送っている印を、いまの人の画面に出さない。
  * ログアウトしただけなら読み直さない（ログインが要る画面なので、ヘッダーが一覧へ移す。読み直すと「もう一度ログインしてください」が出る）。
  * 別の人がログインしたなら、その人で先頭から読み直す（読み直しの返事が届くまで、前の人の行は出さない）
@@ -514,8 +531,12 @@ async function remove(row: Row) {
   const focusTicket = takeFocusTicket()
   try {
     await cs.session.call(REMOVE_METHOD, changePath(row.id), { auth: true })
-    // 離れた・人が変わったあとの成功は、いまの画面に混ぜない（離れた先にも一言を出さない。反映は消えない）
-    if (judgeReply(ticket, loadNow()) !== 'use') return
+    // 離れた・人が変わったあとの成功は、いまの画面に混ぜない（離れた先にも一言を出さない。反映は消えない）。
+    // 離れていたら、同じタブの新しい画面（A→B→A で戻った画面）に、一覧が変わったことを知らせる（mineChanged.ts）
+    if (judgeReply(ticket, loadNow()) !== 'use') {
+      if (!alive) announceMineChanged(cs, tab, userId)
+      return
+    }
     await dropRow(row, removedText(row.title), true, focusTicket)
   } catch (e) {
     const f = judgeFailure(e, ticket)
@@ -526,6 +547,7 @@ async function remove(row: Row) {
     }
     if (!f.here) {
       cs.flash.show(f.what === 'limit' ? f.detail : leftMessage(f.what === 'gone' ? 'gone' : 'unsure', row.title), 'error')
+      if (f.what === 'gone') announceMineChanged(cs, tab, userId) // 404 も「行がない」と確定した（戻った画面に残っていれば外す）
     } else if (f.what === 'gone') {
       // レシピ（リベンジ待ちでは記録）が消えていた：行を外して一言（戻すは出さない）。404 も「成功が確定した」に数える（古い一覧の返事を捨てて読み直し直す）
       await dropRow(row, GONE_TEXT, false, focusTicket)
@@ -556,7 +578,10 @@ async function restore(id: number) {
   const focusTicket = takeFocusTicket()
   try {
     await cs.session.call(RESTORE_METHOD, changePath(id), { auth: true })
-    if (judgeReply(ticket, loadNow()) !== 'use') return
+    if (judgeReply(ticket, loadNow()) !== 'use') {
+      if (!alive) announceMineChanged(cs, tab, userId) // 外す（上）と同じ。戻した行を、戻った画面に出す
+      return
+    }
     dropNote(id)
     successSeq++
     // 付け直しで日時が新しくなり先頭へ移るので、一覧を先頭から読み直す（読み進めた分は閉じる）
@@ -571,6 +596,7 @@ async function restore(id: number) {
     }
     if (!f.here) {
       cs.flash.show(f.what === 'limit' ? f.detail : leftMessage(f.what === 'gone' ? 'gone' : 'unsure', note.title), 'error')
+      if (f.what === 'gone') announceMineChanged(cs, tab, userId) // 戻す前に消えていた：戻った画面の先頭の中身も変わっている
     } else if (f.what === 'gone') {
       // 外したレシピ（リベンジ待ちでは記録）が、戻す前に消された：「外しました」の文を置きかえ、戻すは消す
       setNote({ id, title: note.title, base: GONE_TEXT, restorable: false })

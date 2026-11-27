@@ -77,8 +77,8 @@ function withOrder(rows: Row[]): Row[] {
       : [
           { name: `${r.name}×読み直さない`, m: { ...r.m, 状況: PLAIN, 順番: ['none'] } },
           { name: `${r.name}×読み直した`, m: { ...r.m, 状況: ['reread'], 順番: ['before', 'after'] } },
-          { name: `ありえない：${r.name}×読み直さないのに順番`, m: { ...r.m, 状況: PLAIN, 順番: ['before', 'after'] }, impossible: '定義上ない：読み直していない状況には、読み直しの返事がないので、前・あとの順番がない' },
-          { name: `ありえない：${r.name}×読み直したのに順番なし`, m: { ...r.m, 状況: ['reread'], 順番: ['none'] }, impossible: '定義上ない：読み直した状況には、読み直しの返事が必ずあり、外す・戻すの返事の前か・あとかのどちらか' },
+          { name: `ありえない：${r.name}×読み直さないのに順番`, m: { ...r.m, 状況: PLAIN, 順番: ['before', 'after'] }, impossible: '定義上ない：読み直していない状況には、読み直しの返事がないので、前・あとの順番がない（時点：状況は、送ってから返事が届くまでの間に起きたこと。その間に読み直していなければ、比べる返事がない）' },
+          { name: `ありえない：${r.name}×読み直したのに順番なし`, m: { ...r.m, 状況: ['reread'], 順番: ['none'] }, impossible: '定義上ない：読み直した状況には、読み直しの返事が必ずあり、外す・戻すの返事の前か・あとかのどちらか（時点：順番は、送っている間に出した読み直しの返事が届いた時点と、この返事が届いた時点の前後。読み直しの失敗も返事として数える）' },
         ],
   )
 }
@@ -96,12 +96,12 @@ const ROWS: Row[] = withOrder([
   {
     name: 'ありえない：外す×外したレシピが戻す前に消された',
     m: { 出来事: ['remove'], 対象: ['gone'], 結果: ['204', 'unsure', '404', '401r', '401n'] },
-    impossible: '定義上ない：対象「外したレシピが、戻す前に消された」は戻すの対象（戻す：404）。外すには「戻す前」がない（外すでレシピが消えていれば、自分の行（普通）への 404）',
+    impossible: '定義上ない：対象「外したレシピが、戻す前に消された」は戻すの対象（戻す：404）。外すには「戻す前」がない（外すでレシピが消えていれば、自分の行（普通）への 404）（時点：対象は、サーバーがこの要求を読んだ時点のレシピと行の状態）',
   },
   {
     name: 'ありえない：戻す×別のタブで先に外されていた',
     m: { 出来事: ['restore'], 対象: ['first'] },
-    impossible: '定義上ない：対象「別のタブで先に外されていた（外す：204 で同じ状態）」は外すの対象。戻すにはない',
+    impossible: '定義上ない：対象「別のタブで先に外されていた（外す：204 で同じ状態）」は外すの対象。戻すにはない（時点：対象は、サーバーがこの要求を読んだ時点のレシピと行の状態）',
   },
   ...(['staples', 'wants'] as const).flatMap((tab): Row[] => {
     const road = `PUT /api/recipes/{id}/${tab === 'staples' ? 'staple' : 'want'}`
@@ -109,13 +109,13 @@ const ROWS: Row[] = withOrder([
       {
         name: `ありえない：戻す×自分の行（普通）×404（${tab}）`,
         m: { タブ: [tab], 出来事: ['restore'], 対象: ['own'], 結果: ['404'] },
-        impossible: '返らない：レシピが生きていれば、戻す（PUT）は 404 を返さない。消えていれば、対象は「外したレシピが、戻す前に消された」になる',
+        impossible: '返らない：レシピが生きていれば、戻す（PUT）は 404 を返さない。消えていれば、対象は「外したレシピが、戻す前に消された」になる（時点：対象は、サーバーがこの要求を読んだ時点のレシピと行の状態）',
         never: { road, status: [404], when: 'レシピが生きている', realTest: 'TestNever_MineRestoreStatuses' },
       },
       {
         name: `ありえない：戻す×外したレシピが戻す前に消された×204・429（${tab}）`,
         m: { タブ: [tab], 出来事: ['restore'], 対象: ['gone'], 結果: ['204', '429'] },
-        impossible: '返らない：消えたレシピへの戻すは、204・429 にならない（レシピの確認が先で 404）',
+        impossible: '返らない：消えたレシピへの戻すは、204・429 にならない（レシピの確認が先で 404）（時点：対象は、サーバーがこの要求を読んだ時点のレシピと行の状態）',
         never: { road, status: [204, 429], when: 'レシピが消えた（上限の数まで付けてある）', realTest: 'TestNever_MineRestoreStatuses' },
       },
     ]
@@ -128,7 +128,7 @@ const ROWS: Row[] = withOrder([
 ])
 const label = (c: Cell) => `${c.タブ}×${c.出来事}×${c.結果}×${c.状況}×${c.順番}×${c.対象}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
-const result = classify(cells, ROWS)
+const result = classify(cells, ROWS, { timed: ['状況', '順番', '対象'] }) // 状況＝送ってから返事までに起きたこと・順番＝読み直しの返事との前後・対象＝サーバーが読んだ時点の状態
 const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const realCells = cells.filter((c) => !impossible.has(label(c)))
 /** 実行の単位：1 マスが 1 回の実行（順番の軸が設計書に入ったので、マスと実行は同じ数） */

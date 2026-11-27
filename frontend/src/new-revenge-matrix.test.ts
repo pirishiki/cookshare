@@ -83,54 +83,54 @@ const row = (name: string, クエリ: string[], 親: string[], 状況: string[],
   ...extra,
 })
 const without = (xs: string[], ...ys: string[]) => xs.filter((x) => !ys.includes(x))
-const NO_FORM = '押せない：親が読めない画面には入力欄がなく、投稿・離れる・「新しいレシピとして投稿する」などの操作がない（確かめ：「FA3: ?parent= が読めない・親が見つからない・読み込みに失敗」）'
+const NO_FORM = '押せない：親が読めない画面には入力欄がなく、投稿・離れる・「新しいレシピとして投稿する」などの操作がない（時点：親は、画面を開いたときに読んだ結果。読めなかった画面は、そのあともずっと入力欄がない）（確かめ：「FA3: ?parent= が読めない・親が見つからない・読み込みに失敗」）'
 const NOT_RESTORED =
-  '定義上ない：状況「預かりから戻した」「預かりの番号と URL の番号がちがう」は、預かりを戻すときの状況。預かりができるのは、結果が分からない失敗（200 の送り直しの道もふくむ）と札切れ（401）だけ'
-const NO_BAND_FOR_REVENGE_OFF = '押せない：`revenge` を使わない開き方（読めない・parent だけ）は revengeOf を持たないので、「アレンジ版として投稿する」の帯もボタンもない（確かめ：「帯のボタンが出るのは決まった結果だけ」）'
-const NO_REVENGE_FIELD = '返らない：`revenge` を無視する開き方は `revengeOf` を送らないので、`fields.revengeOf` の 400・404 が返らず、その帯も出ない（表の下の注のとおり）'
+  '定義上ない：状況「預かりから戻した」「預かりの番号と URL の番号がちがう」は、預かりを戻すときの状況。預かりができるのは、結果が分からない失敗（200 の送り直しの道もふくむ）と札切れ（401）だけ（時点：結果は、預かりができた前の送信の結果。戻すのは、その結果のあとに開き直したとき）'
+const NO_BAND_FOR_REVENGE_OFF = '押せない：`revenge` を使わない開き方（読めない・parent だけ）は revengeOf を持たないので、「アレンジ版として投稿する」の帯もボタンもない（時点：開き方は URL で決まり、開いてから変わらない。帯は返事のあとに出るが、この開き方では、どの返事のあとにも出ない）（確かめ：「帯のボタンは、決まった結果のあとにだけ出る」）'
+const NO_REVENGE_FIELD = '返らない：`revenge` を無視する開き方は `revengeOf` を送らないので、`fields.revengeOf` の 400・404 が返らず、その帯も出ない（表の下の注のとおり）（時点：開き方は開いてから変わらないので、どの時点に送っても revengeOf を持たない）'
 const IGN_REV: Partial<Row> = { impossible: NO_REVENGE_FIELD, never: { road: ROAD, status: [400, 404], field: 'revengeOf', when: 'revengeOf を送らない' } }
 const ROWS: Row[] = [
   // ---- ありえない（理由つき。ありえないマスは実行しない）
-  row('ありえない：parent なし×親の読み込み', NOP, BAD, AXES.状況 as unknown as string[], R_ALL, { impossible: '定義上ない：`parent` がないときは親を読まない（ふつうの投稿画面が開く）。親の 404・失敗がない' }),
+  row('ありえない：parent なし×親の読み込み', NOP, BAD, AXES.状況 as unknown as string[], R_ALL, { impossible: '定義上ない：`parent` がないときは親を読まない（ふつうの投稿画面が開く）。親の 404・失敗がない（時点：親は開いたときにだけ読む。parent がない画面は、どの時点にも親を読まない）' }),
   row('ありえない：親が読めない×投稿', PARQ, BAD, ['plain'], R_POST, { impossible: NO_FORM }),
   row('ありえない：親が読めない×離れる・帯のボタン', PARQ, BAD, ['left', 'asNew', 'asArrange'], R_ALL, { impossible: NO_FORM }),
   row('ありえない：親が読めない×「アレンジ版として」', PARQ, BAD, NEW2, R_ALL, { impossible: NO_FORM }),
   row('ありえない：親が読めない×預かりから戻した×預かりのない結果', PARQ, BAD, ['restored'], NON_PEND, { impossible: NOT_RESTORED }),
-  row('ありえない：親あり×親が読める×離れる×投稿しない', PARQ, OK, ['left'], ['none'], { impossible: '定義上ない：離れるのは「送っている間」の状況なので、投稿しない結果では起きない' }),
+  row('ありえない：親あり×親が読める×離れる×投稿しない', PARQ, OK, ['left'], ['none'], { impossible: '定義上ない：離れるのは「送っている間」の状況なので、投稿しない結果では起きない（時点：状況「離れた」は、送ってから返事が届くまでに離れたこと。送っていなければ、その間がない）' }),
   row('ありえない：親あり×親が読める×預かりから戻した×預かりのない結果', PARQ, OK, ['restored'], NON_PEND, { impossible: NOT_RESTORED }),
   row('ありえない：親あり×親が読める×「新しいレシピとして」の帯が出ない結果', PARQ, OK, ['asNew'], without(R_ALL, '404', '400parent'), {
-    impossible: '押せない：「新しいレシピとして投稿する」が出るのは、親の 404 の帯・親の欄の 400 の帯・世代の上限のとき（screen-design-arrange.md の 3 節）。ほかの結果には、押す所がない（確かめ：「帯のボタンが出るのは決まった結果だけ」）',
+    impossible: '押せない：「新しいレシピとして投稿する」が出るのは、親の 404 の帯・親の欄の 400 の帯・世代の上限のとき（screen-design-arrange.md の 3 節）。ほかの結果には、押す所がない（時点：帯のボタンは、その返事が届いたあとにだけ出る。状況「押した」は、その返事のあと）（確かめ：「帯のボタンは、決まった結果のあとにだけ出る」）',
   }),
   row('ありえない：親あり×親が読める×「アレンジ版として」の帯が出ない結果', PARQ, OK, ['asArrange'], without(R_ALL, '400rev'), {
-    impossible: '押せない：「アレンジ版として投稿する」が出るのは 400 `fields.revengeOf` の帯だけ（G5）。ほかの結果には、押す所がない（確かめ：「帯のボタンが出るのは決まった結果だけ」）',
+    impossible: '押せない：「アレンジ版として投稿する」が出るのは 400 `fields.revengeOf` の帯だけ（G5）。ほかの結果には、押す所がない（時点：帯のボタンは、その返事が届いたあとにだけ出る。状況「押した」は、その返事のあと）（確かめ：「帯のボタンは、決まった結果のあとにだけ出る」）',
   }),
   row('ありえない：revenge を送らない開き方×400 revengeOf', IGN, OK, ['plain', 'left', 'asArrange', 'changed'], ['400rev'], IGN_REV),
   row('ありえない：revenge を送らない開き方×親が読めない×人が変わった×400 revengeOf', IGN, BAD, ['changed'], ['400rev'], IGN_REV),
   row('ありえない：revenge を使わない×「アレンジ版として」', IGN, OK, NEW2, R_ALL, { impossible: NO_BAND_FOR_REVENGE_OFF }),
   row('ありえない：parent なし×revengeOf の 400・404', NOP, OK, ['plain', 'left', 'changed'], ['400rev'], {
-    impossible: '返らない：`parent` がない投稿は `revengeOf` を送らないので、`fields.revengeOf` の 400・404 が返らない',
+    impossible: '返らない：`parent` がない投稿は `revengeOf` を送らないので、`fields.revengeOf` の 400・404 が返らない（時点：parent がない画面は開いてから変わらず、どの時点に送っても、その欄を持たない）',
     never: { road: ROAD, status: [400, 404], field: 'revengeOf', when: 'parent も revengeOf も送らない' },
   }),
   row('ありえない：parent なし×親の欄の 400・親の 404', NOP, OK, ['plain', 'left', 'changed'], ['400parent', '404'], {
-    impossible: '返らない：`parent` がない投稿は親の欄を送らないので、`fields.parentRecipeId` の 400・404 が返らない',
+    impossible: '返らない：`parent` がない投稿は親の欄を送らないので、`fields.parentRecipeId` の 400・404 が返らない（時点：parent がない画面は開いてから変わらず、どの時点に送っても、その欄を持たない）',
     never: { road: ROAD, status: [400, 404], field: 'parentRecipeId', when: 'parent も revengeOf も送らない' },
   }),
-  row('ありえない：parent なし×離れる×投稿しない', NOP, OK, ['left'], ['none'], { impossible: '定義上ない：離れるのは「送っている間」の状況なので、投稿しない結果では起きない' }),
+  row('ありえない：parent なし×離れる×投稿しない', NOP, OK, ['left'], ['none'], { impossible: '定義上ない：離れるのは「送っている間」の状況なので、投稿しない結果では起きない（時点：状況「離れた」は、送ってから返事が届くまでに離れたこと。送っていなければ、その間がない）' }),
   row('ありえない：parent なし×預かりから戻した×預かりのない結果', NOP, OK, ['restored'], NON_PEND, { impossible: NOT_RESTORED }),
-  row('ありえない：parent なし×帯のボタン', NOP, OK, ['asNew', 'asArrange'], R_ALL, { impossible: '押せない：`parent` がない画面は、親の欄がなく、親の帯もない（「新しいレシピとして」「アレンジ版として」のボタンがない）（確かめ：「対照：parent なしの /recipes/new は今までの投稿画面（帯なし・空の入力欄）」・「帯のボタンが出るのは決まった結果だけ」）' }),
+  row('ありえない：parent なし×帯のボタン', NOP, OK, ['asNew', 'asArrange'], R_ALL, { impossible: '押せない：`parent` がない画面は、親の欄がなく、親の帯もない（「新しいレシピとして」「アレンジ版として」のボタンがない）（時点：parent がない画面は開いてから変わらず、どの返事のあとにも親の帯が出ない）（確かめ：「対照：parent なしの /recipes/new は今までの投稿画面（帯なし・空の入力欄）」・「帯のボタンは、決まった結果のあとにだけ出る」）' }),
   row('ありえない：parent なし×預かりの番号がちがう', NOP, OK, ['mismatch'], R_ALL, {
     impossible:
-      '定義上ない：`parent` がない画面は、親のある預かり（revengeOf を持つもの）を戻さない（views/NewView.vue の isMine：URL の parent が同じ画面の預かりだけ。決めたこと 9）ので、番号を比べる預かりがない',
+      '定義上ない：`parent` がない画面は、親のある預かり（revengeOf を持つもの）を戻さない（views/NewView.vue の isMine：URL の parent が同じ画面の預かりだけ。決めたこと 9）ので、番号を比べる預かりがない（時点：預かりを戻すのは開いたとき。parent がない画面は、その時点で親のある預かりを選ばない）',
   }),
-  row('ありえない：parent なし×「アレンジ版として」のあと', NOP, OK, NEW2, R_ALL, { impossible: '押せない：`parent` がない画面には「アレンジ版として投稿する」の帯がない（確かめ：「対照：parent なしの /recipes/new は今までの投稿画面（帯なし・空の入力欄）」・「帯のボタンが出るのは決まった結果だけ」）' }),
+  row('ありえない：parent なし×「アレンジ版として」のあと', NOP, OK, NEW2, R_ALL, { impossible: '押せない：`parent` がない画面には「アレンジ版として投稿する」の帯がない（時点：parent がない画面は開いてから変わらず、どの返事のあとにも、この帯が出ない）（確かめ：「対照：parent なしの /recipes/new は今までの投稿画面（帯なし・空の入力欄）」・「帯のボタンは、決まった結果のあとにだけ出る」）' }),
   row('ありえない：預かりのない結果×番号がちがう', P2, ALL_P, ['mismatch'], NON_PEND, { impossible: NOT_RESTORED }),
   row('ありえない：revenge を使わない×預かりのない結果×番号がちがう', IGN, ALL_P, ['mismatch'], NON_PEND, { impossible: NOT_RESTORED }),
   row('ありえない：入力が足りなくて送れなかった×投稿しない以外', P2, OK, ['asArrangeShort'], without(R_ALL, 'none'), {
-    impossible: '定義上ない：「入力が足りなくて送れなかった」は何も送らない状況（結果は「投稿しない」だけ）',
+    impossible: '定義上ない：「入力が足りなくて送れなかった」は何も送らない状況（結果は「投稿しない」だけ）（時点：状況は、押したあとに何も送っていないこと）',
   }),
-  row('ありえない：「アレンジ版として」のあと×投稿しない', P2, OK, ['asArrange2'], ['none'], { impossible: '定義上ない：「アレンジ版として投稿する」を押したあとの 2 回目の投稿の状況なので、投稿がある' }),
+  row('ありえない：「アレンジ版として」のあと×投稿しない', P2, OK, ['asArrange2'], ['none'], { impossible: '定義上ない：「アレンジ版として投稿する」を押したあとの 2 回目の投稿の状況なので、投稿がある（時点：状況は、「アレンジ版として投稿する」を押したあとの 2 回目の送信）' }),
   row('ありえない：「アレンジ版として」のあと×revengeOf の 400', P2, OK, ['asArrange2'], ['400rev'], {
-    impossible: '返らない：押したあとの 2 回目は revengeOf を外して送るので、`fields.revengeOf` の 400・404 は返らない',
+    impossible: '返らない：押したあとの 2 回目は revengeOf を外して送るので、`fields.revengeOf` の 400・404 は返らない（時点：押したあとの 2 回目の送信のとき）',
     never: { road: ROAD, status: [400, 404], field: 'revengeOf', when: '「アレンジ版として」のあと（revengeOf を外して送る）' },
   }),
   // ---- ある（1 マスずつ画面で実行する）
@@ -159,7 +159,7 @@ const ROWS: Row[] = [
 ]
 const label = (c: Cell) => `${c.クエリ}×親${c.親}×${c.結果}×${c.状況}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
-const result = classify(cells, ROWS)
+const result = classify(cells, ROWS, { timed: ['状況'] }) // 状況＝送っている間に起きたこと（離れた・人が変わった）と、返事のあとの操作（帯のボタン・預かりから戻した）
 const rowByName = new Map(ROWS.map((r) => [r.name, r]))
 const cellsOf = (kind: 'impossible' | 'real') => ROWS.filter((r) => (kind === 'impossible' ? !!r.impossible : !r.impossible)).flatMap((r) => result.byRow.get(r.name)!)
 const realCells = cellsOf('real')
@@ -934,5 +934,29 @@ describe('全マスの表：実行するマスを 1 つずつ画面で確かめ�
   })
   it.each(runs.map((c) => [label(c), c] as const))('%s', async (_name, c) => {
     await assertCell(c)
+  })
+})
+
+// 表の「押せない：帯のボタンは決まった結果だけに出る」の行の確かめを、表の外に独立して置く（2026-11-28、再レビュー 1 回目の F6：
+// 前は表自身の題を指していた。表は除いたマスを流さないので、除いた理由の確かめにならない）。
+// 軸：開き方 5 × 投稿の結果 8（投稿しないを除く）。サーバーが返さない組（revenge を使わない開き方の 400 revengeOf・parent なしの親の 400／404 と
+// 400 revengeOf）は、表の「返らない」の行が本物のサーバーで確かめるので、ここでは送らない（理由は下の reachable）
+describe('帯のボタンは、決まった結果のあとにだけ出る（押せないの確かめ）', () => {
+  const reachable = (q: string, r: string) => {
+    if (r === '400rev' && !isActive(q as Q)) return false // revengeOf を送らない開き方は、その 400 が返らない
+    if (NOP.includes(q) && (r === '400parent' || r === '404')) return false // parent がない投稿は、親の欄の 400・親の 404 が返らない
+    return true
+  }
+  const cells = AXES.クエリ.flatMap((q) => R_POST.filter((r) => reachable(q, r)).map((r) => ({ q, r })))
+  it('流す組は 35（ちょうど。5 × 8 から、返らない 5 組＝revenge を使わない 3 つの開き方 × 400 revengeOf と、parent なし × 親の欄の 400・親の 404 を除く）', () => expect(cells).toHaveLength(35))
+  it.each(cells.map((c) => [`${c.q}×${c.r}`, c] as const))('%s', async (_n, c) => {
+    const w = world()
+    const ctx = await openAt(w, urlFor(c.q as Q, w.parent.id), 'ok')
+    await ctx.fill(EDITED)
+    arm(w.api, c.r, undefined)
+    await ctx.press('投稿する')
+    await settle(4)
+    expect(ctx.find(REV.AS_ARRANGE) !== null, '「アレンジ版として投稿する」は 400 fields.revengeOf のあとだけ').toBe(c.r === '400rev')
+    expect(ctx.find(REV.AS_NEW) !== null, '「新しいレシピとして投稿する」は親の 404・親の欄の 400 のあとだけ').toBe(c.r === '400parent' || c.r === '404')
   })
 })

@@ -104,7 +104,8 @@ export function createMineToggle(o: MineToggleOptions) {
   const me = () => cs.session.state.user?.id ?? null
   /** 持ち主が外れた（別のレシピへ移った・画面を離れた）か。外れたあとの返事は、いまの画面に混ぜず、移った先に一言だけ出す */
   let alive = true
-  const key = `${kind}:${recipeId}`
+  // 送信中の記録の名前は、種類・レシピ・人の組（2026-11-28、再レビュー 1 回目の F2：人がないと、別の人の押下が前の人の記録を上書きする）
+  const keyOf = (user: number) => `${kind}:${recipeId}:${user}`
 
   // 押した結果は、押した人の番号つきで持つ（いまの人のものだけを見せる。人が変わったあとに、前の人の押した状態・送っている印・帯を出さない）。
   // 値は shallowRef：中の印（mark）を === で比べるので、reactive の包み（proxy）にしない
@@ -161,8 +162,11 @@ export function createMineToggle(o: MineToggleOptions) {
 
   // 作り直す前に送っていた同じ操作があれば、それが終わるまで押せなくし、終わったら結果に合わせる（A→B→A）。
   // GET を送ったあとに終わっていれば、その結果に合わせる（judgeToggleStart）
-  const before = inflightOf(cs).get(key)
-  const start = judgeToggleStart(before, me(), o.loadedAt)
+  const meNow = me()
+  const before = meNow === null ? undefined : inflightOf(cs).get(keyOf(meNow))
+  const start = judgeToggleStart(before, meNow, o.loadedAt)
+  // 読み込みより前に終わった記録は、もう役目がない（このあとの読み込みは、その結果を知っている）ので捨てる（記録が増え続けない）
+  if (meNow !== null && before && start.kind === 'loaded' && before.endedAt !== null && before.endedAt < o.loadedAt) inflightOf(cs).delete(keyOf(meNow))
   if (start.kind === 'ended') {
     override.value = { user: before!.user, on: start.on }
     void reread(before!.user) // GET の数も、付け外しより前に読んだものかもしれない
@@ -199,7 +203,7 @@ export function createMineToggle(o: MineToggleOptions) {
     // アプリ全体に「送っている最中」を覚える（作り直した部品が見る）
     let settleDone!: (on: boolean | null) => void
     const entry: Inflight = { user, done: new Promise((r) => (settleDone = r)), endedAt: null, result: null }
-    inflightOf(cs).set(key, entry)
+    inflightOf(cs).set(keyOf(user), entry)
     let result: boolean | null = null
     try {
       await cs.session.call(putting ? 'PUT' : 'DELETE', `/api/recipes/${recipeId}/${kind}`, { auth: true })

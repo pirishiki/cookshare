@@ -3,7 +3,7 @@
 // なぜ要るか：「ありえない」で除いたマスは流さないので、除きすぎると、起きるマスが黙って確かめられない（3-4 で 2 回。review-findings の「除きすぎ」の型）。
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
-import { checkNever, checkNeverReal, impossibleProblems, classify, crossProduct, proofMismatch, reasonProblems, seenOf, sweepImpossibleSource, testTitles, type Row } from './testing/matrixRows'
+import { checkNever, checkNeverReal, impossibleProblems, classify, crossProduct, proofMismatch, reasonProblems, seenOf, sweepImpossibleSource, testTitles, timedProblems, type Row } from './testing/matrixRows'
 import { goTestProblems, loadRoadStatuses, loadRoadStatusesWhen } from './testing/neverProofs'
 
 const roads = {
@@ -14,8 +14,8 @@ const roads = {
 describe('impossibleProblems（ありえない行の理由の形）', () => {
   const ok: Row[] = [
     { name: 'ふつうの行', m: {} },
-    { name: '押せない', m: {}, impossible: '押せない：送っている間は「コメントする」を押せない（確かめ：「2 回押し」）' },
-    { name: '製品にない道', m: {}, impossible: '製品にない道：同じ画面のままログインする道がない（確かめ：「ログイン画面」・「離れた」）' },
+    { name: '押せない', m: {}, impossible: '押せない：送っている間は「コメントする」を押せない（確かめ：「2 回押しは 1 回だけ送る」）' },
+    { name: '製品にない道', m: {}, impossible: '製品にない道：同じ画面のままログインする道がない（確かめ：「ログイン画面へ移る場面」・「離れた先に一言を出す」）' },
     { name: '定義上ない', m: {}, impossible: '定義上ない：読み直していない状況には、読み直しの返事がない' },
     { name: '返らない', m: {}, impossible: '返らない：書く道は 403・204 を返さない', never: { road: 'POST /api/recipes/{id}/comments', status: [403, 204] } },
   ]
@@ -47,8 +47,21 @@ describe('impossibleProblems（ありえない行の理由の形）', () => {
   })
   it('classify は、理由の形が悪い行があると例外で止まる（classify を通る表は、全部この検査を通る）', () => {
     const axes = { x: ['a', 'b'] }
-    expect(() => classify(crossProduct(axes), [{ name: 'a', m: { x: ['a'] } }, { name: 'b', m: { x: ['b'] }, impossible: '理由' }])).toThrow('種類')
-    expect(() => classify(crossProduct(axes), [{ name: 'a', m: { x: ['a'] } }, { name: 'b', m: { x: ['b'] }, impossible: '押せない：b は押すボタンがない（確かめ：「b」）' }])).not.toThrow()
+    expect(() => classify(crossProduct(axes), [{ name: 'a', m: { x: ['a'] } }, { name: 'b', m: { x: ['b'] }, impossible: '理由' }], { timed: [] })).toThrow('種類')
+    expect(() => classify(crossProduct(axes), [{ name: 'a', m: { x: ['a'] } }, { name: 'b', m: { x: ['b'] }, impossible: '押せない：b は押すボタンがない（確かめ：「b は押すボタンがない場面」）' }], { timed: [] })).not.toThrow()
+  })
+  it('時点の軸（2026-11-28 の F1）：時点の入る軸に触れて除く行は「（時点：…）」がないと止まる。触れない行・時点を書いた行は通る。表にない軸を時点にすると止まる', () => {
+    const axes = { 状況: ['here', 'left'], 押す: ['none', 'yes'] }
+    const cells = crossProduct(axes)
+    const run: Row = { name: '流す', m: { 押す: ['none'] } }
+    const bad: Row = { name: '除く', m: { 状況: ['left'], 押す: ['yes'] }, impossible: '押せない：離れたあとは押せない（確かめ：「b は押すボタンがない場面」）' }
+    const good: Row = { ...bad, impossible: '押せない：離れたあとは押せない（時点：押すのは離れたあと）（確かめ：「b は押すボタンがない場面」）' }
+    const rest: Row = { name: '残り', m: { 状況: ['here'], 押す: ['yes'] } }
+    expect(() => classify(cells, [run, bad, rest], { timed: ['状況'] })).toThrow('時点')
+    expect(() => classify(cells, [run, good, rest], { timed: ['状況'] })).not.toThrow()
+    expect(() => classify(cells, [run, bad, rest], { timed: [] }), '時点の軸がなければ止めない').not.toThrow()
+    expect(() => classify(cells, [run, good, rest], { timed: ['ない軸'] })).toThrow('表の軸にない')
+    expect(timedProblems([{ name: 'x', m: { 押す: ['yes'] }, impossible: '押せない：押すボタンがない行（確かめ：「b は押すボタンがない場面」）' }], ['状況'], ['状況', '押す']), '時点の軸に触れない行は止めない').toEqual([])
   })
 })
 
@@ -60,7 +73,7 @@ describe('checkNever（「返らない」を、本物のサーバーの表から
     never: when ? { road, status, when } : { road, status },
   })
   it('一覧にない状態だけを「返らない」と言う行は通る。ほかの種類の行は見ない', () => {
-    const r = checkNever([row('書く403', 'POST /api/recipes/{id}/comments', [403]), { name: 'x', m: {}, impossible: '押せない：押すボタンがない行（確かめ：「x」）' }], roads)
+    const r = checkNever([row('書く403', 'POST /api/recipes/{id}/comments', [403]), { name: 'x', m: {}, impossible: '押せない：押すボタンがない行（確かめ：「x の押すボタンがない場面」）' }], roads)
     expect(r).toEqual({ wrong: [], needProof: [] })
   })
   it('悪い例：一覧にある状態を「返らない」と言う（本物は返す）→ wrong に、その状態つきで出る', () => {
@@ -139,6 +152,12 @@ describe('goTestProblems（「返らない」を本物のサーバーの Go の�
     expect(goTestProblems(s, 'TestMine', undefined, 'DELETE')).toEqual([])
     expect(goTestProblems(s, 'TestMine', undefined, 'PUT').join('／')).toContain('PUT')
   })
+  it('状態を渡すと、本体（コメントを除く）にその数字があるかも見る（2026-11-28 の F7）。1404 のような別の数の一部は数えない', () => {
+    const s = 'func TestX(t *testing.T) {\n\tif code == 404 { t.Error("x") }\n\t// 429 はコメントの中\n\t_ = 1204\n}\n'
+    expect(goTestProblems(s, 'TestX', undefined, undefined, [404])).toEqual([])
+    expect(goTestProblems(s, 'TestX', undefined, undefined, [429]).join('／'), 'コメントの中の数字は数えない').toContain('429')
+    expect(goTestProblems(s, 'TestX', undefined, undefined, [204]).join('／'), '1204 の一部は数えない').toContain('204')
+  })
 })
 
 describe('loadRoadStatuses（本物のサーバーの表から作った一覧を読む）', () => {
@@ -158,13 +177,13 @@ describe('loadRoadStatuses（本物のサーバーの表から作った一覧を
 describe('sweepImpossibleSource（テストのファイルの文字から、ありえない行の理由を読み出して調べる）', () => {
   it('良い例：種類つきの理由は、引用符の種類（\' " `）によらず読めて、問題なし', () => {
     const src = [
-      "{ name: 'a', m: {}, impossible: '押せない：送っている間は押せない（確かめ：「2 回押し」）' },",
+      "{ name: 'a', m: {}, impossible: '押せない：送っている間は押せない（確かめ：「2 回押しは 1 回だけ送る」）' },",
       '{ name: "b", m: {}, impossible: "定義上ない：読み直していないので返事がない" },',
-      '{ name: `c`, m: {}, impossible: `製品にない道：同じ画面のままログインする道がない（確かめ：「離れた」）` },',
+      '{ name: `c`, m: {}, impossible: `製品にない道：同じ画面のままログインする道がない（確かめ：「離れた先に一言を出す」）` },',
       "{ name: 'd', m: {},\n    impossible:\n      '返らない：書く道は 403 を返さない', never: { road: 'POST /api/x', status: [403] } },",
       'describeNeverProofs(ROWS, {})',
     ].join('\n')
-    expect(sweepImpossibleSource(src)).toEqual({ count: 4, problems: [], seen: ['2 回押し', '離れた'] })
+    expect(sweepImpossibleSource(src)).toEqual({ count: 4, problems: [], seen: ['2 回押しは 1 回だけ送る', '離れた先に一言を出す'] })
   })
   it('悪い例：種類のない理由・「結果が同じ」の言い回しを、文の頭つきで出す', () => {
     const r = sweepImpossibleSource("impossible: '書く道は 403 を返さない',\nimpossible: '定義上ない：札切れでも結果が同じなので除く行'")
@@ -173,7 +192,7 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
     expect(r.problems.join('／')).toContain('結果が同じ')
   })
   it('名前 1 つの値は、同じファイルの const の文字を読んで調べる（良い文なら通り、悪い文なら止める）', () => {
-    expect(sweepImpossibleSource("const WHY = '押せない：送っている間は押せない（確かめ：「2 回押し」）'\nrow({ impossible: WHY })")).toEqual({ count: 1, problems: [], seen: ['2 回押し'] })
+    expect(sweepImpossibleSource("const WHY = '押せない：送っている間は押せない（確かめ：「2 回押しは 1 回だけ送る」）'\nrow({ impossible: WHY })")).toEqual({ count: 1, problems: [], seen: ['2 回押しは 1 回だけ送る'] })
     const bad = sweepImpossibleSource("const WHY = 'ボタンがない'\nrow({ impossible: WHY })")
     expect(bad.problems.join('／')).toContain('ボタンがない')
   })
@@ -203,6 +222,16 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
       'const excluded = cells.filter((c) => c.a === 1)',
       'export const 除くマス = new Set()',
       'const ありえない組 = [1, 2]',
+      // 2026-11-28、再レビュー 1 回目の F4 で足した悪い例（前はすり抜けた）
+      'const 除外マス = new Set()',
+      'const SKIP_CELLS = [1]',
+      'const unreachable = cells.filter((c) => c.a)',
+      'const NOT_POSSIBLE = [1]',
+      'const 対象外 = [1]',
+      'const IMPOSSIBLE = [1] // r.impossible',
+      'const IMPOSSIBLE = rows.concat(rows.map((r) => r.impossible))',
+      'const a = 1, impossible = 2',
+      'const { impossible } = x',
     ]
     for (const b of bads) {
       const r = sweepImpossibleSource(b)
@@ -220,15 +249,18 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
     for (const g of goods) expect(sweepImpossibleSource(g).problems, g).toEqual([])
   })
   it('文字の中の ${…}（テンプレート）は、読んだまま調べる（頭の種類は文字で書く）', () => {
-    expect(sweepImpossibleSource('impossible: `押せない：${tag} のときは、押すボタンがない（確かめ：「押せない」）`').problems).toEqual([])
+    expect(sweepImpossibleSource('impossible: `押せない：${tag} のときは、押すボタンがない（確かめ：「押せないことを確かめる」）`').problems).toEqual([])
     expect(sweepImpossibleSource('impossible: `${kind}：押すボタンがない（頭が式）`').problems).toHaveLength(1)
   })
   it('悪い例：「押せない」「製品にない道」の理由に、確かめのテストの題がないと止める（2026-11-28 の R3）。「返らない」「定義上ない」は要らない', () => {
-    for (const why of ['押せない：送っている間は押せないボタン', '製品にない道：同じ画面のままログインする道がない', '押せない：送っている間は押せない（確かめ：）', '押せない：途中に（確かめ：「x」）があっても終わりでない']) {
+    for (const why of ['押せない：送っている間は押せないボタン', '製品にない道：同じ画面のままログインする道がない', '押せない：送っている間は押せない（確かめ：）', '押せない：途中に（確かめ：「x の押すボタンがない場面」）があっても終わりでない']) {
       expect(reasonProblems(why).join('／'), why).toContain('確かめ')
     }
     expect(reasonProblems('定義上ない：読み直していない状況には返事がない')).toEqual([])
     expect(seenOf('押せない：ボタンがない（確かめ：「2 回押し」・「離れたあと」）')).toEqual(['2 回押し', '離れたあと'])
+    // 短い題の一部は止める（2026-11-28 の F5）。8 字ちょうどは通る
+    expect(reasonProblems('押せない：送っている間は押せないボタン（確かめ：「2 回押し」）').join('／')).toContain('短い')
+    expect(reasonProblems('押せない：送っている間は押せないボタン（確かめ：「一二三四五六七八」）')).toEqual([])
   })
 })
 
@@ -243,7 +275,23 @@ describe('testTitles（テストの題を取り出す。確かめの題がテス
       "  expect(f('ただの文字')).toBe(1)",
       '})',
     ].join('\n')
-    expect(testTitles(src)).toEqual(['外の題', '中の題 A', 'each の題 %s', '%s', '飛ばす題'])
+    expect(testTitles(src)).toEqual(['外の題', '中の題 A', 'each の題 %s', '%s'])
+  })
+  it('悪い例（2026-11-28 の F5）：コメント・文字列の中の it(…)・it.skip / it.only / it.todo・ふつうの関数の f(a)(…)・obj.it(…) は題にしない', () => {
+    const src = [
+      "// it('コメントの中の題')",
+      "/* describe('囲みのコメントの題') */",
+      "const s = \"it('文字の中の題')\"",
+      "const t = `describe('テンプレートの中の題')`",
+      "it.skip('飛ばしている題', () => {})",
+      "it.only('ひとつだけの題', () => {})",
+      "it.todo('まだの題')",
+      "foo(a)('関数の呼び出しの文字')",
+      "obj.it('ほかのものの it')",
+      "submit('itではない')",
+      "it('本物の題', () => {})",
+    ].join('\n')
+    expect(testTitles(src)).toEqual(['本物の題'])
   })
 })
 
@@ -283,7 +331,7 @@ describe('実物：画面のテストのファイル全部の、ありえない�
       'photo-matrix.test.ts': 1,
       'tips-doc.test.ts': 1,
       'tips-matrix.test.ts': 8,
-      'toggleCount.test.ts': 6,
+      'toggleCount.test.ts': 5,
     })
   })
 })

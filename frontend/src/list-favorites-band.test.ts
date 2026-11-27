@@ -45,15 +45,17 @@ describe('一覧の帯：♡ の数だけの変化では帯を出さない', () 
     expect(hasBand(ctx, s)).toBe(s !== 'arranged')
   })
 
-  it('先頭 1 ページだけのときは、♡ の数の変化もそっと差しかえる（表示する値の全部で比べる）', async () => {
-    const { api, me, rs } = seedNew(25)
-    const { ctx, gate } = await inFlightDelete(api, me, 3, SORTS.created.url)
-    expectRead(api, 'created')
+  // 3 つの並びとも（アレンジが多い順もふくむ。S37。2026-11-28、再レビュー 1 回目の F9：前は新しい順だけを流していた）
+  it.each(ALL_SORTS)('%s：先頭 1 ページだけのときは、♡ の数の変化もそっと差しかえる（表示する値の全部で比べる）。帯は出さない', async (_n, s) => {
+    const { api, me, rs } = seed25(s)
+    const { ctx, gate } = await inFlightDelete(api, me, 3, SORTS[s].url)
+    expectRead(api, s)
     expect(titles(ctx), '先に：先頭 20 件だけ').toHaveLength(20)
-    api.seedMine('favorite', api.seedUser(), rs.find((r) => r.id === 25)!)
+    expect(cardText(ctx, name(topId(s))), '前提：まだ ♡ の数は出ていない').not.toContain('♡')
+    api.seedMine('favorite', api.seedUser(), rs.find((r) => r.id === topId(s))!)
     gate.release()
     await settle(8)
-    expect(cardText(ctx, name(25))).toContain(favoriteCountCard(1).replace(/\s/g, '')) // cardText は空白を詰める
-    expect(hasBand(ctx, 'created')).toBe(false)
+    expect(cardText(ctx, name(topId(s)))).toContain(favoriteCountCard(1).replace(/\s/g, '')) // cardText は空白を詰める
+    expect(hasBand(ctx, s)).toBe(false)
   })
 })

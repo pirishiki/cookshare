@@ -40,22 +40,22 @@ const ROWS: Row[] = [
   {
     name: 'ありえない：同じ画面のまま別の人がログイン',
     m: { 状況: ['login'] },
-    impossible: '製品にない道：ログインはログイン画面（別のルート）で行うので、部品が外れる＝「離れた」。同じ画面のままログインする道はない（確かめ：「押すとログイン画面へ（要求も読み直しも送らない）」）',
+    impossible: '製品にない道：ログインはログイン画面（別のルート）で行うので、部品が外れる＝「離れた」。同じ画面のままログインする道はない（時点：送っている間でも返事のあとでも、同じ画面のままではログインできない）（確かめ：「押すとログイン画面へ（要求も読み直しも送らない）」）',
   },
   {
     name: 'ありえない：押している（on）のに付ける',
     m: { 状況: PLAY, 出来事: ['put'], 最初の状態: ['on'] },
-    impossible: '定義上ない：押している（aria-pressed が真）ボタンを押すと、外す側（DELETE）を送る。出来事（付ける・外す）は最初の状態で決まる',
+    impossible: '定義上ない：押している（aria-pressed が真）ボタンを押すと、外す側（DELETE）を送る。出来事（付ける・外す）は最初の状態で決まる（時点：最初の状態は押した時点の状態。状況は返事が届く時点のことで、この組み合わせには関わらない）',
   },
   {
     name: 'ありえない：押していない（off・bad・nokey）のに外す',
     m: { 状況: PLAY, 出来事: ['delete'], 最初の状態: ['off', 'bad', 'nokey'] },
-    impossible: '定義上ない：形が外れた値・キーなしは「押していない」扱いなので、押すと付ける側（PUT）を送る。出来事は最初の状態で決まる',
+    impossible: '定義上ない：形が外れた値・キーなしは「押していない」扱いなので、押すと付ける側（PUT）を送る。出来事は最初の状態で決まる（時点：最初の状態は押した時点の状態。状況は返事が届く時点のことで、この組み合わせには関わらない）',
   },
   {
     name: 'ありえない：外すの 429',
     m: { 状況: PLAY, 出来事: ['delete'], 最初の状態: ['on'], 結果: ['429'] },
-    impossible: '返らない：外す道は上限で断らない（api-design-stage3.md の 5 節。偽のサーバーの changeMine の DELETE もいつも 204＝fakeApi-social.test.ts）',
+    impossible: '返らない：外す道は上限で断らない（api-design-stage3.md の 5 節。偽のサーバーの changeMine の DELETE もいつも 204＝fakeApi-social.test.ts）（時点：外すの返事は、届く時点の状況によらず、上限で断る形にならない）',
     never: { road: 'DELETE /api/recipes/{id}/favorite', status: [429] },
   },
   ...AXES.結果.map((r): Row => ({ name: `付ける×${r}`, m: { 状況: PLAY, 出来事: ['put'], 最初の状態: ['off', 'bad', 'nokey'], 結果: [r] } })),
@@ -63,7 +63,7 @@ const ROWS: Row[] = [
 ]
 const label = (c: Cell) => `${c.出来事}×${c.結果}×${c.状況}×${c.最初の状態}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
-const result = classify(cells, ROWS)
+const result = classify(cells, ROWS, { timed: ['状況'] }) // 状況＝付け外しの返事が届く時点の状況
 const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const realCells = cells.filter((c) => !impossible.has(label(c)))
 // 「返らない」の主張は、本物のサーバーの一覧（backend/testdata/road_statuses.json）と突き合わせる（条件なしなので、偽のサーバーで流す分はない）

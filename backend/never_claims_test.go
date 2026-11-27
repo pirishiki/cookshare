@@ -148,6 +148,15 @@ func TestNever_UndismissStatuses(t *testing.T) {
 	if code := e.mrUndismiss(e.a.access, live).Code; code == 404 {
 		t.Errorf("外した生きている記録を戻すと 404（返らないはず）")
 	}
+	// 画面の対象「生きている記録」は、普通の行のほかに、レシピが消えた記録の行もふくむ（記録はレシピの削除で消えない＝MR4）。
+	// レシピが消えた記録の戻すも 404 にならない（2026-11-28、再レビュー 1 回目の F8：前は普通の行だけを流していた）
+	other := asInt(e.mustRecipe(t, e.o.access, validRecipe())["id"])
+	orphan := e.failCook(t, e.a.access, other)
+	assertStatus(t, e.mrDismiss(e.a.access, orphan), 204)
+	assertStatus(t, e.deleteRecipe(e.o.access, other), 204)
+	if code := e.mrUndismiss(e.a.access, orphan).Code; code == 404 {
+		t.Errorf("レシピが消えた記録を戻すと 404（記録は生きているので返らないはず）")
+	}
 	gone := e.failCook(t, e.a.access, e.r)
 	assertStatus(t, e.mrDismiss(e.a.access, gone), 204)
 	assertStatus(t, e.call("DELETE", fmt.Sprintf("/api/cooks/%d", gone), nil, e.a.access), 204) // 記録を消す（本物の道）
@@ -171,8 +180,14 @@ func TestNever_MineRestoreStatuses(t *testing.T) {
 	for _, k := range mrKinds {
 		t.Run(k.label, func(t *testing.T) {
 			e := newRvEnv(t)
-			ids := mrFiller(t, e, mrLimit+2)
+			ids := mrFiller(t, e, mrLimit+3)
 			live, gone := ids[mrLimit], ids[mrLimit+1]
+			// 上限より少ないときに消えたレシピも 404 で、204 は返らない（2026-11-28、再レビュー 1 回目の F8：前は上限まで付けた状態だけを流していた）
+			early := ids[mrLimit+2]
+			assertStatus(t, e.deleteRecipe(e.o.access, early), 204)
+			if code := e.mrMark(k, "PUT", e.a.access, early).Code; code != 404 {
+				t.Errorf("上限より少ないとき、消えたレシピに付けると %d、期待 404（204 は返らないはず）", code)
+			}
 			for i := 0; i < 2; i++ { // 付ける・もう付いている
 				if code := e.mrMark(k, "PUT", e.a.access, live).Code; code == 404 {
 					t.Errorf("生きているレシピに付けると 404（%d 回目。返らないはず）", i+1)
@@ -215,7 +230,13 @@ func TestNever_ThanksStatuses(t *testing.T) {
 	for _, cook := range []int64{cookA, cookB} {
 		assertStatus(t, e.delTip(e.b.access, cook), 204) // 作者がコツを消す
 	}
-	for _, tip := range []int64{tipA, tipB} {
+	// レシピごと消えて、コツも消えた形（画面の対象「消えたコツ」の 404recipe）も同じ（2026-11-28、再レビュー 1 回目の F8）
+	other := asInt(e.mustRecipe(t, e.o.access, validRecipe())["id"])
+	_, tipC := e.newTipIn(t, e.b.access, other, "レシピごと消えるコツ")
+	assertStatus(t, e.thank(e.a.access, tipC), 204)
+	_, tipD := e.newTipIn(t, e.b.access, other, "レシピごと消える、付けていないコツ")
+	assertStatus(t, e.deleteRecipe(e.o.access, other), 204)
+	for _, tip := range []int64{tipA, tipB, tipC, tipD} {
 		for _, m := range []string{"PUT", "DELETE"} {
 			var code int
 			if m == "PUT" {

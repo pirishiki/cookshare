@@ -171,6 +171,51 @@ describe('♡ の数：204 のあとの読み直し', () => {
     })
   })
 
+  // 読み直しが 2 本飛んでいる間に離れる・ログアウトする（2026-11-28、再レビュー 1 回目の F1：押下を済ませてから状況が変わる並び）。
+  // 軸：状況 2（その場でログアウト・別のレシピへ移る）× 届く順 2（R2 が先・R1 が先）＝ 4 マス。除くマスはない
+  describe('読み直しが 2 本飛んでいる間に、その場でログアウト・離れる', () => {
+    const cells = (['logout', 'left'] as const).flatMap((s) => (['r2First', 'r1First'] as const).map((order) => ({ s, order })))
+    it('マスは 2 × 2 ＝ 4（ちょうど）', () => expect(cells).toHaveLength(4))
+    it.each(cells.map((c) => [`${c.s}／${c.order}`, c] as const))('%s', async (_n, c) => {
+      const w = await openFavorite({ init: 'off', others: 0 })
+      const reread = await pressAndHoldReread(w, 2) // R1（付けたあと）。R2 も止める
+      click(needFavBtn(w.ctx)) // 外す → 204 → R2
+      await settle(8)
+      expect(reread.pending, '前提：R1 と R2 の 2 本が止まっている').toBe(2)
+      if (c.s === 'logout') {
+        await w.ctx.openMenu()
+        click(w.ctx.get('ログアウト'))
+        await settle(10)
+        expect(w.ctx.pathname(), '詳細の画面のまま').toBe(`/recipes/${w.r1.id}`)
+      } else {
+        await w.ctx.router.push(urlOf(w.r2))
+        await settle(6)
+      }
+      w.api.seedMine('favorite', w.api.seedUser(), w.r1) // サーバーは、ほかの人 1 人（自分は外した）
+      if (c.order === 'r2First') {
+        reread.releaseLast()
+        await settle(6)
+        w.api.seedMine('favorite', w.api.seedUser(), w.r1) // R1 の返事は、別の数（2）にする
+        reread.release()
+      } else {
+        w.api.seedMine('favorite', w.api.seedUser(), w.r1)
+        reread.release() // R1 が先（2 人）
+        await settle(6)
+        reread.release() // R2 があと（同じ 2 人）
+      }
+      await settle(8)
+      if (c.s === 'logout') {
+        // 数は札なしで読む値なので入れる。送った順がいちばんあとの R2 の数（R2 が先なら 1 人、R1 が先なら R2 も 2 人）
+        expect(favCountText(w.ctx)).toBe(countText(c.order === 'r2First' ? 1 : 2))
+        expect(isFavPressed(w.ctx), 'ログインなしは押していない').toBe(false)
+        expect(favNoteShown(w.ctx)).toBe(false)
+      } else {
+        expect(favCountText(w.ctx), '移った先の数は、移った先のレシピの数のまま').toBe(countText(0))
+        expect(favNoteShown(w.ctx)).toBe(false)
+      }
+    })
+  })
+
   it('対：ログインしていなくても数は出る（札なしで読む）。押すとログイン画面へ（要求も読み直しも送らない）', async () => {
     const w = mineWorld()
     for (let i = 0; i < 3; i++) w.api.seedMine('favorite', w.api.seedUser(), w.r1)
