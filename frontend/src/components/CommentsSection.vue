@@ -5,7 +5,7 @@
 // （設計書の表と 1 マスずつ突き合わせてある）。預かりの計画は commentPlan.ts、当てはめは commentExec.ts（ここで預かりを直接書かない）。
 // 返事が来たときの確かめ（C2）は、みんなのコツと同じく src/tipsLoadGuard.ts の judgeReply・judgeExpiry だけが決める。ここは理由ごとの動きだけを書く。
 // 部品は詳細の recipe.id ごとに作り直される（DetailView の :key）ので、別のレシピへ移る（A→B→A）と古い部品は外れ、alive が偽になる。
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
@@ -16,7 +16,7 @@ import { isUncertain } from '../saveError'
 import { checkCommentText, cleanText, cpLen } from '../validate'
 import { planComment, type CommentEventKind, type CommentNow } from '../commentPlan'
 import { applyCommentPlan, type CommentExecResult } from '../commentExec'
-import { commentInflights, type CommentDone, type CommentInflight } from '../commentInflight'
+import { announceCommentDeleted, commentDeleted, commentDeleting, commentInflights, type CommentDone, type CommentInflight } from '../commentInflight'
 import { PENDING_NOT_STORED } from '../draft'
 import UserText from './UserText.vue'
 import {
@@ -29,6 +29,13 @@ import {
   COMMENT_SUBMIT,
   COMMENT_UNSURE,
   COMMENT_WRITE_GONE,
+  COMMENT_DELETE,
+  COMMENT_DELETE_CONFIRM,
+  COMMENT_DELETE_NO,
+  COMMENT_DELETE_OTHER,
+  COMMENT_DELETE_UNSURE,
+  COMMENT_DELETE_YES,
+  commentDeleteLeftMessage,
   commentDifferent,
   commentLeftMessage,
   commentLength,
@@ -437,7 +444,10 @@ async function submit() {
     fieldError.value = c.error // 送らずに欄の下へ（サーバーと同じ文）
     return
   }
+  // 「もう一度送る」は帯ごと消える：控えを取ってから帯を消し、印を「コメントする」へ（「コメントする」で押したときは、印が残るので動かさない）
+  const focusTicket = takeFocusTicket()
   band.value = null
+  void nextTick(() => focusAfter(focusTicket, sectionEl.value?.querySelector<HTMLElement>('[data-testid="comment-submit"]') ?? null))
   const sentBody = text.value
   // 送る前の sent（前の送信の結果が分からなかった札なら真）。サーバーが記録しなかった返事のあとは、この値に戻す
   const before = store.read(userId, rid)
@@ -515,6 +525,110 @@ async function submit() {
   }
 }
 
+// ================================================================ 消す（手順 12。screen-design-social.md の 2 節「削除」・SC121・S33）
+/** 消している最中（アプリ全体で 1 つ：A→B→A で戻った画面でも押せない） */
+const deleting = commentDeleting(cs)
+const deletedSig = commentDeleted(cs)
+/** 確認を開いている行の番号 */
+const confirmingId = ref<number | null>(null)
+/** 行の中の一言（403・分からない）。人ごと（人が変わったあとに前の人の一言を出さない） */
+const rowMsgs = reactive(new Map<number, { user: number; text: string }>())
+const isDeleting = (r: Row) => me() !== null && deleting.get(r.id) === me()
+const msgOf = (r: Row) => {
+  const m = rowMsgs.get(r.id)
+  return m && m.user === me() ? m.text : ''
+}
+const deleteBtnOf = (id: number) => sectionEl.value?.querySelector<HTMLElement>(`[data-testid="comment-delete-${id}"]`) ?? null
+
+/** 「削除」：確認を開く（消している間は何もしない）。前の一言は消す */
+async function openConfirm(r: Row) {
+  if (!r.mine || isDeleting(r)) return
+  rowMsgs.delete(r.id)
+  confirmingId.value = r.id
+  await nextTick()
+  sectionEl.value?.querySelector<HTMLElement>(`[data-testid="comment-confirm-yes-${r.id}"]`)?.focus()
+}
+/** 「やめる」：閉じて、印を「削除」へ戻す */
+async function cancelConfirm(r: Row) {
+  const ticket = takeFocusTicket() // 押した「やめる」は確認ごと消える
+  confirmingId.value = null
+  await nextTick()
+  focusAfter(ticket, deleteBtnOf(r.id))
+}
+
+/**
+ * 消えた行を、この画面の一覧から外す（自分で消した・離れた画面が消した・A→B→A の前の画面が消した）。
+ * 成功の通し番号も進める：いま読み直している返事は、消える前の中身かもしれない（読み直し直す）
+ */
+let seenDeleted = deletedSig.n
+watch(
+  () => deletedSig.n,
+  (n) => {
+    const fresh = n - seenDeleted
+    seenDeleted = n
+    if (!alive || fresh <= 0) return
+    confirmSuccess()
+    if (fresh > deletedSig.ids.length) {
+      // 覚えている数を超えて一度に消えた：どれが消えたか分からないので、先頭から読み直す
+      if (!headLoading.value) void loadHead()
+      return
+    }
+    const ids = new Set(deletedSig.ids.slice(-fresh))
+    if (rows.value.some((r) => ids.has(r.id))) rows.value = rows.value.filter((r) => !ids.has(r.id))
+  },
+)
+
+/** 確認の「消す」：DELETE /api/comments/{id}。204・404 は消えた。403・分からないは行を残して一言 */
+async function removeComment(r: Row) {
+  // 押した「消す」は確認ごと消える：控えは閉じる前に取り、閉じたら、その行の「削除」へ（送っている間も aria-disabled で印を受けられる）
+  const focusTicket = takeFocusTicket()
+  confirmingId.value = null
+  const userId = me()
+  if (userId === null || !r.mine || deleting.has(r.id)) return // 2 回押し・戻った画面
+  const id = r.id
+  deleting.set(id, userId)
+  const loadTicket = takeLoadTicket('action', loadNow())
+  void nextTick(() => focusAfter(focusTicket, deleteBtnOf(id)))
+  /** 消えた（成功・もう消えていた）：アプリ全体に知らせる。この画面にいれば、行を外して印を隣の行（なければ見出し）へ */
+  const gone = async () => {
+    const i = rows.value.findIndex((x) => x.id === id)
+    announceCommentDeleted(cs, id) // 下の watch がこの画面の行も外す
+    if (judgeReply(loadTicket, loadNow()) !== 'use') return
+    await nextTick()
+    const next = rows.value[i] ?? rows.value[i - 1]
+    focusAfter(focusTicket, next ? rowEl(next.id) : headingEl.value)
+  }
+  try {
+    await cs.session.call('DELETE', `/api/comments/${id}`, { auth: true })
+    await gone()
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) {
+      await gone() // もう消えている：成功と同じ（エラーを出さない）
+      return
+    }
+    let unsure = isUncertain(e)
+    if (e instanceof SessionExpiredError) {
+      // 行き先は judgeExpiry（書く・みんなのコツの消すと同じ）。同じ人がまだログイン中なら、消せたか分からない
+      const x = judgeExpiry(loadTicket, loadNow())
+      if (x === 'ignore') return
+      if (x === 'login') {
+        if (alive) await cs.goLogin() // 離れた画面の本物の札切れは、動かさず一言も出さない
+        return
+      }
+      unsure = true
+    }
+    const v = judgeReply(loadTicket, loadNow())
+    if (v === 'userChanged') return // 人が変わった：何も出さない
+    if (v === 'left') {
+      if (unsure) cs.flash.show(commentDeleteLeftMessage(title), 'error') // 離れた画面：分からないときだけ、移った先に一言
+      return
+    }
+    rowMsgs.set(id, { user: userId, text: e instanceof ApiError && e.status === 403 ? COMMENT_DELETE_OTHER : COMMENT_DELETE_UNSURE })
+  } finally {
+    if (deleting.get(id) === userId) deleting.delete(id)
+  }
+}
+
 const loginTo = computed(() => ({ path: '/login', query: { redirect: route.fullPath } }))
 const loggedIn = computed(() => cs.session.state.user !== null)
 const uid2 = Math.random().toString(36).slice(2, 8)
@@ -570,6 +684,18 @@ const errorId = `comment-error-${uid2}`
           </div>
           <!-- ユーザーが書いた文：改行を残し、長い英数字を折り返す（共通の部品。C7） -->
           <UserText :data-testid="`comment-body-${r.id}`" :text="r.body" />
+          <!-- 自分のコメントにだけ「削除」（作者でも他人のコメントには出さない）。消している間は aria-disabled（印が先頭へ飛ばないように） -->
+          <div v-if="r.mine && loggedIn" class="comment-actions">
+            <button type="button" class="btn" :data-testid="`comment-delete-${r.id}`" :aria-disabled="isDeleting(r) ? 'true' : undefined" @click="openConfirm(r)">
+              {{ COMMENT_DELETE }}
+            </button>
+          </div>
+          <div v-if="confirmingId === r.id" :data-testid="`comment-confirm-${r.id}`" class="comment-confirm" role="group" :aria-label="COMMENT_DELETE_CONFIRM">
+            <p>{{ COMMENT_DELETE_CONFIRM }}</p>
+            <button type="button" class="btn btn-danger" :data-testid="`comment-confirm-yes-${r.id}`" @click="removeComment(r)">{{ COMMENT_DELETE_YES }}</button>
+            <button type="button" class="btn" :data-testid="`comment-confirm-no-${r.id}`" @click="cancelConfirm(r)">{{ COMMENT_DELETE_NO }}</button>
+          </div>
+          <p v-if="msgOf(r)" :data-testid="`comment-row-msg-${r.id}`" class="banner banner-notice" role="status">{{ msgOf(r) }}</p>
         </li>
       </ul>
       <template v-if="moreFailed">

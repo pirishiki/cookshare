@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs'
 import { mountAt, settle, click, squash, MemoryStorage, type Ctx } from './testing/harness'
 import { COMMENT_TEXT, MSG, isCommentPost } from './testing/fakeApi'
 import { domHas } from './testing/cooksScenes'
+import { logoutInPlace, loginInPlace } from './testing/mineScenes'
 import {
   commentsWorld, seedComments, needSection, rowIds, byTestId, urlOf, isHead, CM,
   needInput, needSubmit, typeComment, inputValue, bandText, errorText, sentKeys, pendingOf, pendingSlot,
@@ -255,6 +256,60 @@ describe('送っている間（SC119）', () => {
     await press(ctx)
     expect(sentKeys(w.api)[1], '次は新しい札（送った札のままだと 200 で黙って使われない）').not.toBe(first)
     expect(w.api.commentCount(w.r1)).toBe(2)
+  })
+})
+
+// 同じ画面のままログインし直す（製品にない道。ログイン画面を通らない＝部品が作り直されない）。念のための守り（決まりの「ログイン（同じ人）」「ログイン（別の人）」）
+describe('同じ画面のままログインし直す（念のための守り）', () => {
+  it('ログアウト → 同じ画面のまま別の人がログイン：前の人の文を戻さず、置き場を捨てて「別のアカウントのもの」の一言', async () => {
+    const w = commentsWorld()
+    const ctx = await open(w)
+    await typeComment(ctx, TEXT)
+    await logoutInPlace(ctx)
+    expect(pendingOf(ctx, w.me, w.r1)).toMatchObject({ body: TEXT })
+    await loginInPlace(ctx, w.other)
+    expect(inputValue(ctx)).toBe('')
+    expect(domHas(ctx, DRAFT_MISMATCH)).toBe(true)
+    expect(pendingSlot(ctx)).toBeNull()
+  })
+  it('対：ログアウト → 同じ画面のまま同じ人がログイン：欄に戻す（一言なし）', async () => {
+    const w = commentsWorld()
+    const ctx = await open(w)
+    await typeComment(ctx, TEXT)
+    await logoutInPlace(ctx)
+    await loginInPlace(ctx, w.me)
+    expect(inputValue(ctx)).toBe(TEXT)
+    expect(domHas(ctx, DRAFT_MISMATCH)).toBe(false)
+  })
+  it('送っている間にログアウト → 同じ画面のまま別の人がログイン → 201：別の人の一覧に、前の人のコメントの「削除」を出さない（前の人の返事を混ぜない）', async () => {
+    const w = commentsWorld()
+    const ctx = await open(w)
+    await typeComment(ctx, TEXT)
+    const gate = w.api.hold(isCommentPost)
+    await press(ctx)
+    await logoutInPlace(ctx)
+    await loginInPlace(ctx, w.other)
+    const newId = 1 // 偽のサーバーの最初のコメントの番号（返事として作る）
+    gate.respond(201, { id: newId, author: { id: w.me.id, displayName: w.me.displayName }, body: TEXT, createdAt: '2026-11-27T00:00:00Z', mine: true })
+    await settle(10)
+    expect(byTestId(ctx, `comment-delete-${newId}`), '前の人の mine の行を、別の人の一覧に足さない').toBeNull()
+    expect(rowIds(ctx)).not.toContain(newId)
+    expect(inputValue(ctx)).toBe('')
+  })
+  it('送っている間にログアウト → 同じ画面のまま別の人がログイン → 400：別の人の欄の下にも帯にも、前の人の理由を出さない', async () => {
+    const w = commentsWorld()
+    const ctx = await open(w)
+    await typeComment(ctx, TEXT)
+    const gate = w.api.hold(isCommentPost)
+    await press(ctx)
+    expect(gate.pending).toBe(1)
+    await logoutInPlace(ctx)
+    await loginInPlace(ctx, w.other)
+    gate.respond(400, { code: 'invalid', detail: MSG.invalid, fields: { body: COMMENT_TEXT.long } })
+    await settle(10)
+    expect(errorText(ctx)).toBe('')
+    expect(bandText(ctx)).toBe('')
+    expect(inputValue(ctx)).toBe('')
   })
 })
 

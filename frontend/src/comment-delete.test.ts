@@ -2,10 +2,16 @@
 // 決まりの本体は docs/screen-design-social.md の 2 節「削除」（確認 1 回＝S4・消している最中と消えた合図はアプリ全体で 1 つ＝S33）。
 import { describe, it, expect, vi } from 'vitest'
 import { mountAt, settle, click, isDisabled, squash } from './testing/harness'
-import { isCommentDelete } from './testing/fakeApi'
+import { MSG, isCommentDelete } from './testing/fakeApi'
 import {
-  commentsWorld, needSection, rowIds, byTestId, urlOf, deleteBtn, rowMsg, pressDelete, headIdsNow,
+  commentsWorld, needSection, rowIds, byTestId, urlOf, deleteBtn, rowMsg, pressDelete, headIdsNow, isHead,
 } from './testing/commentsScenes'
+import { logoutInPlace, loginInPlace } from './testing/mineScenes'
+import { announceCommentDeleted, DELETED_KEEP } from './commentInflight'
+import { COOKSHARE, type CookShare } from './context'
+import type { Ctx } from './testing/harness'
+
+const csOf = (ctx: Ctx): CookShare => (ctx.container as unknown as { __vue_app__: { _context: { provides: Record<symbol, CookShare> } } }).__vue_app__._context.provides[COOKSHARE as symbol]
 import { COMMENT_DELETE, COMMENT_DELETE_CONFIRM, COMMENT_DELETE_NO, COMMENT_DELETE_UNSURE, COMMENT_DELETE_YES } from './socialText'
 
 vi.setConfig({ testTimeout: 30000 })
@@ -117,6 +123,48 @@ describe('消している間（SC121・S33）', () => {
     await settle(10)
     expect(rowIds(ctx)).toContain(mineId)
     expect(isDisabled(deleteBtn(ctx, mineId))).toBe(false)
+  })
+
+  it('先頭から読み直している間に消せたら、読み直しの返事（消す前の中身）は捨てて読み直し直す（消した行を戻さない）', async () => {
+    const { w, recipe, otherId, mineId } = setup()
+    const ctx = await mountAt(urlOf(recipe), { api: w.api, user: w.me })
+    const gate = w.api.hold(isHead)
+    click(byTestId(ctx, 'comments-reload'))
+    await settle(4)
+    expect(gate.pending).toBe(1)
+    // 読み始めた時点の中身（自分のコメントがまだある）を、止めた読み直しの返事にする
+    const stale = await (await w.api.fetch(`/api/recipes/${recipe.id}/comments`)).json()
+    await pressDelete(ctx, mineId)
+    await settle(8)
+    expect(rowIds(ctx)).toEqual([otherId])
+    gate.respond(200, stale)
+    await settle(10)
+    expect(rowIds(ctx), '消す前の中身の返事で、消した行を戻さない').toEqual([otherId])
+  })
+
+  it('消している間にログアウト → 同じ画面のまま同じ人がログイン → 401：一言も出さず、ログイン画面へも動かさない（ログアウトを押したあとの札切れ＝judgeExpiry の ignore）', async () => {
+    const { w, recipe, mineId } = setup()
+    const ctx = await mountAt(urlOf(recipe), { api: w.api, user: w.me })
+    const gate = w.api.hold(isCommentDelete)
+    await pressDelete(ctx, mineId)
+    await settle(4)
+    await logoutInPlace(ctx)
+    await loginInPlace(ctx, w.me)
+    gate.respond(401, { code: 'unauthorized', detail: MSG.unauthorized })
+    await settle(10)
+    expect(ctx.pathname()).toBe(urlOf(recipe))
+    expect(rowMsg(ctx, mineId), '「消せたか分かりません」を出さない').toBe('')
+  })
+
+  it('覚えている数（DELETED_KEEP）を超えて一度に消えた合図が来たら、どれが消えたか分からないので先頭から読み直す', async () => {
+    const { w, recipe } = setup()
+    const ctx = await mountAt(urlOf(recipe), { api: w.api, user: w.me })
+    const heads = () => w.api.commentGets().filter((r) => r.query.before === undefined).length
+    const before = heads()
+    const cs = csOf(ctx)
+    for (let i = 0; i < DELETED_KEEP + 1; i++) announceCommentDeleted(cs, 100000 + i)
+    await settle(8)
+    expect(heads(), '先頭から 1 回読み直す').toBe(before + 1)
   })
 
   it('結果が分からないあと、もう一度押すと一言を消して送り直し、204 で行を外す', async () => {

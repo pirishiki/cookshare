@@ -788,6 +788,81 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
           }
         }
       }
+      // ---- SC123（3-4。docs/screen-design-stage3.md 6 節の SC123）：♡・お気に入り一覧・一覧のカードの数・コメントの欄を、暗い色・360px・文字 100%／150%／200% で。
+      //      横スクロールなし・コントラスト 4.5 以上・ボタン 44px 以上・入力欄の文字 16px 以上・押した ♡ が色以外（✓ の字・太字）でも分かる・
+      //      長い英数字 200 字のコメントが折り返される（横にはみ出さない）・削除の確認の箱も同じ
+      {
+        const socialTarget = await createRecipe(owner.token, `筑前煮コメント${rand}`)
+        const commenter = await register('commenter')
+        const post = (token, body, n) => api('POST', `/api/recipes/${socialTarget.id}/comments`, { body }, token, { 'Idempotency-Key': `e2e-sc123-${rand}-${n}` })
+        const c1 = await post(commenter.token, 'c'.repeat(200), 'long') // コメントの上限は 500 字。200 字の長い英数字で折り返しを見る
+        const c2 = await post(maker.token, '弱火で煮ると、味がしみました', 'mine')
+        const fav = await api('PUT', `/api/recipes/${socialTarget.id}/favorite`, null, maker.token)
+        if (c1.status !== 201 || c2.status !== 201 || fav.status !== 204) throw new Error(`SC123 の準備（コメント・お気に入り）: ${c1.status} ${c2.status} ${fav.status}`)
+        for (const scale of ['100%', '150%', '200%']) {
+          const tag = scale.replace('%', '')
+          const big = async (page) => { if (scale !== '100%') await page.addStyleTag({ content: `html{font-size:${scale} !important}` }) }
+          // 詳細（maker から見る：押した ♡・書く欄・自分のコメントの「削除」・長い英数字のコメント）
+          {
+            const { ctx, page } = await newCtx(SCHEME)
+            try {
+              await loginUi(page, maker.email)
+              await page.goto(`${WEB}/recipes/${socialTarget.id}`)
+              await page.locator('[data-testid^="comment-delete-"]').first().waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC123 文字 ${scale} 詳細の ♡ とコメントの欄（長い英数字 200 字のコメントつき）`)
+              const favPressed = await page.evaluate(() => [...document.querySelectorAll('button[aria-pressed="true"]')].filter((b) => b.textContent.includes('お気に入り')).map((b) => {
+                const before = getComputedStyle(b, '::before').content
+                return before.includes('✓') && Number(getComputedStyle(b).fontWeight) >= 600
+              }))
+              log(`${T} SC123 文字 ${scale}：押した ♡ は ✓ の字と太字でも分かる（色だけに頼らない）`, favPressed.length === 1 && favPressed.every(Boolean), JSON.stringify(favPressed))
+              const wrapped = await page.evaluate(() => {
+                const el = [...document.querySelectorAll('[data-testid^="comment-body-"]')].find((e) => e.textContent.includes('cccc'))
+                return !!el && el.scrollWidth <= el.clientWidth + 1 && getComputedStyle(el).overflowWrap === 'anywhere'
+              })
+              log(`${T} SC123 文字 ${scale}：長い英数字 200 字のコメントが、枠の中で折り返される`, wrapped)
+              await shot(page, `s13-sc123-comments-${tag}`)
+              // 削除の確認の箱（行の中）も、はみ出さず・44px・読める
+              await page.locator('[data-testid^="comment-delete-"]').first().click()
+              await page.locator('[data-testid^="comment-confirm-yes-"]').first().waitFor({ timeout: 8000 })
+              await measure(page, `SC123 文字 ${scale} コメントの削除の確認`)
+              await shot(page, `s13-sc123-confirm-${tag}`)
+              await page.locator('[data-testid^="comment-confirm-no-"]').first().click()
+            } catch (e) { log(`${T} SC123 文字 ${scale} 詳細の ♡ とコメント 実行`, false, String(e).slice(0, 300)) }
+            await ctx.close()
+          }
+          // お気に入りの一覧（/me/favorites）と、一覧のカードの「♡ {n}」
+          {
+            const { ctx, page } = await newCtx(SCHEME)
+            try {
+              await loginUi(page, maker.email)
+              await page.goto(`${WEB}/me/favorites`)
+              await page.locator('[data-testid^="mine-row-favorites-"]').first().waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC123 文字 ${scale} お気に入りの一覧`)
+              await shot(page, `s13-sc123-favorites-${tag}`)
+              await page.goto(`${WEB}/`)
+              await page.locator('.card-favorites').first().waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC123 文字 ${scale} 一覧のカードの ♡ の数`)
+              await shot(page, `s13-sc123-cards-${tag}`)
+            } catch (e) { log(`${T} SC123 文字 ${scale} お気に入りの一覧・カード 実行`, false, String(e).slice(0, 300)) }
+            await ctx.close()
+          }
+          // ログインなしの詳細：書く欄の代わりのリンク「ログインするとコメントできます」
+          {
+            const { ctx, page } = await newCtx(SCHEME)
+            try {
+              await page.goto(`${WEB}/recipes/${socialTarget.id}`)
+              await page.locator('[data-testid="comment-login"]').waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC123 文字 ${scale} ログインなしのコメントの欄`)
+              await shot(page, `s13-sc123-anon-${tag}`)
+            } catch (e) { log(`${T} SC123 文字 ${scale} ログインなしのコメント 実行`, false, String(e).slice(0, 300)) }
+            await ctx.close()
+          }
+        }
+      }
     }
     }
   } catch (e) {

@@ -990,6 +990,28 @@ fieldset.plain > .drag-hint + .rows {
   flex-wrap: wrap; /* 文字 200% でも 360px から横にはみ出さない */
   gap: 8px;
 }
+.comment-actions,
+.comment-confirm {
+  display: flex;
+  flex-wrap: wrap; /* 文字 200% でも 360px から横にはみ出さない */
+  gap: 8px;
+  align-items: center;
+}
+/* コメントの削除の確認：行の中。赤い枠で「消す」操作だと分かるように（詳細の削除の確認 .confirm と同じ色） */
+.comment-confirm {
+  padding: 8px;
+  border: 1px solid var(--red);
+  border-radius: 8px;
+}
+.comment-confirm p {
+  flex-basis: 100%;
+}
+.comment-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
 .tip-actions {
   display: flex;
   flex-wrap: wrap; /* 文字 200% でも 360px から横にはみ出さない */
