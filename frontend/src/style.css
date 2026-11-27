@@ -429,7 +429,9 @@ fieldset.plain > .rows-heading + .rows,
 fieldset.plain > .drag-hint + .rows {
   margin-top: 4px;
 }
-.field textarea {
+/* コメントの書く欄（CommentsSection.vue）は .field の中にないので、ここで同じ書式に入れる（入れ忘れると 13.33px の既定の字・白い背景になる。e2e の 16px で見つけた） */
+.field textarea,
+.comment-form textarea {
   width: 100%;
   min-height: 44px;
   padding: 8px;
@@ -442,6 +444,7 @@ fieldset.plain > .drag-hint + .rows {
   resize: vertical;
 }
 .field textarea[aria-invalid='true'],
+.comment-form textarea[aria-invalid='true'],
 .row input[aria-invalid='true'],
 .row textarea[aria-invalid='true'] {
   border-color: var(--red);

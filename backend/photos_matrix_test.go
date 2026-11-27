@@ -180,9 +180,13 @@ func phImpossible(c phCell) string {
 	// 2026-11-27：「PUT は file を送る」「DELETE は本文を送らない」で、本文のない PUT・本文つきの DELETE を除いていた。どちらも送れる要求なので流す
 	// （本文のない PUT は「ファイルがない」の 400。DELETE は本文を読まない＝deletePhoto は r を受けとらない）
 	validIn := phValidInputs[c.input]
-	deep := c.who == wAuthor && c.recipe == rcExists // 置く・消すところまで進める組み合わせ
+	// 2026-11-28：「札が取り直せる」は、最初の 401 のあと refresh で取り直し、作者として最後まで進む（runCell の wRetry）。
+	// 作者だけを奥まで進むとして、取り直す人の置き場・DB の状況と「途中で消える」を除いていた（除きすぎ）ので、作者と同じに数える
+	author := c.who == wAuthor || c.who == wRetry
+	// 置く・消すところまで進める組み合わせ。「途中で消える」も、消すのは差しこみ口（置いたあと）なので、そこまでは「ある」と同じ所を通る
+	deep := author && (c.recipe == rcExists || c.recipe == rcVanish)
 	// 状況の多くは、サーバーの処理の途中に差しこむ失敗（hook）。要求がその所まで進まなければ、その状況そのものが起きない（定義上ない）
-	const needDeepValid = "置く・消す所まで進む（作者・レシピあり・検査を通る入力）ときの状況"
+	const needDeepValid = "置く・消す所まで進む（作者か札を取り直した人・レシピがあるか途中で消える・検査を通る入力）ときの状況"
 	switch c.sit {
 	case sLeave:
 		if !put {
@@ -194,7 +198,7 @@ func phImpossible(c phCell) string {
 		}
 	case sConcurrent, sSweep, sNoPlace:
 		if !(put && deep && validIn) {
-			return "定義上ない：置き場に置く途中の状況（PUT・作者・レシピあり・検査を通る入力のときだけ、置く所まで進む）"
+			return "定義上ない：置き場に置く途中の状況（PUT・作者か札を取り直した人・レシピがあるか途中で消える・検査を通る入力のときだけ、置く所まで進む）"
 		}
 	case sDBFail:
 		if !((put && deep && validIn) || (c.road == rDelHas && deep)) {
@@ -219,15 +223,25 @@ func phImpossible(c phCell) string {
 		}
 	}
 	if c.recipe == rcVanish {
+		// この表の「送っている間に消えた」は、PUT が置き場に置いたあと・保存の前の差しこみ口（photos.go の runBeforeTxHook("photo")）でレシピを消すこと。
+		// putPhoto の判定の順（札 401 → レシピ 404・他人 403 → 番号札が済み 409／200 → 本文の検査 → 上限の前確認 429 → 置き場 502 → 差しこみ口 → savePhotoRow）で、
+		// 差しこみ口より前に返る要求には、その時点がない。差しこみ口まで進む状況（替え・掃除・DB・削除の失敗・戻し・上限の境目）は vanishWith で流す
+		const at = "定義上ない：「途中でレシピが消える」は、置き場に置いたあと・保存の前の差しこみ口（runBeforeTxHook(\"photo\")）で消す状況。"
 		switch {
 		case !put:
-			return "定義上ない：「途中でレシピが消える」は、PUT が置き場に置いたあと・保存の前の差しこみ口（photos.go の runBeforeTxHook(\"photo\")）の状況。DELETE はその所を通らない（読む・消すが 1 つのトランザクション）"
-		case c.who != wAuthor:
-			return "定義上ない：「途中でレシピが消える」は、認可を通って本文を読む間に差しこむ状況。401・403 の要求は、そこまで進まない"
+			return at + "DELETE はその所を通らない（読む・消すが 1 つのトランザクション）"
+		case !author:
+			return at + "401・403 の要求は、判定の順で差しこみ口より前に返る"
 		case !validIn:
-			return "定義上ない：「途中でレシピが消える」は、検査を通って置く所へ進む間に差しこむ状況。検査で断られる入力は、そこまで進まない"
-		case c.sit != sSame && c.sit != sSecond:
-			return "定義上ない：途中で消える差しこみ口（hook）は 1 つで、ほかの差しこむ状況とは同時に置けない"
+			return at + "検査で断られる入力は、判定の順で差しこみ口より前に返る（本文の検査は置き場より前）"
+		case c.sit == sLeave:
+			return at + "送っている間に離れた要求は、本文を読み切る前に切れ、差しこみ口まで進まない"
+		case c.sit == sNoPlace:
+			return at + "置き場に置けない要求は、判定の順で差しこみ口の直前に 502 を返す"
+		case c.sit == sRate || c.sit == sFull || (c.sit == sColl && c.road == rPutNew):
+			return at + "上限に当たる要求は、置き場より前の上限の前確認で 429 を返す（替える PUT の 1 人 200 枚は枚数が増えないので通り、差しこみ口まで進む）"
+		case c.sit == sOtherKey:
+			return at + "別のレシピで済んだ番号札は、本文を読む前の番号札の確認で 409 を返す"
 		}
 	}
 	return ""
@@ -356,7 +370,14 @@ func TestPhotosMatrix_CountsAreExact(t *testing.T) {
 	//   「結果がほかのマスと同じ」は除く理由にならない＝impossible_kinds_test.go）。足したのは 状況 3 × 誰が×レシピ 9 組（途中で消えるを除く 2 レシピ × 5 人 − 作者×あり）× 道と送るもの 42（PUT 2 道 × 20 ＋ DELETE 2 道 × 1）＝ 1134
 	// 同じ日：本文のない PUT（検査で断られる送るものと同じ 90）・本文つきの DELETE（どの送るものでも、DELETE の 53）も流すようにした。
 	//   DELETE 53 × 送るもの 21 ＋ 検査を通る PUT 7 × 105 ＋ 検査で断られる PUT 14（13 ＋ なし）× 90 ＋ 上限 3 × 9 組 × 道と送るもの 84（4 道 × 21）＝ 5376
-	const wantRun = 53*21 + 7*105 + 14*90 + 3*9*84
+	// 2026-11-28：「札が取り直せる」を作者と同じに奥まで流し、「途中で消える」を差しこみ口まで進む状況でも流すようにした（＋308）。
+	//   札を取り直した人 × レシピあり：検査を通る 1 個ぶん 11（PUT（初めて）の 替え・掃除・置けない・DB の 4 ＋ PUT（替える）の 4 と 削除の失敗・戻し・古い分を引く の 3）、
+	//     DELETE（ある）の DB・削除の失敗・戻し 3 × 送るもの 21。合わせて 11 × 7 ＋ 3 × 21 ＝ 140
+	//   途中で消える × 作者・札を取り直した人：検査を通る 1 個ぶん 各 14（PUT（初めて）の そのまま・2 回目・替え・掃除・DB の 5 ＋ PUT（替える）の 5 と 削除の失敗・戻し・古い分を引く・200 枚 の 4）。
+	//     前は作者の そのまま・2 回目 × 2 道 の 4 だけだったので、1 個ぶん 14 × 2 − 4 ＝ 24。24 × 7 ＝ 168
+	//   検査を通る PUT 1 個ぶん 105 ＋ 11 ＋ 24 ＝ 140。DELETE 1 個ぶん 53 ＋ 3 ＝ 56。
+	//   DELETE 56 × 送るもの 21 ＋ 検査を通る PUT 7 × 140 ＋ 検査で断られる PUT 14 × 90 ＋ 上限 3 × 9 組 × 84 ＝ 5684
+	const wantRun = 56*21 + 7*140 + 14*90 + 3*9*84
 	const wantAll, wantImpossible = 4 * 21 * 5 * 3 * 15, 18900 - wantRun
 	if c.all != wantAll || c.impossible != wantImpossible || c.run != wantRun {
 		t.Errorf("全マス %d（期待 %d）・ありえない %d（期待 %d）・流す %d（期待 %d）。軸か phImpossible を変えたら、数をここで確かめて直す",
@@ -651,6 +672,12 @@ func (e *phEnv) runCell(t *testing.T, c phCell) {
 	}
 	success := w.code == "" && (w.status == 201 || w.status == 200 || w.status == 204)
 
+	// ---- 途中で消える × ほかの状況：状況を差しこんだあとにレシピを消す（そのまま・2 回目は下の switch で流す） ----
+	if c.recipe == rcVanish && c.sit != sSame && c.sit != sSecond {
+		e.vanishWith(t, c, author, rid, oldKey, token, send)
+		return // 行がない（レシピごと消えた）ので、下の「行が指す物」の確かめは当てはまらない。消えたことは vanishWith が確かめる
+	}
+
 	// ---- 状況ごとに流す ----
 	switch c.sit {
 	case sSame, sSecond:
@@ -838,30 +865,7 @@ func (e *phEnv) runCell(t *testing.T, c phCell) {
 		}
 
 	case sColl, sFull, sFits:
-		// 上限の値を、このマスの間だけ差しかえる（package 変数。終わったら戻す）。
-		// 枚数：いまの枚数ちょうどを上限にする（新しく付けるなら 1 枚増えて超える。替えるのは増えない）
-		// 合計：保存したあとの合計が、必ず上限を 1 バイト超える／ちょうどになるように、古い分を引いた値で決める
-		total := int64(e.count(t, "SELECT COALESCE(SUM(bytes), 0) FROM photos"))
-		oldBytes := int64(e.count(t, "SELECT COALESCE(SUM(bytes), 0) FROM photos WHERE recipe_id = ?", rid))
-		switch c.sit {
-		case sColl:
-			n := e.count(t, "SELECT COUNT(*) FROM photos WHERE user_id = (SELECT user_id FROM recipes WHERE id = ?)", rid)
-			oldMax := maxPhotosPerUser
-			maxPhotosPerUser = n
-			defer func() { maxPhotosPerUser = oldMax }()
-		case sFull:
-			oldMax := maxPhotoTotalBytes
-			maxPhotoTotalBytes = total - oldBytes
-			defer func() { maxPhotoTotalBytes = oldMax }()
-		case sFits:
-			clean, err := inspectPhoto(phCellFile(c.input))
-			if err != nil {
-				t.Fatalf("%s：検査を通る入力のはずが通らない: %v", c, err)
-			}
-			oldMax := maxPhotoTotalBytes
-			maxPhotoTotalBytes = total - oldBytes + int64(len(clean.data))
-			defer func() { maxPhotoTotalBytes = oldMax }()
-		}
+		defer e.setLimit(t, c, rid)()
 		e.checkRes(t, c, send(token, nextKey()), w, "上限")
 		if !success {
 			after("上限の断り")
@@ -897,6 +901,163 @@ func (e *phEnv) runCell(t *testing.T, c phCell) {
 		t.Errorf("%s：行 %s が指す物が置き場にない", c, r.key)
 	}
 	_ = other
+}
+
+// setLimit は、上限の値を、このマスの間だけ差しかえる（package 変数）。戻す関数を返す（呼ぶ側が defer で呼ぶ）。
+// 枚数：いまの枚数ちょうどを上限にする（新しく付けるなら 1 枚増えて超える。替えるのは増えない）
+// 合計：保存したあとの合計が、必ず上限を 1 バイト超える／ちょうどになるように、古い分を引いた値で決める
+func (e *phEnv) setLimit(t *testing.T, c phCell, rid int64) (restore func()) {
+	t.Helper()
+	total := int64(e.count(t, "SELECT COALESCE(SUM(bytes), 0) FROM photos"))
+	oldBytes := int64(e.count(t, "SELECT COALESCE(SUM(bytes), 0) FROM photos WHERE recipe_id = ?", rid))
+	switch c.sit {
+	case sColl:
+		n := e.count(t, "SELECT COUNT(*) FROM photos WHERE user_id = (SELECT user_id FROM recipes WHERE id = ?)", rid)
+		oldMax := maxPhotosPerUser
+		maxPhotosPerUser = n
+		return func() { maxPhotosPerUser = oldMax }
+	case sFull:
+		oldMax := maxPhotoTotalBytes
+		maxPhotoTotalBytes = total - oldBytes
+		return func() { maxPhotoTotalBytes = oldMax }
+	case sFits:
+		clean, err := inspectPhoto(phCellFile(c.input))
+		if err != nil {
+			t.Fatalf("%s：検査を通る入力のはずが通らない: %v", c, err)
+		}
+		oldMax := maxPhotoTotalBytes
+		maxPhotoTotalBytes = total - oldBytes + int64(len(clean.data))
+		return func() { maxPhotoTotalBytes = oldMax }
+	}
+	t.Fatalf("%s：setLimit が知らない状況", c)
+	return func() {}
+}
+
+// vanishWith は、「途中で消える」× 差しこみ口まで進む状況（替え・掃除・DB の失敗・削除の失敗・戻し・上限の境目）の 1 マスを流す。
+// 状況を整え、差しこみ口（runBeforeTxHook("photo")）で、状況の出来事（間に入る替え・掃除）を起こしたあとにレシピを消す。
+// 期待：404・このレシピの行がない・番号札は差しこみ口のあとから増えない・今置いた物は置き場に残らない（漏れない）・
+// 置き場で増えた物は、差しこみ口で状況が置いた物だけ（間に入った替えの物。レシピを消すと孤児になり、掃除が消す＝設計書 8 節の P10）
+func (e *phEnv) vanishWith(t *testing.T, c phCell, author session, rid int64, oldKey, token string, send func(tok, key string) *httptest.ResponseRecorder) {
+	t.Helper()
+	w := phWant(c)
+	if w.status != 404 {
+		t.Fatalf("%s：途中で消えるマスの期待が %d（404 のはず）", c, w.status)
+	}
+
+	// ---- 状況の準備（差しこみ口で起こす出来事は inject） ----
+	var inject func()
+	var stale string
+	dropTriggers := func() {}
+	switch c.sit {
+	case sConcurrent:
+		wantB := map[string]int{rPutNew: 201, rPutRep: 200}[c.road]
+		inject = func() {
+			recB := e.putImg(author.access, rid, nextKey(), phPNGReal(9, 9))
+			if recB.Code != wantB {
+				t.Errorf("%s：間に入った替えの状態番号 %d、期待 %d。%s", c, recB.Code, wantB, recB.Body.String())
+			}
+		}
+	case sSweep:
+		stale = phNewKey("jpg")
+		e.place(t, stale, []byte("orphan"), e.clock.Now().Add(-25*time.Hour))
+		inject = e.sweep
+	case sDBFail:
+		e.exec(t, `CREATE TRIGGER ph_fail_ins BEFORE INSERT ON photos BEGIN SELECT RAISE(ABORT, 'ph-test'); END`)
+		e.exec(t, `CREATE TRIGGER ph_fail_upd BEFORE UPDATE ON photos BEGIN SELECT RAISE(ABORT, 'ph-test'); END`)
+		dropTriggers = func() {
+			e.exec(t, "DROP TRIGGER IF EXISTS ph_fail_ins")
+			e.exec(t, "DROP TRIGGER IF EXISTS ph_fail_upd")
+		}
+		defer dropTriggers() // 途中で止まっても、後ろのマスに残さない（2 回目の DROP は IF EXISTS で何もしない）
+	case sStuckDel:
+		e.stuckDelete(t, oldKey)
+		defer func() { _ = os.RemoveAll(filepath.Join(e.dir, filepath.FromSlash(oldKey))) }() // 表の後始末
+	case sRestore:
+		_ = os.Remove(filepath.Join(e.dir, filepath.FromSlash(oldKey))) // S3 にない物を指す行（戻した直後）
+		e.markRestore(t, e.clock.Now())
+		defer os.Remove(filepath.Join(e.dbDir, ".restore-done"))
+	case sColl, sFits:
+		defer e.setLimit(t, c, rid)()
+	default:
+		t.Fatalf("%s：vanishWith が知らない状況", c)
+	}
+
+	// ---- 差しこみ口：状況の出来事 → レシピを消す ----
+	pre := e.objectKeys(t)
+	var called bool
+	var mid0, mid1 []string // 差しこみ口に入った時点（今置いた物がある）・状況の出来事のあと
+	midKeyRows := 0
+	e.onPhoto(&called, func() {
+		mid0 = e.objectKeys(t)
+		if inject != nil {
+			inject()
+		}
+		mid1 = e.objectKeys(t)
+		midKeyRows = e.photoKeyRows(t)
+		assertStatus(t, e.deleteRecipe(author.access, rid), 204)
+	})
+	key := nextKey()
+	e.checkRes(t, c, send(token, key), w, "途中で消える")
+	if !called {
+		t.Fatalf("%s：beforeTxHook(\"photo\") が呼ばれていない", c)
+	}
+
+	// ---- 確かめ ----
+	ours := phMinus(mid0, pre) // 今の要求が置いた物（1 個ちょうど。0 個なら、下の「漏れない」が何も見ずに通る）
+	if len(ours) != 1 {
+		t.Fatalf("%s：差しこみ口の時点で、今の要求が置いた物が %v（1 個のはず）", c, ours)
+	}
+	if !phHas(mid1, ours[0]) {
+		t.Errorf("%s：状況の出来事（%s）が、置いている最中の物 %s を消した", c, c.sit, ours[0])
+	}
+	got := e.objectKeys(t)
+	if phHas(got, ours[0]) {
+		t.Errorf("%s：レシピが途中で消えたのに、今置いた物 %s が置き場に残った（漏れ）", c, ours[0])
+	}
+	if gone := phMinus(mid1, got); len(gone) != 1 || gone[0] != ours[0] {
+		t.Errorf("%s：差しこみ口のあとに置き場から消えた物 %v、期待 今置いた物 %s だけ", c, gone, ours[0])
+	}
+	if extra := phMinus(got, mid1); len(extra) != 0 {
+		t.Errorf("%s：差しこみ口のあとに置き場に増えた物 %v（ないはず）", c, extra)
+	}
+	if n := e.count(t, "SELECT COUNT(*) FROM photos WHERE recipe_id = ?", rid); n != 0 {
+		t.Errorf("%s：レシピが消えたのに、このレシピの写真の行が %d", c, n)
+	}
+	if n := e.photoKeyRows(t); n != midKeyRows {
+		t.Errorf("%s：番号札の行 %d、期待 差しこみ口の時点の %d（断った要求の札は記録しない）", c, n, midKeyRows)
+	}
+	// 状況の出来事が本当に起きたか（起きていないと、そのマスは「そのまま」と同じ所しか見ていない）
+	switch c.sit {
+	case sConcurrent:
+		if added := phMinus(mid1, mid0); len(added) != 1 {
+			t.Errorf("%s：間に入った替えの物が %v（1 個のはず）", c, added)
+		}
+	case sSweep:
+		if phHas(mid1, stale) {
+			t.Errorf("%s：掃除が動いていない（24 時間以上たった孤児 %s が残った）", c, stale)
+		}
+	case sDBFail:
+		// 直したあとに同じ札で送り直しても、レシピはもうないので 404。何も変えない
+		dropTriggers()
+		mid := e.state(t)
+		e.checkRes(t, c, send(token, key), w, "直したあとの同じ札")
+		e.assertSame(t, c.String()+" 直したあとの同じ札（レシピがない）", mid)
+	case sStuckDel:
+		if _, err := os.Stat(filepath.Join(e.dir, filepath.FromSlash(oldKey))); err != nil {
+			t.Errorf("%s：消せない形にした古い物が見えない: %v", c, err)
+		}
+	}
+}
+
+// phMinus は、xs にあって ys にないもの（並びは xs のまま）
+func phMinus(xs, ys []string) []string {
+	var out []string
+	for _, x := range xs {
+		if !phHas(ys, x) {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 func phHas(xs []string, s string) bool {
