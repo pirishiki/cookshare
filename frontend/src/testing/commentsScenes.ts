@@ -30,7 +30,13 @@
 //   comment-band            帯（role="alert"）：429 の detail・404／409 の文・結果が分からない・400 の fields.body 以外の理由
 //   comment-resend          「もう一度送る」（結果が分からないときだけ。同じ札で送る）
 //   comment-login           ログインなしのとき、欄の代わりのリンク「ログインするとコメントできます」（/login?redirect=いまの詳細）
-// ■ 削除のボタン（comment-delete-{id}）は、手順 12 で足す（手順 11 では出さない＝押しても何もしないボタンを作らない）
+// ■ 消す（手順 12）
+//   comment-delete-{id}     自分のコメント（mine）の行にだけ「削除」（作者でも他人のコメントには出さない）。消している間は aria-disabled="true"
+//                           （アプリ全体で 1 つ＝A→B→A で戻った画面でも）
+//   comment-confirm-{id}    確認の箱（行の中。「このコメントを消しますか」）
+//   comment-confirm-yes-{id}「消す」（DELETE /api/comments/{id} を送る）
+//   comment-confirm-no-{id} 「やめる」（何も送らずに閉じる）
+//   comment-row-msg-{id}    行の中の一言（403「自分のコメントだけ消せます」・分からない「消せたか分かりません（もう一度押せます）」）
 // ■ 書きかけの預かり：sessionStorage の cookshare.pendingComment（commentStore.ts。{v:1, userId, items:{[レシピ]:{key, body, sent, savedAt}}}）
 // ======================================================================================================
 import { setValue, settle, squash, type Ctx } from './harness'
@@ -74,6 +80,19 @@ export async function typeComment(ctx: Ctx, text: string) {
 export const inputValue = (ctx: Ctx) => (byTestId(ctx, CM.INPUT) as HTMLTextAreaElement | null)?.value ?? null
 export const bandText = (ctx: Ctx) => squash(byTestId(ctx, CM.BAND)?.textContent ?? '')
 export const errorText = (ctx: Ctx) => squash(byTestId(ctx, CM.ERROR)?.textContent ?? '')
+// ---------------------------------------------------------------- 消す（手順 12）
+export const deleteBtn = (ctx: Ctx, id: number) => byTestId(ctx, `comment-delete-${id}`)
+export const rowMsg = (ctx: Ctx, id: number) => squash(byTestId(ctx, `comment-row-msg-${id}`)?.textContent ?? '')
+/** 「削除」→ 確認の「消す」まで押す（待たない）。確認が出なければ、実装がないことが分かる文で落ちる */
+export async function pressDelete(ctx: Ctx, id: number) {
+  const del = deleteBtn(ctx, id)
+  if (!del) throw new Error(`コメント ${id} の「削除」（data-testid="comment-delete-${id}"）が出ていない`)
+  del.click()
+  await settle(2)
+  const yes = byTestId(ctx, `comment-confirm-yes-${id}`)
+  if (!yes) throw new Error(`コメント ${id} の確認の「消す」（data-testid="comment-confirm-yes-${id}"）が出ていない`)
+  yes.click()
+}
 /** 送った番号札（Idempotency-Key）を、送った順に */
 export const sentKeys = (api: FakeApi) => api.commentPosts().map((r) => r.headers['idempotency-key'])
 /** 預かりの置き場をそのまま読む（なければ null） */

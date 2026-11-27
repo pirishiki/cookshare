@@ -67,5 +67,10 @@ export const commentDifferent = (title: string): string => `「${title}」へは
  * 409（番号札が別のレシピで使われた）の detail はちがう文なので、どちらもこの文を出す（S15・S16）
  */
 export const COMMENT_WRITE_GONE = 'このレシピか、前のコメントは削除されています'
+/**
+ * 消すの 403（他人のコメント。古い画面・別の人でログインし直したときだけ）の、行の中の一言。サーバーの 403 の文
+ * （本体は api-design-stage3.md の 6 節の文言の表「他人のコメントを消そうとした（403）」。socialText.test.ts が突き合わせる）
+ */
+export const COMMENT_DELETE_OTHER = '自分のコメントだけ消せます'
 /** 消すのを送っている間に離れたあと、結果が分からないときだけ移った先に出す一言 */
 export const commentDeleteLeftMessage = (title: string): string => `「${title}」のコメントは、消せたか確かめられませんでした`

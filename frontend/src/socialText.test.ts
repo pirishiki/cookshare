@@ -93,6 +93,13 @@ describe('3-4 の画面の文言（設計書の表と 1 文字ずつ）', () => 
     expect(row!.split('|').slice(1, -1).map((c) => c.trim())[1]).toBe(T.COMMENT_WRITE_GONE)
   })
 
+  it('消すの 403 の一言は、api-design-stage3.md の 6 節の文言の表の「他人のコメントを消そうとした（403）」の行と 1 文字ずつ同じ', () => {
+    const api = readFileSync(`${__dirname}/../../docs/api-design-stage3.md`, 'utf8')
+    const row = api.split(/\r?\n/).find((l) => l.startsWith('| 他人のコメントを消そうとした（403）'))
+    expect(row, 'api-design-stage3.md に「他人のコメントを消そうとした（403）」の行がない').toBeDefined()
+    expect(row!.split('|').slice(1, -1).map((c) => c.trim())[1]).toBe(T.COMMENT_DELETE_OTHER)
+  })
+
   it('数を入れる関数は、0 と大きい数もそのまま入れる', () => {
     expect(T.favoriteCountDetail(0)).toBe('0 人がお気に入り')
     expect(T.favoriteCountCard(1000)).toBe('♡ 1000')
