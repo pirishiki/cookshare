@@ -12,6 +12,7 @@ import { parseRecipeId } from '../recipeId'
 import { isUncertain } from '../saveError'
 import CookSection from '../components/CookSection.vue'
 import TipsSection from '../components/TipsSection.vue'
+import CommentsSection from '../components/CommentsSection.vue'
 import ReceivedSection from '../components/ReceivedSection.vue'
 import UserText from '../components/UserText.vue'
 import MineToggle from '../components/MineToggle.vue'
@@ -625,6 +626,8 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
     />
     <!-- みんなのコツ（3-2）：「作ってみた」の下。レシピごとに作り直す（別のレシピの返事を混ぜない） -->
     <TipsSection :key="recipe.id" :recipe="recipe" :reload="tipsReload" />
+    <!-- コメント（3-4）：「みんなのコツ」の下。レシピごとに作り直す（別のレシピの返事を混ぜない） -->
+    <CommentsSection :key="recipe.id" :recipe="recipe" />
     <!-- 届いたこと（作者本人だけ。見出し「作ってくれた人」。0 件・作者でない人・ログインなしには出さない） -->
     <ReceivedSection :key="recipe.id" :recipe="recipe" />
 

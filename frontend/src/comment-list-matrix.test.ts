@@ -224,7 +224,13 @@ async function assertRead(c: Cell) {
     return
   }
 
+  /**
+   * 人が変わったための先頭からの読み直しを止めておく門（人が変わったマスだけ）。止めないと、前の人の返事を混ぜても、すぐあとの読み直しが
+   * 上書きして最後の画面が同じになり、混ぜたことが見えない（変異「先頭からの返事で人を確かめない」がすり抜けた。2026-11-27）
+   */
+  let reread: ReturnType<typeof w.api.hold> | null = null
   if (c.状況 === 'changed') {
+    reread = w.api.hold(isHead)
     await ctx.openMenu()
     await ctx.press('ログアウト')
     await settle(8)
@@ -245,6 +251,16 @@ async function assertRead(c: Cell) {
   else if (c.結果 === 'fail') gate.fail()
   else gate.respond(404, { code: 'not_found', detail: MSG.notFound })
   await settle(8)
+  if (reread) {
+    // 前の人の返事が届いた時点：読み直しの返事はまだ。前の人の返事を混ぜていないので、行も失敗・404 の一言も出ていない
+    expect(reread.pending, '人が変わったための読み直しが本当に止まっている').toBe(1)
+    expect(rowIds(ctx), '前の人の返事を、いまの画面に混ぜない（読み直しの返事が届くまで行を出さない）').toEqual([])
+    expect(sectionText(ctx)).not.toContain(COMMENTS_LOAD_FAIL)
+    expect(sectionText(ctx)).not.toContain(MINE_MORE_FAIL)
+    expect(byTestId(ctx, CM.GONE)).toBeNull()
+    reread.releaseAll()
+    await settle(8)
+  }
 
   const sec = sectionText(ctx)
   if (c.状況 === 'as_is') {

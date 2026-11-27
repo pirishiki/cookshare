@@ -21,7 +21,8 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-const open = (w: CommentsWorld, who: FakeUser | undefined = w.me, recipe = w.r1) => mountAt(urlOf(recipe), { api: w.api, user: who })
+/** who が null ならログインなしで開く（undefined を渡すと既定値の me になるので、ログインなしは null で書く） */
+const open = (w: CommentsWorld, who: FakeUser | null = w.me, recipe = w.r1) => mountAt(urlOf(recipe), { api: w.api, user: who ?? undefined })
 const retryButtons = (ctx: Ctx) => controls(needSection(ctx), MINE_RETRY)
 
 describe('localDateTime：コメントの日時（端末の時刻で YYYY-MM-DD HH:MM。S29）', () => {
@@ -191,7 +192,7 @@ describe('SC122：札と 401', () => {
   it('ログインなしでも読める（Authorization を付けない）。ログイン中は札を付ける（対）', async () => {
     const w = commentsWorld()
     const [id] = seedComments(w, 1)
-    const anon = await open(w, undefined)
+    const anon = await open(w, null)
     expect(rowIds(anon)).toEqual([id])
     expect(commentReads(w.api, w.r1)[0].headers['authorization']).toBeUndefined()
 
