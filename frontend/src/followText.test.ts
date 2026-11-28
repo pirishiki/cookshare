@@ -87,7 +87,7 @@ describe('3-6 の画面の文言（設計書の表と 1 文字ずつ）', () => 
   })
 
   it('共通の文言（もう一度読む・もっと見る・つづきを読み込めませんでした）は、mineText.ts の定数を使い、followText.ts に書き写さない', () => {
-    const exported = Object.values(T).filter((v): v is string => typeof v === 'string')
+    const exported = (Object.values(T) as unknown[]).filter((v): v is string => typeof v === 'string')
     for (const common of [MINE_RETRY, MINE_MORE, MINE_MORE_FAIL]) expect(exported, `「${common}」を書き写している`).not.toContain(common)
   })
 })
