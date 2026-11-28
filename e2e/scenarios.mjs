@@ -927,7 +927,9 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
             const { ctx: c2, page: p2 } = await newCtx(SCHEME)
             try {
               await loginUi(p2, owner.email)
-              const target = await register(`sc127s${scenes.indexOf(sc)}t${tag}`) // owner がまだフォローしていない相手（押すと PUT）
+              // 相手は、上で作った followed を使い回す（新しく登録すると、登録の速さの上限〔全体で 1 時間 20 人〕に当たる。2026-11-29 の e2e で 429 になった）。
+              // 押すと PUT か DELETE になるが、返事は page.route で差しかえる（「数を更新できませんでした」の場面だけ本物の 204 のあと、読み直しを通信切れにする）
+              const target = followed
               await p2.goto(`${WEB}/users/${target.id}`)
               await p2.locator('button[aria-label="フォロー"]').waitFor({ timeout: 8000 })
               if (sc.put) {
