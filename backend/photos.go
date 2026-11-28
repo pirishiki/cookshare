@@ -631,7 +631,7 @@ func checkPhotoLimits(q queryer, userID, recipeID, newBytes int64, now time.Time
 // deletePhoto は、DB の行を先に消し、そのあと置き場の物を消す（P13・D7）。置き場の削除に失敗しても 204（孤児→掃除）。
 // 番号札は要らず、付いていても見ない。上限でも断らない
 func (a *App) deletePhoto(w http.ResponseWriter, userID, recipeID int64) {
-	key, err := a.removePhotoRow(recipeID)
+	key, err := a.removePhotoRow(userID, recipeID)
 	if err != nil {
 		serverError(w, "写真の削除に失敗", err)
 		return
@@ -646,13 +646,18 @@ func (a *App) deletePhoto(w http.ResponseWriter, userID, recipeID int64) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// removePhotoRow は、レシピの写真の行を消し、そのキーを返す（行がなければ ""）。読むのと消すのは同じトランザクション
-func (a *App) removePhotoRow(recipeID int64) (string, error) {
+// removePhotoRow は、レシピの写真の行を消し、そのキーを返す（行がなければ ""）。読むのと消すのは同じトランザクション。
+// userID は呼ぶ人（作者。呼ぶ人が途中で消えたかを確かめる＝F8・G14）
+func (a *App) removePhotoRow(userID, recipeID int64) (string, error) {
+	a.runBeforeTxHook("photo-delete") // テスト用の差しこみ口（本番では何もしない）
 	tx, err := a.store.db.Begin()
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 消えた人の写真の行は一緒に消えていて黙った 204 になるので、先に 401（F8・G14）
+		return "", err
+	}
 	var key string
 	err = tx.QueryRow("SELECT key FROM photos WHERE recipe_id = ?", recipeID).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {

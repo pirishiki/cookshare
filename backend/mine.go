@@ -210,11 +210,15 @@ func (a *App) deleteMark(w http.ResponseWriter, r *http.Request, k *markKind, re
 
 // removeMark は、レシピがあるかを確かめて、自分の行を消す（付いていなければ何もしない。上限・満杯では断らない）
 func (a *App) removeMark(k *markKind, userID, recipeID int64) (markOutcome, error) {
+	a.runBeforeTxHook(k.op + "-delete") // テスト用の差しこみ口（本番では何もしない）
 	tx, err := a.store.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 消えた人の行は一緒に消えていて黙った 204 になるので、先に 401（F8・G14）
+		return 0, err
+	}
 	var one int
 	err = tx.QueryRow("SELECT 1 FROM recipes WHERE id = ?", recipeID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -338,11 +342,15 @@ func (a *App) handleDismissRoute(w http.ResponseWriter, r *http.Request, id int6
 // （確認のあと書くまでの間に記録が消されても、先に消えていれば 404）。他人の記録・good の記録・ない記録・消した記録は found=false
 // （他人の記録があるかを教えない）。すでにその状態なら何も書かない（2 回目の PUT で日時を書きかえない）
 func (a *App) setDismissed(userID, cookID int64, put bool) (found bool, err error) {
+	a.runBeforeTxHook("dismiss") // テスト用の差しこみ口（本番では何もしない）
 	tx, err := a.store.db.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 消えた人の記録は一緒に消えていて 404 に見えるので、先に 401（F8・G14）
+		return false, err
+	}
 	var owner int64
 	var result string
 	err = tx.QueryRow("SELECT user_id, result FROM cooks WHERE id = ?", cookID).Scan(&owner, &result)

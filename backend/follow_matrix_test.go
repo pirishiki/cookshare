@@ -386,6 +386,35 @@ func fxHookName(event string) string {
 	return flHookDelete
 }
 
+// TestFollowMatrix_FX_SelfAndCallerGone：相手が自分自身で、札の確認のあと・保存の前に呼ぶ人（＝相手）が消えた（最初のレビューの S5・分かれ道 G16）。
+// 判定の順（7 節）は「相手がいるか → 呼ぶ人がいるか」なので、相手がもういない 404 が先に返る（401 ではない）。行は残らない
+func TestFollowMatrix_FX_SelfAndCallerGone(t *testing.T) {
+	for _, method := range []string{"PUT", "DELETE"} {
+		t.Run(method, func(t *testing.T) {
+			e := newFlEnv(t)
+			hook := flHookPut
+			if method == "DELETE" {
+				hook = flHookDelete
+			}
+			var fired atomic.Bool
+			e.app.beforeTxHook = func(op string) {
+				if op == hook && fired.CompareAndSwap(false, true) {
+					e.dropUser(t, e.a.id)
+				}
+			}
+			rec := e.follow(method, e.a.access, e.a.id)
+			e.app.beforeTxHook = nil
+			if !fired.Load() {
+				t.Fatalf("%s が runBeforeTxHook(%q) を呼んでいない", method, hook)
+			}
+			assertErr(t, rec, 404, "not_found")
+			if n := e.followsTotal(t); n != 0 {
+				t.Errorf("follows が %d 行", n)
+			}
+		})
+	}
+}
+
 // TestFollowMatrix_FX：札の確認のあい・保存のトランザクションの前（差しこみ口）に割り込みを入れて、あとの要求の結果と行を確かめる
 func TestFollowMatrix_FX(t *testing.T) {
 	w := newFoWorld(t)

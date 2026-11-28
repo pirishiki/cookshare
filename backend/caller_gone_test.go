@@ -79,6 +79,28 @@ func cgSpots() []cgSpot {
 				return e.call("PUT", fmt.Sprintf("/api/tips/%d/thanks", tip), nil, e.a.access)
 			}
 		}},
+		// 2026-11-29、最初のレビューの R3（分かれ道 G14）：差しこみ口がなく、前は 404（記録・コメントが一緒に消えた）か、黙った 204 だった 4 つの道
+		{"定番を外す", "staple-delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
+			assertStatus(t, e.call("PUT", fmt.Sprintf("/api/recipes/%d/staple", recipe), nil, e.a.access), 204)
+			return func() *httptest.ResponseRecorder {
+				return e.call("DELETE", fmt.Sprintf("/api/recipes/%d/staple", recipe), nil, e.a.access)
+			}
+		}},
+		{"もう気にしない", "dismiss", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
+			m := okMap(t, e.call("POST", fmt.Sprintf("/api/recipes/%d/cooks", recipe), map[string]any{"result": "fail"}, e.a.access, "Idempotency-Key", nextKey()), 201)
+			cook := asInt(dig(m, "cook", "id"))
+			return func() *httptest.ResponseRecorder {
+				return e.call("PUT", fmt.Sprintf("/api/cooks/%d/dismiss", cook), nil, e.a.access)
+			}
+		}},
+		{"コメントを消す", "comment-delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
+			m := okMap(t, e.call("POST", fmt.Sprintf("/api/recipes/%d/comments", recipe), map[string]any{"body": "おいしそう"}, e.a.access, "Idempotency-Key", nextKey()), 201)
+			id := asInt(m["id"])
+			return func() *httptest.ResponseRecorder { return e.call("DELETE", fmt.Sprintf("/api/comments/%d", id), nil, e.a.access) }
+		}},
 		{"なるほどを外す", "thanks-delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
 			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
 			_, tip := cgGoodTip(t, e, e.c.access, recipe)
@@ -136,6 +158,64 @@ func TestCallerGone_OtherWriteRoutesAre401(t *testing.T) {
 			}
 			if n := e.count(t, postLogQ, e.a.id); n != postBefore {
 				t.Errorf("post_log が %d → %d 行（消えた人の記録を足した）", postBefore, n)
+			}
+		})
+	}
+}
+
+// 写真を消す（DELETE /api/recipes/{id}/photo。最初のレビューの R3）：行を消す前に作者が消えた → 401（前は、行が一緒に消えて黙った 204）
+func TestCallerGone_PhotoDeleteIs401(t *testing.T) {
+	// 対：作者がいるままなら 204
+	ok := newPhEnv(t)
+	if rec := ok.putImg(ok.o.access, ok.r, nextKey(), phJPEG(40, 30)); rec.Code != 201 {
+		t.Fatalf("（前提）写真を付けられない：%d", rec.Code)
+	}
+	if rec := ok.del(ok.o.access, ok.r); rec.Code != 204 {
+		t.Fatalf("（前提の確かめ）作者がいるときの状態 = %d、期待 204（%s）", rec.Code, rec.Body.String())
+	}
+	e := newPhEnv(t)
+	if rec := e.putImg(e.o.access, e.r, nextKey(), phJPEG(40, 30)); rec.Code != 201 {
+		t.Fatalf("（前提）写真を付けられない：%d", rec.Code)
+	}
+	var fired atomic.Bool
+	e.app.beforeTxHook = func(op string) {
+		if op == "photo-delete" && fired.CompareAndSwap(false, true) {
+			e.exec(t, "DELETE FROM users WHERE id = ?", e.o.id)
+		}
+	}
+	rec := e.del(e.o.access, e.r)
+	e.app.beforeTxHook = nil
+	if !fired.Load() {
+		t.Fatalf("写真の DELETE が runBeforeTxHook(%q) を呼んでいない", "photo-delete")
+	}
+	assertErr(t, rec, 401, "unauthorized")
+}
+
+// ログイン（最初のレビューの R6・分かれ道 G17）：パスワードを確かめたあと、札を出す前に利用者が（手で）消された。
+// 利用者を読み直す前（login）・札の行を入れる前（login-token）のどちらでも、401 bad_credentials（前は 500）。札の行は残らない
+func TestCallerGone_LoginIs401(t *testing.T) {
+	for _, hook := range []string{"login", "login-token"} {
+		t.Run(hook, func(t *testing.T) {
+			// 対：消さなければ 200
+			ok := newFlEnv(t)
+			if rec := ok.call("POST", "/api/auth/login", map[string]any{"email": ok.a.email, "password": ok.a.password}, ""); rec.Code != 200 {
+				t.Fatalf("（前提の確かめ）ログインの状態 = %d、期待 200（%s）", rec.Code, rec.Body.String())
+			}
+			e := newFlEnv(t)
+			var fired atomic.Bool
+			e.app.beforeTxHook = func(op string) {
+				if op == hook && fired.CompareAndSwap(false, true) {
+					e.exec(t, "DELETE FROM users WHERE id = ?", e.a.id)
+				}
+			}
+			rec := e.call("POST", "/api/auth/login", map[string]any{"email": e.a.email, "password": e.a.password}, "")
+			e.app.beforeTxHook = nil
+			if !fired.Load() {
+				t.Fatalf("ログインが runBeforeTxHook(%q) を呼んでいない", hook)
+			}
+			assertErr(t, rec, 401, "bad_credentials")
+			if n := e.count(t, "SELECT COUNT(*) FROM refresh_tokens WHERE user_id = ?", e.a.id); n != 0 {
+				t.Errorf("消えた人の札の行が %d 行ある", n)
 			}
 		})
 	}

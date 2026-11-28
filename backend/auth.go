@@ -343,9 +343,15 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	unlock() // 回数を消したら、鍵は開ける（札の発行は、順番を待たなくてよい）
+	a.runBeforeTxHook("login") // テスト用の差しこみ口（本番では何もしない）
 	user, found, err := a.loadUser(userID)
-	if err != nil || !found {
+	if err != nil {
 		serverError(w, "ユーザーの読み出しに失敗", err)
+		return
+	}
+	if !found {
+		// パスワードを確かめたあとに、利用者が（手で）消された：その人はもういないので、メールかパスワードがちがうときと同じ 401（前は 500。G17）
+		writeError(w, http.StatusUnauthorized, "bad_credentials", textBadCred, nil)
 		return
 	}
 	access, err := a.signAccess(userID)
@@ -358,11 +364,22 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		serverError(w, "札の発行に失敗", err)
 		return
 	}
-	_, err = a.store.db.Exec(
-		"INSERT INTO refresh_tokens (user_id, token_hash, revoked, expires_at) VALUES (?, ?, 0, ?)",
-		userID, sha256Hex(refresh), formatExpiry(a.clock.Now().Add(refreshTTL)))
+	a.runBeforeTxHook("login-token") // テスト用の差しこみ口（本番では何もしない）
+	// 利用者がまだいるときだけ入れる（1 つの文なので、確かめてから入れるまでの間に消えることはない）。
+	// 読み直したあとに消された人の行は、外部キーの失敗（500）にせず、入れずに 401（G17）
+	res, err := a.store.db.Exec(
+		`INSERT INTO refresh_tokens (user_id, token_hash, revoked, expires_at)
+		 SELECT ?, ?, 0, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)`,
+		userID, sha256Hex(refresh), formatExpiry(a.clock.Now().Add(refreshTTL)), userID)
 	if err != nil {
 		serverError(w, "リフレッシュトークンの保存に失敗", err)
+		return
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		serverError(w, "リフレッシュトークンの保存に失敗", err)
+		return
+	} else if n == 0 {
+		writeError(w, http.StatusUnauthorized, "bad_credentials", textBadCred, nil)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"accessToken": access, "refreshToken": refresh, "user": user})

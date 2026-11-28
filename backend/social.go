@@ -468,11 +468,15 @@ func (a *App) deleteComment(w http.ResponseWriter, r *http.Request, id int64) {
 
 // removeComment は、持ち主の確認と削除を 1 つのトランザクションで行う
 func (a *App) removeComment(id, userID int64) (found, mine bool, err error) {
+	a.runBeforeTxHook("comment-delete") // テスト用の差しこみ口（本番では何もしない）
 	tx, err := a.store.db.Begin()
 	if err != nil {
 		return false, false, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 消えた人のコメントは一緒に消えていて 404 に見えるので、先に 401（F8・G14）
+		return false, false, err
+	}
 	var author int64
 	err = tx.QueryRow("SELECT user_id FROM comments WHERE id = ?", id).Scan(&author)
 	if errors.Is(err, sql.ErrNoRows) {
