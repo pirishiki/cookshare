@@ -172,7 +172,7 @@ func TestCallerGone_EveryHookIsCovered(t *testing.T) {
 func cgCoverageProblems(hooks, covered map[string]bool, na map[string]string) []string {
 	var out []string
 	for _, h := range cgSortedNames(hooks) {
-		if _, skip := na[h]; skip {
+		if _, notApplicableHook := na[h]; notApplicableHook {
 			if covered[h] {
 				out = append(out, h+"：除外にあるのに、テストでも使っている（どちらか 1 つに）")
 			}
