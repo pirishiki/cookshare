@@ -20,7 +20,7 @@
 | メソッド | パス | 札 | 内容 |
 | --- | --- | --- | --- |
 | POST | `/api/auth/register` | 不要 | 登録。201 `{"user": ユーザー}`（札は返さない） |
-| POST | `/api/auth/login` | 不要 | ログイン。200 `{"accessToken", "refreshToken", "user"}`。合わない 401（`bad_credentials`）、試しすぎ 429（`too_many`） |
+| POST | `/api/auth/login` | 不要 | ログイン。200 `{"accessToken", "refreshToken", "user"}`。合わない 401（`bad_credentials`）、試しすぎ 429（`too_many`）。パスワードを確かめたあと札を出す前に利用者が消えたときも 401（`bad_credentials`。決まりの本体は api-design-stage3.md の 14 節の 3-6〔G17〕） |
 | POST | `/api/auth/refresh` | 不要 | 取り直し。送る `{"refreshToken"}`。200 `{"accessToken"}`。だめなら 401（`unauthorized`、`detail`＝「もう一度ログインしてください」）。欄がない・`null`・空の文字（`""`）は 400（`fields.refreshToken`）。**空白だけの文字・文字でない値（数〔1e999 のように範囲外の大きな数もふくむ〕・配列・`{}`・`true`）・形のちがう文字（NUL を含むなど）は「使えない札」として 401**。本文の中の壊れた字（UTF-8 として読めない並び・対でないサロゲート）は、本文全体が 400 |
 | POST | `/api/auth/logout` | あってもなくてもよい | ログアウト。送る `{"refreshToken"}`。204（中身なし）。知らない・期限切れ・すでに使えない札・空白だけの札・**文字でない値（数〔1e999 のように範囲外の大きな数もふくむ〕・配列・`{}`・`true`）や形のちがう文字（NUL を含むなど）の札**でも 204（「使えない札」として扱い、保存は何も変わらず、ほかの人の札も生きている）。欄がない・`null`・空の文字は 400。本文の中の壊れた字（UTF-8 として読めない並び・対でないサロゲート）は、本文全体が 400。有効なアクセストークンがついていれば、その札の `jti` も使えなくする |
 | GET | `/api/auth/me` | 必要 | 自分の情報。200 `{"user": ユーザー}` |

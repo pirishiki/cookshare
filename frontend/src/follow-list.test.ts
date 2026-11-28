@@ -217,6 +217,20 @@ describe('SC126：読めない（最初の失敗・続きの失敗）', () => {
   })
 })
 
+describe('SC126：404 で画面を替えたときの印（再レビュー 1 回目の推奨 4・C3）', () => {
+  it('「もっと見る」を押して 404（その人が途中で消えた）：押したボタンは消えるので、印は「このユーザーは見つかりません」の文へ移る', async () => {
+    const w = await open(PAGE + 1)
+    const more = w.ctx.get(MINE_MORE)
+    more.focus()
+    expect(document.activeElement, '前提：押すボタンに印がある').toBe(more)
+    w.api.removeUserBehindTheScenes(w.t)
+    click(more)
+    await settle(12)
+    expect(showsGone(w.ctx), '前提：画面が替わった').toBe(true)
+    expect(squash(document.activeElement?.textContent ?? ''), '印の行き先').toBe(squash(USER_GONE))
+  })
+})
+
 describe('SC126：遅れた返事（離れた・:id が変わった・札切れ・人が変わった）', () => {
   it('最初の読み込みの返事が、別の画面へ離れたあとに届いても、いまの画面に混ぜない（移った先は、移った先の一覧のまま）', async () => {
     const w = followWorld()

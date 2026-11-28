@@ -277,6 +277,43 @@ describe('SC124：404 で画面を替えたときの印（フォーカス。最�
   })
 })
 
+describe('SC124：404 で画面を替えたとき、ほかへ動かした印は奪わない（再レビュー 1 回目の推奨 5）', () => {
+  it('押したあと、404 が届く前に画面のほかの所をクリックしていれば、印を「見つかりません」の文へ動かさない', async () => {
+    const w = await openFollow({ init: 'off', others: 1 })
+    const gate = w.api.hold(isFollowChange('PUT'))
+    const btn = needFollowBtn(w.ctx)
+    btn.focus()
+    click(btn)
+    await settle(4)
+    expect(gate.pending, '前提：押した PUT が止まっている').toBe(1)
+    // 画面のほかの所をクリックした（印はボタンから外れる）
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    btn.blur()
+    gate.respond(404, { code: 'not_found', detail: '見つかりません' })
+    await settle(12)
+    expect(showsGone(w.ctx), '前提：画面が替わった').toBe(true)
+    expect(squash(document.activeElement?.textContent ?? '') === squash(USER_GONE), 'クリックで外した印を奪わない').toBe(false)
+  })
+})
+
+describe('SC124：札の取り直しが使えないとき（再レビュー 1 回目の必須 1・分かれ道 G19）', () => {
+  it('取り直し（refresh）が 500 のとき：札なしで読んだ中身を出し、読み直しをくり返さない（GET はちょうど 2 回）。ボタンは「確認中」にせず押せる', async () => {
+    const w = followWorld()
+    const ctx = await mountAt('/', { api: w.api, user: w.me })
+    w.api.expireAccessTokens()
+    w.api.replyWith((r) => r.path === '/api/auth/refresh', 500, { code: 'x', detail: 'x' }, { times: 1000 })
+    w.api.clearCalls()
+    await ctx.router.push(userUrl(w.t))
+    await settle(60)
+    // 札つきの 1 回（取り直しが 500）と、札なしの 1 回。そのあとは読まない
+    expect(w.api.callsTo(isUserGet(w.t.id)), 'ユーザーを読む回数（くり返さない）').toHaveLength(2)
+    await settle(60)
+    expect(w.api.callsTo(isUserGet(w.t.id)), 'しばらくたっても増えない').toHaveLength(2)
+    expect(showsChecking(ctx), '読み始めた人といまの人は同じなので、確認中にしない').toBe(false)
+    expect(isDisabled(needFollowBtn(ctx)), '押せる').toBe(false)
+  })
+})
+
 describe('SC124：開いた読み込みの最中に人が変わる（最初のレビューの R1）', () => {
   it('最初の読み込みの返事が届く前に別の人になっても、「確認中」のまま止まらない（いまの人でもう一度読み、その人の状態で出す）', async () => {
     const w = followWorld()

@@ -3,7 +3,7 @@
 // 「3-6 の画面の細部」（G8〜G12）。文言は followText.ts、付け外しと数の読み直しは mineToggle.ts（種類 follow）に任せ、ここは読み込みと見せ方だけ。
 // ログインなしでも読める（F1）。ログイン中は札を付けて読む（followedByMe のため）。
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { focusLost, focusQuietly } from '../focus'
+import { focusAfter, takeFocusTicket, type FocusTicket } from '../focus'
 import { RouterLink, useRoute } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, RefreshUnavailableError, SessionExpiredError } from '../session'
@@ -38,6 +38,21 @@ const toggle = shallowRef<MineToggleState | null>(null)
 const goneBox = ref<HTMLElement | null>(null)
 /** 人が変わったあとの読み直しの最中か（ボタンを「確認中」にして押せなくする） */
 const checking = ref(false)
+/**
+ * 画面を出した読み込みを、だれのために始めたか（読み始めた時点のいまの人。札の取り直しが使えず札なしで読んだときも、その人のまま）。
+ * 「確認中」と、人が変わったあとの読み直しは、これといまの人を比べる（readAs と比べると、札なしで読んだだけで「変わった」と見て
+ * 読み直し続ける＝再レビュー 1 回目の必須 1・分かれ道 G19）
+ */
+const readFor = ref<number | null>(null)
+/**
+ * 相手がいない（404）と一度分かったか。分かったら、:id が変わるまで「このユーザーは見つかりません」を出し続ける
+ * （あとで届いた読み直しの成功で、消えた人の画面に戻さない＝再レビュー 1 回目の必須 3・分かれ道 G18）
+ */
+const goneLatched = ref(false)
+/** 見せる画面。相手がいないと分かっていれば、ほかの読み込みの結果によらず「見つかりません」 */
+const view = computed(() => (goneLatched.value ? 'notfound' : phase.value))
+/** 押したとき・「もう一度読む」を押したときの印の控え（「見つかりません」に替わったとき、印を移してよいかを決める。focus.ts） */
+let actionTicket: FocusTicket | null = null
 
 let loadId = 0 // 読み込みの通し番号（あとから始めた読み込みが勝つ。古い返事は捨てる）
 let alive = true
@@ -65,6 +80,7 @@ async function load(keep = false) {
   }
   if (!keep) {
     disposeToggle()
+    goneLatched.value = false // 開き直し・:id が変わった：前の相手の「見つかりません」は持ち越さない
     phase.value = 'loading'
   } else if (me() !== null) checking.value = true // ログアウトして人がいなくなったときは確認中にしない（押すとログイン画面へ。G10）
   // ログアウトのあとの読み直しで残す部品と、その読み直しの台帳の番号（失敗したときも catch で使う。G13・G15）
@@ -104,12 +120,14 @@ async function load(keep = false) {
       user.value = { id: target, displayName: name, followers: data?.followers, following: data?.following }
       keptToggle.learnCount(countSeq, data?.followers) // 読み直した数を入れる（あとに送った 204 のあとの読み直しがあれば、そちらが勝つ）
       readAs.value = null
+      readFor.value = viewerId
       phase.value = 'ready'
       return
     }
     disposeToggle()
     user.value = { id: target, displayName: name, followers: data?.followers, following: data?.following }
     readAs.value = readBy
+    readFor.value = viewerId
     if (readBy === null || readBy !== target) {
       // 最初の状態は followedByMe がちょうど true のときだけ（false・null・文字・数・配列・キーなしは押していない）
       toggle.value = createMineToggle({
@@ -125,8 +143,9 @@ async function load(keep = false) {
     }
     phase.value = 'ready'
     // 読んでいる間に別の人になっていた（watch(me) は読み込みの最中だったので読み直していない）：いまの人でもう一度読む
-    // （「確認中」のまま止めない。最初のレビューの R1）。いまの人がいない（ログアウト）は、札なしで読んだ中身のままでよい
-    if (me() !== null && me() !== readAs.value) queueMicrotask(() => void load(true))
+    // （「確認中」のまま止めない。最初のレビューの R1）。いまの人がいない（ログアウト）は、札なしで読んだ中身のままでよい。
+    // 比べるのは読み始めた人（viewerId）：札の取り直しが使えず札なしで読んだだけ（人は同じ）なら、読み直さない（くり返さない。G19）
+    if (me() !== null && me() !== viewerId) queueMicrotask(() => void load(true))
   } catch (e) {
     if (!alive || id !== loadId || wanted !== idParam.value) return
     const gone = e instanceof ApiError && e.status === 404
@@ -134,7 +153,8 @@ async function load(keep = false) {
       // ログアウトのあとの読み直しが失敗（G15）：画面は替えず、数は前のまま「数を更新できませんでした」（台帳の決まり。あとの成功で消える）。
       // 相手がいない（404）ときだけ、画面を「このユーザーは見つかりません」に替える（F9）
       readAs.value = null
-      if (gone) phase.value = 'notfound'
+      readFor.value = null
+      if (gone) goneLatched.value = true
       else keptToggle.failCount(countSeq)
       return
     }
@@ -152,26 +172,43 @@ async function load(keep = false) {
 
 watch(idParam, () => void load(), { immediate: true })
 
-// 人が変わった（ログアウト・別の人のログイン）：画面を読んだ人といまの人がちがう間は「確認中」にし、いまの人で読み直す（G10）
+// 人が変わった（ログアウト・別の人のログイン）：画面を読み始めた人といまの人がちがう間は「確認中」にし、いまの人で読み直す（G10）
 watch(me, (now) => {
-  if (phase.value !== 'ready' || now === readAs.value) return
+  if (phase.value !== 'ready' || now === readFor.value) return
   void load(true)
 })
 
-// 付け外し・数の読み直しで相手がいないと分かった：画面を「このユーザーは見つかりません」に替える（F9）。
+// 付け外し・数の読み直しで相手がいないと分かった：画面を「このユーザーは見つかりません」に替える（F9）。一度分かったら戻さない（G18）。
 // ボタンの部品は、画面を離れる（:id が変わる・外れる）まで外さない：送っている途中の付け外しの返事と、そのあとの読み直しの決まり
 // （204 がいまの画面に届けば必ず数を読み直す＝countStep）を、♡ と同じに保つため。画面にはボタンも数も出さないので、届いても見た目は変わらない
 watch(
   () => toggle.value?.gone ?? false,
-  async (gone) => {
-    if (!gone) return
-    phase.value = 'notfound'
-    // 押したボタンは画面ごと消えるので、印が行き場を失っていたら（body・消えた要素）、「このユーザーは見つかりません」の文へ移す
-    // （読み上げで「押しても何も起きない」にしない。最初のレビューの R4・チェックリスト C3）。ほかの場所にあれば奪わない
-    await nextTick()
-    if (focusLost()) focusQuietly(goneBox.value)
+  (gone) => {
+    if (gone) goneLatched.value = true
   },
 )
+
+// 「見つかりません」に替わった：押したボタン・「もう一度読む」は画面ごと消えるので、押したときの控えがあり、そのあと別の場所を押しておらず、
+// 印が行き場を失っているときだけ、印をこの文へ移す（読み上げで「押しても何も起きない」にしない。最初のレビューの R4・再レビュー 1 回目の推奨 5・C3）
+watch(view, async (v, old) => {
+  if (v !== 'notfound' || old === 'notfound') return
+  const ticket = actionTicket
+  actionTicket = null
+  if (!ticket) return
+  await nextTick()
+  focusAfter(ticket, goneBox.value)
+})
+
+/** ボタン・「もう一度読む」を押したときに、印の控えを取ってから動かす */
+function pressFollow() {
+  if (!toggle.value || showChecking.value) return
+  actionTicket = takeFocusTicket()
+  void toggle.value.press()
+}
+function retry() {
+  actionTicket = takeFocusTicket()
+  void load()
+}
 
 onBeforeUnmount(() => {
   alive = false
@@ -179,7 +216,7 @@ onBeforeUnmount(() => {
 })
 
 // 確認中：画面を読んだ人と、いまログインしている人がちがう間（いまの人がいないときは、押すとログイン画面へ行くだけなので確認中にしない）
-const showChecking = computed(() => checking.value || (me() !== null && me() !== readAs.value && phase.value === 'ready'))
+const showChecking = computed(() => checking.value || (me() !== null && me() !== readFor.value && view.value === 'ready'))
 // フォロワーの数：ボタンがあれば、204 のあとの読み直しの台帳の数（toggleCount.ts）。自分自身の画面（ボタンなし）は読んだ返事の数
 const followers = computed(() => {
   if (toggle.value) return toggle.value.count
@@ -190,12 +227,12 @@ const followingN = computed(() => (user.value && isCount(user.value.following) ?
 
 <template>
   <section class="user-page">
-    <p v-if="phase === 'loading'">{{ LOADING }}</p>
+    <p v-if="view === 'loading'">{{ LOADING }}</p>
     <!-- 相手がいない：帯ではなく、画面ごとこの文に替える（F9。数とボタンは出さない） -->
-    <p v-else-if="phase === 'notfound'" ref="goneBox" tabindex="-1">{{ USER_GONE }}</p>
-    <div v-else-if="phase === 'error'" class="banner banner-error" role="alert">
+    <p v-else-if="view === 'notfound'" ref="goneBox" tabindex="-1">{{ USER_GONE }}</p>
+    <div v-else-if="view === 'error'" class="banner banner-error" role="alert">
       {{ USER_LOAD_FAIL }}
-      <button type="button" class="btn" @click="load()">{{ MINE_RETRY }}</button>
+      <button type="button" class="btn" @click="retry">{{ MINE_RETRY }}</button>
     </div>
     <template v-else-if="user">
       <h1><UserText tag="span" :text="user.displayName" /></h1>
@@ -214,7 +251,7 @@ const followingN = computed(() => (user.value && isCount(user.value.following) ?
           :aria-label="FOLLOW_BUTTON"
           :aria-pressed="!showChecking && toggle.pressed ? 'true' : 'false'"
           :aria-disabled="toggle.sending || showChecking ? 'true' : undefined"
-          @click="showChecking ? undefined : toggle.press()"
+          @click="pressFollow"
         >
           {{ FOLLOW_BUTTON }}
           <span v-if="showChecking" aria-hidden="true"> {{ FOLLOW_CHECKING }}</span>

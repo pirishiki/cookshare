@@ -11,7 +11,9 @@ import (
 // 決まりの本体は docs/api-design-stage3.md の 7 節「付ける・外す」の判定の順の 4（F8）と、14 節の 3-6。
 // FL11（follow_test.go）が、フォローと、今の 5 か所（定番・作りたい・お気に入り・コメント・作ってみた）を見る。
 // ここは、同じ形のほかの書く道（差しこみ口 runBeforeTxHook があるもの）：レシピの投稿・編集・削除・記録の削除・
-// あとからのコツ・コツを消す・なるほどの付け外し・写真。どれも 401（外部キーの失敗の 500 にも、消えた持ち物の 404 にもしない）。
+// あとからのコツ・コツを消す・なるほどの付け外し・写真（付ける・消す）と、最初のレビューで足した定番・作りたい・お気に入りを外す・
+// もう気にしない（付ける・戻す）・コメントを消す（G14）、ログイン（401 bad_credentials。G17）。
+// どれも 401（外部キーの失敗の 500 にも、消えた持ち物の 404 にも、黙った 204 にもしない）。
 // 「ある」の対：呼ぶ人がいるままなら、同じ要求が成功する（差しこみ口の名前・要求の形が正しい）
 
 // cgSpot は、確かめる 1 つの道。setup は新しい環境で前の準備をして、送る関数を返す
@@ -85,6 +87,30 @@ func cgSpots() []cgSpot {
 			assertStatus(t, e.call("PUT", fmt.Sprintf("/api/recipes/%d/staple", recipe), nil, e.a.access), 204)
 			return func() *httptest.ResponseRecorder {
 				return e.call("DELETE", fmt.Sprintf("/api/recipes/%d/staple", recipe), nil, e.a.access)
+			}
+		}},
+		// 再レビュー 1 回目の小さい 6：同じ removeMark・setDismissed を通る、ほかの名前の道も確かめる（差しこみ口の名前が k.op から作られることもふくめて）
+		{"作りたいを外す", "want-delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
+			assertStatus(t, e.call("PUT", fmt.Sprintf("/api/recipes/%d/want", recipe), nil, e.a.access), 204)
+			return func() *httptest.ResponseRecorder {
+				return e.call("DELETE", fmt.Sprintf("/api/recipes/%d/want", recipe), nil, e.a.access)
+			}
+		}},
+		{"お気に入りを外す", "favorite-delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
+			assertStatus(t, e.call("PUT", fmt.Sprintf("/api/recipes/%d/favorite", recipe), nil, e.a.access), 204)
+			return func() *httptest.ResponseRecorder {
+				return e.call("DELETE", fmt.Sprintf("/api/recipes/%d/favorite", recipe), nil, e.a.access)
+			}
+		}},
+		{"もう気にしないを戻す", "dismiss", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
+			m := okMap(t, e.call("POST", fmt.Sprintf("/api/recipes/%d/cooks", recipe), map[string]any{"result": "fail"}, e.a.access, "Idempotency-Key", nextKey()), 201)
+			cook := asInt(dig(m, "cook", "id"))
+			assertStatus(t, e.call("PUT", fmt.Sprintf("/api/cooks/%d/dismiss", cook), nil, e.a.access), 204)
+			return func() *httptest.ResponseRecorder {
+				return e.call("DELETE", fmt.Sprintf("/api/cooks/%d/dismiss", cook), nil, e.a.access)
 			}
 		}},
 		{"もう気にしない", "dismiss", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {

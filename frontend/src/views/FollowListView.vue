@@ -2,7 +2,8 @@
 // 人の一覧（/users/:id/followers・/users/:id/following。第 3 段階 3-6）。決まりの本体は docs/screen-design-social.md の 3 節の「人の一覧」の箇条（G11・G12）。
 // 札を付けずに読む（中身はだれが見ても同じなので、札切れ・人の入れかわりで動きを変えない）。遅れた返事は tipsLoadGuard.ts の札で捨てる
 // （離れた・:id や種類が変わった・先頭から読み直した）。人の札を持たないので、人で捨てる判定（userChanged）は起きない（ticket の user はいつも null）。
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { focusAfter, takeFocusTicket, type FocusTicket } from '../focus'
 import { RouterLink, useRoute } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError } from '../session'
@@ -114,6 +115,23 @@ function reloadFromTop() {
 }
 
 watch([idParam, () => props.kind], () => void loadHead(true), { immediate: true })
+
+// 押したボタン（もっと見る・先頭から読み直す・もう一度読む）が「見つかりません」で画面ごと消えたとき、印をその文へ移す
+// （押したときの控えがあり、そのあと別の場所を押しておらず、印が行き場を失っているときだけ。focus.ts。再レビュー 1 回目の推奨 4・C3）
+const goneBox = ref<HTMLElement | null>(null)
+let actionTicket: FocusTicket | null = null
+function act(run: () => unknown) {
+  actionTicket = takeFocusTicket()
+  void run()
+}
+watch(phase, async (v, old) => {
+  if (v !== 'notfound' || old === 'notfound') return
+  const ticket = actionTicket
+  actionTicket = null
+  if (!ticket) return
+  await nextTick()
+  focusAfter(ticket, goneBox.value)
+})
 onBeforeUnmount(() => {
   alive = false
 })
@@ -126,10 +144,10 @@ const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOL
     <p v-if="target !== null" class="people-back"><RouterLink :to="`/users/${target}`">{{ BACK_TO_USER }}</RouterLink></p>
     <h1>{{ title }}</h1>
     <p v-if="phase === 'loading'">{{ LOADING }}</p>
-    <div v-else-if="phase === 'notfound'" class="banner banner-error" role="alert">{{ USER_GONE }}</div>
+    <div v-else-if="phase === 'notfound'" ref="goneBox" tabindex="-1" class="banner banner-error" role="alert">{{ USER_GONE }}</div>
     <div v-else-if="phase === 'error'" class="banner banner-error" role="alert">
       <span>{{ PEOPLE_LOAD_FAIL }}</span>
-      <button type="button" class="btn" @click="loadHead(true)">{{ MINE_RETRY }}</button>
+      <button type="button" class="btn" @click="act(() => loadHead(true))">{{ MINE_RETRY }}</button>
     </div>
     <template v-else>
       <p v-if="people.length === 0">{{ PEOPLE_EMPTY }}</p>
@@ -141,18 +159,18 @@ const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOL
       <!-- 続きの失敗：出した行は残し、一言と「もう一度読む」（同じ目印で続きを読み直す） -->
       <p v-if="moreState === 'fail'" class="banner banner-error" role="alert">
         <span>{{ MINE_MORE_FAIL }}</span>
-        <button type="button" class="btn" @click="moreState = 'idle'; loadMore()">{{ MINE_RETRY }}</button>
+        <button type="button" class="btn" @click="act(() => { moreState = 'idle'; return loadMore() })">{{ MINE_RETRY }}</button>
       </p>
       <button
         v-else-if="next !== null"
         type="button"
         class="btn"
         :aria-disabled="moreState === 'loading' || headLoading ? 'true' : undefined"
-        @click="loadMore"
+        @click="act(loadMore)"
       >
         {{ MINE_MORE }}
       </button>
-      <button type="button" class="btn" :aria-disabled="busy ? 'true' : undefined" @click="reloadFromTop">{{ MINE_RELOAD }}</button>
+      <button type="button" class="btn" :aria-disabled="busy ? 'true' : undefined" @click="act(reloadFromTop)">{{ MINE_RELOAD }}</button>
     </template>
   </section>
 </template>
