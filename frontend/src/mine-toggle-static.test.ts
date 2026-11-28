@@ -34,7 +34,7 @@ function guarded(call: ts.Node): boolean {
     if (ts.isBlock(p) || ts.isSourceFile(p)) {
       const i = p.statements.indexOf(n as ts.Statement)
       const earlier = p.statements.slice(0, i)
-      if (earlier.some((s) => ts.isIfStatement(s) && isGuard(s.expression, 'drop') && ts.isReturnStatement(s.thenStatement))) return true
+      if (earlier.some((s) => ts.isIfStatement(s) && isGuard(s.expression, 'drop') && onlyReturn(s.thenStatement))) return true
     }
     if (ts.isFunctionLike(p)) return false // 関数の外の守りは、この呼び出しを守らない
   }
@@ -52,13 +52,26 @@ function aliveOk(id: ts.Identifier): boolean {
   if (ts.isPrefixUnaryExpression(p) && ts.isIfStatement(p.parent) && ts.isReturnStatement(p.parent.thenStatement)) {
     for (let n: ts.Node = p; n; n = n.parent) if (ts.isFunctionDeclaration(n)) return n.name?.text === 'countStep'
   }
-  // if (alive) bandNow.value = …・if (alive) void cs.goLogin()
-  if (ts.isIfStatement(p) && p.expression === id) {
-    const t = p.thenStatement.getText()
-    return /^bandNow\.value = /.test(t) || t === 'void cs.goLogin()'
+  // if (alive) bandNow.value = { … }・if (alive) void cs.goLogin()。文の形で見る（2026-11-28、再レビュー 5 回目の小さい指摘：前は字の頭だけを見ていて、
+  // bandNow.value = (ledger.learn(seq, n), null) のように、帯の代入の中に数の入れ分けを隠せた）
+  // else は、離れた先の一言（cs.flash.show(…)。数に触れない）だけを許す
+  const elseOk = (s: ts.Statement | undefined) =>
+    s === undefined || (ts.isExpressionStatement(s) && ts.isCallExpression(s.expression) && s.expression.expression.getText() === 'cs.flash.show' && s.expression.arguments.every((a) => ts.isIdentifier(a) || ts.isStringLiteral(a)))
+  if (ts.isIfStatement(p) && p.expression === id && elseOk(p.elseStatement) && ts.isExpressionStatement(p.thenStatement)) {
+    const e = p.thenStatement.expression
+    const band =
+      ts.isBinaryExpression(e) &&
+      e.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      e.left.getText() === 'bandNow.value' &&
+      ts.isObjectLiteralExpression(e.right) &&
+      e.right.properties.every((q) => (ts.isPropertyAssignment(q) && (ts.isIdentifier(q.initializer) || ts.isPropertyAccessExpression(q.initializer))) || ts.isShorthandPropertyAssignment(q))
+    const login = ts.isVoidExpression(e) && ts.isCallExpression(e.expression) && e.expression.expression.getText() === 'cs.goLogin' && e.expression.arguments.length === 0
+    return band || login
   }
   return false
 }
+/** then が return だけか（return・{ return }） */
+const onlyReturn = (s: ts.Statement): boolean => ts.isReturnStatement(s) || (ts.isBlock(s) && s.statements.length === 1 && ts.isReturnStatement(s.statements[0]))
 
 export function countGuardProblems(src: string): { problems: string[]; rereads: number; aliveUses: number } {
   const sf = parse(src)
@@ -89,6 +102,9 @@ describe('countGuardProblems（悪い例で止まる）', () => {
     // 同じかたまりの前の drop の守り
     const ok2 = "function f(on: boolean) {\n  if (countStep('204', alive) === 'drop') return\n  void reread(u)\n}"
     expect(countGuardProblems(ok2).problems).toEqual([])
+    // 波かっこつきの { return } も同じ守り（2026-11-28、再レビュー 5 回目の小さい指摘：前は止めていた）
+    expect(countGuardProblems(ok2.replace("=== 'drop') return", "=== 'drop') {\n    return\n  }")).problems).toEqual([])
+    expect(countGuardProblems('if (alive) bandNow.value = { user, text: texts.gone }\nif (alive) void cs.goLogin()').problems).toEqual([])
   })
   it.each([
     ['守りなしの読み直し', 'void reread(before.user)', '守りがない'],
@@ -104,6 +120,10 @@ describe('countGuardProblems（悪い例で止まる）', () => {
     ['learn と比べる', "if (countStep('204', alive) === 'learn') void reread(1)", '守りがない'],
     ['別の関数の中の守り', "if (countStep('204', alive) === 'drop') return\nfunction g() { void reread(1) }", '守りがない'],
     ['ブロックコメントの終わりの行の呼び出し', '/* x */ void reread(1)', '守りがない'],
+    // 2026-11-28、再レビュー 5 回目の小さい指摘：帯の代入の中に、数の入れ分けを隠す
+    ['帯の代入の中に隠した数の入れ分け', 'if (alive) bandNow.value = (ledger.learn(seq, n), null)', 'countStep の外'],
+    ['帯の代入の値に呼び出し', 'if (alive) bandNow.value = { user, text: f(ledger.learn(seq, n)) }', 'countStep の外'],
+    ['else つき', 'if (alive) void cs.goLogin()\nelse ledger.learn(seq, n)', 'countStep の外'],
   ])('%s', (_n, src, want) => {
     expect(countGuardProblems(src).problems.join('／')).toContain(want)
   })

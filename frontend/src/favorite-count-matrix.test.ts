@@ -6,7 +6,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { settle, click, isDisabled, mountAt } from './testing/harness'
 import { isDetailGet, isFavoriteChange } from './testing/fakeApi'
-import { alertText, switchUser, urlOf, mineWorld } from './testing/mineScenes'
+import { alertText, switchUser, urlOf, mineWorld, logoutInPlace } from './testing/mineScenes'
 import { openFavorite, needFavBtn, isFavPressed, favCountText, favNoteShown, countText } from './testing/favoriteScenes'
 import { FAVORITE_RECIPE_GONE } from './socialText'
 
@@ -279,5 +279,26 @@ describe('♡ の数：204 のあとの読み直し', () => {
     expect(ctx.query().redirect, '戻る先は同じレシピ').toBe(`/recipes/${w.r1.id}`)
     expect(w.api.favoriteCalls(), '要求を送らない').toHaveLength(0)
     expect(w.api.callsTo(isDetailGet(w.r1.id)), '読み直しも送らない').toHaveLength(0)
+  })
+
+  // toggleCount.test.ts の決まり「押すのは、離れる・ログアウトする前」の確かめ（2026-11-28、再レビュー 5 回目の小さい指摘：前は、
+  // 最初からログインしていない場面の題を指していた）。その場でログアウトしたあとに押しても、要求を送らずにログイン画面へ移る。対：ログアウト前は送る
+  // 題は字面で書く（確かめの題を読む部品は、%s で作る題を読まない）
+  it('その場でログアウトしたあとに押すと、要求を送らずログイン画面へ移る（数の読み直しも送らない）', async () => {
+    const w = await openFavorite({ init: 'off', others: 1 })
+    await logoutInPlace(w.ctx)
+    w.api.clearCalls()
+    click(needFavBtn(w.ctx))
+    await settle(8)
+    expect(w.api.favoriteCalls(), '要求を送らない').toHaveLength(0)
+    expect(w.ctx.pathname()).toBe('/login')
+    expect(w.api.callsTo(isDetailGet(w.r1.id)), '読み直しも送らない').toHaveLength(0)
+  })
+  it('（対）ログアウトしなければ、押すと要求を 1 回送る', async () => {
+    const w = await openFavorite({ init: 'off', others: 1 })
+    w.api.clearCalls()
+    click(needFavBtn(w.ctx))
+    await settle(8)
+    expect(w.api.favoriteCalls()).toHaveLength(1)
   })
 })

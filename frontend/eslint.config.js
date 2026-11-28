@@ -8,6 +8,20 @@ import vitest from 'eslint-plugin-vitest'
 const TIMER_MSG = '時間まかせの待ちを書かない。待ちは合図（gate・deferred・vi.advanceTimersByTime など）で書く（docs/test-quality-lint.md）。偽の時計の上でだけ、理由つきの eslint-disable-next-line で許す。'
 const SKIP_MSG = '黙って飛ばす書き方（skip・skipIf・runIf・fails）を使わない。飛ばしたテストは「通った」ことにならないが緑になる（docs/test-quality-lint.md）。'
 
+// ソースのファイルを読む形を、src/source-readers.test.ts の見張りが数えられる形（readFileSync を名前のまま import して呼ぶ）に限る
+// （2026-11-28、再レビュー 5 回目の推奨 1・ユーザー決定 A：見張りを自分で広げず、import の形は lint で止める）。
+// 名前空間・既定の import（fs.readFileSync）・別名（readFileSync as rf）・Vite の ?raw の取り込み・import.meta.glob を止める
+const READ_MSG = 'ファイルは readFileSync を名前のまま import して読む（別名・fs.・?raw・import.meta.glob は、ソースを読む見張り src/source-readers.test.ts が数えられない）。ソースを読むなら testing/sourceAst.ts を通す。'
+const sourceReadSelectors = [
+  { selector: "ImportDeclaration[source.value=/^(node:)?fs(\\/promises)?$/] > ImportNamespaceSpecifier", message: READ_MSG },
+  { selector: "ImportDeclaration[source.value=/^(node:)?fs(\\/promises)?$/] > ImportDefaultSpecifier", message: READ_MSG },
+  { selector: "ImportSpecifier[imported.name=/^readFile/][local.name!=/^readFile(Sync)?$/]", message: READ_MSG },
+  { selector: "ImportDeclaration[source.value=/^(node:)?fs\\/promises$/]", message: READ_MSG },
+  { selector: 'ImportDeclaration[source.value=/[?](raw|inline|url)$/]', message: READ_MSG },
+  { selector: "MemberExpression[object.type='MetaProperty'][property.name='glob']", message: READ_MSG },
+  { selector: "CallExpression[callee.name='require']", message: READ_MSG },
+]
+
 // 「skip」「only」などの名前を取り出す形を、呼ばなくても止める（const s = it.skip・ctx['skip']()・ctx[`skip`]()・分割代入）。
 // only は vitest/no-focused-tests が見るが、it['only']・分割代入は見ないので、ここでも止める
 const skipSelectors = ['skip', 'skipIf', 'runIf', 'fails', 'only'].flatMap((name) => [
@@ -94,7 +108,7 @@ export default tseslint.config(
       'vitest/expect-expect': ['error', { assertFunctionNames: ['expect', 'expect*', 'assert*'] }],
       // expect(値, '説明') の第 2 引数（Vitest の説明文）は正しい使い方なので、2 つまで許す
       'vitest/valid-expect': ['error', { maxArgs: 2 }],
-      'no-restricted-syntax': ['error', ...skipSelectors, ...timerPatternSelectors],
+      'no-restricted-syntax': ['error', ...skipSelectors, ...timerPatternSelectors, ...sourceReadSelectors],
       ...timerRules,
     },
   },
@@ -107,7 +121,7 @@ export default tseslint.config(
     plugins: { vitest },
     rules: {
       ...qualityRules,
-      'no-restricted-syntax': ['error', ...skipSelectors],
+      'no-restricted-syntax': ['error', ...skipSelectors, ...sourceReadSelectors],
     },
   },
 )

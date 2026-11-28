@@ -122,6 +122,10 @@ export function declaredNames(src: string, fileName = 'x.ts'): Decl[] {
     else if (ts.isLabeledStatement(n)) add(n.label.text, 'ラベル', n)
     else if (ts.isParameter(n) && ts.getModifiers(n)?.length) add(nameText(n.name), 'プロパティ', n, n.initializer) // constructor(public impossible = …)
     else if (ts.isCallExpression(n) && isDefineCall(n) && n.arguments.length >= 2) add(keyText(n.arguments[1]), '代入', n, n.arguments[2])
+    // 2026-11-28、再レビュー 5 回目の推奨 3 で足した書き方：for (o.impossible of …)・for (o['x'] in …) の代入先・export * as 名前・import 名前 = require(…)
+    else if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) for (const t of assignTargets(n.initializer)) add(targetName(t), '代入', n)
+    else if (ts.isNamespaceExport(n)) add(n.name.text, 'export', n)
+    else if (ts.isImportEqualsDeclaration(n)) add(n.name.text, 'import', n)
   })
   return out
 }

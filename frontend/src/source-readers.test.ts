@@ -15,14 +15,32 @@ function pathText(e: ts.Expression): string | null {
 }
 const DATA = /\.(md|json|ya?ml|html|css|sh|mjs|txt|csv)$/
 
-/** ソース（か、読む先が分からないもの）を readFileSync で読むか。純粋な関数 */
+/**
+ * ソース（か、読む先が分からないもの）を readFileSync で読むか。純粋な関数。
+ * 読む形は lint（eslint.config.js の sourceReadSelectors）が readFileSync を名前のまま import する形に限るが、ここでも
+ * fs.readFileSync(…)・別名の import（readFileSync as rf）を数える（lint を外されても見張りが抜けないように。2026-11-28、再レビュー 5 回目の推奨 1）。
+ * sourceAst を「使う」とは、sourceAst から import した名前を、import の外で 1 回以上使うこと（import だけして字で読む形を通さない）
+ */
 export function readsSource(src: string): { reads: string[]; usesSourceAst: boolean } {
   const sf = parse(src)
   const reads: string[] = []
+  const readerNames = new Set(['readFileSync'])
+  const astNames = new Set<string>()
+  walk(sf, (n) => {
+    if (!ts.isImportDeclaration(n) || !ts.isStringLiteral(n.moduleSpecifier) || !n.importClause?.namedBindings || !ts.isNamedImports(n.importClause.namedBindings)) return
+    for (const s of n.importClause.namedBindings.elements) {
+      if (/(^|\/)sourceAst$/.test(n.moduleSpecifier.text)) astNames.add(s.name.text)
+      if ((s.propertyName ?? s.name).text === 'readFileSync') readerNames.add(s.name.text) // 別名もふくむ
+    }
+  })
   let usesSourceAst = false
   walk(sf, (n) => {
-    if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && /(^|\/)sourceAst$/.test(n.moduleSpecifier.text)) usesSourceAst = true
-    if (!ts.isCallExpression(n) || !ts.isIdentifier(n.expression) || n.expression.text !== 'readFileSync' || n.arguments.length === 0) return
+    // sourceAst から import した名前を、import の外で使っているか
+    if (ts.isIdentifier(n) && astNames.has(n.text) && !ts.isImportSpecifier(n.parent)) usesSourceAst = true
+    if (!ts.isCallExpression(n) || n.arguments.length === 0) return
+    const c = n.expression
+    const isRead = (ts.isIdentifier(c) && readerNames.has(c.text)) || (ts.isPropertyAccessExpression(c) && c.name.text === 'readFileSync')
+    if (!isRead) return
     const p = pathText(n.arguments[0])
     if (p !== null && DATA.test(p)) return // 文書・データ
     reads.push(p ?? n.arguments[0].getText(sf))
@@ -73,7 +91,13 @@ describe('readsSource（悪い例で止まる）', () => {
       "// readFileSync('c.ts', 'utf8')",
     ].join('\n')
     expect(readsSource(src)).toEqual({ reads: ['${}/components/X.vue', 'a.ts', '${}/x.go', 'path'], usesSourceAst: false })
-    expect(readsSource("import { callsOf } from './testing/sourceAst'\nreadFileSync('a.ts', 'utf8')").usesSourceAst).toBe(true)
+    expect(readsSource("import { callsOf } from './testing/sourceAst'\nreadFileSync('a.ts', 'utf8')\ncallsOf(s, 'x')").usesSourceAst).toBe(true)
+  })
+  // 2026-11-28、再レビュー 5 回目の推奨 1：見落としていた読み方と、import だけして使わない形
+  it('fs.readFileSync・別名の readFileSync も数える。sourceAst を import しただけで使わなければ、通さない', () => {
+    expect(readsSource("void fs.readFileSync('a.ts', 'utf8')").reads).toEqual(['a.ts'])
+    expect(readsSource("import { readFileSync as rf } from 'node:fs'\nvoid rf('b.vue', 'utf8')").reads).toEqual(['b.vue'])
+    expect(readsSource("import { callsOf } from './testing/sourceAst'\nreadFileSync('a.ts', 'utf8')").usesSourceAst, 'import だけ').toBe(false)
   })
 })
 

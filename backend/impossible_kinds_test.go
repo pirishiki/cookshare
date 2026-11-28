@@ -188,71 +188,88 @@ func exclusionName(name string) bool {
 	return false
 }
 
-// exclusionDecls は、ファイルの中で名前を作る所のうち、名前に除く語があるものを、出てきた順に返す。どの深さでも見る：
-// 関数・メソッドの名前、var・const（関数の中もふくむ）、:= と = の左辺（名前と、x.名前）、構造体の値の欄のキー（{名前: …}）。
+// exclDecl は、名前を作る所 1 つ（名前と種類）。種類は allowedAt の「ファイル:名前:種類」に使う
+type exclDecl struct{ name, kind string }
+
+// exclusionDecls は、ファイルの中で名前を作る所のうち、名前に除く語があるものを、出てきた順に返す（名前だけ）。中身は exclusionDeclKinds
+func exclusionDecls(src string) ([]string, error) {
+	ds, err := exclusionDeclKinds(src)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(ds))
+	for _, d := range ds {
+		out = append(out, d.name)
+	}
+	return out, nil
+}
+
+// exclusionDeclKinds は、ファイルの中で名前を作る所のうち、名前に除く語があるものを、種類つきで出てきた順に返す。どの深さでも見る：
+// 関数・メソッドの名前（func）、var・const（var。関数の中もふくむ）、:= と = の左辺（assign。名前と、x.名前）、構造体の値の欄のキー（key）、
+// range の変数（range）、構造体の型の欄（field）、インターフェースのメソッド（method）、ラベル（label）、import の別名（import）。
 // 型の名前と関数の引数は見ない（それだけではマスを除く手段にならない）。読めないソースはエラー。
 // 見えない限界（名前を手がかりにする網なので、ふさげない）：位置で並べる構造体の値（row{func…}）・地図のキーを変数で作る形。表の作りは人が見る。
 // テストそのもの（Test で始まり、引数が *testing.T・*testing.B・*testing.F の 1 つだけの関数）の名前は数えない（中は見る）。
 // 2026-11-28、再レビュー 2 回目の R6：前は行ごとの正規表現で、var ( … ) の 1 行に並べた 2 つ目の名前（a, impossibleX = 1, 2）を見ていなかった。
 // 2026-11-28、再レビュー 3 回目の推奨 3（ユーザー決定 B）：前は一番外の段の宣言だけを見ていて、テストの関数の中の impossible := func(…) や、
-// Test で始まるだけの補助関数（TestableImpossible）を見逃した。いまは ast.Inspect で全部の段をたどる
-func exclusionDecls(src string) ([]string, error) {
+// Test で始まるだけの補助関数（TestableImpossible）を見逃した。いまは ast.Inspect で全部の段をたどる。
+// 2026-11-28、再レビュー 4 回目・5 回目の小さい指摘：range・構造体の型の欄・インターフェース・ラベル・import の別名を足し、種類を返すようにした
+func exclusionDeclKinds(src string) ([]exclDecl, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}
-	var out []string
-	add := func(id *ast.Ident) {
+	var out []exclDecl
+	add := func(id *ast.Ident, kind string) {
 		if id != nil && id.Name != "_" && exclusionName(id.Name) {
-			out = append(out, id.Name)
+			out = append(out, exclDecl{id.Name, kind})
 		}
 	}
-	addExpr := func(e ast.Expr) {
+	addExpr := func(e ast.Expr, kind string) {
 		switch e := e.(type) {
 		case *ast.Ident:
-			add(e)
+			add(e, kind)
 		case *ast.SelectorExpr: // x.名前 = …
-			add(e.Sel)
+			add(e.Sel, kind)
 		}
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncDecl:
 			if !isTestFunc(n) {
-				add(n.Name)
+				add(n.Name, "func")
 			}
 		case *ast.ValueSpec: // var・const（一番外でも、関数の中の var でも）
 			for _, id := range n.Names {
-				add(id)
+				add(id, "var")
 			}
 		case *ast.AssignStmt: // := と =（関数の中で、除く関数・一覧を作る形）
 			for _, l := range n.Lhs {
-				addExpr(l)
+				addExpr(l, "assign")
 			}
 		case *ast.KeyValueExpr: // 構造体の値の欄（{impossible: func(…) …}）。地図のキーの文字は名前ではないので数えない
 			if id, ok := n.Key.(*ast.Ident); ok {
-				add(id)
+				add(id, "key")
 			}
-		// 2026-11-28、再レビュー 4 回目の小さい指摘で足した書き方：range の変数・構造体の型の欄・インターフェースのメソッド・ラベル・import の別名
 		case *ast.RangeStmt:
-			addExpr(n.Key)
-			addExpr(n.Value)
+			addExpr(n.Key, "range")
+			addExpr(n.Value, "range")
 		case *ast.StructType:
 			for _, fl := range n.Fields.List {
 				for _, id := range fl.Names {
-					add(id)
+					add(id, "field")
 				}
 			}
 		case *ast.InterfaceType:
 			for _, fl := range n.Methods.List {
 				for _, id := range fl.Names {
-					add(id)
+					add(id, "method")
 				}
 			}
 		case *ast.LabeledStmt:
-			add(n.Label)
+			add(n.Label, "label")
 		case *ast.ImportSpec:
-			add(n.Name)
+			add(n.Name, "import")
 		}
 		return true
 	})
@@ -326,15 +343,18 @@ func TestExclusionDecls_AllRegistered(t *testing.T) {
 		"countSkips":               "テストの t.Skip を数える検査（test_quality_test.go）の部品。マスを除かない",
 	}
 	// ファイルの中の、数え・旗の名前（2026-11-28、再レビュー 3 回目の推奨 3 で関数の中まで見るようにして見つかった）。
-	// 名前だけで許すと、ほかのファイルで同じ名前の一覧を作ってマスを除けるので、「ファイル:名前」の組で許す
+	// 名前だけで許すと、ほかのファイルで同じ名前の一覧を作ってマスを除けるので、「ファイル:名前:種類」の組で許す
+	// （種類は exclusionDeclKinds の種類。同じファイルに同じ名前の関数を足しても通らない。2026-11-28、再レビュー 5 回目の小さい指摘）
 	allowedAt := map[string]string{
-		"broken_inputs_sweep_test.go:skipLogin":    "ログインの道だけ login_attempts の表を比べない旗（マスではなく、DB の表）",
-		"photos_matrix_test.go:wantImpossible":     "ありえないマスの数の期待（数で縛る。除くのは phImpossible）",
-		"photos_matrix_test.go:impossible":         "phCounts の、ありえないマスを数える int の欄（数で縛る。除くのは phImpossible）",
-		"tips_matrix_doc_test.go:impossiblePairs":  "ありえない（状態 × 呼ぶ人）の組を数える int の欄（設計書の数と突き合わせる）",
-		"tips_matrix_doc_test.go:impossibleGroups": "ありえない組の数を数える欄（設計書の数と突き合わせる）",
-		"tips_matrix_doc_test.go:impossibleCells":  "ありえないマスの数を数える欄（設計書の数と突き合わせる）",
-		"tips_matrix_test.go:skipped":              "tmImpossible で除いた組の数を数える（数で縛る。除くのは tmImpossible）",
+		"broken_inputs_sweep_test.go:skipLogin:assign":    "ログインの道だけ login_attempts の表を比べない旗（マスではなく、DB の表）",
+		"photos_matrix_test.go:wantImpossible:var":        "ありえないマスの数の期待（数で縛る。除くのは phImpossible）",
+		"photos_matrix_test.go:impossible:field":          "phCounts の、ありえないマスを数える int の欄（数で縛る。除くのは phImpossible）",
+		"tips_matrix_doc_test.go:impossiblePairs:field":   "ありえない（状態 × 呼ぶ人）の組を数える int の欄（設計書の数と突き合わせる）",
+		"tips_matrix_doc_test.go:impossibleGroups:field":  "ありえない組の数を数える int の欄（設計書の数と突き合わせる）",
+		"tips_matrix_doc_test.go:impossibleGroups:assign": "上の欄に数を入れる所（c.impossibleGroups = …）",
+		"tips_matrix_doc_test.go:impossibleCells:field":   "ありえないマスの数を数える int の欄（設計書の数と突き合わせる）",
+		"tips_matrix_doc_test.go:impossibleCells:assign":  "上の欄に数を入れる所（c.impossibleCells = …）",
+		"tips_matrix_test.go:skipped:assign":              "tmImpossible で除いた組の数を数える（数で縛る。除くのは tmImpossible）",
 	}
 	files, err := filepath.Glob("*_test.go")
 	if err != nil {
@@ -360,16 +380,18 @@ func TestExclusionDecls_AllRegistered(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		names, err := exclusionDecls(string(b))
+		decls, err := exclusionDeclKinds(string(b))
 		if err != nil {
 			t.Fatalf("%s：%v", f, err)
 		}
-		for _, name := range names {
+		for _, d := range decls {
+			name := d.name
 			if _, ok := allowed[name]; ok {
 				continue
 			}
-			if _, ok := allowedAt[f+":"+name]; ok {
-				usedAt[f+":"+name] = true
+			key := f + ":" + name + ":" + d.kind
+			if _, ok := allowedAt[key]; ok {
+				usedAt[key] = true
 				continue
 			}
 			found = append(found, name)

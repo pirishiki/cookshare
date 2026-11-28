@@ -309,6 +309,11 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
       '({ x: o.impossible } = y)',
       'class A { constructor(public impossible = (c: Cell) => true) {} }',
       "const m = { 'impossible.ts': (c: Cell) => true }", // ファイルの名前のキーでも、値が文字でなければ止める
+      // 2026-11-28、再レビュー 5 回目の推奨 3：網が見ていなかった書き方
+      'for (o.impossible of xs) use(o)',
+      "for (o['excluded'] in m) use(o)",
+      'export * as impossible from "./x"',
+      'import impossible = require("./x")',
     ]
     // 止まらなかった例を全部並べる（最初の 1 つで止めない。どの例がすり抜けたかが全部分かる）
     const missed = bads.filter((b) => !sweepImpossibleSource(b).problems.join('／').includes('マスを除く宣言'))
@@ -325,7 +330,6 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
       "const why = 'const impossible = 1 は文字'",
       'const a = 1 /* const impossible = 2 */',
       'for (const [name, cells] of byRow) use(name, cells)',
-      "const LEGACY = { 'matrix-impossible.test.ts': 'テストのファイル全部を読む' }", // ファイルの名前のキーと、文字の値
       // 2026-11-28、再レビュー 3 回目の推奨 2：構文解析にしたあとも止めない形
       "const re = /'/; const x = 1",
       'const t = { cells: 0, impossibleCells: 0 }; t2.impossibleCells += t.impossibleCells',
@@ -334,6 +338,10 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
       'const s = `テンプレートの ${`入れ子の const impossible = 1`} 中`',
     ]
     for (const g of goods) expect(sweepImpossibleSource(g).problems, g).toEqual([])
+    // ファイルの名前のキーと文字の値は、source-readers.test.ts の一覧のときだけ許す（2026-11-28、再レビュー 5 回目の小さい指摘）
+    const legacy = "const LEGACY = { 'matrix-impossible.test.ts': 'テストのファイル全部を読む' }"
+    expect(sweepImpossibleSource(legacy, 'source-readers.test.ts').problems).toEqual([])
+    expect(sweepImpossibleSource(legacy, 'other.test.ts').problems.join('／'), 'ほかのファイルでは止める').toContain('マスを除く宣言')
   })
   it('文字の中の ${…}（テンプレート）は、読んだまま調べる（頭の種類は文字で書く）', () => {
     expect(sweepImpossibleSource('const row = { impossible: `押せない：${tag} のときは、押すボタンがない（確かめ：「押せないことを確かめる」）` }').problems).toEqual([])
@@ -341,6 +349,10 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
     // 2026-11-28、再レビュー 4 回目：構文解析で読むので、コメント・文字の中の impossible: は理由に数えない。ラベル文の impossible: は網が止める
     expect(sweepImpossibleSource("// impossible: '書く道は 403 を返さない'\nconst s = \"impossible: '書く道は 403'\"")).toEqual({ count: 0, problems: [], seen: [] })
     expect(sweepImpossibleSource("impossible: 'ラベルの形'").problems.join('／')).toContain('ラベル')
+    // 2026-11-28、再レビュー 5 回目の推奨 2：計算キーで書いた理由の欄も、数えて理由の形を見る
+    const computed = sweepImpossibleSource("const row = { name: 'x', m: {}, ['impossible']: '定義上ない：結果が同じなので除く行' }")
+    expect(computed.count).toBe(1)
+    expect(computed.problems.join('／')).toContain('結果が同じ')
   })
   it('悪い例：「押せない」「製品にない道」の理由に、確かめのテストの題がないと止める（2026-11-28 の R3）。「返らない」「定義上ない」は要らない', () => {
     for (const why of ['押せない：送っている間は押せないボタン', '製品にない道：同じ画面のままログインする道がない', '押せない：送っている間は押せない（確かめ：）', '押せない：途中に（確かめ：「x の押すボタンがない場面」）があっても終わりでない']) {
@@ -392,21 +404,23 @@ describe('実物：画面のテストのファイル全部の、ありえない�
     ...readdirSync(__dirname, { withFileTypes: true }).filter((d) => !d.isDirectory() && d.name.endsWith('.test.ts')).map((d) => d.name),
     ...readdirSync(`${__dirname}/testing`, { withFileTypes: true }).filter((d) => !d.isDirectory() && d.name.endsWith('.ts')).map((d) => `testing/${d.name}`),
   ].filter((f) => f !== 'matrix-impossible.test.ts' && f !== 'testing/matrixRows.ts' && f !== 'testing/orderMatrix.ts')
+  // 全部のファイルを 1 回だけ読んで構文解析する（構文解析にしてから重くなり、テストごとに読み直すと、ほかのテストと並んだとき
+  // 既定の時間切れ 5 秒を超えた。2026-11-28。読むのはテストを集める段で、テストの時間には入らない）
+  const swept = files.map((f) => {
+    const src = readFileSync(`${__dirname}/${f}`, 'utf8')
+    return { f, r: sweepImpossibleSource(src, f), titles: testTitles(src) }
+  })
   it('どのファイルの理由も、種類つきで「結果が同じ」の形がない', () => {
-    const problems = files.flatMap((f) => sweepImpossibleSource(readFileSync(`${__dirname}/${f}`, 'utf8')).problems.map((p) => `${f}：${p}`))
+    const problems = swept.flatMap(({ f, r }) => r.problems.map((p) => `${f}：${p}`))
     expect(problems).toEqual([])
   })
   it('「押せない」「製品にない道」の確かめの題は、どれも本当にどこかのテストの題にある（題を書きかえたら、理由の確かめも直す）', () => {
-    const titles = files.flatMap((f) => testTitles(readFileSync(`${__dirname}/${f}`, 'utf8')))
-    const missing = files.flatMap((f) =>
-      sweepImpossibleSource(readFileSync(`${__dirname}/${f}`, 'utf8')).seen.filter((s) => !titles.some((t) => t.includes(s))).map((s) => `${f}：「${s}」`),
-    )
+    const titles = swept.flatMap((s) => s.titles)
+    const missing = swept.flatMap(({ f, r }) => r.seen.filter((s) => !titles.some((t) => t.includes(s))).map((s) => `${f}：「${s}」`))
     expect(missing).toEqual([])
   })
   it('読んだ理由の数は、ファイルごとにちょうど（読み出しが壊れて 0 件で緑にならない。表の行を足し引きしたら、ここも直す）', () => {
-    const counts = Object.fromEntries(
-      files.map((f) => [f, sweepImpossibleSource(readFileSync(`${__dirname}/${f}`, 'utf8')).count] as const).filter(([, n]) => n > 0),
-    )
+    const counts = Object.fromEntries(swept.map(({ f, r }) => [f, r.count] as const).filter(([, n]) => n > 0))
     expect(counts).toEqual({
       'comment-list-matrix.test.ts': 3,
       'commentPlan.test.ts': 15,

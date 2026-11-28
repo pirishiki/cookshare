@@ -89,6 +89,23 @@ describe('テスト品質の lint：悪い例は止まる', () => {
     expect(await ruleIdsOf(head + `it.skip('x', () => { ${ok} })`, 'src/testing/__fixture__.ts')).toContain('vitest/no-disabled-tests')
     expect(await ruleIdsOf(head + `it.only('x', () => { ${ok} })`, 'src/testing/__fixture__.ts')).toContain('vitest/no-focused-tests')
   })
+
+  // 2026-11-28、再レビュー 5 回目の推奨 1：ソースを読む見張り（src/source-readers.test.ts）が数えられない読み方を、lint で止める
+  it.each([
+    ['名前空間の import（fs.readFileSync）', "import * as fs from 'node:fs'\nvoid fs.readFileSync('a.ts', 'utf8')"],
+    ['既定の import（fs.readFileSync）', "import fs from 'fs'\nvoid fs.readFileSync('a.ts', 'utf8')"],
+    ['readFileSync の別名', "import { readFileSync as rf } from 'node:fs'\nvoid rf('a.ts', 'utf8')"],
+    ['fs/promises の readFile', "import { readFile } from 'node:fs/promises'\nvoid readFile('a.ts', 'utf8')"],
+    ['Vite の ?raw の取り込み', "import src from './x.ts?raw'\nvoid src"],
+    ['import.meta.glob', "void import.meta.glob('./*.ts', { query: '?raw' })"],
+    ['require', "void require('node:fs')"],
+  ])('ソースを読む見張りが数えられない読み方：%s は止まる（テストのファイルと、テストの部品の両方）', async (_n, code) => {
+    expect(await ruleIdsOf(head + code)).toContain('no-restricted-syntax')
+    expect(await ruleIdsOf(head + code, 'src/testing/__fixture__.ts')).toContain('no-restricted-syntax')
+  })
+  it('対：readFileSync を名前のまま import して読むのは止めない', async () => {
+    expect(await ruleIdsOf(head + `import { readFileSync, readdirSync } from 'node:fs'\nit('x', () => { void readFileSync('a.md', 'utf8'); void readdirSync('.'); ${ok} })`)).toEqual([])
+  })
 })
 
 describe('テスト品質の lint：良い例は止まらない（「ある」の対）', () => {

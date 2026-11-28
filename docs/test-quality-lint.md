@@ -23,6 +23,7 @@
 | `expect(x)` に matcher がない | `vitest/valid-expect` | テストのファイルだけ |
 | `setTimeout`・`setInterval` の参照（直接呼び・`.call`・別名・引数渡し・分割代入・`globalThis.`・`window.`・添え字）と、入れ物（`globalThis`・`window`・`self`・`global`）を別名に入れる・変数や足し算した名前で読む（型の断言 `as` が付く形も）。入れ物が何であっても、`.setTimeout`・`.setInterval` の参照そのものを止める（`(globalThis as any).setTimeout`・二重の型断言の別名も） | `no-restricted-globals`・`no-restricted-properties`・`no-restricted-syntax` | テストのファイルだけ（部品の `fakeApi.ts`・`harness.ts` は意図して使う） |
 | 待つ道具の取り込み（`node:timers/promises` など。静的な `import` も動的な `import()` も） | `no-restricted-imports`・`no-restricted-syntax` | テストのファイルだけ |
+| ソースを読む見張り（`src/source-readers.test.ts`）が数えられない読み方：`fs` の名前空間・既定の import、`readFileSync` の別名、`fs/promises`、Vite の `?raw`・`?inline`・`?url` の取り込み、`import.meta.glob`、`require`（2026-11-28、再レビュー 5 回目の推奨 1。ファイルは `readFileSync` を名前のまま import して読む。ソースを読むなら `testing/sourceAst.ts` を通す） | `no-restricted-syntax` | テストのファイルと部品の両方 |
 | 使われていない disable コメント | `reportUnusedDisableDirectives` | 全部 |
 
 ## 許し方

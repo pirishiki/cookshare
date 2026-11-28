@@ -115,7 +115,7 @@ function textOfLiteral(e: ts.Expression, sf: ts.SourceFile): string | null {
  * 「返らない」の行があるファイルは、describeNeverProofs を呼ぶ（主張を一覧か偽のサーバーで確かめる）。
  * TypeScript の構文解析で読む（2026-11-28、再レビュー 4 回目の推奨 3・ユーザー決定 A：前は impossible: と const 名前 = を正規表現で探していた）
  */
-export function sweepImpossibleSource(src: string): { count: number; problems: string[]; seen: string[] } {
+export function sweepImpossibleSource(src: string, fileName = 'x.ts'): { count: number; problems: string[]; seen: string[] } {
   const sf = parse(src)
   const problems: string[] = []
   let count = 0
@@ -164,11 +164,14 @@ export function sweepImpossibleSource(src: string): { count: number; problems: s
     }
   })
   if (hasNever && callsOf(src, 'describeNeverProofs').length === 0) problems.push('「返らない」の行があるのに describeNeverProofs を呼んでいない（主張を確かめていない）')
-  problems.push(...otherExclusionProblems(src))
+  problems.push(...otherExclusionProblems(src, fileName))
   return { count, problems, seen }
 }
 
-const nameIs = (n: ts.PropertyName, want: string): boolean => (ts.isIdentifier(n) || ts.isStringLiteral(n)) && n.text === want
+// 欄の名前が want か（計算キーの文字 ['impossible'] もふくむ。2026-11-28、再レビュー 5 回目の推奨 2：前は計算キーを見ず、
+// 除く宣言の網（otherExclusionProblems）は理由の欄として許すのに、ここは理由を数えず、種類と言い回しの検査を通らなかった）
+const nameIs = (n: ts.PropertyName, want: string): boolean =>
+  ((ts.isIdentifier(n) || ts.isStringLiteral(n)) && n.text === want) || (ts.isComputedPropertyName(n) && ts.isStringLiteralLike(n.expression) && n.expression.text === want)
 
 /**
  * 「impossible:」の行（classify の Row・orderMatrix の順番の決まり）以外の書き方で、マスを除く宣言を探す（2026-11-28、3-4 の画面の最初のレビュー M3）。
@@ -189,8 +192,9 @@ export function otherExclusionProblems(src: string, fileName = 'x.ts'): string[]
     if (d.kind === 'プロパティ' && d.name === 'impossible' && d.init && isReasonValue(d.init)) continue
     // describeNeverProofs の確かめの表のキー（Row の名前の文字。行の名前に「ありえない」が入る）。値はマスを除かない
     if (ts.isPropertyAssignment(d.node) && ts.isStringLiteral(d.node.name) && isArgOf(d.node.parent, 'describeNeverProofs')) continue
-    // ファイルの名前の文字のキーで、値が文字のもの（'matrix-impossible.test.ts': '理由'。source-readers.test.ts の一覧など）。マスを除かない
-    if (ts.isPropertyAssignment(d.node) && ts.isStringLiteral(d.node.name) && /\.(ts|vue|go)$/.test(d.node.name.text) && ts.isStringLiteralLike(d.node.initializer)) continue
+    // ファイルの名前の文字のキーで、値が文字のもの（source-readers.test.ts の LEGACY の一覧だけ。マスを除かない）。
+    // ほかのファイルでは許さない（2026-11-28、再レビュー 5 回目の小さい指摘：前はどのファイルでも効いた）
+    if (/(^|\/)source-readers\.test\.ts$/.test(fileName) && ts.isPropertyAssignment(d.node) && ts.isStringLiteral(d.node.name) && /\.(ts|vue|go)$/.test(d.node.name.text) && ts.isStringLiteralLike(d.node.initializer)) continue
     if (d.init && derivesFromRowsImpossible(d.init)) continue
     out.push(`${d.line} 行：「impossible:」の行以外で、マスを除く宣言（${d.kind}）「${d.name}」がある（除くのは classify の Row の impossible か orderMatrix の順番の決まりだけ。理由の種類と言い回しの検査を通らない）`)
   }
@@ -237,7 +241,10 @@ function derivesFromRowsImpossible(e: ts.Expression): boolean {
     got.arguments[0].name.text === 'name'
   )
 }
-/** 表の行の配列の名前（ROWS・ROWS_DEL・ROWS_READ など） */
+/**
+ * 表の行の配列の名前（ROWS・ROWS_DEL・ROWS_READ など）。限界：名前だけを見る（ROWS の中身が本当に classify の Row か・namesOf の中身は見ない）。
+ * 中身の取りちがえは、classify の数のちょうどの確かめと、人の目で見る
+ */
 const ROWS_NAME = /^ROWS(_[A-Z]+)?$/
 
 /** 理由の欄の値として読めるもの（文字・テンプレート・名前 1 つ） */
