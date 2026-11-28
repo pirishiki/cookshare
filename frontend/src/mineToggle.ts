@@ -196,7 +196,10 @@ export function createMineToggle(o: MineToggleOptions) {
       if (countStep('204', alive) === 'drop') return
       // 押した状態は押した人のものなので、同じ人のときだけ合わせる。数は人によらないので、人が変わっていても読み直す
       if (me() === before.user) override.value = { user: before.user, on }
-      void reread(before.user) // 前の部品は外れていて読み直さないので、こちらで数を合わせる
+      // 前の部品は外れていて読み直さないので、こちらで数を合わせる。前の押下が 404（on が false）でも読み直す：その読み直しも 404 になり、
+      // 戻った画面に「削除された」の帯を出す（前の部品の帯は、作り直した部品にない）。余分なのは GET 1 本だけで、数も一言もずれない
+      // （2026-11-28、再レビュー 4 回目の小さい指摘。わざと残す）
+      void reread(before.user)
     })
   }
 

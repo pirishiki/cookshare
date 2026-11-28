@@ -2,34 +2,33 @@
 // 前は検査ごとに、コメント・文字・かっこを自分で読む小さな読み取りを書いていて、書き方を 1 つふさぐと別の書き方
 // （正規表現の字面の中の引用符・クラスのメソッド・オブジェクトのプロパティ・as なしの import・コメントの中のかっこ）ですり抜けた
 // （review-findings の「検査の網のすり抜け」の型・2 回）。ここでは TypeScript の本物の構文解析（typescript パッケージ。vue-tsc と同じ）で読む。
-// .vue は <script> の中だけを、行の位置を変えずに取り出して読む（テンプレートの中は TypeScript ではない）。
+// .vue は <script> の中だけを、位置を変えずに取り出して読む（テンプレートの中は TypeScript ではない）。取り出すのは Vue の公式の読み取り
+// （vue/compiler-sfc の parse。2026-11-28、再レビュー 4 回目の推奨 5：前は行ごとの字で <script> を探していて、同じ行の閉じタグ・属性の中の > ・
+// 字下げ・大文字のタグで、黙って 0 件になった）。
+// ソースを読む検査は、必ずこのファイルを通す（自分で字を読まない）。src/source-readers.test.ts が、ソースを読むテストのファイルを全部見張る
 import ts from 'typescript'
+import { parse as parseSfc } from 'vue/compiler-sfc'
 
-/** .vue なら <script …> の中だけを残し、ほかの行は空にする（行番号は元のまま）。.ts はそのまま */
+/** .vue なら <script> と <script setup> の中だけを残し、ほかの字は空白にする（改行と位置は元のまま）。.ts はそのまま */
 export function scriptOf(src: string, fileName: string): string {
   const text = src.replace(/\r\n/g, '\n')
   if (!fileName.endsWith('.vue')) return text
-  const lines = text.split('\n')
-  let inScript = false
-  return lines
-    .map((line) => {
-      if (!inScript && /^<script\b[^>]*>\s*$/.test(line)) {
-        inScript = true
-        return ''
-      }
-      if (inScript && /^<\/script>\s*$/.test(line)) {
-        inScript = false
-        return ''
-      }
-      return inScript ? line : ''
-    })
-    .join('\n')
+  const { descriptor, errors } = parseSfc(text, { filename: fileName })
+  if (errors.length > 0) throw new Error(`.vue を読めない（${fileName}）：${String(errors[0])}`)
+  const blocks = [descriptor.script, descriptor.scriptSetup].filter((b) => b !== null)
+  // <script の字があるのに 1 つも取れないときは、読み取りの取りちがえ（黙って 0 件にしない）
+  if (blocks.length === 0 && /<script\b/i.test(text)) throw new Error(`.vue の <script> を取り出せない（${fileName}）`)
+  const out = text.replace(/[^\n]/g, ' ').split('')
+  for (const b of blocks) for (let i = b.loc.start.offset; i < b.loc.end.offset; i++) out[i] = text[i]
+  return out.join('')
 }
 
 /** 構文解析する。字の形が壊れていれば（解析の失敗）止める：読めないまま緑にしない */
 export function parse(src: string, fileName = 'x.ts'): ts.SourceFile {
   const sf = ts.createSourceFile(fileName.replace(/\.vue$/, '.ts'), scriptOf(src, fileName), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-  const diags = (sf as unknown as { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? []
+  // 構文の失敗は、TypeScript の内側の欄 parseDiagnostics にしか出ない。版が上がって欄がなくなったら、黙って通さずに止める
+  const diags = (sf as unknown as { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics
+  if (!Array.isArray(diags)) throw new Error('TypeScript の parseDiagnostics が読めない（版が変わった。構文の失敗を見る方法を直す）')
   if (diags.length > 0) throw new Error(`構文解析に失敗した（${fileName}）：${ts.flattenDiagnosticMessageText(diags[0].messageText, ' ')}`)
   return sf
 }
@@ -45,8 +44,22 @@ const nameText = (n: ts.Node | undefined): string | null => {
   if (ts.isIdentifier(n) || ts.isPrivateIdentifier(n)) return n.text
   if (ts.isStringLiteralLike(n) || ts.isNumericLiteral(n)) return n.text
   if (ts.isComputedPropertyName(n) && ts.isStringLiteralLike(n.expression)) return n.expression.text
+  // 計算されたキーのテンプレート（[`impossible${k}`]）は、頭の字で見る。o[`impossible${k}`] の代入も同じ
+  if (ts.isComputedPropertyName(n) && ts.isTemplateExpression(n.expression)) return n.expression.head.text
+  if (ts.isTemplateExpression(n)) return n.head.text
   return null
 }
+
+/** Object.defineProperty(o, 'x', …)・Reflect.set(o, 'x', …)・Reflect.defineProperty(o, 'x', …) の呼び出しか */
+function isDefineCall(n: ts.CallExpression): boolean {
+  const c = n.expression
+  if (!ts.isPropertyAccessExpression(c) || !ts.isIdentifier(c.expression)) return false
+  const k = `${c.expression.text}.${c.name.text}`
+  return k === 'Object.defineProperty' || k === 'Reflect.set' || k === 'Reflect.defineProperty'
+}
+/** キーの字（文字・テンプレートの頭。`impossible${k}` なら impossible） */
+const keyText = (e: ts.Expression): string | null =>
+  ts.isStringLiteralLike(e) ? e.text : ts.isTemplateExpression(e) ? e.head.text : null
 
 /** 分割代入（{ a, b: c }・[x, y]）の中の、名前になる所（{ b: c } なら c）を全部 */
 function bindingNames(n: ts.BindingName): string[] {
@@ -54,13 +67,32 @@ function bindingNames(n: ts.BindingName): string[] {
   return n.elements.flatMap((e) => (ts.isOmittedExpression(e) ? [] : bindingNames(e.name)))
 }
 
+/**
+ * 分割代入の代入先（[o.impossible] = …・({ x: o.impossible } = y)・[a, b] = …）の、名前になる所を全部
+ * （2026-11-28、再レビュー 4 回目の小さい指摘：前は代入の左辺が名前 1 つか o.x のときだけ見ていた）
+ */
+function assignTargets(e: ts.Expression): ts.Node[] {
+  if (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return [e]
+  if (ts.isArrayLiteralExpression(e)) return e.elements.flatMap((x) => (ts.isSpreadElement(x) ? assignTargets(x.expression) : ts.isOmittedExpression(x) ? [] : assignTargets(x)))
+  if (ts.isObjectLiteralExpression(e))
+    return e.properties.flatMap((p) =>
+      ts.isPropertyAssignment(p) ? assignTargets(p.initializer) : ts.isShorthandPropertyAssignment(p) ? [p.name] : ts.isSpreadAssignment(p) ? assignTargets(p.expression) : [],
+    )
+  if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken) return assignTargets(e.left) // 既定値つき（[a = 1] = …）
+  return []
+}
+const targetName = (t: ts.Node): string | null =>
+  ts.isIdentifier(t) ? t.text : ts.isPropertyAccessExpression(t) ? t.name.text : ts.isElementAccessExpression(t) ? nameText(t.argumentExpression) : null
+
 /** 名前を作る所の種類 */
-export type DeclKind = '変数' | '関数' | 'クラス' | 'メソッド' | 'プロパティ' | 'import' | 'export' | '代入'
+export type DeclKind = '変数' | '関数' | 'クラス' | 'メソッド' | 'プロパティ' | 'import' | 'export' | '代入' | '型の値' | 'ラベル'
 export type Decl = { name: string; kind: DeclKind; line: number; init: ts.Expression | undefined; node: ts.Node; sf: ts.SourceFile }
 
 /**
  * ファイルの中で、名前を作る所を全部返す（どの深さでも：関数の中・クラスの中・オブジェクトの中）。
- * 型（interface・type・型の欄）と関数の引数は数えない（それだけではマスを除く手段にならない）
+ * 型（interface・type・型の欄）と関数の引数は数えない（それだけではマスを除く手段にならない）。
+ * 見えない限界（名前を手がかりにする網なので、ふさげない）：名前のない export default の式・キーを変数で作る（[k]: …・o[k] = …）・
+ * 位置で並べる値（[[c, true]] のような配列の組）。これらは、表の作りを人が見る（チェックリスト共通 2）
  */
 export function declaredNames(src: string, fileName = 'x.ts'): Decl[] {
   const sf = parse(src, fileName)
@@ -81,12 +113,15 @@ export function declaredNames(src: string, fileName = 'x.ts'): Decl[] {
     else if (ts.isImportSpecifier(n)) add(n.name.text, 'import', n)
     else if (ts.isExportSpecifier(n)) add(n.name.text, 'export', n)
     else if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
-      // 代入：x = …・obj.x = …・obj['x'] = …
-      const l = n.left
-      if (ts.isIdentifier(l)) add(l.text, '代入', n, n.right)
-      else if (ts.isPropertyAccessExpression(l)) add(l.name.text, '代入', n, n.right)
-      else if (ts.isElementAccessExpression(l)) add(nameText(l.argumentExpression), '代入', n, n.right)
+      // 代入：x = …・obj.x = …・obj['x'] = …・分割代入の代入先
+      for (const t of assignTargets(n.left)) add(targetName(t), '代入', n, n.right)
     }
+    // 2026-11-28、再レビュー 4 回目の小さい指摘で足した書き方
+    else if (ts.isEnumDeclaration(n) || ts.isModuleDeclaration(n)) add(nameText(n.name), '型の値', n)
+    else if (ts.isEnumMember(n)) add(nameText(n.name), '型の値', n, n.initializer)
+    else if (ts.isLabeledStatement(n)) add(n.label.text, 'ラベル', n)
+    else if (ts.isParameter(n) && ts.getModifiers(n)?.length) add(nameText(n.name), 'プロパティ', n, n.initializer) // constructor(public impossible = …)
+    else if (ts.isCallExpression(n) && isDefineCall(n) && n.arguments.length >= 2) add(keyText(n.arguments[1]), '代入', n, n.arguments[2])
   })
   return out
 }

@@ -3,7 +3,7 @@
 // 雛形は cooks-matrix.test.ts の中にある同じ考え方（あちらは 3-1 の計画用に作ってあるので、ここでは取り出して使い回せる形にした）。
 // 悪い例の表で止まることは src/tips-doc.test.ts が確かめる。
 import ts from 'typescript'
-import { declaredNames } from './sourceAst'
+import { callsOf, declaredNames, parse, walk } from './sourceAst'
 
 export type Axes = Record<string, readonly string[]>
 export type Cell = Record<string, string>
@@ -68,161 +68,107 @@ export function reasonProblems(why: string): string[] {
   return p
 }
 
-/** テストのファイルの文字から、テストの題（it・test・describe と、その .each の題）を全部取り出す。純粋な関数 */
+/**
+ * テストのファイルの文字から、テストの題（it・test・describe と、その .each の題）を全部取り出す。純粋な関数。
+ * TypeScript の構文解析で読む（testing/sourceAst.ts。2026-11-28、再レビュー 4 回目の推奨 3：前は字を自分で読んでいた）。
+ * .skip・.only・.todo の題は数えない（流れていないテストは、確かめにならない）。obj.it(…)・ふつうの関数の f(a)(…) は題にしない。
+ * 限界（「題がない」と止まる側＝安全側）：題を変数・式・文字の足し算で作るテスト（it(TITLE, …)・it('a' + b, …)）は題に数えない。
+ * テンプレート（`…${x}…`）は、${…} の字のまま読む。確かめに使う題は、字面の文字で書いたテストの題から選ぶ
+ */
 export function testTitles(src: string): string[] {
-  // 2026-11-28、再レビュー 1 回目の F5：前の正規表現は、コメント・文字列の中の it('…')・飛ばしている it.skip・ふつうの関数の f(a)('…') まで
-  // 題と読み、「確かめ」が偽に通った。いまは、コメントと文字列を飛ばしながら読み、it・test・describe の呼び出し（.each(…) のあとも）の
-  // 1 つ目の文字だけを題にする。.skip・.only・.todo の題は数えない（流れていないテストは、確かめにならない）
-  // 限界（2026-11-28、再レビュー 2 回目の S3。どれも「題がない」と止まる側＝安全側に倒れる）：題を変数・式・文字の足し算で作るテスト
-  // （it(TITLE, …)・it(`${a}…`) の ${…} の中身・it('a' + b, …)）は、1 つ目の文字の字面しか読まない。it を別名で呼ぶ・関数に包んで呼ぶテストも題に数えない。
-  // 確かめに使う題は、字面の文字で書いたテストの題から選ぶ
+  const sf = parse(src)
   const out: string[] = []
-  const n = src.length
-  let i = 0
-  /** i が引用符の上のとき、その文字列の中身を返し、i を閉じる引用符のあとへ進める */
-  const readString = (): string => {
-    const q = src[i]
-    let s = ''
-    i++
-    while (i < n && src[i] !== q) {
-      if (src[i] === '\\') {
-        s += src[i + 1] ?? ''
-        i += 2
-        continue
-      }
-      s += src[i++]
+  /** it・test・describe の呼び出しの頭か（it.each(…)・it.concurrent もふくむ）。飛ばす印（skip・only・todo）があれば 'skipped' */
+  const headOf = (e: ts.Expression): 'title' | 'skipped' | null => {
+    if (ts.isIdentifier(e)) return ['it', 'test', 'describe'].includes(e.text) ? 'title' : null
+    if (ts.isPropertyAccessExpression(e)) {
+      const h = headOf(e.expression)
+      if (h === null) return null
+      const m = e.name.text
+      if (m === 'skip' || m === 'only' || m === 'todo') return 'skipped'
+      return m === 'concurrent' || m === 'sequential' ? h : null
     }
-    i++
-    return s
+    // it.each(…)(題, …)：each を呼んだ結果を、題つきで呼ぶ
+    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === 'each') return headOf(e.expression.expression)
+    return null
   }
-  const skipSpace = () => {
-    while (i < n && /\s/.test(src[i])) i++
-  }
-  /** i が ( の上のとき、対応する ) のあとへ進める（中の文字列・コメントも飛ばす） */
-  const skipParens = () => {
-    let depth = 0
-    while (i < n) {
-      const ch = src[i]
-      if (ch === "'" || ch === '"' || ch === '`') {
-        readString()
-        continue
-      }
-      if (ch === '/' && src[i + 1] === '/') {
-        while (i < n && src[i] !== '\n') i++
-        continue
-      }
-      if (ch === '/' && src[i + 1] === '*') {
-        const e = src.indexOf('*/', i + 2)
-        i = e < 0 ? n : e + 2
-        continue
-      }
-      if (ch === '(') depth++
-      else if (ch === ')') {
-        depth--
-        if (depth === 0) {
-          i++
-          return
-        }
-      }
-      i++
-    }
-  }
-  while (i < n) {
-    const ch = src[i]
-    if (ch === "'" || ch === '"' || ch === '`') {
-      readString() // 文字列の中の it('…') は題ではない
-      continue
-    }
-    if (ch === '/' && src[i + 1] === '/') {
-      while (i < n && src[i] !== '\n') i++
-      continue
-    }
-    if (ch === '/' && src[i + 1] === '*') {
-      const e = src.indexOf('*/', i + 2)
-      i = e < 0 ? n : e + 2
-      continue
-    }
-    const w = /^(?:it|test|describe)\b/.exec(src.slice(i, i + 9))
-    const prev = i > 0 ? src[i - 1] : ''
-    if (!w || /[\w$.]/.test(prev)) {
-      i++
-      continue
-    }
-    i += w[0].length
-    // .each(…)・.skip・.only・.todo
-    let skipped = false
-    while (src[i] === '.') {
-      const mod = /^\.(each|skip|only|todo|concurrent|sequential)\b/.exec(src.slice(i, i + 12))
-      if (!mod) break
-      i += mod[0].length
-      if (mod[1] === 'skip' || mod[1] === 'only' || mod[1] === 'todo') skipped = true
-      if (mod[1] === 'each') {
-        skipSpace()
-        if (src[i] === '(') skipParens()
-      }
-    }
-    skipSpace()
-    if (src[i] !== '(') continue
-    i++
-    skipSpace()
-    const q = src[i]
-    if (q !== "'" && q !== '"' && q !== '`') continue
-    const title = readString()
-    if (!skipped) out.push(title)
-  }
+  walk(sf, (n) => {
+    if (!ts.isCallExpression(n) || n.arguments.length === 0) return
+    if (ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'each') return // it.each(表) そのものは題を持たない
+    if (headOf(n.expression) !== 'title') return
+    const t = textOfLiteral(n.arguments[0], sf)
+    if (t !== null) out.push(t)
+  })
   return out
+}
+
+/** 文字・テンプレートの字（テンプレートは ${…} の字のまま）。それ以外は null */
+function textOfLiteral(e: ts.Expression, sf: ts.SourceFile): string | null {
+  if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return e.text
+  if (ts.isTemplateExpression(e)) return e.getText(sf).slice(1, -1)
+  return null
 }
 
 /**
  * テストのファイルの文字から、`impossible:` の理由を全部読み出して調べる（classify を通らない表も見落とさないため）。純粋な関数。
- * 理由は文字（' " `）で書く。変数・式は読めないので止める（読めないまま数え漏れにしない）。
+ * 理由は文字（' " `）か、同じファイルの const の文字の名前 1 つで書く。ほかの式は読めないので止める（読めないまま数え漏れにしない）。
  * 「返らない」の行があるファイルは、describeNeverProofs を呼ぶ（主張を一覧か偽のサーバーで確かめる）。
+ * TypeScript の構文解析で読む（2026-11-28、再レビュー 4 回目の推奨 3・ユーザー決定 A：前は impossible: と const 名前 = を正規表現で探していた）
  */
 export function sweepImpossibleSource(src: string): { count: number; problems: string[]; seen: string[] } {
+  const sf = parse(src)
   const problems: string[] = []
   let count = 0
   let hasNever = false
   const seen: string[] = [] // 理由の終わりの「（確かめ：「…」）」の題の一部（実物の検査が、テストの題にあるかを見る）
-  // 「impossible?:」（型）・「.impossible」（読む所）は数えない。プロパティを書く所だけ
-  const re = /(?<![.\w?])impossible\s*:/g
-  for (let m = re.exec(src); m; m = re.exec(src)) {
+  // 同じファイルの const 名前 = '…'（名前 1 つの理由の欄が指す文字）
+  const consts = new Map<string, ts.Expression | undefined>()
+  walk(sf, (n) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && ts.isVariableDeclarationList(n.parent) && n.parent.flags & ts.NodeFlags.Const) consts.set(n.name.text, n.initializer)
+  })
+  const readWhy = (init: ts.Expression): string | null => {
+    const lit = textOfLiteral(init, sf)
+    if (lit !== null) return lit
+    if (ts.isIdentifier(init)) {
+      const v = consts.get(init.text)
+      const t = v ? textOfLiteral(v, sf) : null
+      if (t === null) problems.push(`理由を文字で書く（「${init.text}」の const の文字が同じファイルにない）`)
+      return t
+    }
+    problems.push(`理由を文字で書く（読めない：${init.getText(sf).replace(/\s+/g, ' ').slice(0, 30)}）`)
+    return null
+  }
+  walk(sf, (n) => {
+    // 理由の欄を書く所だけ（{ impossible: … }・{ impossible }）。型の欄（impossible?: string）・読む所（r.impossible）は数えない
+    let init: ts.Expression | null = null
+    if (ts.isPropertyAssignment(n) && nameIs(n.name, 'impossible')) init = n.initializer
+    else if (ts.isShorthandPropertyAssignment(n) && n.name.text === 'impossible') init = n.name
+    if (init === null) return
     count++
-    let i = m.index + m[0].length
-    while (/\s/.test(src[i] ?? '')) i++
-    const head = src.slice(i, i + 30).replace(/\s+/g, ' ')
-    // 名前 1 つだけの値（NO_FORM など）は、同じファイルの「const 名前 = '…'」の文字を読む
-    const ident = /^([A-Za-z_$][\w$]*)\s*[,}\n]/.exec(src.slice(i))
-    if (ident) {
-      const def = new RegExp(`const ${ident[1]}\\s*=\\s*(['"\`])`).exec(src)
-      if (!def) {
-        problems.push(`理由を文字で書く（「${ident[1]}」の const の文字が同じファイルにない）`)
-        continue
-      }
-      i = def.index + def[0].length - 1
-    }
-    const q = src[i]
-    if (q !== "'" && q !== '"' && q !== '`') {
-      problems.push(`理由を文字で書く（読めない：${head}）`)
-      continue
-    }
-    // 閉じる引用符まで読む（\ のあとの字は飛ばす）
-    let j = i + 1
-    while (j < src.length && src[j] !== q) j += src[j] === '\\' ? 2 : 1
-    const why = src.slice(i + 1, j)
+    const why = readWhy(init)
+    if (why === null) return
     if (why.startsWith('返らない：')) hasNever = true
     seen.push(...seenOf(why))
     for (const p of reasonProblems(why)) problems.push(`${p}（${why.slice(0, 40)}）`)
-  }
+  })
   // 「流さない印」の欄を Row に足して、impossible 以外の名前でマスを除く形（3-1 の new-revenge-matrix の same＝「ほかの行と同じ動き」で 50 マス除いていた）
-  const ext = /Row\s*&\s*\{([^}]*)\}/g
-  for (let m = ext.exec(src); m; m = ext.exec(src)) {
-    const f = /\b(same|skip\w*|defer\w*|later)\??\s*:/.exec(m[1])
-    if (f) problems.push(`Row に流さない印の欄「${f[1]}」がある（除くのは impossible だけ。同じ動きのマスも流して確かめる）`)
-  }
-  if (hasNever && !src.includes('describeNeverProofs(')) problems.push('「返らない」の行があるのに describeNeverProofs を呼んでいない（主張を確かめていない）')
+  walk(sf, (n) => {
+    if (!ts.isIntersectionTypeNode(n)) return
+    if (!n.types.some((t) => ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName) && t.typeName.text === 'Row')) return
+    for (const t of n.types) {
+      if (!ts.isTypeLiteralNode(t)) continue
+      for (const m of t.members) {
+        const f = m.name && ts.isIdentifier(m.name) ? m.name.text : ''
+        if (/^(same|skip\w*|defer\w*|later)$/.test(f)) problems.push(`Row に流さない印の欄「${f}」がある（除くのは impossible だけ。同じ動きのマスも流して確かめる）`)
+      }
+    }
+  })
+  if (hasNever && callsOf(src, 'describeNeverProofs').length === 0) problems.push('「返らない」の行があるのに describeNeverProofs を呼んでいない（主張を確かめていない）')
   problems.push(...otherExclusionProblems(src))
   return { count, problems, seen }
 }
+
+const nameIs = (n: ts.PropertyName, want: string): boolean => (ts.isIdentifier(n) || ts.isStringLiteral(n)) && n.text === want
 
 /**
  * 「impossible:」の行（classify の Row・orderMatrix の順番の決まり）以外の書き方で、マスを除く宣言を探す（2026-11-28、3-4 の画面の最初のレビュー M3）。
@@ -243,6 +189,8 @@ export function otherExclusionProblems(src: string, fileName = 'x.ts'): string[]
     if (d.kind === 'プロパティ' && d.name === 'impossible' && d.init && isReasonValue(d.init)) continue
     // describeNeverProofs の確かめの表のキー（Row の名前の文字。行の名前に「ありえない」が入る）。値はマスを除かない
     if (ts.isPropertyAssignment(d.node) && ts.isStringLiteral(d.node.name) && isArgOf(d.node.parent, 'describeNeverProofs')) continue
+    // ファイルの名前の文字のキーで、値が文字のもの（'matrix-impossible.test.ts': '理由'。source-readers.test.ts の一覧など）。マスを除かない
+    if (ts.isPropertyAssignment(d.node) && ts.isStringLiteral(d.node.name) && /\.(ts|vue|go)$/.test(d.node.name.text) && ts.isStringLiteralLike(d.node.initializer)) continue
     if (d.init && derivesFromRowsImpossible(d.init)) continue
     out.push(`${d.line} 行：「impossible:」の行以外で、マスを除く宣言（${d.kind}）「${d.name}」がある（除くのは classify の Row の impossible か orderMatrix の順番の決まりだけ。理由の種類と言い回しの検査を通らない）`)
   }
@@ -254,16 +202,43 @@ const isArgOf = (node: ts.Node, callee: string): boolean =>
   ts.isCallExpression(node.parent) && ts.isIdentifier(node.parent.expression) && node.parent.expression.text === callee && node.parent.arguments.includes(node as ts.Expression)
 
 /**
- * 値が、Row の impossible から作った一覧から始まるか（`new Set(ROWS.filter((r) => r.impossible).flatMap(…))` のように、
- * new Set(…)・メソッドのつなぎ・! ・かっこ・as をたどった一番もとが、isRowsImpossibleList の形）
+ * 値が、Row の impossible から作った一覧そのものか。許すのは次の 3 つの形だけ（2026-11-28、再レビュー 4 回目の推奨 4：前は
+ * new Set(…)・どのメソッドのつなぎもたどっていて、.concat(別の一覧)・.flatMap(() => 別の一覧)・別の配列の .filter で、ほかの一覧を混ぜられた）：
+ *   1. ROWS.filter((r) => r.impossible)（ROWS・ROWS_DEL のような、表の行の配列の名前）
+ *   2. namesOf((r) => !!r.impossible)
+ *   3. new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)))（表の行ごとのマスの名前の集まり）
  */
 function derivesFromRowsImpossible(e: ts.Expression): boolean {
   if (isRowsImpossibleList(e)) return true
-  if (ts.isNewExpression(e) && e.arguments?.length === 1) return derivesFromRowsImpossible(e.arguments[0])
-  if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) return derivesFromRowsImpossible(e.expression.expression)
-  if (ts.isNonNullExpression(e) || ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) return derivesFromRowsImpossible(e.expression)
-  return false
+  if (!ts.isNewExpression(e) || !ts.isIdentifier(e.expression) || e.expression.text !== 'Set' || e.arguments?.length !== 1) return false
+  // flatMap((q) => X.byRow.get(q.name)!.map(L))：行ごとに、classify の分けたマスの名前へ置きかえるだけ
+  const fm = e.arguments[0]
+  if (!ts.isCallExpression(fm) || !ts.isPropertyAccessExpression(fm.expression) || fm.expression.name.text !== 'flatMap' || fm.arguments.length !== 1) return false
+  if (!isRowsImpossibleList(fm.expression.expression)) return false
+  const cb = fm.arguments[0]
+  if (!ts.isArrowFunction(cb) || cb.parameters.length !== 1 || !ts.isIdentifier(cb.parameters[0].name)) return false
+  const q = cb.parameters[0].name.text
+  const m = cb.body
+  if (!ts.isCallExpression(m) || !ts.isPropertyAccessExpression(m.expression) || m.expression.name.text !== 'map' || m.arguments.length !== 1 || !ts.isIdentifier(m.arguments[0])) return false
+  let got: ts.Expression = m.expression.expression
+  if (ts.isNonNullExpression(got)) got = got.expression
+  // X.byRow.get(q.name)
+  return (
+    ts.isCallExpression(got) &&
+    ts.isPropertyAccessExpression(got.expression) &&
+    got.expression.name.text === 'get' &&
+    ts.isPropertyAccessExpression(got.expression.expression) &&
+    got.expression.expression.name.text === 'byRow' &&
+    ts.isIdentifier(got.expression.expression.expression) &&
+    got.arguments.length === 1 &&
+    ts.isPropertyAccessExpression(got.arguments[0]) &&
+    ts.isIdentifier(got.arguments[0].expression) &&
+    got.arguments[0].expression.text === q &&
+    got.arguments[0].name.text === 'name'
+  )
 }
+/** 表の行の配列の名前（ROWS・ROWS_DEL・ROWS_READ など） */
+const ROWS_NAME = /^ROWS(_[A-Z]+)?$/
 
 /** 理由の欄の値として読めるもの（文字・テンプレート・名前 1 つ） */
 const isReasonValue = (e: ts.Expression): boolean =>
@@ -276,7 +251,10 @@ const isReasonValue = (e: ts.Expression): boolean =>
 function isRowsImpossibleList(e: ts.Expression): boolean {
   if (!ts.isCallExpression(e) || e.arguments.length !== 1) return false
   const callee = e.expression
-  const ok = (ts.isPropertyAccessExpression(callee) && callee.name.text === 'filter') || (ts.isIdentifier(callee) && callee.text === 'namesOf')
+  // .filter は表の行の配列（ROWS など）のものだけ（別の配列の .filter((r) => r.impossible) で、ほかの一覧を混ぜない）
+  const ok =
+    (ts.isPropertyAccessExpression(callee) && callee.name.text === 'filter' && ts.isIdentifier(callee.expression) && ROWS_NAME.test(callee.expression.text)) ||
+    (ts.isIdentifier(callee) && callee.text === 'namesOf')
   const fn = e.arguments[0]
   if (!ok || !ts.isArrowFunction(fn) || fn.parameters.length !== 1 || !ts.isIdentifier(fn.parameters[0].name)) return false
   const p = fn.parameters[0].name.text
@@ -419,6 +397,29 @@ export const rowMatches = (row: Row, cell: Cell): boolean =>
  * m に書かない軸は「その軸の全部の値」に当たるので、時点の軸を m に書かない除く行も、その軸に触れたと数える
  * （2026-11-28、再レビュー 2 回目の R1。書かなければ全部の値を巻き込んで除いても検査を通っていた＝除きすぎの 5 回目の穴）
  */
+/**
+ * 理由の中の「（時点：…）」の中身（入れ子の（…）を外した字。前後の空白は詰める）。ないときは null、閉じていないときは 'unclosed'。
+ * 2026-11-28、再レビュー 4 回目の小さい指摘：前は最初の ）で切っていて、入れ子のかっこで中身が切れ、閉じていないものと、
+ * 中身が入れ子の（確かめ：…）だけのものを通した
+ */
+export function timeNote(why: string): string | null | 'unclosed' {
+  const start = why.indexOf('（時点：')
+  if (start < 0) return null
+  let depth = 1
+  let own = '' // 入れ子の外の字だけ
+  for (let i = start + '（時点：'.length; i < why.length; i++) {
+    const ch = why[i]
+    if (ch === '（') depth++
+    else if (ch === '）') {
+      depth--
+      if (depth === 0) return own.trim()
+      continue
+    }
+    if (depth === 1 && ch !== '（') own += ch
+  }
+  return 'unclosed'
+}
+
 export function timedProblems(rows: readonly Row[], timed: readonly string[], axes: readonly string[], untimed?: readonly string[]): string[] {
   const out: string[] = []
   for (const t of timed) if (!axes.includes(t)) out.push(`時点の軸「${t}」が、表の軸にない`)
@@ -435,9 +436,10 @@ export function timedProblems(rows: readonly Row[], timed: readonly string[], ax
   for (const r of rows) {
     if (r.impossible === undefined) continue
     // （時点：…）の中身は 8 字以上（空や短い言葉で検査をすり抜けない。2026-11-28、再レビュー 3 回目の小さい指摘）
-    const at = /（時点：([^）]*)/.exec(r.impossible)
-    if (at && [...at[1].trim()].length < 8) out.push(`行「${r.name}」：「（時点：…）」の中身が短い（8 字以上で、その値がいつのものかを書く）`)
-    if (timed.length === 0 || at) continue
+    const at = timeNote(r.impossible)
+    if (at === 'unclosed') out.push(`行「${r.name}」：「（時点：」のかっこが閉じていない`)
+    else if (at !== null && [...at].length < 8) out.push(`行「${r.name}」：「（時点：…）」の中身が短い（8 字以上で、その値がいつのものかを書く）`)
+    if (timed.length === 0 || at !== null) continue
     // m に書いた時点の軸と、書かずに全部の値を巻き込む時点の軸を分けて知らせる
     const written = timed.filter((t) => t in r.m)
     const unwritten = timed.filter((t) => !(t in r.m))

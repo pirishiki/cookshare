@@ -5,7 +5,17 @@ import { callsOf, declaredNames, parse, scriptOf, valueUsesOf } from './sourceAs
 describe('sourceAst（構文解析で読む部品）', () => {
   it('scriptOf：.vue は <script> の中だけを残し、行の位置は変えない。.ts はそのまま', () => {
     const vue = ['<script setup lang="ts">', 'const a = 1', '</script>', '<template>', '  <p>{{ load() }}</p>', '</template>'].join('\n')
-    expect(scriptOf(vue, 'X.vue').split('\n')).toEqual(['', 'const a = 1', '', '', '', ''])
+    expect(scriptOf(vue, 'X.vue').split('\n').map((l) => l.trim())).toEqual(['', 'const a = 1', '', '', '', ''])
+    expect(scriptOf(vue, 'X.vue')).toHaveLength(vue.length) // 位置（字の数）は元のまま
+    // 2026-11-28、再レビュー 4 回目の推奨 5：前は行ごとの字で <script> を探していて、次の形で黙って 0 件になった
+    const forms = [
+      '<script setup lang="ts">load()</script>', // 同じ行に閉じタグ
+      '<script setup lang="ts" generic="T extends Record<string, any>">\nload()\n</script>', // 属性の中の >
+      '  <script setup lang="ts">\n  load()\n  </script>', // 字下げ
+      '<script lang="ts">\nexport default {}\n</script>\n<script setup lang="ts">\nload()\n</script>', // 2 つの script
+    ]
+    for (const f of forms) expect(callsOf(f, 'load', 'X.vue'), f).toHaveLength(1)
+    expect(() => scriptOf('<SCRIPT>load()</SCRIPT>', 'X.vue'), '取り出せない形は止める（黙って 0 件にしない）').toThrow()
     expect(scriptOf('const b = 2', 'x.ts')).toBe('const b = 2')
     // テンプレートの中の load() は数えない（TypeScript ではない）
     expect(callsOf(vue, 'load', 'X.vue')).toEqual([])

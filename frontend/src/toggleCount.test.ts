@@ -17,7 +17,8 @@ const AXES = {
   press: ['none', '204', 'unsure', '429', '404'],
   // left＝画面を離れる（画面が外れる）・changed＝その場でログアウトする（画面は外れない。期待は離れないのと同じ＝数も一言も入れる。2026-11-28 にユーザーが決定）
   leave: ['none', 'left', 'changed'],
-  r2: ['none', 'ok', 'fail'],
+  // R2 の 404（レシピが消えた）も足した（2026-11-28、再レビュー 4 回目の推奨 2：前は R1 だけにあった）
+  r2: ['none', 'ok', 'fail', 'gone'],
 } as const
 type Base = { [K in keyof typeof AXES]: (typeof AXES)[K][number] }
 type Ev = 'A' | 'P' | 'Q' | 'B' | 'L'
@@ -36,6 +37,13 @@ const reached204 = (c: Cell): boolean => c.press === '204' && !(c.leave === 'lef
 
 /** 順番の決まり（設計書の「数の読み直しの全マスの表」の箇条と同じ。どの並びを除くかは、これだけで決まる） */
 const RULES: OrderRule<Cell>[] = [
+  {
+    // 2026-11-28、再レビュー 4 回目の推奨 1：前はこの決まりがなく、離れた・ログアウトしたあとに押す並び（起きない）を 114 マス流していた
+    name: '押すのは、離れる・ログアウトする前',
+    impossible:
+      '押せない：離れたら部品が外れてボタンがなく、ログアウトしたあとに押しても要求を送らずログイン画面へ移るので、押下（P）は L より前だけ（確かめ：「押すとログイン画面へ（要求も読み直しも送らない」）',
+    violates: (c) => c.press !== 'none' && c.leave !== 'none' && before(c.order, 'L', 'P'),
+  },
   {
     name: '押した返事は、押したあと',
     impossible: '定義上ない：押下の返事（Q）は、その押下（P）を送ったあとにしか届かない',
@@ -127,18 +135,19 @@ describe('♡ の数の台帳：出来事の並びの全マスの表', () => {
   const cands: Cell[] = bases.flatMap((b) => permutations(eventsOf(b)).map((order) => ({ ...b, order })))
   const { kept, byRule, problems } = classifyOrders(cands, RULES)
   // 数え方（R1 の 3 通りをかける前。出来事が n 個なら並びは n! 通り）：
-  //   候補：押さない 33（1＋2×2＋2×2＋6×4）＋押す 4 通り × 582（6＋24×2＋24×2＋120×4）＝ 2,361 → 7,083
-  //   流す：押さない 5＋失敗 3 通り × 27（P が Q より前）＋204 で 76（R2 なしは L が Q より前の 8・R2 ありは 2 × 34）＝ 162 → 486
-  it('候補は 7,083・流すのは 486（ちょうど）。決まりの理由の形が正しく、どの決まりも効いている', () => {
-    expect(bases).toHaveLength(135)
-    expect(cands).toHaveLength(7083)
+  //   候補：押さない 47（1＋2×2＋2×3＋6×6）＋押す 4 通り × 846（6＋24×2＋24×3＋120×6）＝ 3,431 → 10,293
+  //   流す：押さない 5＋失敗 3 通り × 19（P が Q・L より前：3＋8×2）＋204 で 91（R2 なしは P・L・Q の順の 4・R2 ありは 3 ×〔離れない 4＋ログアウト 15＋離れる 10〕）＝ 153 → 459
+  it('候補は 10,293・流すのは 459（ちょうど）。決まりの理由の形が正しく、どの決まりも効いている', () => {
+    expect(bases).toHaveLength(180)
+    expect(cands).toHaveLength(10293)
     expect(problems).toEqual([])
-    expect(kept).toHaveLength(486)
-    // 1 つの並びが複数の決まりに反してもよいので、決まりごとの数の合計は、除く数（6,597）より多い
+    expect(kept).toHaveLength(459)
+    // 1 つの並びが複数の決まりに反してもよいので、決まりごとの数の合計は、除く数（9,834）より多い
     expect(Object.fromEntries([...byRule].map(([k, v]) => [k, v.length]))).toEqual({
-      '押した返事は、押したあと': 3492, // 押す 4 通り × 582 の半分 × 3
-      'R2 の返事は、押した返事のあと': 3168, // 押す 4 × R2 2 ×（12＋60×2）× 3
-      'R2 は、204 がいまの画面に届いたときだけ送る': 5196, // （押さない 28＋失敗 1,584＋204 で L が Q より前 120）× 3
+      '押すのは、離れる・ログアウトする前': 4608, // 押す 4 × 離れ方 2 ×（12＋60×3）× 3
+      '押した返事は、押したあと': 5076, // 押す 4 通り × 846 の半分 × 3
+      'R2 の返事は、押した返事のあと': 4752, // 押す 4 × R2 3 ×（12＋60×2）× 3
+      'R2 は、204 がいまの画面に届いたときだけ送る': 7794, // （押さない 42＋失敗 2,376＋204 で L が Q より前 180）× 3
       '204 がいまの画面に届けば、必ず R2 を送る': 126, // （離れない 6＋ログアウト 24＋離れるで L が Q よりあと 12）× 3
     })
   })
@@ -160,6 +169,65 @@ describe('♡ の数の台帳：出来事の並びの全マスの表', () => {
     const lefts = kept.filter((c) => c.leave === 'left')
     const differs = lefts.filter((c) => JSON.stringify(play(c)) !== JSON.stringify(play({ ...c, leave: 'changed' })))
     expect(differs.length, '離れたことで、入らなかった返事・送らなかった R2 がある').toBeGreaterThan(0)
+  })
+})
+
+// R2 の 404 の並びを名前で 1 つ流す（R1 の失敗の一言は、R2 の 404 では消えない＝消すのは次に押したとき・より新しい成功のとき）
+describe('♡ の数の台帳：R2 の 404', () => {
+  it('押す → R1 の失敗が届く → 204 → R2 が 404：数は前のまま、R1 の失敗の一言は残る（404 は数も一言も変えない）', () => {
+    const c: Cell = { r1: 'fail', press: '204', leave: 'none', r2: 'gone', order: ['P', 'A', 'Q', 'B'] }
+    expect(play(c)).toEqual({ count: INITIAL, note: true, sentR2: true })
+    expect(play({ ...c, r2: 'ok' }), '対：R2 が成功なら一言は消えて、R2 の数').toEqual({ count: R2_N, note: false, sentR2: true })
+  })
+})
+
+// 2 回目の押下（R2 を読み直している間に、もう一度押す）。上の表は「次の押下 1 回」までで、2 回目は表の範囲の外
+// （軸に足すと並べかえが大きく増える。部品の作りは 1 回目と同じで、ちがうのは台帳の番号と一言だけなので、台帳だけを並びの表で確かめる。
+// 2026-11-28、再レビュー 4 回目の推奨 2・ユーザー決定 A）。出来事：B＝R2 が届く・P＝2 回目に押す・Q＝その返事・C＝R3（Q が 204 のときの読み直し）が届く
+describe('♡ の数の台帳：2 回目の押下の並び（台帳だけ）', () => {
+  type Ev2 = 'B' | 'P' | 'Q' | 'C'
+  type Cell2 = { r2: 'ok' | 'fail' | 'gone'; press2: '204' | 'fail'; r3: 'none' | 'ok' | 'fail' | 'gone'; order: Ev2[] }
+  const R3_N = 11
+  const bases2 = crossProduct({ r2: ['ok', 'fail', 'gone'], press2: ['204', 'fail'], r3: ['none', 'ok', 'fail', 'gone'] }) as Omit<Cell2, 'order'>[]
+  const cands2: Cell2[] = bases2.flatMap((b) => permutations<Ev2>(b.r3 === 'none' ? ['B', 'P', 'Q'] : ['B', 'P', 'Q', 'C']).map((order) => ({ ...b, order })))
+  const RULES2: OrderRule<Cell2>[] = [
+    { name: '2 回目の返事は、2 回目に押したあと', impossible: '定義上ない：2 回目の押下の返事（Q）は、その押下（P）を送ったあとにしか届かない', violates: (c) => before(c.order, 'Q', 'P') },
+    { name: 'R3 の返事は、2 回目の返事のあと', impossible: '定義上ない：R3 は 2 回目の 204（Q）が届いてから送るので、その返事（C）は Q より前に届かない', violates: (c) => c.r3 !== 'none' && before(c.order, 'C', 'Q') },
+    { name: 'R3 は 204 のときだけ・204 なら必ず', impossible: '定義上ない：R3 は 2 回目の押下が 204 のときだけ送り、204 なら必ず送る（この表は離れない画面だけ）', violates: (c) => (c.press2 === '204') !== (c.r3 !== 'none') },
+  ]
+  const { kept: kept2, problems: problems2 } = classifyOrders(cands2, RULES2)
+  /** 台帳に並びの順に入れる（離れない画面なので countStep はいつも送る・入れる） */
+  function play2(c: Cell2) {
+    const l = createCountLedger(INITIAL)
+    const s2 = l.stamp() // 1 回目の 204 のあとの R2（もう送ってある）
+    let s3 = 0
+    const put = (seq: number, r: 'ok' | 'fail' | 'gone', n: number) => (r === 'ok' ? l.learn(seq, n) : r === 'fail' ? l.fail(seq) : l.gone(seq))
+    for (const e of c.order) {
+      if (e === 'B') put(s2, c.r2, R2_N)
+      else if (e === 'P') l.pressed()
+      else if (e === 'Q') {
+        if (c.press2 === '204') s3 = l.stamp()
+      } else put(s3, c.r3 as 'ok' | 'fail' | 'gone', R3_N)
+    }
+    return { count: l.count(), note: l.note() }
+  }
+  /** 答えの決まり（設計書の文を並びの位置で書いたもの。台帳は見ない） */
+  function expected2(c: Cell2) {
+    const has = (e: Ev2) => c.order.includes(e)
+    const count = has('C') && c.r3 === 'ok' ? R3_N : c.r2 === 'ok' ? R2_N : INITIAL
+    // R2 の失敗が一言になるのは、届いた時点で R2 がまだ最後に送った読み直しのとき（R3 を送ったあとに届いた R2 の失敗は古い）
+    const r2Fail = c.r2 === 'fail' && !(has('C') && before(c.order, 'Q', 'B'))
+    const r2Cleared = before(c.order, 'B', 'P') || (has('C') && c.r3 === 'ok' && before(c.order, 'B', 'C'))
+    const r3Fail = has('C') && c.r3 === 'fail'
+    return { count, note: r3Fail || (r2Fail && !r2Cleared) }
+  }
+  it('流すのは 45（ちょうど）。決まりの理由の形が正しく、どの決まりも効いている', () => {
+    // 数え方：204 は R3 あり 3 通り × 4 個の並べかえ 24 のうち P＜Q＜C の 4＝12、失敗は R3 なしで 3 個の並べかえ 6 のうち P＜Q の 3。R2 の 3 通りをかけて (12＋3) × 3 ＝ 45
+    expect(problems2).toEqual([])
+    expect(kept2).toHaveLength(45)
+  })
+  it.each(kept2.map((c) => [`${c.r2}・${c.press2}・${c.r3}・${c.order.join('')}`, c] as const))('%s', (_n, c) => {
+    expect(play2(c)).toEqual(expected2(c))
   })
 })
 

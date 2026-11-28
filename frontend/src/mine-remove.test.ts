@@ -910,16 +910,24 @@ describe.each(MINE_KINDS)('A→B→A：前の画面の外す・戻すと、戻�
     expect(signalOf(o) - before, '前の人の分').toBe(1)
     expect((mineChangedSignals(csOf(o.ctx))[otherKey] ?? 0) - otherBefore, 'いまの人の分は出さない').toBe(0)
   })
-  it('restore：人が変わったあとに前の人の戻すの返事が 429：前の人の分の合図も出さない（一覧は変わっていない）', async () => {
+  // 2026-11-28、再レビュー 4 回目の小さい指摘：0 回の確かめだけでは、返事が届かなくても通る。届いたことの前提と、対（成功なら 1 回）を足した
+  it.each([
+    ['429（上限で断られた）', 0],
+    ['（対）204（成功）', 1],
+  ] as const)('restore：人が変わったあとに前の人の戻すの返事が %s：前の人の分の合図は %s 回', async (how, want) => {
     const o = await openWith(kind, 3)
     const target = o.newest[0]
     await removeRow(o.ctx, kind, target)
     const gate = await pressRestoreHeld(o.ctx, o.w.api, kind, target)
     await switchUserTo(o.ctx, o.w.owner, mePath(o.tab))
     await settle(6)
+    expect(gate.pending, '前提：前の人の戻すの要求が、まだ止まっている').toBe(1)
     const before = signalOf(o)
-    gate.respond(429, { code: 'collection_limit', detail: MINE_LIMIT_DETAIL[kind] })
+    // 成功は respond(204) で返す（release は要求をサーバーへ流すが、前の人の札はログアウトで無効なので、成功にならない）
+    if (how.startsWith('429')) gate.respond(429, { code: 'collection_limit', detail: MINE_LIMIT_DETAIL[kind] })
+    else gate.respond(204)
     await settle(8)
-    expect(signalOf(o) - before).toBe(0)
+    expect(gate.pending, '前提：返事が届いた').toBe(0)
+    expect(signalOf(o) - before).toBe(want)
   })
 })

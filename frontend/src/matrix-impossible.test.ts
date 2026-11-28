@@ -3,7 +3,7 @@
 // なぜ要るか：「ありえない」で除いたマスは流さないので、除きすぎると、起きるマスが黙って確かめられない（3-4 で 2 回。review-findings の「除きすぎ」の型）。
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
-import { checkNever, checkNeverReal, impossibleProblems, classify, crossProduct, proofMismatch, reasonProblems, seenOf, sweepImpossibleSource, testTitles, timedProblems, type Row } from './testing/matrixRows'
+import { checkNever, checkNeverReal, impossibleProblems, classify, crossProduct, proofMismatch, reasonProblems, seenOf, sweepImpossibleSource, testTitles, timedProblems, timeNote, type Row } from './testing/matrixRows'
 import { goTestProblems, loadRoadStatuses, loadRoadStatusesWhen } from './testing/neverProofs'
 import { before, classifyOrders, permutations } from './testing/orderMatrix'
 
@@ -71,6 +71,15 @@ describe('impossibleProblems（ありえない行の理由の形）', () => {
     const short: Row = { ...bad, impossible: '押せない：離れたあとは押せない（時点：あと）（確かめ：「b は押すボタンがない場面」）' }
     expect(() => classify(cells, [run, empty, rest], { timed: ['状況'], untimed: ['押す'] })).toThrow('中身が短い')
     expect(() => classify(cells, [run, short, rest], { timed: ['状況'], untimed: ['押す'] })).toThrow('中身が短い')
+    // 2026-11-28、再レビュー 4 回目：入れ子のかっこは中身に数えず、閉じていないものは止める
+    expect(timeNote('押せない：x（時点：返事（遅れた）が届いた時点のあとで押す）')).toBe('返事が届いた時点のあとで押す')
+    expect(timeNote('押せない：x（時点：abcdefghij')).toBe('unclosed')
+    expect(timeNote('押せない：x（時点：（確かめ：「abcdefgh」））')).toBe('')
+    expect(timeNote('押せない：時点の書きのない理由')).toBeNull()
+    const nestedOnly: Row = { ...bad, impossible: '押せない：離れたあとは押せない（時点：（確かめ：「b は押すボタンがない場面」））' }
+    expect(() => classify(cells, [run, nestedOnly, rest], { timed: ['状況'], untimed: ['押す'] })).toThrow('中身が短い')
+    const unclosed: Row = { ...bad, impossible: '押せない：離れたあとは押せない（確かめ：「b は押すボタンがない場面」）（時点：押すのは離れたあと' }
+    expect(() => classify(cells, [run, unclosed, rest], { timed: ['状況'], untimed: ['押す'] })).toThrow('閉じていない')
   })
   it('時点の軸（2026-11-28 の R1）：時点の軸を m に書かない除く行は、その軸の全部の値を巻き込むので止まる。ふつうの行・時点を書いた行は通る', () => {
     const noTimed: Row = { name: 'x', m: { 押す: ['yes'] }, impossible: '押せない：押すボタンがない行（確かめ：「b は押すボタンがない場面」）' }
@@ -229,7 +238,7 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
     expect(r.problems).toHaveLength(3)
   })
   it('悪い例：「返らない」の行があるのに describeNeverProofs を呼ばないファイルは止める', () => {
-    const r = sweepImpossibleSource("impossible: '返らない：書く道は 403 を返さない行'")
+    const r = sweepImpossibleSource("const row = { impossible: '返らない：書く道は 403 を返さない行' }")
     expect(r.problems.join('／')).toContain('describeNeverProofs')
   })
   it('悪い例：Row に「流さない印」の欄（same・skip・defer・later）を足した表は止める（impossible 以外で除く道を作らない）', () => {
@@ -282,6 +291,24 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
       'const impossibleCells = cells.filter((c) => c.a)',
       'const t = { impossibleCells: cells.filter((c) => c.a) }',
       "describe('x', () => { const skipped = new Set(cells.filter((c) => c.a)) })",
+      // 2026-11-28、再レビュー 4 回目の推奨 4：Row から作った一覧のふりをして、別の一覧を混ぜる形
+      'const impossibleCells = ROWS.filter((r) => r.impossible).concat(OTHER)',
+      'const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap(() => OTHER))',
+      'const impossible = ROWS.filter((r) => r.impossible).map(() => 1).concat([1])',
+      'const impossible = OTHER.filter((r) => r.impossible)',
+      'const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)).concat(OTHER))',
+      // 2026-11-28、再レビュー 4 回目の小さい指摘：網が見ていなかった書き方
+      'enum Impossible { A }',
+      'enum E { impossible }',
+      'namespace impossible { export const a = 1 }',
+      'impossible: for (const c of cells) { break impossible }',
+      'const o = { [`impossible${k}`]: (c: Cell) => true }',
+      'Object.defineProperty(o, "impossible", { value: 1 })',
+      'Reflect.set(o, "excluded", cells)',
+      '[o.impossible] = [cells]',
+      '({ x: o.impossible } = y)',
+      'class A { constructor(public impossible = (c: Cell) => true) {} }',
+      "const m = { 'impossible.ts': (c: Cell) => true }", // ファイルの名前のキーでも、値が文字でなければ止める
     ]
     // 止まらなかった例を全部並べる（最初の 1 つで止めない。どの例がすり抜けたかが全部分かる）
     const missed = bads.filter((b) => !sweepImpossibleSource(b).problems.join('／').includes('マスを除く宣言'))
@@ -298,6 +325,7 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
       "const why = 'const impossible = 1 は文字'",
       'const a = 1 /* const impossible = 2 */',
       'for (const [name, cells] of byRow) use(name, cells)',
+      "const LEGACY = { 'matrix-impossible.test.ts': 'テストのファイル全部を読む' }", // ファイルの名前のキーと、文字の値
       // 2026-11-28、再レビュー 3 回目の推奨 2：構文解析にしたあとも止めない形
       "const re = /'/; const x = 1",
       'const t = { cells: 0, impossibleCells: 0 }; t2.impossibleCells += t.impossibleCells',
@@ -308,8 +336,11 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
     for (const g of goods) expect(sweepImpossibleSource(g).problems, g).toEqual([])
   })
   it('文字の中の ${…}（テンプレート）は、読んだまま調べる（頭の種類は文字で書く）', () => {
-    expect(sweepImpossibleSource('impossible: `押せない：${tag} のときは、押すボタンがない（確かめ：「押せないことを確かめる」）`').problems).toEqual([])
-    expect(sweepImpossibleSource('impossible: `${kind}：押すボタンがない（頭が式）`').problems).toHaveLength(1)
+    expect(sweepImpossibleSource('const row = { impossible: `押せない：${tag} のときは、押すボタンがない（確かめ：「押せないことを確かめる」）` }').problems).toEqual([])
+    expect(sweepImpossibleSource('const row = { impossible: `${kind}：押すボタンがない（頭が式）` }').problems).toHaveLength(1)
+    // 2026-11-28、再レビュー 4 回目：構文解析で読むので、コメント・文字の中の impossible: は理由に数えない。ラベル文の impossible: は網が止める
+    expect(sweepImpossibleSource("// impossible: '書く道は 403 を返さない'\nconst s = \"impossible: '書く道は 403'\"")).toEqual({ count: 0, problems: [], seen: [] })
+    expect(sweepImpossibleSource("impossible: 'ラベルの形'").problems.join('／')).toContain('ラベル')
   })
   it('悪い例：「押せない」「製品にない道」の理由に、確かめのテストの題がないと止める（2026-11-28 の R3）。「返らない」「定義上ない」は要らない', () => {
     for (const why of ['押せない：送っている間は押せないボタン', '製品にない道：同じ画面のままログインする道がない', '押せない：送っている間は押せない（確かめ：）', '押せない：途中に（確かめ：「x の押すボタンがない場面」）があっても終わりでない']) {
@@ -391,7 +422,7 @@ describe('実物：画面のテストのファイル全部の、ありえない�
       'photo-matrix.test.ts': 1,
       'tips-doc.test.ts': 1,
       'tips-matrix.test.ts': 8,
-      'toggleCount.test.ts': 4, // 出来事の並びの順番の決まり 4 つ（testing/orderMatrix.ts。2026-11-28、再レビュー 3 回目の推奨 1 で 8 行の表から作り直した）
+      'toggleCount.test.ts': 8, // 出来事の並びの順番の決まり：全マスの表 5 つ・2 回目の押下の表 3 つ（testing/orderMatrix.ts。2026-11-28、再レビュー 3 回目の推奨 1 で作り直し、4 回目の推奨 1・2 で足した）
     })
   })
 })

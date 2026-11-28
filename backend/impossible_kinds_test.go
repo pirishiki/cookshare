@@ -191,6 +191,7 @@ func exclusionName(name string) bool {
 // exclusionDecls は、ファイルの中で名前を作る所のうち、名前に除く語があるものを、出てきた順に返す。どの深さでも見る：
 // 関数・メソッドの名前、var・const（関数の中もふくむ）、:= と = の左辺（名前と、x.名前）、構造体の値の欄のキー（{名前: …}）。
 // 型の名前と関数の引数は見ない（それだけではマスを除く手段にならない）。読めないソースはエラー。
+// 見えない限界（名前を手がかりにする網なので、ふさげない）：位置で並べる構造体の値（row{func…}）・地図のキーを変数で作る形。表の作りは人が見る。
 // テストそのもの（Test で始まり、引数が *testing.T・*testing.B・*testing.F の 1 つだけの関数）の名前は数えない（中は見る）。
 // 2026-11-28、再レビュー 2 回目の R6：前は行ごとの正規表現で、var ( … ) の 1 行に並べた 2 つ目の名前（a, impossibleX = 1, 2）を見ていなかった。
 // 2026-11-28、再レビュー 3 回目の推奨 3（ユーザー決定 B）：前は一番外の段の宣言だけを見ていて、テストの関数の中の impossible := func(…) や、
@@ -232,6 +233,26 @@ func exclusionDecls(src string) ([]string, error) {
 			if id, ok := n.Key.(*ast.Ident); ok {
 				add(id)
 			}
+		// 2026-11-28、再レビュー 4 回目の小さい指摘で足した書き方：range の変数・構造体の型の欄・インターフェースのメソッド・ラベル・import の別名
+		case *ast.RangeStmt:
+			addExpr(n.Key)
+			addExpr(n.Value)
+		case *ast.StructType:
+			for _, fl := range n.Fields.List {
+				for _, id := range fl.Names {
+					add(id)
+				}
+			}
+		case *ast.InterfaceType:
+			for _, fl := range n.Methods.List {
+				for _, id := range fl.Names {
+					add(id)
+				}
+			}
+		case *ast.LabeledStmt:
+			add(n.Label)
+		case *ast.ImportSpec:
+			add(n.Name)
 		}
 		return true
 	})
@@ -268,9 +289,17 @@ func TestExclusionDecls_BadExamples(t *testing.T) {
 		// init の中・Test で始まるだけの補助関数・x.名前 への代入・構造体の値の欄。地図のキーの文字・型の名前・引数は数えない
 		"func TestThing(t *testing.T) {\n\timpossibleCell := func(c int) bool { return c > 0 }\n\tvar excludedLocal = 1\n\t_ = m[\"impossible\"]\n\t_, _ = impossibleCell, excludedLocal\n}\n" +
 		"func init() { skipRows := 1; _ = skipRows }\nfunc TestableImpossible() {}\nfunc fill(w *world) { w.omitCells = nil }\nvar tbl = []row{{impossible: func(c int) bool { return true }}}\n" +
-		"type impossibleType struct{}\nfunc takes(impossibleArg int) {}\nvar mp = map[string]int{\"除く\": 1}\n"
+		"type impossibleType struct{}\nfunc takes(impossibleArg int) {}\nvar mp = map[string]int{\"除く\": 1}\n" +
+		// 2026-11-28、再レビュー 4 回目の小さい指摘で足した悪い例：range の変数・構造体の型の欄・インターフェースのメソッド・ラベル・import の別名
+		"func r(xs []int) {\n\tfor _, impossibleX := range xs {\n\t\t_ = impossibleX\n\t}\nexcludeLoop:\n\tfor {\n\t\tbreak excludeLoop\n\t}\n}\n" +
+		"type row struct{ skipCell func(int) bool }\ntype judge interface{ isExcluded(int) bool }\n"
 	want := []string{"fooImpossible", "excludedCells", "除くマス", "isImpossible", "impossibleLocal", "skipCells", "除外マス", "unreachableRows", "omitted", "対象外", "notPossible", "not_possible", "impossibleRows", "excludedTwo",
-		"impossibleCell", "excludedLocal", "skipRows", "TestableImpossible", "omitCells", "impossible"}
+		"impossibleCell", "excludedLocal", "skipRows", "TestableImpossible", "omitCells", "impossible",
+		"impossibleX", "excludeLoop", "skipCell", "isExcluded"}
+	// import の別名は、package の宣言のすぐあとにしか書けないので、別のソースで確かめる
+	if got, err := exclusionDecls("package x\nimport impossibleFmt \"fmt\"\nvar _ = impossibleFmt.Sprint\n"); err != nil || !reflect.DeepEqual(got, []string{"impossibleFmt"}) {
+		t.Errorf("import の別名：%v（%v）、期待 [impossibleFmt]", got, err)
+	}
 	got, err := exclusionDecls(src)
 	if err != nil {
 		t.Fatal(err)
@@ -301,6 +330,8 @@ func TestExclusionDecls_AllRegistered(t *testing.T) {
 	allowedAt := map[string]string{
 		"broken_inputs_sweep_test.go:skipLogin":    "ログインの道だけ login_attempts の表を比べない旗（マスではなく、DB の表）",
 		"photos_matrix_test.go:wantImpossible":     "ありえないマスの数の期待（数で縛る。除くのは phImpossible）",
+		"photos_matrix_test.go:impossible":         "phCounts の、ありえないマスを数える int の欄（数で縛る。除くのは phImpossible）",
+		"tips_matrix_doc_test.go:impossiblePairs":  "ありえない（状態 × 呼ぶ人）の組を数える int の欄（設計書の数と突き合わせる）",
 		"tips_matrix_doc_test.go:impossibleGroups": "ありえない組の数を数える欄（設計書の数と突き合わせる）",
 		"tips_matrix_doc_test.go:impossibleCells":  "ありえないマスの数を数える欄（設計書の数と突き合わせる）",
 		"tips_matrix_test.go:skipped":              "tmImpossible で除いた組の数を数える（数で縛る。除くのは tmImpossible）",
@@ -311,7 +342,12 @@ func TestExclusionDecls_AllRegistered(t *testing.T) {
 	}
 	var found []string
 	usedAt := map[string]bool{}
+	readAll := false // 全部のファイルを読み終えたか（途中の t.Fatal で止まったときは、使われない許しを数えない）
 	defer func() {
+		// 途中で止まったときは、まだ読んでいないファイルの許しが「使われない」に見えて、本当の原因を隠す（再レビュー 4 回目の小さい指摘）
+		if !readAll {
+			return
+		}
 		// 許す組のうち、もう見つからないもの（名前を変えた・消した）は、一覧から外す（古い許しが残ると、同じ名前の新しい一覧を通す）
 		for k := range allowedAt {
 			if !usedAt[k] {
@@ -342,6 +378,7 @@ func TestExclusionDecls_AllRegistered(t *testing.T) {
 			}
 		}
 	}
+	readAll = true
 	slices.Sort(found)
 	if !reflect.DeepEqual(found, serverExclusionFuncs) {
 		t.Errorf("見つかった除く関数 %v と一覧 %v がちがう（一覧に、もうない名前が残っている）", found, serverExclusionFuncs)
