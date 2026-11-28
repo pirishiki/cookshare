@@ -41,16 +41,22 @@ func cgSpots() []cgSpot {
 			id := asInt(e.mustRecipe(t, e.a.access, validRecipe())["id"])
 			body := validRecipe()
 			body["version"] = 1
-			return func() *httptest.ResponseRecorder { return e.call("PUT", fmt.Sprintf("/api/recipes/%d", id), body, e.a.access) }
+			return func() *httptest.ResponseRecorder {
+				return e.call("PUT", fmt.Sprintf("/api/recipes/%d", id), body, e.a.access)
+			}
 		}},
 		{"レシピの削除", "delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
 			id := asInt(e.mustRecipe(t, e.a.access, validRecipe())["id"])
-			return func() *httptest.ResponseRecorder { return e.call("DELETE", fmt.Sprintf("/api/recipes/%d", id), nil, e.a.access) }
+			return func() *httptest.ResponseRecorder {
+				return e.call("DELETE", fmt.Sprintf("/api/recipes/%d", id), nil, e.a.access)
+			}
 		}},
 		{"記録の削除", "cook-delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
 			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
 			cook, _ := cgGoodTip(t, e, e.a.access, recipe)
-			return func() *httptest.ResponseRecorder { return e.call("DELETE", fmt.Sprintf("/api/cooks/%d", cook), nil, e.a.access) }
+			return func() *httptest.ResponseRecorder {
+				return e.call("DELETE", fmt.Sprintf("/api/cooks/%d", cook), nil, e.a.access)
+			}
 		}},
 		{"あとからのコツ", "tip", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
 			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
@@ -62,18 +68,24 @@ func cgSpots() []cgSpot {
 		{"コツを消す", "tip-delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
 			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
 			cook, _ := cgGoodTip(t, e, e.a.access, recipe)
-			return func() *httptest.ResponseRecorder { return e.call("DELETE", fmt.Sprintf("/api/cooks/%d/tip", cook), nil, e.a.access) }
+			return func() *httptest.ResponseRecorder {
+				return e.call("DELETE", fmt.Sprintf("/api/cooks/%d/tip", cook), nil, e.a.access)
+			}
 		}},
 		{"なるほどを付ける", "thanks", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
 			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
 			_, tip := cgGoodTip(t, e, e.c.access, recipe)
-			return func() *httptest.ResponseRecorder { return e.call("PUT", fmt.Sprintf("/api/tips/%d/thanks", tip), nil, e.a.access) }
+			return func() *httptest.ResponseRecorder {
+				return e.call("PUT", fmt.Sprintf("/api/tips/%d/thanks", tip), nil, e.a.access)
+			}
 		}},
 		{"なるほどを外す", "thanks-delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
 			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
 			_, tip := cgGoodTip(t, e, e.c.access, recipe)
 			assertStatus(t, e.call("PUT", fmt.Sprintf("/api/tips/%d/thanks", tip), nil, e.a.access), 204)
-			return func() *httptest.ResponseRecorder { return e.call("DELETE", fmt.Sprintf("/api/tips/%d/thanks", tip), nil, e.a.access) }
+			return func() *httptest.ResponseRecorder {
+				return e.call("DELETE", fmt.Sprintf("/api/tips/%d/thanks", tip), nil, e.a.access)
+			}
 		}},
 	}
 }
