@@ -103,6 +103,8 @@ export function judgeToggleStart(
  *   - '204'：付け外しの 204 が届いた。いまの画面なら数を読み直す（'send'）。離れたあとなら読み直さない（'drop'。移った先には数を出す所がない）
  *   - 'reread'：数の読み直しの返事が届いた。いまの画面なら台帳に入れる（'learn'）。離れたあとなら捨てる（'drop'）
  * 人が変わったか（ログアウト）は見ない：数は札なしで読む、だれが見ても同じ値（docs/screen-design-social.md の 1 節「数の合わせ方」）
+ * 呼ぶ所（読み直しを送る・返事を入れるかを、ここ以外で alive から決めない）：press の 204・reread の返事 2 つ・作り直した部品の
+ * 「前の 204 を知った」2 つ（start が ended・待っていた before.done）。mine-toggle-static.test.ts が、alive を直接見る読み直しを止める
  */
 export function countStep(event: '204' | 'reread', alive: boolean): 'send' | 'learn' | 'drop' {
   if (!alive) return 'drop'
@@ -180,14 +182,18 @@ export function createMineToggle(o: MineToggleOptions) {
   if (meNow !== null && before && start.kind === 'loaded' && before.endedAt !== null && before.endedAt < o.loadedAt) inflightOf(cs).delete(keyOf(meNow))
   if (start.kind === 'ended') {
     override.value = { user: before!.user, on: start.on }
-    void reread(before!.user) // GET の数も、付け外しより前に読んだものかもしれない
+    // GET の数も、付け外しより前に読んだものかもしれない。前の部品の 204 を、いまここで知った（作ったばかりで外れていないので送る）
+    if (countStep('204', alive) === 'send') void reread(before!.user)
   }
   if (start.kind === 'wait' && before) {
     const mark = { user: before.user }
     sending.value = mark
     void before.done.then((on) => {
       if (sending.value === mark) sending.value = null
-      if (!alive || on === null) return
+      if (on === null) return
+      // 前の部品の 204 が届いた。この部品も離れていれば、押した状態も数も合わせない（読み直すかは countStep 1 か所で決める。
+      // 2026-11-28、再レビュー 3 回目の小さい指摘：前はここだけ alive を直接見ていた）
+      if (countStep('204', alive) === 'drop') return
       // 押した状態は押した人のものなので、同じ人のときだけ合わせる。数は人によらないので、人が変わっていても読み直す
       if (me() === before.user) override.value = { user: before.user, on }
       void reread(before.user) // 前の部品は外れていて読み直さないので、こちらで数を合わせる

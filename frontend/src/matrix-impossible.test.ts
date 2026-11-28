@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
 import { checkNever, checkNeverReal, impossibleProblems, classify, crossProduct, proofMismatch, reasonProblems, seenOf, sweepImpossibleSource, testTitles, timedProblems, type Row } from './testing/matrixRows'
 import { goTestProblems, loadRoadStatuses, loadRoadStatusesWhen } from './testing/neverProofs'
+import { before, classifyOrders, permutations } from './testing/orderMatrix'
 
 const roads = {
   'POST /api/recipes/{id}/comments': [201, 200, 400, 401, 404, 409, 429],
@@ -47,8 +48,8 @@ describe('impossibleProblems（ありえない行の理由の形）', () => {
   })
   it('classify は、理由の形が悪い行があると例外で止まる（classify を通る表は、全部この検査を通る）', () => {
     const axes = { x: ['a', 'b'] }
-    expect(() => classify(crossProduct(axes), [{ name: 'a', m: { x: ['a'] } }, { name: 'b', m: { x: ['b'] }, impossible: '理由' }], { timed: [] })).toThrow('種類')
-    expect(() => classify(crossProduct(axes), [{ name: 'a', m: { x: ['a'] } }, { name: 'b', m: { x: ['b'] }, impossible: '押せない：b は押すボタンがない（確かめ：「b は押すボタンがない場面」）' }], { timed: [] })).not.toThrow()
+    expect(() => classify(crossProduct(axes), [{ name: 'a', m: { x: ['a'] } }, { name: 'b', m: { x: ['b'] }, impossible: '理由' }], { timed: [], untimed: ['x'] })).toThrow('種類')
+    expect(() => classify(crossProduct(axes), [{ name: 'a', m: { x: ['a'] } }, { name: 'b', m: { x: ['b'] }, impossible: '押せない：b は押すボタンがない（確かめ：「b は押すボタンがない場面」）' }], { timed: [], untimed: ['x'] })).not.toThrow()
   })
   it('時点の軸（2026-11-28 の F1）：時点の入る軸に触れて除く行は「（時点：…）」がないと止まる。触れない行・時点を書いた行は通る。表にない軸を時点にすると止まる', () => {
     const axes = { 状況: ['here', 'left'], 押す: ['none', 'yes'] }
@@ -57,10 +58,19 @@ describe('impossibleProblems（ありえない行の理由の形）', () => {
     const bad: Row = { name: '除く', m: { 状況: ['left'], 押す: ['yes'] }, impossible: '押せない：離れたあとは押せない（確かめ：「b は押すボタンがない場面」）' }
     const good: Row = { ...bad, impossible: '押せない：離れたあとは押せない（時点：押すのは離れたあと）（確かめ：「b は押すボタンがない場面」）' }
     const rest: Row = { name: '残り', m: { 状況: ['here'], 押す: ['yes'] } }
-    expect(() => classify(cells, [run, bad, rest], { timed: ['状況'] })).toThrow('時点')
-    expect(() => classify(cells, [run, good, rest], { timed: ['状況'] })).not.toThrow()
-    expect(() => classify(cells, [run, bad, rest], { timed: [] }), '時点の軸がなければ止めない').not.toThrow()
-    expect(() => classify(cells, [run, good, rest], { timed: ['ない軸'] })).toThrow('表の軸にない')
+    expect(() => classify(cells, [run, bad, rest], { timed: ['状況'], untimed: ['押す'] })).toThrow('時点')
+    expect(() => classify(cells, [run, good, rest], { timed: ['状況'], untimed: ['押す'] })).not.toThrow()
+    expect(() => classify(cells, [run, bad, rest], { timed: [], untimed: ['状況', '押す'] }), '時点の軸がなければ止めない').not.toThrow()
+    expect(() => classify(cells, [run, good, rest], { timed: ['ない軸'], untimed: ['状況', '押す'] })).toThrow('表の軸にない')
+    // 2026-11-28、再レビュー 3 回目の小さい指摘：時点の軸を timed に書き忘れると、時点の検査をすり抜けた。どの軸もちょうど片方に書かせる
+    expect(() => classify(cells, [run, bad, rest], { timed: [], untimed: ['押す'] }), '状況を書き忘れた').toThrow('timed にも untimed にもない')
+    expect(() => classify(cells, [run, good, rest], { timed: ['状況'], untimed: ['状況', '押す'] }), '両方に書いた').toThrow('両方にある')
+    expect(() => classify(cells, [run, good, rest], { timed: ['状況'], untimed: ['押す', 'ない軸'] })).toThrow('表の軸にない')
+    // （時点：…）の中身が空・短いものは止める
+    const empty: Row = { ...bad, impossible: '押せない：離れたあとは押せない（時点：）（確かめ：「b は押すボタンがない場面」）' }
+    const short: Row = { ...bad, impossible: '押せない：離れたあとは押せない（時点：あと）（確かめ：「b は押すボタンがない場面」）' }
+    expect(() => classify(cells, [run, empty, rest], { timed: ['状況'], untimed: ['押す'] })).toThrow('中身が短い')
+    expect(() => classify(cells, [run, short, rest], { timed: ['状況'], untimed: ['押す'] })).toThrow('中身が短い')
   })
   it('時点の軸（2026-11-28 の R1）：時点の軸を m に書かない除く行は、その軸の全部の値を巻き込むので止まる。ふつうの行・時点を書いた行は通る', () => {
     const noTimed: Row = { name: 'x', m: { 押す: ['yes'] }, impossible: '押せない：押すボタンがない行（確かめ：「b は押すボタンがない場面」）' }
@@ -189,16 +199,18 @@ describe('loadRoadStatuses（本物のサーバーの表から作った一覧を
 describe('sweepImpossibleSource（テストのファイルの文字から、ありえない行の理由を読み出して調べる）', () => {
   it('良い例：種類つきの理由は、引用符の種類（\' " `）によらず読めて、問題なし', () => {
     const src = [
+      'const rows = [',
       "{ name: 'a', m: {}, impossible: '押せない：送っている間は押せない（確かめ：「2 回押しは 1 回だけ送る」）' },",
       '{ name: "b", m: {}, impossible: "定義上ない：読み直していないので返事がない" },',
       '{ name: `c`, m: {}, impossible: `製品にない道：同じ画面のままログインする道がない（確かめ：「離れた先に一言を出す」）` },',
       "{ name: 'd', m: {},\n    impossible:\n      '返らない：書く道は 403 を返さない', never: { road: 'POST /api/x', status: [403] } },",
+      ']',
       'describeNeverProofs(ROWS, {})',
     ].join('\n')
     expect(sweepImpossibleSource(src)).toEqual({ count: 4, problems: [], seen: ['2 回押しは 1 回だけ送る', '離れた先に一言を出す'] })
   })
   it('悪い例：種類のない理由・「結果が同じ」の言い回しを、文の頭つきで出す', () => {
-    const r = sweepImpossibleSource("impossible: '書く道は 403 を返さない',\nimpossible: '定義上ない：札切れでも結果が同じなので除く行'")
+    const r = sweepImpossibleSource("const rows = [{ impossible: '書く道は 403 を返さない' },\n{ impossible: '定義上ない：札切れでも結果が同じなので除く行' }]")
     expect(r.count).toBe(2)
     expect(r.problems.join('／')).toContain('書く道は 403')
     expect(r.problems.join('／')).toContain('結果が同じ')
@@ -209,10 +221,12 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
     expect(bad.problems.join('／')).toContain('ボタンがない')
   })
   it('悪い例：理由が文字でない（const のない名前・式）と読めないので止める（数え漏れにしない）', () => {
-    const r = sweepImpossibleSource('impossible: WHY,\nimpossible: cond ? "a" : "b"')
+    const r = sweepImpossibleSource('const rows = [{ impossible: WHY },\n{ impossible: cond ? "a" : "b" }]')
     expect(r.count).toBe(2)
-    expect(r.problems).toHaveLength(2)
-    expect(r.problems.join('／')).toContain('文字で書く')
+    expect(r.problems.filter((p) => p.includes('文字で書く'))).toHaveLength(2)
+    // 式（cond ? … : …）の理由の欄は、構文解析の網も「マスを除く宣言」として止める（理由の欄は文字か名前 1 つだけ）。名前 1 つ（WHY）は止めない
+    expect(r.problems.filter((p) => p.includes('マスを除く宣言'))).toHaveLength(1)
+    expect(r.problems).toHaveLength(3)
   })
   it('悪い例：「返らない」の行があるのに describeNeverProofs を呼ばないファイルは止める', () => {
     const r = sweepImpossibleSource("impossible: '返らない：書く道は 403 を返さない行'")
@@ -226,10 +240,11 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
     expect(sweepImpossibleSource('type PlanRow = Row & { want?: CommentPlan }').problems, '期待の欄（want）は止めない').toEqual([])
   })
   it('悪い例：「impossible:」の行以外の書き方でマスを除く宣言（配列・関数・数え）を止める（2026-11-28 の M3。網から漏れた 2 つの表の形）', () => {
+    // 例は、構文解析できる完全なコードで書く（2026-11-28、再レビュー 3 回目の推奨 2 で、検査を TypeScript の構文解析にした。読めないソースは止まる）
     const bads = [
-      "const IMPOSSIBLE: { name: string; hit: (c: Cell) => boolean }[] = [",
-      'const impossible = (c: { 結果: string }) =>',
-      'function isImpossible(c: Cell) {',
+      'const IMPOSSIBLE: { name: string; hit: (c: Cell) => boolean }[] = []',
+      'const impossible = (c: { 結果: string }) => true',
+      'function isImpossible(c: Cell) {}',
       'let impossible = 0',
       'const excluded = cells.filter((c) => c.a === 1)',
       'export const 除くマス = new Set()',
@@ -245,14 +260,28 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
       'const a = 1, impossible = 2',
       'const { impossible } = x',
       // 2026-11-28、再レビュー 2 回目の R6 で足した悪い例（前はすり抜けた 7 通り）
-      'async function isImpossible(c: Cell) {',
-      'export default function excludeCells(c: Cell) {',
+      'async function isImpossible(c: Cell) {}',
+      'export default function excludeCells(c: Cell) {}',
       'const {\n  a,\n  impossible,\n} = x',
       'foo(); const impossible = new Set()',
       'const impossible = new Set(ROWS.filter((r) => r.impossible || r.name === "x"))',
       'const { a: impossibleCells } = x',
       'import { classify as excludeCells } from "./x"',
       'let a = 1; let impossible = 2',
+      // 2026-11-28、再レビュー 3 回目の推奨 2 で足した悪い例（字で拾う形ではすり抜けた）
+      'class A { isImpossible(c: Cell) { return true } }',
+      'const o = { excludeCell(c: Cell) { return true } }',
+      'const o = { excludeCell: (c: Cell) => true }',
+      'import { impossibleCells } from "./x"',
+      'obj.impossibleCells = cells.filter((c) => c.a)',
+      "const re = /'/; const impossible = (c: Cell) => true; const z = 'a'",
+      'const re = /"/; const impossible = 1',
+      'const re = /\\//; const impossible = 1',
+      'function t() { const excluded = cells.filter((c) => c.a) }',
+      'const r = { impossible: (c: Cell) => c.a === 1 }',
+      'const impossibleCells = cells.filter((c) => c.a)',
+      'const t = { impossibleCells: cells.filter((c) => c.a) }',
+      "describe('x', () => { const skipped = new Set(cells.filter((c) => c.a)) })",
     ]
     // 止まらなかった例を全部並べる（最初の 1 つで止めない。どの例がすり抜けたかが全部分かる）
     const missed = bads.filter((b) => !sweepImpossibleSource(b).problems.join('／').includes('マスを除く宣言'))
@@ -269,6 +298,12 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
       "const why = 'const impossible = 1 は文字'",
       'const a = 1 /* const impossible = 2 */',
       'for (const [name, cells] of byRow) use(name, cells)',
+      // 2026-11-28、再レビュー 3 回目の推奨 2：構文解析にしたあとも止めない形
+      "const re = /'/; const x = 1",
+      'const t = { cells: 0, impossibleCells: 0 }; t2.impossibleCells += t.impossibleCells',
+      "describeNeverProofs('表', ROWS, { 'ありえない：もう気にしないの 429': { goTest: 'TestNever_DismissNo429' } })",
+      "const rule = { name: 'a', impossible: '定義上ない：1 は並びに出てこない決まり', violates: (c: { v: number }) => c.v === 1 }",
+      'const s = `テンプレートの ${`入れ子の const impossible = 1`} 中`',
     ]
     for (const g of goods) expect(sweepImpossibleSource(g).problems, g).toEqual([])
   })
@@ -320,11 +355,12 @@ describe('testTitles（テストの題を取り出す。確かめの題がテス
 })
 
 describe('実物：画面のテストのファイル全部の、ありえない行の理由', () => {
-  // src の下の *.test.ts と testing/*.ts を全部読む（このファイル自身は悪い例を書いてあるので除く）
+  // src の下の *.test.ts と testing/*.ts を全部読む（このファイル自身は悪い例を書いてあるので除く。matrixRows.ts・orderMatrix.ts は、
+  // impossible の欄の型を書いた部品そのもので、理由の文を持たない）
   const files = [
     ...readdirSync(__dirname, { withFileTypes: true }).filter((d) => !d.isDirectory() && d.name.endsWith('.test.ts')).map((d) => d.name),
     ...readdirSync(`${__dirname}/testing`, { withFileTypes: true }).filter((d) => !d.isDirectory() && d.name.endsWith('.ts')).map((d) => `testing/${d.name}`),
-  ].filter((f) => f !== 'matrix-impossible.test.ts' && f !== 'testing/matrixRows.ts')
+  ].filter((f) => f !== 'matrix-impossible.test.ts' && f !== 'testing/matrixRows.ts' && f !== 'testing/orderMatrix.ts')
   it('どのファイルの理由も、種類つきで「結果が同じ」の形がない', () => {
     const problems = files.flatMap((f) => sweepImpossibleSource(readFileSync(`${__dirname}/${f}`, 'utf8')).problems.map((p) => `${f}：${p}`))
     expect(problems).toEqual([])
@@ -355,7 +391,33 @@ describe('実物：画面のテストのファイル全部の、ありえない�
       'photo-matrix.test.ts': 1,
       'tips-doc.test.ts': 1,
       'tips-matrix.test.ts': 8,
-      'toggleCount.test.ts': 8,
+      'toggleCount.test.ts': 4, // 出来事の並びの順番の決まり 4 つ（testing/orderMatrix.ts。2026-11-28、再レビュー 3 回目の推奨 1 で 8 行の表から作り直した）
     })
+  })
+})
+
+describe('orderMatrix の部品（悪い例で止まる）', () => {
+  it('permutations は n! 通りで、重なりがない。同じ要素は止める', () => {
+    const p = permutations(['a', 'b', 'c', 'd'])
+    expect(p).toHaveLength(24)
+    expect(new Set(p.map((x) => x.join(''))).size).toBe(24)
+    expect(permutations([])).toEqual([[]])
+    expect(() => permutations(['a', 'a'])).toThrow('同じ要素')
+  })
+  it('before は、並びにない出来事を比べると止まる（ない出来事を「前」と取りちがえない）', () => {
+    expect(before(['A', 'B'], 'A', 'B')).toBe(true)
+    expect(before(['A', 'B'], 'B', 'A')).toBe(false)
+    expect(() => before(['A'], 'A', 'Q')).toThrow('並びにない')
+  })
+  it('classifyOrders は、理由の形が外れた決まり・効いていない決まり・名前の重なりを problems に出す', () => {
+    const cs = [{ v: 1 }, { v: 2 }]
+    const ok = classifyOrders(cs, [{ name: 'a', impossible: '定義上ない：1 は並びに出てこない決まり', violates: (c) => c.v === 1 }])
+    expect(ok.problems).toEqual([])
+    expect(ok.kept).toEqual([{ v: 2 }])
+    expect(classifyOrders(cs, [{ name: 'a', impossible: '1 はない', violates: (c) => c.v === 1 }]).problems.join('／')).toContain('種類')
+    expect(classifyOrders(cs, [{ name: 'a', impossible: '定義上ない：結果が同じなので除く決まり', violates: (c) => c.v === 1 }]).problems.join('／')).toContain('結果が同じ')
+    expect(classifyOrders(cs, [{ name: 'a', impossible: '定義上ない：3 は並びに出てこない決まり', violates: (c) => c.v === 3 }]).problems.join('／')).toContain('効いていない')
+    const dup = { name: 'a', impossible: '定義上ない：1 は並びに出てこない決まり', violates: (c: { v: number }) => c.v === 1 }
+    expect(classifyOrders(cs, [dup, dup]).problems.join('／')).toContain('重なって')
   })
 })

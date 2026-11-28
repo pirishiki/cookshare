@@ -173,7 +173,7 @@ const ROWS: Row[] = withOrder([
 ])
 const label = (c: Cell) => `${c.出来事}×${c.結果}×${c.状況}×${c.対象}×${c.順番}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
-const result = classify(cells, ROWS, { timed: ['状況', '順番', '対象'] }) // 状況＝送ってから返事までに起きたこと・順番＝読み直しの返事との前後・対象＝サーバーが読んだ時点のコツ
+const result = classify(cells, ROWS, { timed: ['状況', '順番', '対象'], untimed: ['出来事', '結果'] }) // 状況＝送ってから返事までに起きたこと・順番＝読み直しの返事との前後・対象＝サーバーが読んだ時点のコツ
 const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const realCells = cells.filter((c) => !impossible.has(label(c)))
 
@@ -512,7 +512,7 @@ const HEAD_DEL: Record<keyof typeof AXES_DEL, readonly string[]> = {
 const ROWS_DEL: Row[] = withOrder(AXES_DEL.結果.map((r) => ({ name: `消す×${r}`, m: { 結果: [r] } })))
 const labelDel = (c: Cell) => `消す×${c.結果}×${c.状況}×${c.順番}`
 const cellsDel = crossProduct(AXES_DEL as unknown as Record<string, readonly string[]>)
-const resultDel = classify(cellsDel, ROWS_DEL, { timed: ['状況', '順番'] }) // 状況＝送ってから返事までに起きたこと・順番＝読み直しの返事との前後
+const resultDel = classify(cellsDel, ROWS_DEL, { timed: ['状況', '順番'], untimed: ['結果'] }) // 状況＝送ってから返事までに起きたこと・順番＝読み直しの返事との前後
 const impossibleDel = new Set(ROWS_DEL.filter((r) => r.impossible).flatMap((r) => resultDel.byRow.get(r.name)!.map(labelDel)))
 const realDel = cellsDel.filter((c) => !impossibleDel.has(labelDel(c)))
 
@@ -689,7 +689,7 @@ const ROWS_READ: Row[] = [
 ]
 const labelRead = (c: Cell) => `${c.読み方}×${c.結果}×${c.状況}×${c.順番}`
 const cellsRead = crossProduct(AXES_READ as unknown as Record<string, readonly string[]>)
-const resultRead = classify(cellsRead, ROWS_READ, { timed: ['状況', '順番'] }) // 状況＝この読み込みを待っている間に起きたこと・順番＝なるほど・消すの成功との前後
+const resultRead = classify(cellsRead, ROWS_READ, { timed: ['状況', '順番'], untimed: ['読み方', '結果'] }) // 状況＝この読み込みを待っている間に起きたこと・順番＝なるほど・消すの成功との前後
 const impossibleRead = new Set(ROWS_READ.filter((r) => r.impossible).flatMap((r) => resultRead.byRow.get(r.name)!.map(labelRead)))
 const realRead = cellsRead.filter((c) => !impossibleRead.has(labelRead(c)))
 

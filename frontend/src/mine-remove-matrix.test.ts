@@ -128,7 +128,7 @@ const ROWS: Row[] = withOrder([
 ])
 const label = (c: Cell) => `${c.タブ}×${c.出来事}×${c.結果}×${c.状況}×${c.順番}×${c.対象}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
-const result = classify(cells, ROWS, { timed: ['状況', '順番', '対象'] }) // 状況＝送ってから返事までに起きたこと・順番＝読み直しの返事との前後・対象＝サーバーが読んだ時点の状態
+const result = classify(cells, ROWS, { timed: ['状況', '順番', '対象'], untimed: ['タブ', '出来事', '結果'] }) // 状況＝送ってから返事までに起きたこと・順番＝読み直しの返事との前後・対象＝サーバーが読んだ時点の状態
 const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const realCells = cells.filter((c) => !impossible.has(label(c)))
 /** 実行の単位：1 マスが 1 回の実行（順番の軸が設計書に入ったので、マスと実行は同じ数） */

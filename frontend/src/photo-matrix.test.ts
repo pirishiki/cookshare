@@ -121,7 +121,7 @@ const cellsOf = (results: readonly string[]) =>
   crossProduct({ 結果: results, 状況: SITUATIONS }).map((c) => c as { 結果: string; 状況: Situation })
 const runCells = (results: readonly string[]) => {
   const rows = rowsOf(results)
-  const r = classify(cellsOf(results), rows, { timed: ['状況'] }) // 状況＝返事が届く時点の状況
+  const r = classify(cellsOf(results), rows, { timed: ['状況'], untimed: ['結果'] }) // 状況＝返事が届く時点の状況
   if (r.unmatched.length || r.multi.length || r.unusedRows.length) throw new Error(`写真の表の行がマスをちょうど 1 回ずつ覆っていない：${JSON.stringify(r)}`)
   return rows.filter((x) => !x.impossible).flatMap((x) => r.byRow.get(x.name)!) as { 結果: string; 状況: Situation }[]
 }

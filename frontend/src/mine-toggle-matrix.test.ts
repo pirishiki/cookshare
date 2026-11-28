@@ -98,7 +98,7 @@ const ROWS: Row[] = [
 ]
 const label = (c: Cell) => `${c.対象}×${c.出来事}×${c.結果}×${c.状況}×${c.最初の状態}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
-const result = classify(cells, ROWS, { timed: ['状況'] }) // 状況＝付け外しの返事が届く時点の状況
+const result = classify(cells, ROWS, { timed: ['状況'], untimed: ['対象', '出来事', '結果', '最初の状態'] }) // 状況＝付け外しの返事が届く時点の状況
 const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const realCells = cells.filter((c) => !impossible.has(label(c)))
 // 「返らない」の主張は、本物のサーバーの Go のテスト（上限 200 件・満杯でも外す）で確かめる（偽のサーバーの外すは、いつも 204 を返す作りなので確かめにならない）

@@ -171,7 +171,7 @@ var serverExclusionTables = map[string]func() []string{
 	},
 }
 
-// exclusionDecls は、Go のソースの中の、マスを除くように見える最上位の宣言（func・var・const の名前に impossible・exclud・除く・ありえない を含むもの）を返す。
+// exclusionDecls（下）は、Go のソースの中の、マスを除くように見える名前（どの深さでも。名前に下の exclusionWords の語を含むもの）を返す。
 // 純粋な関数。2026-11-28（3-4 の画面の最初のレビュー M3）：画面では、別の書き方で除く表が、字で拾う検査の網から漏れていた。
 // サーバーでも、除く関数を足して上のテストに入れ忘れると、その理由は種類の検査を通らない
 // exclusionWords は、マスを除くように見える名前の語（小文字で比べる）。2026-11-28、再レビュー 1 回目の F4 で足した：除外・対象外・skip・omit・unreachable・notpossible
@@ -188,53 +188,95 @@ func exclusionName(name string) bool {
 	return false
 }
 
-// exclusionDecls は、ファイルの一番外の段の宣言（func・var・const。メソッドもふくむ）のうち、名前に除く語があるものを、出てきた順に返す。
+// exclusionDecls は、ファイルの中で名前を作る所のうち、名前に除く語があるものを、出てきた順に返す。どの深さでも見る：
+// 関数・メソッドの名前、var・const（関数の中もふくむ）、:= と = の左辺（名前と、x.名前）、構造体の値の欄のキー（{名前: …}）。
+// 型の名前と関数の引数は見ない（それだけではマスを除く手段にならない）。読めないソースはエラー。
+// テストそのもの（Test で始まり、引数が *testing.T・*testing.B・*testing.F の 1 つだけの関数）の名前は数えない（中は見る）。
 // 2026-11-28、再レビュー 2 回目の R6：前は行ごとの正規表現で、var ( … ) の 1 行に並べた 2 つ目の名前（a, impossibleX = 1, 2）を見ていなかった。
-// Go の標準の構文解析（go/parser）で読むので、並べた名前・かっこの宣言・行の途中の書き方の区別なく、全部の名前を拾う。
-// 関数の中の宣言は見ない（表の行を集める一番外の段の名前だけ）。Test で始まる関数は、テストそのもの（マスを除く部品ではない）。読めないソースはエラー
+// 2026-11-28、再レビュー 3 回目の推奨 3（ユーザー決定 B）：前は一番外の段の宣言だけを見ていて、テストの関数の中の impossible := func(…) や、
+// Test で始まるだけの補助関数（TestableImpossible）を見逃した。いまは ast.Inspect で全部の段をたどる
 func exclusionDecls(src string) ([]string, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
-	add := func(name string) {
-		if exclusionName(name) {
-			out = append(out, name)
+	add := func(id *ast.Ident) {
+		if id != nil && id.Name != "_" && exclusionName(id.Name) {
+			out = append(out, id.Name)
 		}
 	}
-	for _, d := range f.Decls {
-		switch d := d.(type) {
+	addExpr := func(e ast.Expr) {
+		switch e := e.(type) {
+		case *ast.Ident:
+			add(e)
+		case *ast.SelectorExpr: // x.名前 = …
+			add(e.Sel)
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
 		case *ast.FuncDecl:
-			if !strings.HasPrefix(d.Name.Name, "Test") {
-				add(d.Name.Name)
+			if !isTestFunc(n) {
+				add(n.Name)
 			}
-		case *ast.GenDecl:
-			if d.Tok != token.VAR && d.Tok != token.CONST {
-				continue
+		case *ast.ValueSpec: // var・const（一番外でも、関数の中の var でも）
+			for _, id := range n.Names {
+				add(id)
 			}
-			for _, s := range d.Specs {
-				for _, n := range s.(*ast.ValueSpec).Names {
-					add(n.Name)
-				}
+		case *ast.AssignStmt: // := と =（関数の中で、除く関数・一覧を作る形）
+			for _, l := range n.Lhs {
+				addExpr(l)
+			}
+		case *ast.KeyValueExpr: // 構造体の値の欄（{impossible: func(…) …}）。地図のキーの文字は名前ではないので数えない
+			if id, ok := n.Key.(*ast.Ident); ok {
+				add(id)
 			}
 		}
-	}
+		return true
+	})
 	return out, nil
+}
+
+// isTestFunc は、go test が動かすテスト・ベンチマーク・ファズの関数か（名前が Test・Benchmark・Fuzz で始まり、引数が testing の 1 つだけ）
+func isTestFunc(d *ast.FuncDecl) bool {
+	if d.Recv != nil || d.Type.Params == nil || len(d.Type.Params.List) != 1 || len(d.Type.Params.List[0].Names) > 1 {
+		return false
+	}
+	star, ok := d.Type.Params.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || pkg.Name != "testing" {
+		return false
+	}
+	name := d.Name.Name
+	return (sel.Sel.Name == "T" && strings.HasPrefix(name, "Test")) || (sel.Sel.Name == "B" && strings.HasPrefix(name, "Benchmark")) || (sel.Sel.Name == "F" && strings.HasPrefix(name, "Fuzz"))
 }
 
 func TestExclusionDecls_BadExamples(t *testing.T) {
 	src := "package x\nfunc fooImpossible(c x) string { return \"\" }\nvar excludedCells = 1\nconst 除くマス = 2\nfunc (w *world) isImpossible() bool {\n\tvar impossibleLocal = 3\n\treturn impossibleLocal > 0\n}\n// func commentImpossible()\nfunc fine() {}\nfunc TestImpossibleThing(t *testing.T) {}\n" +
 		"var (\n\tskipCells = 1\n\tfine2 = 2\n)\nconst (\n\t除外マス = 1\n)\nfunc unreachableRows() {}\nvar omitted = 1\nvar 対象外 = 1\nfunc notPossible() {}\n" +
 		// 2026-11-28、再レビュー 2 回目の R6 で足した悪い例（前はすり抜けた）：_ の入った名前・かっこの中に並べた 2 つ目・1 行に並べた 2 つ目
-		"func not_possible() {}\nvar (\n\tfine3, impossibleRows = 1, 2\n)\nvar fine4, excludedTwo = 1, 2\n"
-	want := []string{"fooImpossible", "excludedCells", "除くマス", "isImpossible", "skipCells", "除外マス", "unreachableRows", "omitted", "対象外", "notPossible", "not_possible", "impossibleRows", "excludedTwo"}
+		"func not_possible() {}\nvar (\n\tfine3, impossibleRows = 1, 2\n)\nvar fine4, excludedTwo = 1, 2\n" +
+		// 2026-11-28、再レビュー 3 回目の推奨 3 で足した悪い例（前は一番外の段だけを見ていて、すり抜けた）：テストの中の := の関数・関数の中の var・
+		// init の中・Test で始まるだけの補助関数・x.名前 への代入・構造体の値の欄。地図のキーの文字・型の名前・引数は数えない
+		"func TestThing(t *testing.T) {\n\timpossibleCell := func(c int) bool { return c > 0 }\n\tvar excludedLocal = 1\n\t_ = m[\"impossible\"]\n\t_, _ = impossibleCell, excludedLocal\n}\n" +
+		"func init() { skipRows := 1; _ = skipRows }\nfunc TestableImpossible() {}\nfunc fill(w *world) { w.omitCells = nil }\nvar tbl = []row{{impossible: func(c int) bool { return true }}}\n" +
+		"type impossibleType struct{}\nfunc takes(impossibleArg int) {}\nvar mp = map[string]int{\"除く\": 1}\n"
+	want := []string{"fooImpossible", "excludedCells", "除くマス", "isImpossible", "impossibleLocal", "skipCells", "除外マス", "unreachableRows", "omitted", "対象外", "notPossible", "not_possible", "impossibleRows", "excludedTwo",
+		"impossibleCell", "excludedLocal", "skipRows", "TestableImpossible", "omitCells", "impossible"}
 	got, err := exclusionDecls(src)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("exclusionDecls = %v、期待 %v（関数の中の宣言・コメントは見ない）", got, want)
+		t.Errorf("exclusionDecls = %v、期待 %v（コメント・地図のキーの文字・型の名前・引数・テストの関数の名前は見ない）", got, want)
 	}
 	if _, err := exclusionDecls("func broken( {"); err == nil {
 		t.Error("読めないソースは、エラーにする（黙って 0 件にしない）")
@@ -254,11 +296,29 @@ func TestExclusionDecls_AllRegistered(t *testing.T) {
 		"allowedSkips":             "テストの t.Skip を数える検査（test_quality_test.go）の一覧。マスを除かない",
 		"countSkips":               "テストの t.Skip を数える検査（test_quality_test.go）の部品。マスを除かない",
 	}
+	// ファイルの中の、数え・旗の名前（2026-11-28、再レビュー 3 回目の推奨 3 で関数の中まで見るようにして見つかった）。
+	// 名前だけで許すと、ほかのファイルで同じ名前の一覧を作ってマスを除けるので、「ファイル:名前」の組で許す
+	allowedAt := map[string]string{
+		"broken_inputs_sweep_test.go:skipLogin":    "ログインの道だけ login_attempts の表を比べない旗（マスではなく、DB の表）",
+		"photos_matrix_test.go:wantImpossible":     "ありえないマスの数の期待（数で縛る。除くのは phImpossible）",
+		"tips_matrix_doc_test.go:impossibleGroups": "ありえない組の数を数える欄（設計書の数と突き合わせる）",
+		"tips_matrix_doc_test.go:impossibleCells":  "ありえないマスの数を数える欄（設計書の数と突き合わせる）",
+		"tips_matrix_test.go:skipped":              "tmImpossible で除いた組の数を数える（数で縛る。除くのは tmImpossible）",
+	}
 	files, err := filepath.Glob("*_test.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var found []string
+	usedAt := map[string]bool{}
+	defer func() {
+		// 許す組のうち、もう見つからないもの（名前を変えた・消した）は、一覧から外す（古い許しが残ると、同じ名前の新しい一覧を通す）
+		for k := range allowedAt {
+			if !usedAt[k] {
+				t.Errorf("allowedAt の「%s」が、もうどのファイルにもない（一覧から外す）", k)
+			}
+		}
+	}()
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -270,6 +330,10 @@ func TestExclusionDecls_AllRegistered(t *testing.T) {
 		}
 		for _, name := range names {
 			if _, ok := allowed[name]; ok {
+				continue
+			}
+			if _, ok := allowedAt[f+":"+name]; ok {
+				usedAt[f+":"+name] = true
 				continue
 			}
 			found = append(found, name)

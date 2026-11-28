@@ -1,4 +1,5 @@
-// マイ記録・お気に入りの一覧の「外れた画面の外す・戻すが成功した」合図（2026-11-28、再レビュー 1 回目の時点の見直しで見つけた）。
+// マイ記録・お気に入りの一覧の「返事をいまの画面に入れなかった外す・戻すで、一覧が変わった（かもしれない）」合図
+// （2026-11-28、再レビュー 1 回目の時点の見直しで見つけた。出す返事の決まりは下の shouldAnnounce）。
 // 外す・戻すを送っている間に離れて戻ると（A→B→A）、戻った画面の最初の読み込みが、前の画面の外す・戻すより先にサーバーで読まれることがある。
 // 前の画面は外れているので、成功を自分の一覧に当てられない。そのままだと戻った画面に、外した行が知らせなしに残る（戻した行が出ない）。
 // そこで、返事をいまの画面に入れない（離れた・人が変わった）外す・戻すの返事が、一覧が変わった・変わったかもしれないもの（成功・404・結果が分からない。
@@ -34,7 +35,7 @@ export function shouldAnnounce(outcome: ActionOutcome, shownHere: boolean): bool
   return outcome === 'ok' || outcome === 'gone' || outcome === 'unsure'
 }
 
-/** 外れた画面の外す・戻すが成功した（その人のそのタブの一覧が、サーバーで変わった） */
+/** その人のそのタブの一覧が、サーバーで変わった（かもしれない）。呼ぶかは shouldAnnounce が決める（成功・404・結果が分からない） */
 export function announceMineChanged(cs: CookShare, tab: string, user: number): void {
   const s = mineChangedSignals(cs)
   const k = mineChangedKey(tab, user)

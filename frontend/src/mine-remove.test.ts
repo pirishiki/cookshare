@@ -10,10 +10,11 @@ import { MINE_KINDS, MINE_LIMIT, MINE_LIMIT_DETAIL, MSG, type MineKind } from '.
 import { UNCERTAIN_KINDS } from './testing/cooksScenes'
 import {
   mineWorld, seedMineList, newestFirst, openMe, mePath, tabOfKind, tabBtn, meRows, meNotes, needRemoveBtn, rowText, noteText, needRestoreBtn, restoreBtn, meNote, needMore, needReload,
-  retryBtns, isChangeOf, isHeadRead, pressRemoveHeld, removeRow, pressRestoreHeld, serverHead, switchUserTo, everyMeTrace, strayMeMessages, meTraceCount, panelHas, urlOf, alertText,
+  retryBtns, isChangeOf, isHeadRead, pressRemoveHeld, removeRow, pressRestoreHeld, serverHead, switchUserTo, everyMeTrace, strayMeMessages, meTraceCount, panelHas, urlOf, alertText, csOf,
   mePanel, moreBtn, needNote, shownLeftMessages, leftMessageFor, NOTE_MS, TITLE_R2, UNSURE_WORD, type MineTab,
 } from './testing/mineScenes'
 import { MINE_RECIPE_GONE, MINE_RESTORE_UNSURE, mineEmpty, mineLoadFail, mineRemoved, mineUnsure } from './mineText'
+import { mineChangedKey, mineChangedSignals } from './mineChanged'
 
 /** 結果が分からないときに、言い切ってはいけない言葉 */
 const SAYS_FAILED = 'できませんでした'
@@ -868,5 +869,57 @@ describe.each(MINE_KINDS)('A→B→A：前の画面の外す・戻すと、戻�
     head.releaseMapped(() => old) // 最初の読み込みの返事は、古い中身
     await settle(12)
     expect(meRows(o.ctx, o.tab), 'サーバーと同じ並び（古い返事で上書きしない）').toEqual(serverHead(o.w.api, kind, o.w.me))
+  })
+
+  // 2026-11-28、再レビュー 3 回目の小さい指摘：合図を出す・出さないを、純粋な関数（mineChanged.test.ts）だけでなく画面でも確かめる。
+  // 合図は画面に出ないので、アプリの合図の数（押した人・そのタブの分）を読む。
+  const signalOf = (o: Opened) => mineChangedSignals(csOf(o.ctx))[mineChangedKey(o.tab, o.w.me.id)] ?? 0
+
+  // 離れたあとの「戻す」の 429（上限で断られた）：一覧は変わっていないので合図を出さない＝戻った画面は読み直さない。対：成功なら出す
+  it.each([
+    ['429（上限で断られた）', 0],
+    ['（対）204（成功）', 1],
+  ] as const)('restore：離れたあとに前の画面の戻すの返事が %s：合図は %s 回', async (how, want) => {
+    const o = await openWith(kind, 3)
+    const target = o.newest[0]
+    await removeRow(o.ctx, kind, target)
+    const gate = await pressRestoreHeld(o.ctx, o.w.api, kind, target)
+    await o.ctx.router.push(urlOf(o.w.r2))
+    await settle(6)
+    const before = signalOf(o)
+    if (how.startsWith('429')) gate.respond(429, { code: 'collection_limit', detail: MINE_LIMIT_DETAIL[kind] })
+    else gate.release()
+    await settle(8)
+    expect(signalOf(o) - before).toBe(want)
+  })
+
+  // 人が変わったあと（別の人でログインし直した）に届いた、前の人の外すの 404・結果が分からない：前の人の一覧は変わった（かもしれない）ので、
+  // 前の人の分の合図を出す（R5）。いまの人の画面は読み直さない（合図の名前が人ごと）。対：429 は外す道では返らないので、戻すで確かめる
+  it.each(['404', 'unsure'] as const)('remove：人が変わったあとに前の人の外すの返事が %s：前の人の分の合図を 1 回出す（いまの人の分は出さない）', async (how) => {
+    const o = await openWith(kind, 3)
+    const target = o.newest[0]
+    const gate = await pressRemoveHeld(o.ctx, o.w.api, kind, target)
+    await switchUserTo(o.ctx, o.w.owner, mePath(o.tab))
+    await settle(6)
+    const before = signalOf(o)
+    const otherKey = mineChangedKey(o.tab, o.w.owner.id)
+    const otherBefore = mineChangedSignals(csOf(o.ctx))[otherKey] ?? 0
+    if (how === '404') gate.respond(404, { code: 'not_found', detail: '見つかりませんでした' })
+    else gate.fail()
+    await settle(8)
+    expect(signalOf(o) - before, '前の人の分').toBe(1)
+    expect((mineChangedSignals(csOf(o.ctx))[otherKey] ?? 0) - otherBefore, 'いまの人の分は出さない').toBe(0)
+  })
+  it('restore：人が変わったあとに前の人の戻すの返事が 429：前の人の分の合図も出さない（一覧は変わっていない）', async () => {
+    const o = await openWith(kind, 3)
+    const target = o.newest[0]
+    await removeRow(o.ctx, kind, target)
+    const gate = await pressRestoreHeld(o.ctx, o.w.api, kind, target)
+    await switchUserTo(o.ctx, o.w.owner, mePath(o.tab))
+    await settle(6)
+    const before = signalOf(o)
+    gate.respond(429, { code: 'collection_limit', detail: MINE_LIMIT_DETAIL[kind] })
+    await settle(8)
+    expect(signalOf(o) - before).toBe(0)
   })
 })

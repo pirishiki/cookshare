@@ -41,7 +41,7 @@ function input(c: Record<string, string>) {
 
 describe('付け外しの最初の状態（judgeToggleStart）：全マスの表', () => {
   const cells = crossProduct(AXES)
-  const { unmatched, multi, unusedRows, byRow } = classify(cells, ROWS, { timed: ['order'] }) // order＝GET を送った時点と、付け外しが終わった時点の前後（除く行はない）
+  const { unmatched, multi, unusedRows, byRow } = classify(cells, ROWS, { timed: ['order'], untimed: ['entry', 'who'] }) // order＝GET を送った時点と、付け外しが終わった時点の前後（除く行はない）
   it('マスは 5 × 3 × 2 ＝ 30。どのマスもちょうど 1 行に当たり、使われない行はない', () => {
     expect(cells).toHaveLength(30)
     expect(unmatched).toEqual([])

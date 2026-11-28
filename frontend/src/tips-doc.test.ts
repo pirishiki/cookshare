@@ -124,7 +124,7 @@ describe('crossProduct・classify（全マスの表の部品）', () => {
     expect(new Set(cells.map((c) => `${c.x}${c.y}`)).size).toBe(6)
   })
   it('良い表：どのマスも、ちょうど 1 行に当たり、使われない行もない', () => {
-    const r = classify(crossProduct(axes), good, { timed: [] })
+    const r = classify(crossProduct(axes), good, { timed: [], untimed: ['x', 'y'] })
     expect(r.unmatched).toEqual([])
     expect(r.multi).toEqual([])
     expect(r.unusedRows).toEqual([])
@@ -132,19 +132,19 @@ describe('crossProduct・classify（全マスの表の部品）', () => {
     expect(r.byRow.get('b の 1')).toHaveLength(1)
   })
   it('悪い例：どの行にも当たらないマスを見つける（行を 1 つ減らす）', () => {
-    const r = classify(crossProduct(axes), good.slice(0, 2), { timed: [] })
+    const r = classify(crossProduct(axes), good.slice(0, 2), { timed: [], untimed: ['x', 'y'] })
     expect(r.unmatched.map((c) => `${c.x}${c.y}`).sort()).toEqual(['b2', 'b3'])
   })
   it('悪い例：2 行に当たるマスを見つける（重なる行を足す）', () => {
-    const r = classify(crossProduct(axes), [...good, { name: '重なり', m: { y: ['1'] } }], { timed: [] })
+    const r = classify(crossProduct(axes), [...good, { name: '重なり', m: { y: ['1'] } }], { timed: [], untimed: ['x', 'y'] })
     expect(r.multi.map((m) => `${m.cell.x}${m.cell.y}`).sort()).toEqual(['a1', 'b1'])
   })
   it('悪い例：どのマスにも当たらない行を見つける（軸にない値の行）', () => {
-    const r = classify(crossProduct(axes), [...good, { name: '幽霊', m: { x: ['zzz'] } }], { timed: [] })
+    const r = classify(crossProduct(axes), [...good, { name: '幽霊', m: { x: ['zzz'] } }], { timed: [], untimed: ['x', 'y'] })
     expect(r.unusedRows).toEqual(['幽霊'])
   })
   it('悪い例：行の名前の重複・軸にない軸名・空の軸は例外', () => {
-    expect(() => classify(crossProduct(axes), [good[0], good[0], good[1], good[2]], { timed: [] })).toThrow('重複')
+    expect(() => classify(crossProduct(axes), [good[0], good[0], good[1], good[2]], { timed: [], untimed: ['x', 'y'] })).toThrow('重複')
     expect(() => rowMatches({ name: 'q', m: { nai: ['a'] } }, { x: 'a' })).toThrow('軸にない')
     expect(() => crossProduct({ x: [] })).toThrow('空')
   })

@@ -135,7 +135,7 @@ function storiesRows(): Row[] {
 const ROWS: Row[] = [...revengeRows(), ...storiesRows()]
 const label = (c: Cell) => `${c.タブ}×${c.読み方}×${c.結果}×${c.状況}×${c.順番}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
-const result = classify(cells, ROWS, { timed: ['状況', '順番'] }) // 状況＝この読み込みを待っている間に起きたこと・順番＝この画面の外す・戻すの成功との前後
+const result = classify(cells, ROWS, { timed: ['状況', '順番'], untimed: ['タブ', '読み方', '結果'] }) // 状況＝この読み込みを待っている間に起きたこと・順番＝この画面の外す・戻すの成功との前後
 const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const realCells = cells.filter((c) => !impossible.has(label(c)))
 

@@ -67,7 +67,7 @@ const ROWS: Row[] = [
 ]
 const label = (c: Cell) => `${c.読み方}×${c.結果}×${c.状況}×${c.順番}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
-const result = classify(cells, ROWS, { timed: ['状況', '順番'] }) // 状況＝この読み込みが返る前に起きたこと・順番＝書く・消すの成功との前後
+const result = classify(cells, ROWS, { timed: ['状況', '順番'], untimed: ['読み方', '結果'] }) // 状況＝この読み込みが返る前に起きたこと・順番＝書く・消すの成功との前後
 const namesOf = (pred: (r: Row) => boolean) => new Set(ROWS.filter(pred).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const impossible = namesOf((r) => !!r.impossible)
 const real = cells.filter((c) => !impossible.has(label(c)))

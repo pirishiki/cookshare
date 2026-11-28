@@ -2,6 +2,9 @@
 // どの行にも当たらないマス・2 行以上に当たるマス・どのマスにも当たらない行を返す（呼ぶ側のテストが、1 つでもあれば落ちる）。
 // 雛形は cooks-matrix.test.ts の中にある同じ考え方（あちらは 3-1 の計画用に作ってあるので、ここでは取り出して使い回せる形にした）。
 // 悪い例の表で止まることは src/tips-doc.test.ts が確かめる。
+import ts from 'typescript'
+import { declaredNames } from './sourceAst'
+
 export type Axes = Record<string, readonly string[]>
 export type Cell = Record<string, string>
 /** 「返らない」の主張：道（「POST /api/recipes/{id}/comments」の形）と、返らない状態。when は「〇〇のときは」の条件（書くと、偽のサーバーで流して確かめる） */
@@ -222,130 +225,64 @@ export function sweepImpossibleSource(src: string): { count: number; problems: s
 }
 
 /**
- * 「impossible:」の行（classify の Row）以外の書き方で、マスを除く宣言を探す（2026-11-28、3-4 の画面の最初のレビュー M3）。
+ * 「impossible:」の行（classify の Row・orderMatrix の順番の決まり）以外の書き方で、マスを除く宣言を探す（2026-11-28、3-4 の画面の最初のレビュー M3）。
  * 字の形（impossible:）で拾う検査は、配列 `const IMPOSSIBLE = [{ hit }]` や関数 `const impossible = (c) => …` で除く表を数えない
  * （toggleCount.test.ts の 489 マス・photo-matrix.test.ts の表が、理由の種類も「結果が同じ」の止めも通らずにいた）。
- * 名前に impossible・exclude・除く・ありえない を含む宣言（const・let・var・function）は、同じ行で Row の `.impossible` から作ったもの
- * （`ROWS.filter((r) => r.impossible)` など）だけを許す。純粋な関数：悪い例の表は src/matrix-impossible.test.ts
+ * 名前に impossible・exclude・除く・ありえない などを含む、名前を作る所（変数・関数・クラス・メソッド・プロパティ・import・export・代入。
+ * どの深さでも）は、Row の `.impossible` から作った一覧（`ROWS.filter((r) => r.impossible)`・`namesOf((r) => !!r.impossible)`）と、
+ * 理由の欄そのもの（`impossible: '…'`）だけを許す。純粋な関数：悪い例の表は src/matrix-impossible.test.ts
+ * 2026-11-28、再レビュー 3 回目の推奨 2（ユーザー決定 B）：前は、コメントと文字を自分で消してから字で拾っていて、正規表現の字面の中の引用符・
+ * クラスのメソッド・オブジェクトのプロパティ・as なしの import・代入ですり抜けた（その前の R6 は行ごとの正規表現）。いまは TypeScript の
+ * 構文解析（testing/sourceAst.ts）で読む。読めないソースは止まる
  */
-export function otherExclusionProblems(src: string): string[] {
+export function otherExclusionProblems(src: string, fileName = 'x.ts'): string[] {
   const out: string[] = []
-  // 2026-11-28、再レビュー 2 回目の R6：前は「行頭の const・let・var・function」だけを 1 行ずつ見ていて、async function・export default function・
-  // 複数行の分割代入・行の途中（; のあと）の宣言・別名（{ a: 名前 }・import の as）・許す形の後ろに条件を足す形で抜けられた。
-  // そこで、コメントと文字の中身を消してから（行の位置は残す）、ファイル全体で、名前を作る所（宣言・関数・クラス・別名）を全部拾う
-  const code = blankCommentsAndStrings(src)
-  const push = (name: string, init: string) => {
-    if (!isExclusionName(name) || EXCLUSION_NAME_ALLOWED.includes(name)) return
-    // 許すのは、Row の impossible から作った一覧だけ：.filter((r) => r.impossible) か namesOf((r) => !!r.impossible) の形で、
-    // かっこがすぐ閉じるもの（後ろに || や && で条件を足すと、impossible でない行も混ざる。R6）。
-    // init は元の字（文字を消す前）ではなく、消したあとの字で見る（文字の中に書いた形で抜けられない）
-    if (/(?:\.filter|namesOf)\(\s*\(?([A-Za-z_$][\w$]*)\)?\s*=>\s*!*\1\.impossible\s*\)/.test(init)) return
-    out.push(`「impossible:」の行以外で、マスを除く宣言「${name}」がある（除くのは classify の Row の impossible だけ。理由の種類と言い回しの検査を通らない）`)
-  }
-  const ID = '[\\p{L}_$][\\p{L}\\p{N}_$]*'
-  // 関数・クラスの名前（async・export default・行の途中もふくむ）
-  for (const m of code.matchAll(new RegExp(`\\b(?:function\\s*\\*?|class)\\s+(${ID})`, 'gu'))) push(m[1], '')
-  // import の別名（import { a as 名前 }・import * as 名前）
-  for (const m of code.matchAll(new RegExp(`\\bas\\s+(${ID})`, 'gu'))) push(m[1], '')
-  // const・let・var（行の途中・; のあと・複数行の分割代入もふくむ）
-  for (const m of code.matchAll(/\b(?:const|let|var)\s+/gu)) {
-    for (const d of declaratorsAt(code, m.index! + m[0].length)) push(d.name, d.init)
+  for (const d of declaredNames(src, fileName)) {
+    if (!isExclusionName(d.name) || EXCLUSION_NAME_ALLOWED.includes(d.name) || isCountOf(d.name, d.init)) continue
+    // 理由の欄そのもの（文字・テンプレート・同じファイルの const の名前。中身は sweepImpossibleSource が読む）。関数を入れたら止める
+    if (d.kind === 'プロパティ' && d.name === 'impossible' && d.init && isReasonValue(d.init)) continue
+    // describeNeverProofs の確かめの表のキー（Row の名前の文字。行の名前に「ありえない」が入る）。値はマスを除かない
+    if (ts.isPropertyAssignment(d.node) && ts.isStringLiteral(d.node.name) && isArgOf(d.node.parent, 'describeNeverProofs')) continue
+    if (d.init && derivesFromRowsImpossible(d.init)) continue
+    out.push(`${d.line} 行：「impossible:」の行以外で、マスを除く宣言（${d.kind}）「${d.name}」がある（除くのは classify の Row の impossible か orderMatrix の順番の決まりだけ。理由の種類と言い回しの検査を通らない）`)
   }
   return out
 }
 
-/**
- * コメント（// と /* *\/）と文字（' " `）の中身を空白にする（改行は残す。文字の引用符も残す）。テンプレートの ${…} の中も、文字として消す
- * （名前を作る所だけを拾うため。文字の中の「const impossible」は宣言ではない）
- */
-function blankCommentsAndStrings(src: string): string {
-  let out = ''
-  let i = 0
-  const blank = (s: string) => s.replace(/[^\n]/g, ' ')
-  while (i < src.length) {
-    const ch = src[i]
-    if (ch === '/' && src[i + 1] === '/') {
-      const j = src.indexOf('\n', i)
-      const end = j < 0 ? src.length : j
-      out += blank(src.slice(i, end))
-      i = end
-    } else if (ch === '/' && src[i + 1] === '*') {
-      const j = src.indexOf('*/', i + 2)
-      const end = j < 0 ? src.length : j + 2
-      out += blank(src.slice(i, end))
-      i = end
-    } else if (ch === "'" || ch === '"' || ch === '`') {
-      let j = i + 1
-      while (j < src.length && src[j] !== ch) j += src[j] === '\\' ? 2 : 1
-      out += ch + blank(src.slice(i + 1, j)) + (j < src.length ? ch : '')
-      i = j + 1
-    } else {
-      out += ch
-      i++
-    }
-  }
-  return out
-}
+/** node が、名前 callee の関数の呼び出しの引数か */
+const isArgOf = (node: ts.Node, callee: string): boolean =>
+  ts.isCallExpression(node.parent) && ts.isIdentifier(node.parent.expression) && node.parent.expression.text === callee && node.parent.arguments.includes(node as ts.Expression)
 
 /**
- * const・let・var のすぐあと（at）から、名前と初めの値（= のあと）の組を返す。深さ 0 の , で次の名前へ、深さ 0 の ; か、
- * 深さ 0 の改行（前の字が , でないとき）で終わる。分割代入（{ a, b: 別名 }・[a, b]）は、かっこが閉じるまで行をまたいで読む。
- * { a: b } のときに名前になるのは b（a はキー）
+ * 値が、Row の impossible から作った一覧から始まるか（`new Set(ROWS.filter((r) => r.impossible).flatMap(…))` のように、
+ * new Set(…)・メソッドのつなぎ・! ・かっこ・as をたどった一番もとが、isRowsImpossibleList の形）
  */
-function declaratorsAt(code: string, at: number): { name: string; init: string }[] {
-  const out: { name: string; init: string }[] = []
-  let i = at
-  for (;;) {
-    // 左辺：分割代入ならかっこの終わりまで、ふつうの名前なら名前だけ
-    while (i < code.length && /\s/.test(code[i])) i++
-    let lhs = ''
-    if (code[i] === '{' || code[i] === '[') {
-      let depth = 0
-      const start = i
-      for (; i < code.length; i++) {
-        if ('{['.includes(code[i])) depth++
-        else if ('}]'.includes(code[i]) && --depth === 0) {
-          i++
-          break
-        }
-      }
-      lhs = code.slice(start, i)
-      // { a: b } の a（キー）を外し、= のあとの既定値（{ a = 1 }）も外す
-      lhs = lhs.replace(/([\p{L}_$][\p{L}\p{N}_$]*)\s*:(?!:)/gu, ' ').replace(/=[^,}\]]*/g, ' ')
-    } else {
-      const m = /^[\p{L}_$][\p{L}\p{N}_$]*/u.exec(code.slice(i))
-      if (!m) return out
-      lhs = m[0]
-      i += m[0].length
-    }
-    // 型の注釈（: T）と = の値を、深さ 0 の , ; 改行まで読む
-    let depth = 0
-    let init = ''
-    let seenEq = false
-    let lastNonSpace = ''
-    let end: 'comma' | 'stop' = 'stop'
-    for (; i < code.length; i++) {
-      const ch = code[i]
-      if ('([{'.includes(ch)) depth++
-      else if (')]}'.includes(ch)) depth--
-      if (depth < 0) break
-      if (depth === 0 && ch === ',') {
-        end = 'comma'
-        i++
-        break
-      }
-      if (depth === 0 && ch === ';') break
-      if (depth === 0 && ch === '\n' && lastNonSpace !== ',' && lastNonSpace !== '=' && seenEq && init.trim() !== '') break
-      if (!seenEq && ch === '=' && code[i + 1] !== '=' && code[i + 1] !== '>') {
-        seenEq = true
-        continue
-      }
-      if (seenEq) init += ch
-      if (!/\s/.test(ch)) lastNonSpace = ch
-    }
-    for (const n of lhs.matchAll(/[\p{L}_$][\p{L}\p{N}_$]*/gu)) out.push({ name: n[0], init })
-    if (end !== 'comma') return out
-  }
+function derivesFromRowsImpossible(e: ts.Expression): boolean {
+  if (isRowsImpossibleList(e)) return true
+  if (ts.isNewExpression(e) && e.arguments?.length === 1) return derivesFromRowsImpossible(e.arguments[0])
+  if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) return derivesFromRowsImpossible(e.expression.expression)
+  if (ts.isNonNullExpression(e) || ts.isParenthesizedExpression(e) || ts.isAsExpression(e)) return derivesFromRowsImpossible(e.expression)
+  return false
+}
+
+/** 理由の欄の値として読めるもの（文字・テンプレート・名前 1 つ） */
+const isReasonValue = (e: ts.Expression): boolean =>
+  ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) || ts.isTemplateExpression(e) || ts.isIdentifier(e)
+
+/**
+ * Row の impossible から作った一覧か：`X.filter((r) => r.impossible)`・`namesOf((r) => !!r.impossible)` の形で、それだけのもの
+ * （後ろに || や && で条件を足すと、初めの値が呼び出しでなくなるので通らない。R6）
+ */
+function isRowsImpossibleList(e: ts.Expression): boolean {
+  if (!ts.isCallExpression(e) || e.arguments.length !== 1) return false
+  const callee = e.expression
+  const ok = (ts.isPropertyAccessExpression(callee) && callee.name.text === 'filter') || (ts.isIdentifier(callee) && callee.text === 'namesOf')
+  const fn = e.arguments[0]
+  if (!ok || !ts.isArrowFunction(fn) || fn.parameters.length !== 1 || !ts.isIdentifier(fn.parameters[0].name)) return false
+  const p = fn.parameters[0].name.text
+  let body: ts.Node = fn.body
+  while (ts.isPrefixUnaryExpression(body) && body.operator === ts.SyntaxKind.ExclamationToken) body = body.operand
+  return ts.isPropertyAccessExpression(body) && ts.isIdentifier(body.expression) && body.expression.text === p && body.name.text === 'impossible'
 }
 
 /** マスを除くように見える名前の語（小文字・_ を外して比べる） */
@@ -358,6 +295,15 @@ const isExclusionName = (name: string) => {
 const EXCLUSION_NAME_ALLOWED: readonly string[] = [
   'skip', // testing/harness.ts：ボタンの名前の一覧から、記号だけのものを飛ばす正規表現（マスではない）
 ]
+/**
+ * 名前に語を含むが、数を数える欄なので許すもの。名前だけで許すと、同じ名前の一覧でマスを除けるので、値が数（0 など）か、
+ * 同じ名前の欄を読むもの（t.impossibleCells）のときだけ許す
+ */
+const COUNT_NAMES: readonly string[] = [
+  'impossibleCells', // cooks-matrix.test.ts：除いたマスの数を数える欄（数で縛るためのもの。除くのは表の行）
+]
+const isCountOf = (name: string, init: ts.Expression | undefined): boolean =>
+  COUNT_NAMES.includes(name) && !!init && (ts.isNumericLiteral(init) || (ts.isPropertyAccessExpression(init) && init.name.text === name))
 
 
 /** ありえない行（と never）の形の問題を返す（空なら問題なし）。純粋な関数：悪い例の表は src/matrix-impossible.test.ts */
@@ -473,12 +419,25 @@ export const rowMatches = (row: Row, cell: Cell): boolean =>
  * m に書かない軸は「その軸の全部の値」に当たるので、時点の軸を m に書かない除く行も、その軸に触れたと数える
  * （2026-11-28、再レビュー 2 回目の R1。書かなければ全部の値を巻き込んで除いても検査を通っていた＝除きすぎの 5 回目の穴）
  */
-export function timedProblems(rows: readonly Row[], timed: readonly string[], axes: readonly string[]): string[] {
+export function timedProblems(rows: readonly Row[], timed: readonly string[], axes: readonly string[], untimed?: readonly string[]): string[] {
   const out: string[] = []
   for (const t of timed) if (!axes.includes(t)) out.push(`時点の軸「${t}」が、表の軸にない`)
+  // どの軸も、時点が入る（timed）か入らない（untimed）かを、ちょうど片方に書く（2026-11-28、再レビュー 3 回目の小さい指摘：
+  // timed に軸を書き忘れると、その軸に触れて除く行が時点の検査を通った。書き忘れを、決めていない軸として止める）
+  if (untimed) {
+    for (const u of untimed) if (!axes.includes(u)) out.push(`時点の入らない軸「${u}」が、表の軸にない`)
+    for (const a of axes) {
+      const n = Number(timed.includes(a)) + Number(untimed.includes(a))
+      if (n === 0) out.push(`軸「${a}」が timed にも untimed にもない（時点が入るか入らないかを決めて、どちらかに書く）`)
+      if (n === 2) out.push(`軸「${a}」が timed と untimed の両方にある`)
+    }
+  }
   for (const r of rows) {
     if (r.impossible === undefined) continue
-    if (timed.length === 0 || r.impossible.includes('（時点：')) continue
+    // （時点：…）の中身は 8 字以上（空や短い言葉で検査をすり抜けない。2026-11-28、再レビュー 3 回目の小さい指摘）
+    const at = /（時点：([^）]*)/.exec(r.impossible)
+    if (at && [...at[1].trim()].length < 8) out.push(`行「${r.name}」：「（時点：…）」の中身が短い（8 字以上で、その値がいつのものかを書く）`)
+    if (timed.length === 0 || at) continue
     // m に書いた時点の軸と、書かずに全部の値を巻き込む時点の軸を分けて知らせる
     const written = timed.filter((t) => t in r.m)
     const unwritten = timed.filter((t) => !(t in r.m))
@@ -494,11 +453,11 @@ export function timedProblems(rows: readonly Row[], timed: readonly string[], ax
 export function classify(
   cells: Cell[],
   rows: Row[],
-  opts: { timed: readonly string[] },
+  opts: { timed: readonly string[]; untimed: readonly string[] },
 ): { unmatched: Cell[]; multi: { cell: Cell; rows: string[] }[]; unusedRows: string[]; byRow: Map<string, Cell[]> } {
   // ありえない行の理由の形を、表を分ける前に確かめる（classify を通る表は全部この検査を通る）
   const axes = cells.length > 0 ? Object.keys(cells[0]) : []
-  const bad = [...rows.flatMap((r) => impossibleProblems(r).map((p) => `行「${r.name}」：${p}`)), ...timedProblems(rows, opts.timed, axes)]
+  const bad = [...rows.flatMap((r) => impossibleProblems(r).map((p) => `行「${r.name}」：${p}`)), ...timedProblems(rows, opts.timed, axes, opts.untimed ?? [])] // 型の外から untimed なしで呼ばれても、書き忘れとして止める
   if (bad.length > 0) throw new Error(`ありえない行の理由の種類・形が悪い：\n${bad.join('\n')}`)
   const byRow = new Map<string, Cell[]>(rows.map((r) => [r.name, []]))
   const unmatched: Cell[] = []

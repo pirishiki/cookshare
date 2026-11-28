@@ -63,7 +63,7 @@ const ROWS: Row[] = [
 ]
 const label = (c: Cell) => `${c.出来事}×${c.結果}×${c.状況}×${c.最初の状態}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
-const result = classify(cells, ROWS, { timed: ['状況'] }) // 状況＝付け外しの返事が届く時点の状況
+const result = classify(cells, ROWS, { timed: ['状況'], untimed: ['最初の状態', '出来事', '結果'] }) // 状況＝付け外しの返事が届く時点の状況
 const impossible = new Set(ROWS.filter((r) => r.impossible).flatMap((r) => result.byRow.get(r.name)!.map(label)))
 const realCells = cells.filter((c) => !impossible.has(label(c)))
 // 「返らない」の主張は、本物のサーバーの一覧（backend/testdata/road_statuses.json）と突き合わせる（条件なしなので、偽のサーバーで流す分はない）

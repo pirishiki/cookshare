@@ -159,7 +159,7 @@ const ROWS: Row[] = [
 ]
 const label = (c: Cell) => `${c.クエリ}×親${c.親}×${c.結果}×${c.状況}`
 const cells = crossProduct(AXES as unknown as Record<string, readonly string[]>)
-const result = classify(cells, ROWS, { timed: ['状況'] }) // 状況＝送っている間に起きたこと（離れた・人が変わった）と、返事のあとの操作（帯のボタン・預かりから戻した）
+const result = classify(cells, ROWS, { timed: ['状況'], untimed: ['クエリ', '親', '結果'] }) // 状況＝送っている間に起きたこと（離れた・人が変わった）と、返事のあとの操作（帯のボタン・預かりから戻した）
 const rowByName = new Map(ROWS.map((r) => [r.name, r]))
 const cellsOf = (kind: 'impossible' | 'real') => ROWS.filter((r) => (kind === 'impossible' ? !!r.impossible : !r.impossible)).flatMap((r) => result.byRow.get(r.name)!)
 const realCells = cellsOf('real')
