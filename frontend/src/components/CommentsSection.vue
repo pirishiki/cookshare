@@ -69,7 +69,8 @@ const uid = Math.random().toString(36).slice(2, 8)
 const headingId = `comments-heading-${uid}`
 
 /** 1 行。mine は「削除」を出すかに使う（手順 12） */
-type Row = { id: number; authorName: string; body: string; createdAt: string; mine: boolean }
+/** authorId は、作者の名前を /users/{id} へのリンクにするための番号（3-6。1 以上の整数でなければ null＝リンクにしない） */
+type Row = { id: number; authorName: string; authorId: number | null; body: string; createdAt: string; mine: boolean }
 type Page = { items: Row[]; nextBefore: number | null }
 
 const phase = ref<'loading' | 'ready' | 'error' | 'recipeGone'>('loading')
@@ -91,7 +92,7 @@ function readRow(x: unknown): Row {
   const au = o.author as Record<string, unknown> | null
   if (!isPosInt(o.id) || !au || typeof au !== 'object' || typeof au.displayName !== 'string') throw new Unreadable()
   if (typeof o.body !== 'string' || typeof o.createdAt !== 'string' || typeof o.mine !== 'boolean') throw new Unreadable()
-  return { id: o.id, authorName: au.displayName, body: o.body, createdAt: o.createdAt, mine: o.mine }
+  return { id: o.id, authorName: au.displayName, authorId: isPosInt(au.id) ? au.id : null, body: o.body, createdAt: o.createdAt, mine: o.mine }
 }
 function readPage(data: unknown): Page {
   if (!data || typeof data !== 'object') throw new Unreadable()
@@ -678,8 +679,9 @@ const errorId = `comment-error-${uid2}`
         <!-- tabindex="-1"：続きを読んだあと、足した最初の行へ印を移せるように -->
         <li v-for="r in rows" :key="r.id" :data-testid="`comment-${r.id}`" class="comment-row" tabindex="-1">
           <div class="comment-meta muted">
-            <!-- 作者の表示名は 3-6 まで文字だけ（リンクにしない＝S19） -->
-            <UserText :data-testid="`comment-author-${r.id}`" :text="r.authorName" />
+            <!-- 作者の表示名は、ユーザーの画面（3-6）へのリンク。番号の形が外れていればリンクにしない（何もない道を指さない） -->
+            <RouterLink v-if="r.authorId !== null" :to="`/users/${r.authorId}`" :data-testid="`comment-author-${r.id}`"><UserText tag="span" :text="r.authorName" /></RouterLink>
+            <UserText v-else :data-testid="`comment-author-${r.id}`" :text="r.authorName" />
             <span :data-testid="`comment-date-${r.id}`">{{ localDateTime(r.createdAt) }}</span>
           </div>
           <!-- ユーザーが書いた文：改行を残し、長い英数字を折り返す（共通の部品。C7） -->

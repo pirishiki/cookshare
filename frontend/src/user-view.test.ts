@@ -199,7 +199,8 @@ describe('SO8：:id が変わる（/users/1 → /users/2）', () => {
     await settle(6)
     expect(gate.pending, '前提：移った先の読み込みが止まっている').toBe(1)
     expect(ctx.has(t.displayName), '読んでいる間に、前のユーザーの表示名を残さない').toBe(false)
-    expect(hasPressedMark(ctx) && followBtn(ctx) !== null, '読んでいる間に、前のユーザーの「押している」を残さない').toBe(false)
+    // hasPressedMark はボタンが無いと例外を出すので、ボタンがあるときだけ印を見る
+    expect(followBtn(ctx) !== null && hasPressedMark(ctx), '読んでいる間に、前のユーザーの「押している」を残さない').toBe(false)
     gate.release()
     await settle(6)
     expect(ctx.has(t2.displayName)).toBe(true)
@@ -392,7 +393,8 @@ describe('SO8：作者の名前のリンク', () => {
     // 対（前提）：形の合った id なら、同じ画面で名前がリンクになる（リンクがもともと出ない実装で、緑にならないように）
     const good = await mountAt(`/recipes/${w.r1.id}`, { api: w.api, user: w.me })
     expect(controls(detailBody(good), w.author.displayName).filter((e) => e.tagName === 'A' && e.getAttribute('href') === `/users/${w.author.id}`), '前提：形の合った id はリンク').toHaveLength(1)
-    w.r1.detailTopRaw = { author: { id: v, username: 'x', displayName: w.author.displayName } }
+    // detailTopRaw は返事の最上段（recipe の外）に足す道具で、recipe.author を書きかえない。recipe.author の中は authorRaw で上書きする
+    w.r1.authorRaw = { id: v }
     const ctx = await mountAt(`/recipes/${w.r1.id}`, { api: w.api, user: w.me })
     expect(ctx.has(w.author.displayName), '名前は出す').toBe(true)
     expect(controls(detailBody(ctx), w.author.displayName).filter((e) => e.tagName === 'A' && (e.getAttribute('href') ?? '').startsWith('/users/'))).toHaveLength(0)

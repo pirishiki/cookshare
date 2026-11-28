@@ -461,13 +461,19 @@ async function remove() {
   }
 }
 
-const meta = computed(() => {
+// 作者名のあとに続く「／○ 分／○ 人分」（作者名は、ユーザーの画面へのリンクにするので別に出す。3-6）
+const metaRest = computed(() => {
   const r = recipe.value
   if (!r) return ''
-  const parts = [r.author.displayName]
+  const parts: string[] = []
   if (r.cookingMinutes != null) parts.push(`${r.cookingMinutes} 分`)
   if (r.servings != null) parts.push(`${r.servings} 人分`)
-  return parts.join('／')
+  return parts.map((p) => `／${p}`).join('')
+})
+/** 作者の名前を /users/{id} へのリンクにする番号（1 以上の整数でなければ null＝リンクにしない。何もない道を指さない） */
+const authorLinkId = computed(() => {
+  const id = (recipe.value?.author as { id?: unknown } | undefined)?.id
+  return typeof id === 'number' && Number.isSafeInteger(id) && id >= 1 ? id : null
 })
 const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recipe.value.createdAt)
 
@@ -573,7 +579,10 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
       :take-screen="takeScreen"
       :announce-gone="goneAnnouncer(recipe.id)"
     />
-    <p class="muted">{{ meta }}</p>
+    <p class="muted">
+      <RouterLink v-if="authorLinkId !== null" :to="`/users/${authorLinkId}`"><UserText tag="span" :text="recipe.author.displayName" /></RouterLink>
+      <UserText v-else tag="span" :text="recipe.author.displayName" />{{ metaRest }}
+    </p>
     <p class="muted">
       投稿日 {{ localDate(recipe.createdAt) }}<template v-if="edited">／更新日 {{ localDate(recipe.updatedAt) }}</template>
     </p>

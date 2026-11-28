@@ -95,9 +95,13 @@ function expected(c: Cell) {
   const applied = (e: Ev) => has(e) && at(c.order, e) < cut
   const r2Sent = reached204(c)
   const count = applied('B') && c.r2 === 'ok' ? R2_N : applied('A') && c.r1 === 'ok' ? R1_N : INITIAL
-  const r1Fail = applied('A') && c.r1 === 'fail' && !(r2Sent && before(c.order, 'Q', 'A'))
+  // その場でログアウトすると、ユーザーの画面が札なしで読み直し、その数も送った順で台帳に入る（分かれ道 G13。docs/screen-design-social.md の 3 節）。
+  // この表ではその読み直しの返事を返さない（止めたまま）が、送った時点で「いちばんあとに送った読み直し」になるので、
+  // それより前に送った読み直し（R1・L より前に送った R2）の失敗は、一言にならない（台帳の決まり：最後に送った読み直しの失敗だけ）
+  const loggedOutBefore = (e: Ev) => c.leave === 'logout' && before(c.order, 'L', e)
+  const r1Fail = applied('A') && c.r1 === 'fail' && !(r2Sent && before(c.order, 'Q', 'A')) && !loggedOutBefore('A')
   const r1Cleared = (has('P') && before(c.order, 'A', 'P')) || (applied('B') && c.r2 === 'ok' && before(c.order, 'A', 'B'))
-  const r2Fail = applied('B') && c.r2 === 'fail'
+  const r2Fail = applied('B') && c.r2 === 'fail' && !(loggedOutBefore('B') && before(c.order, 'Q', 'L'))
   // 画面が「見つかりません」に替わる：読み直し（R1・R2）が 404（入った返事）か、押した返事が 404（この画面に届いたとき）。替わったあとは、数も一言も出ない
   // 押した返事の 404 は押した人のもの：ログアウトのあとに届いた分は、いまの画面に混ぜない（読み直しの 404 は、だれが見ても同じ値なので入れる）
   const pressGone = c.press === '404' && applied('Q') && !(c.leave === 'logout' && before(c.order, 'L', 'Q'))
@@ -152,6 +156,7 @@ describe('フォローの数の読み直し：マスを 1 つずつ画面で実�
     const r1 = reads.all[0]
     expect(r1.req.headers['authorization'], 'R1 は札なし').toBeUndefined()
 
+    let reopenedCount: number | null = null
     let press2: ReturnType<typeof api.hold> | null = null
     let r2: TapEntry | null = null
     const reply = (entry: TapEntry, kind: 'ok' | 'fail' | 'gone', n: number) => {
@@ -188,7 +193,12 @@ describe('フォローの数の読み直し：マスを 1 つずつ画面で実�
         await settle(6)
         // 開き直した画面・ログアウトのあとの読み直しは、この表の数の話ではない（読み直しの結果で ♡ の数を決めない。人が変わった直後の読み直しは user-view.test.ts）。
         // 開き直した画面の読み込みだけは、ふつうに返す（返さないと、その画面が読み込み中のまま）
-        if (c.leave === 'changed') for (const x of reads.all.slice(n)) x.release()
+        if (c.leave === 'changed') {
+          for (const x of reads.all.slice(n)) x.release()
+          // 開き直した画面が読んだ時点のサーバーの数（このあとに前の人の外す〔Q〕がサーバーに届いても、開き直した画面は知りえない。
+          // ほかの人の操作で数が変わるのと同じ。画面は読んだ時点の正しい数を出す）
+          reopenedCount = api.followersOf(t)
+        }
       }
       await settle(6)
     }
@@ -204,7 +214,7 @@ describe('フォローの数の読み直し：マスを 1 つずつ画面で実�
     if (c.leave === 'changed') {
       // 開き直した画面（新しい人）：新しい画面が自分で読んだ数（サーバーの数）で、前の画面の返事（R1・R2）は入らない
       expect(ctx.pathname()).toBe(userUrl(t))
-      expect(followersText(ctx, t), '開き直した画面は、サーバーの数').toBe(followersOf(api.followersOf(t)))
+      expect(followersText(ctx, t), '開き直した画面は、読んだ時点のサーバーの数').toBe(followersOf(reopenedCount!))
       expect(countNoteShown(ctx), '前の画面の数の一言を出さない').toBe(false)
       return
     }

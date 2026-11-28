@@ -13,13 +13,26 @@ import { isLimitError } from './saveError'
 import { judgeExpiry } from './tipsLoadGuard'
 import { MINE_RECIPE_GONE, mineButtonName, mineLeftMessage, mineUnsure, type MineKind } from './mineText'
 import { FAVORITE_BUTTON, FAVORITE_RECIPE_GONE, favoriteLeftMessage, favoriteUnsure } from './socialText'
+import { FOLLOW_BUTTON, USER_GONE, followLeftMessage, followUnsure } from './followText'
 import { createCountLedger } from './toggleCount'
 
-/** 付ける・外すの種類（道の末尾 /api/recipes/{id}/{kind} と同じ）。マイ記録のタブと 1 対 1 の MineKind に、3-4 の ♡ を足したもの */
-export type ToggleKind = MineKind | 'favorite'
+/**
+ * 付ける・外すの種類。マイ記録のタブと 1 対 1 の MineKind に、3-4 の ♡ と 3-6 のフォローを足したもの。
+ * 作りたい・定番・♡ は /api/recipes/{id}/{kind}、フォローは /api/users/{id}/follow（docs/screen-design-social.md の 3 節「3-6 の画面の細部」）
+ */
+export type ToggleKind = MineKind | 'favorite' | 'follow'
 
-/** 種類ごとの文言（名前・404・結果が分からない・離れた先の一言）。作りたい・定番は mineText.ts、♡ は socialText.ts */
+/** 種類ごとの文言（名前・404・結果が分からない・離れた先の一言）。作りたい・定番は mineText.ts、♡ は socialText.ts、フォローは followText.ts */
 export function toggleTexts(kind: ToggleKind) {
+  if (kind === 'follow') {
+    return {
+      name: FOLLOW_BUTTON,
+      gone: USER_GONE,
+      unsure: (putting: boolean) => followUnsure(putting),
+      // フォローの title は相手の表示名
+      left: (reason: 'unsure' | 'gone', title: string) => followLeftMessage(reason, title),
+    }
+  }
   if (kind === 'favorite') {
     return {
       name: FAVORITE_BUTTON,
@@ -38,7 +51,9 @@ export function toggleTexts(kind: ToggleKind) {
 
 export type MineToggleOptions = {
   cs: CookShare
+  /** 付け外しの相手の番号（作りたい・定番・♡ はレシピの番号、フォローはユーザーの番号） */
   recipeId: number
+  /** 離れた先の一言に入れる名前（レシピの題。フォローは相手の表示名） */
   title: string
   kind: ToggleKind
   /** 詳細を読んだ人（札を付けて読んだ人の番号。ログインなしなら null） */
@@ -48,10 +63,16 @@ export type MineToggleOptions = {
   /** その詳細の GET を送る直前に取った toggleStamp(cs)（GET のあとに終わった付け外しの結果を、古い中身より先に使う。judgeToggleStart） */
   loadedAt: number
   /**
-   * 204 のあとに数を読み直す（♡ のお気に入りの数）。initial は詳細の返事の favorites（形が外れた値は出さない）。
-   * 読み直しは GET /api/recipes/{id} を札なしで 1 回（S12）。届く順の決まりは toggleCount.ts
+   * 204 のあとに数を読み直す（♡ のお気に入りの数・フォローのフォロワーの数）。initial は開いたときの返事の favorites・followers（形が外れた値は出さない）。
+   * 読み直しは札なしで 1 回（♡ は GET /api/recipes/{id}＝S12、フォローは GET /api/users/{id}＝G9）。届く順の決まりは toggleCount.ts
    */
   count?: { initial: unknown }
+}
+
+/** 種類ごとの道（付け外しの道・数を読み直す道と、その返事の数の欄） */
+function toggleRoads(kind: ToggleKind, id: number) {
+  if (kind === 'follow') return { change: `/api/users/${id}/follow`, reread: `/api/users/${id}`, countField: 'followers' }
+  return { change: `/api/recipes/${id}/${kind}`, reread: `/api/recipes/${id}`, countField: 'favorites' }
 }
 
 // ---------------------------------------------------------------- 送っている最中の操作（アプリ全体で 1 つ。S13）
@@ -114,6 +135,12 @@ export function countStep(event: '204' | 'reread', alive: boolean): 'send' | 'le
 export function createMineToggle(o: MineToggleOptions) {
   const { cs, recipeId, title, kind } = o
   const texts = toggleTexts(kind)
+  const roads = toggleRoads(kind, recipeId)
+  /**
+   * 相手がいない（404）と分かった（フォローだけ）。持ち主の画面（UserView）は、これを見て画面を「このユーザーは見つかりません」に替える（F9）。
+   * 読み直しの 404 は人によらず立てる（数はだれが見ても同じ）。押した返事の 404 は、押した人がいまの人のときだけ立てる
+   */
+  const goneScreen = shallowRef(false)
   const me = () => cs.session.state.user?.id ?? null
   /** 持ち主が外れた（別のレシピへ移った・画面を離れた）か。外れたあとの返事は、いまの画面に混ぜず、移った先に一言だけ出す */
   let alive = true
@@ -160,14 +187,16 @@ export function createMineToggle(o: MineToggleOptions) {
     if (!ledger) return
     const seq = ledger.stamp()
     try {
-      const { data } = await cs.session.call<{ favorites?: unknown }>('GET', `/api/recipes/${recipeId}`)
+      const { data } = await cs.session.call<Record<string, unknown>>('GET', roads.reread)
       if (countStep('reread', alive) === 'drop') return
-      ledger.learn(seq, data?.favorites)
+      ledger.learn(seq, data?.[roads.countField])
     } catch (e) {
       if (countStep('reread', alive) === 'drop') return
       if (e instanceof ApiError && e.status === 404) {
         ledger.gone(seq)
-        bandNow.value = { user, text: texts.gone } // 数は前のまま。レシピが消えたことだけ帯で知らせる
+        // 数は前のまま。♡ はレシピが消えたことだけ帯で知らせ、フォローは画面を「このユーザーは見つかりません」に替える（F9）
+        if (kind === 'follow') goneScreen.value = true
+        else bandNow.value = { user, text: texts.gone }
       } else ledger.fail(seq) // 通信切れ・時間切れ・読めない返事
     }
     ledgerVersion.value++
@@ -226,7 +255,7 @@ export function createMineToggle(o: MineToggleOptions) {
     inflightOf(cs).set(keyOf(user), entry)
     let result: boolean | null = null
     try {
-      await cs.session.call(putting ? 'PUT' : 'DELETE', `/api/recipes/${recipeId}/${kind}`, { auth: true })
+      await cs.session.call(putting ? 'PUT' : 'DELETE', roads.change, { auth: true })
       result = putting
       // 返事が届いた時点の番号（これより前に送った GET は、この結果を知らないかもしれない）。
       // reread より先に付ける：reread が作り直しを起こしても、記録はもう終わった形になっている
@@ -268,15 +297,33 @@ export function createMineToggle(o: MineToggleOptions) {
       return // 人が変わった（ログアウト・別の人）：成功も失敗も、いまの画面に混ぜない（一言も出さない）
     }
     if (e instanceof ApiError && e.status === 404) {
-      // レシピが消えた（開いたままの古い画面）：「付いていない」に落ち着かせる（送り直さない）
+      // レシピ・相手が消えた（開いたままの古い画面）：「付いていない」に落ち着かせる（送り直さない）
       override.value = { user, on: false }
-      tell(texts.gone, texts.left('gone', title))
+      // フォローは、いまの画面なら画面ごと「このユーザーは見つかりません」に替える（F9）。離れたあとは移った先に一言
+      if (kind === 'follow' && alive) goneScreen.value = true
+      else tell(texts.gone, texts.left('gone', title))
       return
     }
     override.value = { user, on: !putting } // 押す前の状態に戻す（押し直せる）
+    // フォローの 400（自分自身。ボタンを出さないので古い画面だけ）：サーバーが断ったのは確かなので、detail をそのまま出す（429 と同じ扱い）
+    if (kind === 'follow' && e instanceof ApiError && e.status === 400 && e.detail) {
+      tell(e.detail, e.detail)
+      return
+    }
     // 上限（429）：サーバーの detail をそのまま出す（「分かりません」を付けない。サーバーが断ったのは確か）
     if (isLimitError(e)) tell(e.detail, e.detail)
     else tell(texts.unsure(putting), texts.left('unsure', title)) // 通信切れ・時間切れ・読めない返事・code なしの 4xx
+  }
+
+  /**
+   * 持ち主が自分で読み直した数を、台帳に入れる（フォロー：ログアウトのあとに、ユーザーの画面が札なしで読み直したとき。部品は作り直さない）。
+   * 読み直しを送る直前に stampCount で番号を取り、返事が届いたら learnCount に渡す（送った順の決まりは 204 のあとの読み直しと同じ＝toggleCount.ts）
+   */
+  const stampCount = () => (ledger ? ledger.stamp() : 0)
+  function learnCount(seq: number, n: unknown) {
+    if (!ledger || seq === 0) return
+    ledger.learn(seq, n)
+    ledgerVersion.value++
   }
 
   /** 持ち主が外れる（別のレシピへ移る・画面を離れる）。以後の返事は、移った先への一言だけにする */
@@ -285,6 +332,6 @@ export function createMineToggle(o: MineToggleOptions) {
   }
 
   // reactive で包む：テンプレートから ref を 1 つずつ .value で触らずに済む（computed・shallowRef が自動で外れる）
-  return reactive({ pressed, sending: isSending, band, count, countNote, press, dispose })
+  return reactive({ pressed, sending: isSending, band, count, countNote, gone: goneScreen, press, dispose, stampCount, learnCount })
 }
 export type MineToggle = ReturnType<typeof createMineToggle>

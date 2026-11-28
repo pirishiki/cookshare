@@ -116,6 +116,8 @@ const EXPECTED_COUNTS: Record<string, number> = {
   'views/DetailView.vue': 3,
   'views/EditView.vue': 1,
   'views/NewView.vue': 1,
+  // 3-6：ユーザーの画面。札切れなら札なしで読み直し（受ける 1）、本物の札切れのときだけ一言（inLogoutWindow で判定。詳細の画面と同じ形。受ける 2）
+  'views/UserView.vue': 2,
 }
 
 /** frontend/src の画面の部品（.vue・.ts。テスト・testing/ ・型の宣言は除く）を読む */
@@ -142,17 +144,17 @@ describe('SessionExpiredError を受ける全部の所が、判定の部品を�
     expect(files.length).toBeGreaterThan(30)
     expect(files.some((f) => f.name === 'components/TipsSection.vue')).toBe(true)
   })
-  it('SessionExpiredError を書いたファイルは、ちょうど 12 個（許す一覧の 2 つ・判定の部品の定義 1 つ・受け皿 9 つ）。新しい受け皿が増えたら、ここで気づく', () => {
+  it('SessionExpiredError を書いたファイルは、ちょうど 13 個（許す一覧の 2 つ・判定の部品の定義 1 つ・受け皿 10 つ。3-6 で views/UserView.vue を足した）。新しい受け皿が増えたら、ここで気づく', () => {
     const names = files.filter((f) => MENTIONS(f.text)).map((f) => f.name).sort()
     expect(names).toEqual(
-      ['components/CommentsSection.vue', 'components/CookSection.vue', 'components/MineTabPanel.vue', 'components/PhotoSection.vue', 'components/TipsSection.vue', 'mineToggle.ts', 'saveError.ts', 'session.ts', 'tipsLoadGuard.ts', 'views/DetailView.vue', 'views/EditView.vue', 'views/NewView.vue'].sort(),
+      ['components/CommentsSection.vue', 'components/CookSection.vue', 'components/MineTabPanel.vue', 'components/PhotoSection.vue', 'components/TipsSection.vue', 'mineToggle.ts', 'saveError.ts', 'session.ts', 'tipsLoadGuard.ts', 'views/DetailView.vue', 'views/EditView.vue', 'views/NewView.vue', 'views/UserView.vue'].sort(),
     )
   })
-  it('ファイルごとの instanceof SessionExpiredError の数がちょうど（11 ファイル・合計 23）', () => {
+  it('ファイルごとの instanceof SessionExpiredError の数がちょうど（12 ファイル・合計 25）', () => {
     expect(countExpiredReceivers(files)).toEqual(EXPECTED_COUNTS)
-    expect(Object.values(EXPECTED_COUNTS).reduce((a, b) => a + b, 0)).toBe(23)
+    expect(Object.values(EXPECTED_COUNTS).reduce((a, b) => a + b, 0)).toBe(25)
   })
-  it('許す一覧は、札なし 4・札つき 1・A 2（合計 7 行。3-6 で人の一覧 views/FollowListView.vue を札なしに足した。ユーザーの画面 views/UserView.vue は、ログイン中は札つきで読むので、札切れの扱いを実装で決めて、ここ〔A・B のどちらか〕と数に足す）', () => {
+  it('許す一覧は、札なし 4・札つき 1・A 2（合計 7 行。3-6 で人の一覧 views/FollowListView.vue を札なしに足した。ユーザーの画面 views/UserView.vue は受け皿として inLogoutWindow を通すので、許す一覧には足さない）', () => {
     expect([Object.keys(ALLOW.a).length, Object.keys(ALLOW.bNoAuth).length, Object.keys(ALLOW.bAuth).length]).toEqual([2, 4, 1])
   })
   it('違反なし（判定の部品・許す一覧・札切れの印・数・札の有無）', () => {

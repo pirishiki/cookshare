@@ -1,0 +1,158 @@
+<script setup lang="ts">
+// 人の一覧（/users/:id/followers・/users/:id/following。第 3 段階 3-6）。決まりの本体は docs/screen-design-social.md の 3 節の「人の一覧」の箇条（G11・G12）。
+// 札を付けずに読む（中身はだれが見ても同じなので、札切れ・人の入れかわりで動きを変えない）。遅れた返事は tipsLoadGuard.ts の札で捨てる
+// （離れた・:id や種類が変わった・先頭から読み直した）。人の札を持たないので、人で捨てる判定（userChanged）は起きない（ticket の user はいつも null）。
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { RouterLink, useRoute } from 'vue-router'
+import { useCookShare } from '../context'
+import { ApiError } from '../session'
+import { parseRecipeId } from '../recipeId'
+import { judgeReply, takeLoadTicket, type LoadKind, type LoadNow } from '../tipsLoadGuard'
+import { MINE_MORE, MINE_MORE_FAIL, MINE_RELOAD, MINE_RETRY } from '../mineText'
+import { BACK_TO_USER, FOLLOWERS_TITLE, FOLLOWING_TITLE, PEOPLE_EMPTY, PEOPLE_LOAD_FAIL, USER_GONE } from '../followText'
+import UserText from '../components/UserText.vue'
+
+const LOADING = '読み込み中…'
+
+type Person = { id: number; displayName: string }
+type PageReply = { items?: unknown; nextBefore?: unknown }
+
+const props = defineProps<{ kind: 'followers' | 'following' }>()
+const cs = useCookShare()
+const route = useRoute()
+const idParam = computed(() => String(route.params.id ?? ''))
+const target = computed(() => parseRecipeId(idParam.value))
+
+const phase = ref<'loading' | 'ready' | 'notfound' | 'error'>('loading')
+const people = ref<Person[]>([])
+const next = ref<string | null>(null)
+const moreState = ref<'idle' | 'loading' | 'fail'>('idle')
+/** 先頭からの読み込みの最中か（「先頭から読み直す」を押せなくする） */
+const headLoading = ref(false)
+
+// 遅れた返事の札（tipsLoadGuard.ts）。世代は、先頭から読むたび（開いた・:id や種類が変わった・先頭から読み直した）に進める
+let alive = true
+let listGen = 0
+const now = (): LoadNow => ({ alive, listGen, successSeq: 0, user: null, logoutSeq: 0 })
+
+/** 返事の 1 件の形を確かめる（番号が 1 以上の整数・表示名が文字のものだけ） */
+function readPeople(items: unknown): Person[] {
+  if (!Array.isArray(items)) return []
+  const out: Person[] = []
+  for (const it of items) {
+    const id = (it as { id?: unknown })?.id
+    const name = (it as { displayName?: unknown })?.displayName
+    if (typeof id === 'number' && Number.isInteger(id) && id >= 1 && typeof name === 'string') out.push({ id, displayName: name })
+  }
+  return out
+}
+const readNext = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null)
+
+async function fetchPage(kind: LoadKind, before: string | null) {
+  const t = takeLoadTicket(kind, now())
+  const q = before === null ? '' : `?before=${encodeURIComponent(before)}`
+  try {
+    const { data } = await cs.session.call<PageReply>('GET', `/api/users/${target.value}/${props.kind}${q}`)
+    return { ok: true as const, verdict: judgeReply(t, now()), data }
+  } catch (e) {
+    return { ok: false as const, verdict: judgeReply(t, now()), error: e }
+  }
+}
+
+/** 先頭から読む（開いたとき・:id や種類が変わった・もう一度読む・先頭から読み直す） */
+async function loadHead(showLoading: boolean) {
+  listGen++
+  moreState.value = 'idle'
+  if (target.value === null) {
+    phase.value = 'notfound'
+    return
+  }
+  if (showLoading) phase.value = 'loading'
+  headLoading.value = true
+  const r = await fetchPage('head', null)
+  if (r.verdict !== 'use') return // 離れた・追い越された（あとから始めた読み込みが結果を出す）
+  headLoading.value = false
+  if (!r.ok) {
+    phase.value = r.error instanceof ApiError && r.error.status === 404 ? 'notfound' : 'error'
+    return
+  }
+  people.value = dedupe(readPeople(r.data?.items))
+  next.value = readNext(r.data?.nextBefore)
+  phase.value = 'ready'
+}
+
+/** 同じ番号の行は 1 つにまとめる（読み進めている間に付け直された人は、前のページと重なることがある） */
+function dedupe(list: Person[]): Person[] {
+  const seen = new Set<number>()
+  return list.filter((p) => (seen.has(p.id) ? false : (seen.add(p.id), true)))
+}
+
+async function loadMore() {
+  if (moreState.value === 'loading' || headLoading.value || next.value === null) return
+  moreState.value = 'loading'
+  const r = await fetchPage('more', next.value)
+  if (r.verdict !== 'use') return
+  if (!r.ok) {
+    // 続きの 404：その人が途中で消えた。画面を「見つかりません」に替える
+    if (r.error instanceof ApiError && r.error.status === 404) {
+      phase.value = 'notfound'
+      return
+    }
+    moreState.value = 'fail'
+    return
+  }
+  people.value = dedupe([...people.value, ...readPeople(r.data?.items)])
+  next.value = readNext(r.data?.nextBefore)
+  moreState.value = 'idle'
+}
+
+/** 読んでいる間（先頭・続きのどちらでも）か。「先頭から読み直す」を押せなくする */
+const busy = computed(() => headLoading.value || moreState.value === 'loading')
+function reloadFromTop() {
+  if (busy.value) return // 読んでいる間は押せない（aria-disabled）
+  void loadHead(false)
+}
+
+watch([idParam, () => props.kind], () => void loadHead(true), { immediate: true })
+onBeforeUnmount(() => {
+  alive = false
+})
+
+const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOLLOWING_TITLE))
+</script>
+
+<template>
+  <section class="people-page">
+    <p v-if="target !== null"><RouterLink :to="`/users/${target}`">{{ BACK_TO_USER }}</RouterLink></p>
+    <h1>{{ title }}</h1>
+    <p v-if="phase === 'loading'">{{ LOADING }}</p>
+    <div v-else-if="phase === 'notfound'" class="banner banner-error" role="alert">{{ USER_GONE }}</div>
+    <div v-else-if="phase === 'error'" class="banner banner-error" role="alert">
+      <span>{{ PEOPLE_LOAD_FAIL }}</span>
+      <button type="button" class="btn" @click="loadHead(true)">{{ MINE_RETRY }}</button>
+    </div>
+    <template v-else>
+      <p v-if="people.length === 0">{{ PEOPLE_EMPTY }}</p>
+      <ul v-else class="people-list">
+        <li v-for="p in people" :key="p.id">
+          <RouterLink :to="`/users/${p.id}`"><UserText tag="span" :text="p.displayName" /></RouterLink>
+        </li>
+      </ul>
+      <!-- 続きの失敗：出した行は残し、一言と「もう一度読む」（同じ目印で続きを読み直す） -->
+      <p v-if="moreState === 'fail'" class="banner banner-error" role="alert">
+        <span>{{ MINE_MORE_FAIL }}</span>
+        <button type="button" class="btn" @click="moreState = 'idle'; loadMore()">{{ MINE_RETRY }}</button>
+      </p>
+      <button
+        v-else-if="next !== null"
+        type="button"
+        class="btn"
+        :aria-disabled="moreState === 'loading' || headLoading ? 'true' : undefined"
+        @click="loadMore"
+      >
+        {{ MINE_MORE }}
+      </button>
+      <button type="button" class="btn" :aria-disabled="busy ? 'true' : undefined" @click="reloadFromTop">{{ MINE_RELOAD }}</button>
+    </template>
+  </section>
+</template>

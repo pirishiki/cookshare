@@ -22,6 +22,8 @@ import DiffView from './views/DiffView.vue'
 import FamilyView from './views/FamilyView.vue'
 import MineView from './views/MineView.vue'
 import FavoritesView from './views/FavoritesView.vue'
+import UserView from './views/UserView.vue'
+import FollowListView from './views/FollowListView.vue'
 import { parseRecipeId } from './recipeId'
 import { isTimeout } from './saveError'
 import { emptySignal, raiseSignal } from './listSignal'
@@ -135,6 +137,10 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
       { path: '/me', component: MineView, meta: { requiresAuth: true } },
       // お気に入りの一覧（3-4）：ログインが要る。入口はマイ記録の上のリンク（タブにしない）
       { path: '/me/favorites', component: FavoritesView, meta: { requiresAuth: true } },
+      // ユーザーの画面と人の一覧（3-6）：ログインなしでも読める（F1）。番号として読めない URL も、画面が「このユーザーは見つかりません」を出す
+      { path: '/users/:id', component: UserView },
+      { path: '/users/:id/followers', component: FollowListView, props: { kind: 'followers' } },
+      { path: '/users/:id/following', component: FollowListView, props: { kind: 'following' } },
       { path: '/register', component: RegisterView },
       { path: '/login', component: LoginView },
       // 知らない URL は一覧へ

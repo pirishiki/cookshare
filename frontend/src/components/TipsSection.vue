@@ -11,6 +11,7 @@ import { ApiError, SessionExpiredError } from '../session'
 import { focusAfter, takeFocusTicket, type FocusTicket } from '../focus'
 import { judgeExpiry, judgeReply, takeLoadTicket, type LoadNow, type LoadTicket } from '../tipsLoadGuard'
 import UserText from './UserText.vue'
+import { RouterLink } from 'vue-router'
 import {
   TIPS_HEADING,
   TIPS_EMPTY,
@@ -58,6 +59,8 @@ const headingId = `tips-heading-${uid}`
 type Row = {
   id: number
   authorName: string
+  /** 作者の名前を /users/{id} へのリンクにする番号（3-6。1 以上の整数でなければ null＝リンクにしない） */
+  authorId: number | null
   body: string
   thanks: number
   thankedByMe: boolean
@@ -111,6 +114,7 @@ function readRow(x: unknown): Row {
   return {
     id: o.id,
     authorName: au.displayName,
+    authorId: isPosInt(au.id) ? au.id : null,
     body: o.body,
     thanks: o.thanks,
     thankedByMe: o.thankedByMe,
@@ -544,7 +548,9 @@ async function removeTip(row: Row) {
         <li v-for="r in rows" :key="r.id" :data-testid="`tip-${r.id}`" class="tip-row" tabindex="-1">
           <p v-if="r.gone" class="muted">{{ TIP_ROW_GONE }}</p>
           <template v-else>
-            <UserText :text="r.authorName" class="muted" />
+            <!-- 作者の表示名は、ユーザーの画面（3-6）へのリンク。番号の形が外れていればリンクにしない -->
+            <RouterLink v-if="r.authorId !== null" :to="`/users/${r.authorId}`" class="muted"><UserText tag="span" :text="r.authorName" /></RouterLink>
+            <UserText v-else :text="r.authorName" class="muted" />
             <!-- ユーザーが書いた文：改行を残し、長い英数字を折り返す（共通の部品。C7） -->
             <UserText :data-testid="`tip-body-${r.id}`" :text="r.body" />
             <div class="tip-actions">

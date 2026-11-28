@@ -42,8 +42,12 @@ const AXES = {
 const DOC_AXES: Record<keyof typeof AXES, { head: readonly string[]; map: readonly number[] }> = {
   出来事: { head: ['フォローする', '外す'], map: [0, 1] },
   結果: { head: ['204', '結果が分からない', '400', '404', '401', '429'], map: [0, 1, 2, 3, 4, 4, 5] },
-  // 設計書の状況 6 つのうち「送っている間に数を読み直した」は、follow-count-matrix.test.ts が流す（ここの値にしない）。A→B→A・同じ画面のまま別の人がログインは設計書の表にない
-  状況: { head: ['この画面にいる同じ人', '離れた', '人が変わった', 'ログアウトを押した窓', '別のユーザーの画面へ移った', '送っている間に数を読み直した'], map: [0, 1, 4, 2, 3, -1, -1] },
+  // 設計書の状況 7 つ（2026-11-29 に A→B→A と「同じ画面のまま別の人がログイン」を設計書に足した）。「送っている間に数を読み直した」は、
+  // 設計書の同じ行の文で follow-count-matrix.test.ts が流すと書いてあり、値にはしていない
+  状況: {
+    head: ['この画面にいる同じ人', '離れた', '人が変わった', 'ログアウトを押した窓', '別のユーザーの画面へ移った', 'A→B→A で戻った', '同じ画面のまま別の人がログイン'],
+    map: [0, 1, 4, 2, 3, 5, 6],
+  },
   対象: { head: ['普通の相手', '自分自身', '別のタブで先に', '相手が消えた'], map: [0, 1, 2, 3] },
 }
 
@@ -106,15 +110,9 @@ async function twoUsers() {
   const b = api.seedUser()
   return { api, a, b, token: await fakeLogin(api, a) }
 }
+// 「外すの 429」は条件のない主張で、本物のサーバーの表から作った一覧（backend/testdata/road_statuses.json の DELETE /api/users/{id}/follow）で
+// 確かめる（2026-11-29 に一覧へフォローの道を足した）ので、偽のサーバーで流す確かめは要らない（足すと「余る」で止まる）
 describeNeverProofs('フォローの全マスの表', ROWS, {
-  'ありえない：外すの 429': async () => {
-    const api = createFakeApi()
-    const a = api.seedUser()
-    const people = Array.from({ length: FOLLOW_LIMIT + 1 }, () => api.seedUser())
-    for (const p of people.slice(0, FOLLOW_LIMIT)) api.seedFollow(a, p) // ちょうど上限
-    const token = await fakeLogin(api, a)
-    return [await send(api, 'DELETE', `/api/users/${people[FOLLOW_LIMIT].id}/follow`, { token }), await send(api, 'DELETE', `/api/users/${people[0].id}/follow`, { token })]
-  },
   'ありえない：付けるの 400（自分自身でない相手）': async () => {
     const { api, b, token } = await twoUsers()
     return [await send(api, 'PUT', `/api/users/${b.id}/follow`, { token }), await send(api, 'PUT', `/api/users/${b.id}/follow`, { token }), await send(api, 'PUT', '/api/users/99999/follow', { token })]
@@ -135,11 +133,12 @@ describe('フォローの全マスの表：軸と行', () => {
       d.head.forEach((h, i) => expect(axes[axis][i].startsWith(h), `設計書の「${axis}」の ${i + 1} つ目「${axes[axis][i]}」は「${h}」で始まる`).toBe(true))
       expect(d.map, `軸「${axis}」の対応表の長さ`).toHaveLength(AXES[axis].length)
     }
-    // 設計書にあって、この表の値にしないもの：「送っている間に数を読み直した」（follow-count-matrix.test.ts が流す）
+    // 設計書の状況の値と、この表の値は 1 対 1（どちらにだけある値もない）
     const unused = DOC_AXES.状況.head.filter((_h, i) => !DOC_AXES.状況.map.includes(i))
-    expect(unused).toEqual(['送っている間に数を読み直した'])
-    // この表にあって、設計書の表にないもの：A→B→A（1 節「送っている間に離れて戻る」と同じ部品の決まり）・同じ画面のまま別の人がログイン（製品にない道）
-    expect(AXES.状況.filter((_v, i) => DOC_AXES.状況.map[i] === -1)).toEqual(['back', 'login'])
+    expect(unused).toEqual([])
+    expect(AXES.状況.filter((_v, i) => DOC_AXES.状況.map[i] === -1)).toEqual([])
+    // 「送っている間に数を読み直した」は、設計書の状況の行の文で、数の読み直しの表（follow-count-matrix.test.ts）が流すと書いてある
+    expect(axes.状況[axes.状況.length - 1]).toContain('送っている間に数を読み直した')
     // 設計書の「出来事の並び」は数の読み直しの並び（orderMatrix の並び 1 つ）。ここの表は持たない
     expect(axes.出来事の並び[0]).toContain('数の読み直し')
   })

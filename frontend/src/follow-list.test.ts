@@ -209,7 +209,8 @@ describe('SO10：読めない（最初の失敗・続きの失敗）', () => {
     await settle(6)
     expect(names(w.ctx, w.t), '出した行は残す').toHaveLength(PAGE)
     expect(w.ctx.has(MINE_MORE_FAIL)).toBe(true)
-    expect(w.ctx.has(PEOPLE_LOAD_FAIL), '最初の失敗の文は出さない').toBe(false)
+    // 「つづきを読み込めませんでした」は「読み込めませんでした」を含むので、has（含むか）ではなく、その文字ちょうどの要素の数で比べる
+    expect(w.ctx.count(PEOPLE_LOAD_FAIL), '最初の失敗の文は出さない').toBe(0)
     await w.ctx.press(w.ctx.get(MINE_RETRY))
     expect(names(w.ctx, w.t)).toEqual(expectNames(newestFirst(w.people)))
     expect(w.ctx.has(MINE_MORE_FAIL)).toBe(false)

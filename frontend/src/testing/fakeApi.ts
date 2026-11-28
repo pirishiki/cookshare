@@ -60,6 +60,11 @@ export type FakeRecipe = {
    * 値が undefined の欄は、返事から欠ける（キーなしの確かめ）
    */
   detailTopRaw?: Record<string, unknown>
+  /**
+   * 詳細の返事の recipe.author に、最後に上書きする欄（3-6。author.id の形が外れた値の確かめ用。作者の名前をリンクにしないか）。
+   * 値が undefined の欄は、返事から欠ける（キーなしの確かめ）
+   */
+  authorRaw?: Record<string, unknown>
   /** 一覧の 1 件の `kind`（3-2）。仕込まなければ返事に入れない（listRaw で入れてもよい）。どんな値も入れられる（壊れた値の確かめ用） */
   kind?: unknown
   /** 3-5 の写真。仕込まなければ返事は null。どんな値も入れられる（壊れた値の確かめ用） */
@@ -460,7 +465,7 @@ export function createFakeApi(options: { onHeldAbort?: (message: string) => void
       steps: [...r.steps],
       cookingMinutes: r.cookingMinutes,
       servings: r.servings,
-      author: { id: r.authorId, username: a?.username ?? 'unknown', displayName: a?.displayName ?? '不明' },
+      author: { id: r.authorId, username: a?.username ?? 'unknown', displayName: a?.displayName ?? '不明', ...(r.authorRaw ?? {}) },
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
       version: r.version,
