@@ -300,8 +300,8 @@ export function createMineToggle(o: MineToggleOptions) {
       // レシピ・相手が消えた（開いたままの古い画面）：「付いていない」に落ち着かせる（送り直さない）
       override.value = { user, on: false }
       // フォローは、いまの画面なら画面ごと「このユーザーは見つかりません」に替える（F9）。離れたあとは移った先に一言
-      if (kind === 'follow' && alive) goneScreen.value = true
-      else tell(texts.gone, texts.left('gone', title))
+      // フォローは、帯の文が「このユーザーは見つかりません」になったことを合図に、持ち主が画面ごと替える（下の gone。F9）。離れたあとは移った先に一言
+      tell(texts.gone, texts.left('gone', title))
       return
     }
     override.value = { user, on: !putting } // 押す前の状態に戻す（押し直せる）
@@ -332,6 +332,12 @@ export function createMineToggle(o: MineToggleOptions) {
   }
 
   // reactive で包む：テンプレートから ref を 1 つずつ .value で触らずに済む（computed・shallowRef が自動で外れる）
-  return reactive({ pressed, sending: isSending, band, count, countNote, gone: goneScreen, press, dispose, stampCount, learnCount })
+  /**
+   * 相手がいない（フォローだけ）。数の読み直しの 404（人によらない）か、押した返事の 404 の帯（押した人がいまの人のときだけ出る＝band）。
+   * 持ち主（UserView）は、これが真になったら画面を「このユーザーは見つかりません」に替える（F9）
+   */
+  const gone = computed(() => kind === 'follow' && (goneScreen.value || band.value === texts.gone))
+
+  return reactive({ pressed, sending: isSending, band, count, countNote, gone, press, dispose, stampCount, learnCount })
 }
 export type MineToggle = ReturnType<typeof createMineToggle>

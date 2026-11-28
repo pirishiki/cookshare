@@ -61,14 +61,15 @@ describe('SC122：コメントの欄（0 件・1 行の中身）', () => {
     expect(sectionText(ctx2)).not.toContain(COMMENTS_EMPTY)
   })
 
-  it('1 行：作者の表示名（文字だけ。リンクにしない＝S19）・日時（YYYY-MM-DD HH:MM）・本文', async () => {
+  it('1 行：作者の表示名（3-6 でユーザーの画面へのリンクにした＝S19 の済み）・日時（YYYY-MM-DD HH:MM）・本文', async () => {
     const w = commentsWorld()
     const id = w.api.seedComment(w.r1, w.other, 'おいしかったです')
     const ctx = await open(w)
     const row = needRow(ctx, id)
     const author = byTestId(ctx, `comment-author-${id}`)
-    expect(author?.textContent).toBe(w.other.displayName)
-    expect(row.querySelector('a'), '作者名はリンクにしない（3-6 まで）').toBeNull()
+    expect(author?.textContent?.trim()).toBe(w.other.displayName)
+    // 作者名は /users/{author.id} へのリンク（形の外れた番号のときはリンクにしない＝user-view.test.ts の SC124）
+    expect([...row.querySelectorAll('a')].map((a) => a.getAttribute('href')), '作者名のリンクは 1 つ').toEqual([`/users/${w.other.id}`])
     const created = ((await (await w.api.fetch(`/api/recipes/${w.r1.id}/comments`)).json()) as { items: { createdAt: string }[] }).items[0].createdAt
     expect(byTestId(ctx, `comment-date-${id}`)?.textContent?.trim()).toBe(localDateTime(created))
     expect(byTestId(ctx, `comment-body-${id}`)?.textContent).toBe('おいしかったです')

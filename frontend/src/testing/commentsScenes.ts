@@ -12,8 +12,8 @@
 //                           開いたとき GET /api/recipes/{id}/comments を読む。札があれば Authorization を付ける・なければ付けない。
 //                           読めない・通信切れ・時間切れは、欄の中に COMMENTS_LOAD_FAIL と、名前が MINE_RETRY のボタン。
 //                           一覧の 404 は、欄の中身を COMMENTS_RECIPE_GONE（data-testid="comments-gone"）に置きかえる。
-//   comment-{id}            1 行（コメントの番号）。作者の表示名（文字だけ。3-6 まではリンクにしない＝S19）・日時・本文を含む。
-//   comment-author-{id}     作者の表示名（UserText。<a> にしない）
+//   comment-{id}            1 行（コメントの番号）。作者の表示名（3-6 でユーザーの画面へのリンクにした＝S19 の済み）・日時・本文を含む。
+//   comment-author-{id}     作者の表示名（author.id の形が合えば /users/{id} への <a>。外れていれば UserText の文字だけ）
 //   comment-date-{id}       日時（端末の時刻で YYYY-MM-DD HH:MM。format.ts の localDateTime。S29）
 //   comment-body-{id}       本文（共通の部品 UserText＝white-space: pre-wrap・overflow-wrap: anywhere）
 //   comments-more           「もっと見る」（名前は MINE_MORE）。nextBefore が null なら出さない。読んでいる間・先頭から読み直している間は aria-disabled="true"。
