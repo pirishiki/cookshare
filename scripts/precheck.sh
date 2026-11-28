@@ -57,7 +57,9 @@ run() {
 run "check-docs" bash scripts/check-docs.sh
 run "gofmt" bash scripts/check-gofmt.sh
 run "go vet" bash -c 'cd backend && go vet ./...'
-run "go test" bash -c 'cd backend && go test -count=1 ./...'
+# 手元（Windows）の go test は 8〜11 分かかり、既定の時間切れ 10 分に当たることがある（2026-11-29、3-6 のテストを足したあと 640 秒で止まった。
+# CI の Linux では約 1.5 分）。手元だけ上限を 20 分にする（CI の go test はそのまま。遅いテストを隠すためではなく、止まったのか遅いだけかを分けるため）
+run "go test" bash -c 'cd backend && go test -count=1 -timeout 20m ./...'
 run "npm run lint" bash -c "cd frontend && ${npm_cmd} run lint"
 run "npm run build" bash -c "cd frontend && ${npm_cmd} run build"
 run "vitest" bash -c "cd frontend && ${npx_cmd} vitest run --pool=vmThreads"
