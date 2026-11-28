@@ -141,7 +141,10 @@ func TestCallerGone_OtherWriteRoutesAre401(t *testing.T) {
 				t.Fatalf("%s が runBeforeTxHook(%q) を呼んでいない", s.name, s.hook)
 			}
 			assertErr(t, rec, 401, "unauthorized")
-			// A を指す行は 1 行も残らない（消えた人の行を作らない）
+			// A を指す行は 1 行も残らない（消えた人の行を作らない）。
+			// 注意（最初のレビューの S4）：外部キーのある表（recipes・cooks・tips・tip_thanks・idempotency_keys）は、人を消すと CASCADE で消え、
+			// あとから入れようとしても外部キーで失敗するので、この確かめは実装がまちがっていてもほぼ通る（念のための守り）。
+			// 実装のまちがいを捕まえるのは、上の 401 の確かめと、下の write_log・post_log（外部キーがない）の前後の数の比べ
 			for _, q := range []string{
 				"SELECT COUNT(*) FROM recipes WHERE user_id = ?",
 				"SELECT COUNT(*) FROM cooks WHERE user_id = ?",

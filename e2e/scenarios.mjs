@@ -869,7 +869,8 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
           }
         }
       }
-      // ---- SC127（3-6。docs/screen-design-stage3.md 6 節の SC127）：ユーザーの画面（押したフォロー・自分自身の画面）・人の一覧・作者の名前のリンクを、
+      // ---- SC127（3-6。docs/screen-design-stage3.md 6 節の SC127）：ユーザーの画面（押したフォロー・自分自身の画面・帯・確認中・数の一言・見つかりません）・
+      //      人の一覧（続きの失敗をふくむ）を（作者の名前のリンクは、詳細・コメントの画面を測る SC123 などの中で測られる）、
       //      暗い色・360px・文字 100%／150%／200% で。横スクロールなし・コントラスト 4.5 以上・ボタンとリンク 44px 以上・
       //      押したフォローが色以外（「✓ フォロー中」の字・太字）でも分かり、✓ が 2 つにならない
       {
@@ -914,6 +915,53 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
             await shot(page, `s14-sc127-self-${tag}`)
           } catch (e) { log(`${T} SC127 文字 ${scale} ユーザーの画面・人の一覧 実行`, false, String(e).slice(0, 300)) }
           await ctx.close()
+          // 一言・帯・画面の置きかえの場面（2026-11-29、最初のレビューの R5：暗い色の全場面）。サーバーの動きは Go のテストで確かめ済みなので、
+          // 返事を差しかえて（page.route）見た目だけを測る。「確認中」は、同じ画面のまま別の人になる道（製品にない道）でしか出ないので測らない
+          const scenes = [
+            { name: '429 の帯', put: { status: 429, body: { code: 'collection_limit', detail: 'フォローできるのは 500 人までです。いらないフォローを外してから、もう一度フォローしてください' } }, wait: '[role="alert"]' },
+            { name: '結果が分からない帯', put: 'abort', wait: '[role="alert"]' },
+            { name: '数を更新できませんでした', reread: 'abort', wait: '.mine-count-note' },
+            { name: 'このユーザーは見つかりません', put: { status: 404, body: { code: 'not_found', detail: '見つかりません' } }, wait: 'p[tabindex="-1"]' },
+          ]
+          for (const sc of scenes) {
+            const { ctx: c2, page: p2 } = await newCtx(SCHEME)
+            try {
+              await loginUi(p2, owner.email)
+              const target = await register(`sc127s${scenes.indexOf(sc)}t${tag}`) // owner がまだフォローしていない相手（押すと PUT）
+              await p2.goto(`${WEB}/users/${target.id}`)
+              await p2.locator('button[aria-label="フォロー"]').waitFor({ timeout: 8000 })
+              if (sc.put) {
+                await p2.route(`**/api/users/${target.id}/follow`, (route) =>
+                  sc.put === 'abort' ? route.abort() : route.fulfill({ status: sc.put.status, contentType: 'application/json', body: JSON.stringify(sc.put.body) }))
+              }
+              if (sc.reread) await p2.route(`**/api/users/${target.id}`, (route) => (route.request().method() === 'GET' ? route.abort() : route.continue()))
+              await p2.locator('button[aria-label="フォロー"]').click()
+              await p2.locator(sc.wait).first().waitFor({ timeout: 8000 })
+              await big(p2)
+              await measure(p2, `SC127 文字 ${scale} ユーザーの画面の${sc.name}`)
+              await shot(p2, `s14-sc127-scene${scenes.indexOf(sc)}-${tag}`)
+            } catch (e) { log(`${T} SC127 文字 ${scale} ${sc.name} 実行`, false, String(e).slice(0, 300)) }
+            await c2.close()
+          }
+          // 人の一覧の続きの失敗（1 ページ目は本物の 2 人に、続きがある印を足して返し、続きの読み込みを通信切れにする）
+          {
+            const { ctx: c3, page: p3 } = await newCtx(SCHEME)
+            try {
+              await p3.route(`**/api/users/${followed.id}/followers*`, async (route) => {
+                if (route.request().url().includes('before=')) return route.abort()
+                const res = await route.fetch()
+                const body = await res.json()
+                return route.fulfill({ response: res, body: JSON.stringify({ ...body, nextBefore: '1764000000-1' }) })
+              })
+              await p3.goto(`${WEB}/users/${followed.id}/followers`)
+              await p3.getByRole('button', { name: 'もっと見る' }).click()
+              await p3.getByText('つづきを読み込めませんでした').waitFor({ timeout: 8000 })
+              await big(p3)
+              await measure(p3, `SC127 文字 ${scale} 人の一覧の続きの失敗`)
+              await shot(p3, `s14-sc127-more-fail-${tag}`)
+            } catch (e) { log(`${T} SC127 文字 ${scale} 人の一覧の続きの失敗 実行`, false, String(e).slice(0, 300)) }
+            await c3.close()
+          }
         }
       }
     }

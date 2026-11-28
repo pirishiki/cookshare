@@ -2,7 +2,8 @@
 // ユーザーの画面（/users/:id。第 3 段階 3-6）。決まりの本体は docs/screen-design-social.md の 3 節「ユーザーの画面・フォロー（3-6）」と
 // 「3-6 の画面の細部」（G8〜G12）。文言は followText.ts、付け外しと数の読み直しは mineToggle.ts（種類 follow）に任せ、ここは読み込みと見せ方だけ。
 // ログインなしでも読める（F1）。ログイン中は札を付けて読む（followedByMe のため）。
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { focusLost, focusQuietly } from '../focus'
 import { RouterLink, useRoute } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, RefreshUnavailableError, SessionExpiredError } from '../session'
@@ -33,6 +34,8 @@ const user = ref<{ id: number; displayName: string; followers: unknown; followin
 const readAs = ref<number | null>(null)
 /** フォローのボタンの状態（自分自身の画面・ログインなしの「自分」判定ができないときも作る。自分自身なら null） */
 const toggle = shallowRef<MineToggleState | null>(null)
+/** 「このユーザーは見つかりません」の文（404 で画面を替えたときの印の行き先） */
+const goneBox = ref<HTMLElement | null>(null)
 /** 人が変わったあとの読み直しの最中か（ボタンを「確認中」にして押せなくする） */
 const checking = ref(false)
 
@@ -64,6 +67,9 @@ async function load(keep = false) {
     disposeToggle()
     phase.value = 'loading'
   } else if (me() !== null) checking.value = true // ログアウトして人がいなくなったときは確認中にしない（押すとログイン画面へ。G10）
+  // ログアウトのあとの読み直しで残す部品と、その読み直しの台帳の番号（失敗したときも catch で使う。G13・G15）
+  let keptToggle: MineToggleState | null = null
+  let countSeq = 0
   try {
     await cs.session.whenReady()
     if (!alive || id !== loadId) return
@@ -72,8 +78,8 @@ async function load(keep = false) {
     // 付け外しの最初の状態のための番号（GET を送る直前。このあとに終わった付け外しの結果は、この GET の中身より正しい。judgeToggleStart）
     const loadedAt = toggleStamp(cs)
     // 人がいなくなったあとの読み直しで、いまの部品を残すときに数を入れるための番号（送る直前に取る。送った順の決まりは toggleCount.ts）
-    const keptToggle = keep && viewerId === null ? toggle.value : null
-    const countSeq = keptToggle ? keptToggle.stampCount() : 0
+    keptToggle = keep && viewerId === null ? toggle.value : null
+    countSeq = keptToggle ? keptToggle.stampCount() : 0
     let readBy = viewerId
     let data: UserReply
     try {
@@ -118,11 +124,23 @@ async function load(keep = false) {
       })
     }
     phase.value = 'ready'
+    // 読んでいる間に別の人になっていた（watch(me) は読み込みの最中だったので読み直していない）：いまの人でもう一度読む
+    // （「確認中」のまま止めない。最初のレビューの R1）。いまの人がいない（ログアウト）は、札なしで読んだ中身のままでよい
+    if (me() !== null && me() !== readAs.value) queueMicrotask(() => void load(true))
   } catch (e) {
     if (!alive || id !== loadId || wanted !== idParam.value) return
+    const gone = e instanceof ApiError && e.status === 404
+    if (keptToggle && toggle.value === keptToggle) {
+      // ログアウトのあとの読み直しが失敗（G15）：画面は替えず、数は前のまま「数を更新できませんでした」（台帳の決まり。あとの成功で消える）。
+      // 相手がいない（404）ときだけ、画面を「このユーザーは見つかりません」に替える（F9）
+      readAs.value = null
+      if (gone) phase.value = 'notfound'
+      else keptToggle.failCount(countSeq)
+      return
+    }
     if (keep) {
-      // 人が変わったあとの読み直しが失敗：ボタンは「確認中」のまま（前の人の状態を出さない）。もう一度読むで直せる
-      phase.value = e instanceof ApiError && e.status === 404 ? 'notfound' : 'error'
+      // 別の人に変わったあとの読み直しが失敗：前の人の状態を出さないよう、読み込みの失敗の画面にする（「もう一度読む」で直せる）
+      phase.value = gone ? 'notfound' : 'error'
       disposeToggle()
       return
     }
@@ -145,8 +163,13 @@ watch(me, (now) => {
 // （204 がいまの画面に届けば必ず数を読み直す＝countStep）を、♡ と同じに保つため。画面にはボタンも数も出さないので、届いても見た目は変わらない
 watch(
   () => toggle.value?.gone ?? false,
-  (gone) => {
-    if (gone) phase.value = 'notfound'
+  async (gone) => {
+    if (!gone) return
+    phase.value = 'notfound'
+    // 押したボタンは画面ごと消えるので、印が行き場を失っていたら（body・消えた要素）、「このユーザーは見つかりません」の文へ移す
+    // （読み上げで「押しても何も起きない」にしない。最初のレビューの R4・チェックリスト C3）。ほかの場所にあれば奪わない
+    await nextTick()
+    if (focusLost()) focusQuietly(goneBox.value)
   },
 )
 
@@ -169,7 +192,7 @@ const followingN = computed(() => (user.value && isCount(user.value.following) ?
   <section class="user-page">
     <p v-if="phase === 'loading'">{{ LOADING }}</p>
     <!-- 相手がいない：帯ではなく、画面ごとこの文に替える（F9。数とボタンは出さない） -->
-    <p v-else-if="phase === 'notfound'">{{ USER_GONE }}</p>
+    <p v-else-if="phase === 'notfound'" ref="goneBox" tabindex="-1">{{ USER_GONE }}</p>
     <div v-else-if="phase === 'error'" class="banner banner-error" role="alert">
       {{ USER_LOAD_FAIL }}
       <button type="button" class="btn" @click="load()">{{ MINE_RETRY }}</button>

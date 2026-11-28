@@ -299,7 +299,6 @@ export function createMineToggle(o: MineToggleOptions) {
     if (e instanceof ApiError && e.status === 404) {
       // レシピ・相手が消えた（開いたままの古い画面）：「付いていない」に落ち着かせる（送り直さない）
       override.value = { user, on: false }
-      // フォローは、いまの画面なら画面ごと「このユーザーは見つかりません」に替える（F9）。離れたあとは移った先に一言
       // フォローは、帯の文が「このユーザーは見つかりません」になったことを合図に、持ち主が画面ごと替える（下の gone。F9）。離れたあとは移った先に一言
       tell(texts.gone, texts.left('gone', title))
       return
@@ -325,6 +324,12 @@ export function createMineToggle(o: MineToggleOptions) {
     ledger.learn(seq, n)
     ledgerVersion.value++
   }
+  /** 持ち主が自分で読み直した数が、読めなかった（通信切れ・時間切れ・読めない返事）。台帳の決まりで「数を更新できませんでした」を出す（G15） */
+  function failCount(seq: number) {
+    if (!ledger || seq === 0) return
+    ledger.fail(seq)
+    ledgerVersion.value++
+  }
 
   /** 持ち主が外れる（別のレシピへ移る・画面を離れる）。以後の返事は、移った先への一言だけにする */
   function dispose() {
@@ -338,6 +343,6 @@ export function createMineToggle(o: MineToggleOptions) {
    */
   const gone = computed(() => kind === 'follow' && (goneScreen.value || band.value === texts.gone))
 
-  return reactive({ pressed, sending: isSending, band, count, countNote, gone, press, dispose, stampCount, learnCount })
+  return reactive({ pressed, sending: isSending, band, count, countNote, gone, press, dispose, stampCount, learnCount, failCount })
 }
 export type MineToggle = ReturnType<typeof createMineToggle>

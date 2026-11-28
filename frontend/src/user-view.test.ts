@@ -263,6 +263,36 @@ describe('SC124：:id が変わる（/users/1 → /users/2）', () => {
   })
 })
 
+describe('SC124：404 で画面を替えたときの印（フォーカス。最初のレビューの R4・C3）', () => {
+  it('押したボタンが 404 で消えたら、印は「このユーザーは見つかりません」の文へ移る（body に落とさない＝読み上げで「押しても何も起きない」にしない）', async () => {
+    const w = await openFollow({ init: 'off', others: 1 })
+    const btn = needFollowBtn(w.ctx)
+    btn.focus()
+    expect(document.activeElement, '前提：押すボタンに印がある').toBe(btn)
+    w.api.removeUserBehindTheScenes(w.t)
+    click(btn)
+    await settle(12)
+    expect(showsGone(w.ctx), '前提：画面が替わった').toBe(true)
+    expect(squash(document.activeElement?.textContent ?? ''), '印の行き先').toBe(squash(USER_GONE))
+  })
+})
+
+describe('SC124：開いた読み込みの最中に人が変わる（最初のレビューの R1）', () => {
+  it('最初の読み込みの返事が届く前に別の人になっても、「確認中」のまま止まらない（いまの人でもう一度読み、その人の状態で出す）', async () => {
+    const w = followWorld()
+    w.api.seedFollow(w.me, w.t) // 前の人は押している
+    const gate = w.api.hold(isUserGet(w.t.id))
+    const ctx = await mountAt(userUrl(w.t), { api: w.api, user: w.me })
+    expect(gate.pending, '前提：最初の読み込みが止まっている').toBe(1)
+    await loginInPlace(ctx, w.third)
+    gate.releaseAll()
+    await settle(20)
+    expect(showsChecking(ctx), '確認中のまま止まらない').toBe(false)
+    expect(isDisabled(needFollowBtn(ctx)), '押せる').toBe(false)
+    expect(isFollowPressed(ctx), 'いまの人（third）は押していない').toBe(false)
+  })
+})
+
 describe('SC124：人が変わった直後の「確認中」と読み直し（G10）', () => {
   it('同じ画面のまま別の人になった（人が変わった）：読み直しが届くまで、ボタンは「確認中」で押せず（aria-disabled）、前の人の「押している」を出さない。届いたら新しい人の状態で出る', async () => {
     const w = await openFollow({ init: 'on', others: 1, thirdHas: false })
