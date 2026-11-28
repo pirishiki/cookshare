@@ -129,22 +129,114 @@ func hookNamesInSource(t *testing.T) (names map[string]bool, unreadable []string
 	return names, unreadable
 }
 
-// stringLiteralsIn は、テストのファイルの中の文字の値を全部集める
-func stringLiteralsIn(t *testing.T, file string) map[string]bool {
+// cgTableTypes は、呼ぶ人が途中で消えるテストの表の行の型（2 つ目の値が差しこみ口の名前）。caller_gone_test.go の cgSpot・follow_test.go の FL11 の spot
+var cgTableTypes = map[string]bool{"cgSpot": true, "spot": true}
+
+// coveredHooksIn は、テストのファイルが本当に差しこみ口として使う名前だけを集める（再レビュー 3 回目の指摘 2・G25：ファイルの中のどこかの
+// 文字の値と比べると、JSON のキーなど別の所の同じ字で偽の合格になったため）。読むのは次の 3 つだけ：
+//   - 表の行（[]cgSpot{…}・[]spot{…}）の 2 つ目の値（文字の値か、同じパッケージの文字の定数）
+//   - op == "…" の比べ（差しこみ口の関数の中の書き方）
+//   - 変数 cgLoginHooks の値
+func coveredHooksIn(t *testing.T, files []string) map[string]bool {
 	t.Helper()
-	af, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
-	if err != nil {
-		t.Fatalf("%s を読めない：%v", file, err)
+	fset := token.NewFileSet()
+	var parsed []*ast.File
+	consts := map[string]string{}
+	for _, f := range files {
+		af, err := parser.ParseFile(fset, f, nil, 0)
+		if err != nil {
+			t.Fatalf("%s を読めない：%v", f, err)
+		}
+		parsed = append(parsed, af)
 	}
-	out := map[string]bool{}
-	ast.Inspect(af, func(n ast.Node) bool {
-		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-			if s, err := strconv.Unquote(lit.Value); err == nil {
-				out[s] = true
+	// 同じパッケージのテストのファイルの文字の定数（flHookPut など）
+	all, _ := filepath.Glob("*_test.go")
+	for _, f := range all {
+		af, err := parser.ParseFile(fset, f, nil, 0)
+		if err != nil {
+			t.Fatalf("%s を読めない：%v", f, err)
+		}
+		for _, d := range af.Decls {
+			gd, ok := d.(*ast.GenDecl)
+			if !ok || gd.Tok != token.CONST {
+				continue
+			}
+			for _, sp := range gd.Specs {
+				vs := sp.(*ast.ValueSpec)
+				for i, n := range vs.Names {
+					if i < len(vs.Values) {
+						if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+							if s, err := strconv.Unquote(lit.Value); err == nil {
+								consts[n.Name] = s
+							}
+						}
+					}
+				}
 			}
 		}
-		return true
-	})
+	}
+	str := func(e ast.Expr) (string, bool) {
+		switch v := e.(type) {
+		case *ast.BasicLit:
+			if v.Kind != token.STRING {
+				return "", false
+			}
+			s, err := strconv.Unquote(v.Value)
+			return s, err == nil
+		case *ast.Ident:
+			s, ok := consts[v.Name]
+			return s, ok
+		}
+		return "", false
+	}
+	out := map[string]bool{}
+	for _, af := range parsed {
+		ast.Inspect(af, func(n ast.Node) bool {
+			switch v := n.(type) {
+			case *ast.CompositeLit:
+				at, ok := v.Type.(*ast.ArrayType)
+				if !ok {
+					return true
+				}
+				elt, ok := at.Elt.(*ast.Ident)
+				if !ok || !cgTableTypes[elt.Name] {
+					return true
+				}
+				for _, row := range v.Elts {
+					cl, ok := row.(*ast.CompositeLit)
+					if !ok || len(cl.Elts) < 2 {
+						t.Errorf("%s：%s の表の行が読めない形", fset.Position(row.Pos()), elt.Name)
+						continue
+					}
+					if s, ok := str(cl.Elts[1]); ok {
+						out[s] = true
+					} else {
+						t.Errorf("%s：%s の表の行の差しこみ口の名前が、文字の値でも文字の定数でもない", fset.Position(cl.Elts[1].Pos()), elt.Name)
+					}
+				}
+			case *ast.BinaryExpr:
+				if x, ok := v.X.(*ast.Ident); ok && v.Op == token.EQL && x.Name == "op" {
+					if s, ok := str(v.Y); ok {
+						out[s] = true
+					}
+				}
+			case *ast.ValueSpec:
+				for i, nm := range v.Names {
+					if nm.Name != "cgLoginHooks" || i >= len(v.Values) {
+						continue
+					}
+					if cl, ok := v.Values[i].(*ast.CompositeLit); ok {
+						for _, e := range cl.Elts {
+							if s, ok := str(e); ok {
+								out[s] = true
+							}
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
 	return out
 }
 
@@ -157,12 +249,7 @@ func TestCallerGone_EveryHookIsCovered(t *testing.T) {
 	if len(hooks) != 25 {
 		t.Errorf("差しこみ口の名前が %d 個（期待 25）：%v", len(hooks), cgSortedNames(hooks))
 	}
-	covered := map[string]bool{}
-	for _, f := range cgCoverageFiles {
-		for s := range stringLiteralsIn(t, f) {
-			covered[s] = true
-		}
-	}
+	covered := coveredHooksIn(t, cgCoverageFiles)
 	if p := cgCoverageProblems(hooks, covered, cgNotApplicable); len(p) > 0 {
 		t.Errorf("呼ぶ人が途中で消えるテスト（%v）の網羅：%v", cgCoverageFiles, p)
 	}

@@ -154,7 +154,7 @@ function reloadFromTop(): Promise<void> | undefined {
 watch(
   [idParam, () => props.kind],
   () => {
-    actionTicket = null // :id・種類が変わった：前の画面で押した控えは持ち越さない（再レビュー 3 回目の指摘 4）
+    actionTicket = null // :id・種類が変わった：前の画面で押した控え（まだ終わっていない操作のものも）は持ち越さない（再レビュー 3 回目の指摘 4）
     void loadHead(true)
   },
   { immediate: true },

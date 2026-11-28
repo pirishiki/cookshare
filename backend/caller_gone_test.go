@@ -224,8 +224,11 @@ func TestCallerGone_PhotoDeleteIs401(t *testing.T) {
 
 // ログイン（最初のレビューの R6・分かれ道 G17）：パスワードを確かめたあと、札を出す前に利用者が（手で）消された。
 // 利用者を読み直す前（login）・札の行を入れる前（login-token）のどちらでも、401 bad_credentials（前は 500）。札の行は残らない
+// cgLoginHooks は、ログインの差しこみ口（網羅の検査 caller_gone_coverage_test.go が、この名前の変数を読む）
+var cgLoginHooks = []string{"login", "login-token"}
+
 func TestCallerGone_LoginIs401(t *testing.T) {
-	for _, hook := range []string{"login", "login-token"} {
+	for _, hook := range cgLoginHooks {
 		t.Run(hook, func(t *testing.T) {
 			// 対：消さなければ 200
 			ok := newFlEnv(t)
