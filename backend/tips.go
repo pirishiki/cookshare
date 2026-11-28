@@ -148,6 +148,10 @@ func (a *App) changeThanks(tipID, userID int64, put bool) (thanksOutcome, error)
 		return 0, err
 	}
 	defer tx.Rollback()
+	// 呼ぶ人が途中で消えたら 401（付けるのは外部キーの失敗の 500、外すのは何もしない 204 になるため。F8・G7）
+	if err := checkCaller(tx, userID); err != nil {
+		return 0, err
+	}
 
 	var author int64
 	err = tx.QueryRow("SELECT user_id FROM tips WHERE id = ?", tipID).Scan(&author)
@@ -204,7 +208,16 @@ func (a *App) deleteCookTip(w http.ResponseWriter, r *http.Request, cookID int64
 // 本人の記録かは、DELETE の条件の中の副問い合わせで確かめる（1 つの文なので、確かめてから消すまでの間に別の操作が入らない）
 func (a *App) removeCookTip(cookID, userID int64) (found bool, err error) {
 	a.runBeforeTxHook("tip-delete")
-	res, err := a.store.db.Exec(`DELETE FROM tips WHERE cook_id = ?
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	// 呼ぶ人が途中で消えたら 401（消えた人の記録とコツは一緒に消えているので、確かめないと 404 に見える。F8・G7）
+	if err := checkCaller(tx, userID); err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`DELETE FROM tips WHERE cook_id = ?
 		AND EXISTS (SELECT 1 FROM cooks WHERE id = ? AND user_id = ?)`, cookID, cookID, userID)
 	if err != nil {
 		return false, err
@@ -213,7 +226,7 @@ func (a *App) removeCookTip(cookID, userID int64) (found bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	return n > 0, nil
+	return n > 0, tx.Commit()
 }
 
 // ---------------------------------------------------------------------------

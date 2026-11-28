@@ -310,6 +310,9 @@ func routeOf(path string) string {
 		"/api/me/revenge-waiting", "/api/me/staples", "/api/me/wants", "/api/me/favorites":
 		return path
 	}
+	if name := userRouteName(path); name != "" {
+		return name // /api/users/{id}・/follow・/followers・/following（3-6）
+	}
 	if id, ok := recipeCommentsID(path); ok && id != 0 {
 		return routeRecipeComments
 	}

@@ -153,6 +153,9 @@ func (a *App) addMark(k *markKind, userID, recipeID int64) (markOutcome, error) 
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 札の確認のあとに消えた人は 401（F8。確かめないと外部キーの失敗で 500）
+		return 0, err
+	}
 
 	var one int
 	err = tx.QueryRow("SELECT 1 FROM recipes WHERE id = ?", recipeID).Scan(&one)

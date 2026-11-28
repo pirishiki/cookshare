@@ -366,7 +366,7 @@ func TestHeldLogs_FlushOnPanicAndOnce(t *testing.T) {
 }
 
 // 読むソースの数。**ちょうど**で比べる（ファイルを読み落とす形を止める）。足したり減らしたりしたら、数を直す
-const chWantFiles = 27
+const chWantFiles = 28
 
 // 接続を持つと判定した関数の名前（「ファイル:名前」）。**名前で 1 つずつ**比べる（件数だけだと、増えた分と減った分が打ち消す。O1）。
 // 接続を持つ関数を足し引き・改名したら、ここを直す（落ちたときの出力に、ちがう名前が出る）
@@ -387,6 +387,7 @@ var chWantHolders = []string{
 	"auth.go:(*App).recordFailure",
 	"cooks.go:(*App).insertCook",
 	"cooks.go:(*App).readMyCooks",
+	"cooks.go:(*App).removeOwnCook",
 	"cooks.go:(*App).replaceTip",
 	"cooks.go:checkWriteRate",
 	"cooks.go:countCookers",
@@ -394,6 +395,10 @@ var chWantHolders = []string{
 	"cooks.go:isFirstGood",
 	"cooks.go:loadCook",
 	"cooks.go:loadExistingCookFrom",
+	"follow.go:(*App).changeFollow",
+	"follow.go:(*App).readFollowPage",
+	"follow.go:(*App).readUserProfile",
+	"handler.go:checkCaller",
 	"limits.go:checkPostLimits",
 	"limits.go:checkRecipeCount",
 	"limits.go:checkSignupLimits",
@@ -435,6 +440,7 @@ var chWantHolders = []string{
 	"tips.go:(*App).changeThanks",
 	"tips.go:(*App).readReceived",
 	"tips.go:(*App).readTips",
+	"tips.go:(*App).removeCookTip",
 	// CH_HOLDERS_END
 }
 

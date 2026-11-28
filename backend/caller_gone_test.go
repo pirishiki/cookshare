@@ -90,6 +90,11 @@ func TestCallerGone_OtherWriteRoutesAre401(t *testing.T) {
 			// 札の確認のあと・保存の前に A を消す
 			e := newFlEnv(t)
 			send = s.setup(t, e)
+			// write_log・post_log は外部キーを持たない（消しても減らない速さの記録）ので、準備で書いた行は人を消しても残る。
+			// 送る前の数を取り、新しい行が増えないことを比べる
+			const writeLogQ = "SELECT COUNT(*) FROM write_log WHERE user_id = ?"
+			const postLogQ = "SELECT COUNT(*) FROM post_log WHERE user_id = ?"
+			writeBefore, postBefore := e.count(t, writeLogQ, e.a.id), e.count(t, postLogQ, e.a.id)
 			var fired atomic.Bool
 			e.app.beforeTxHook = func(op string) {
 				if op == s.hook && fired.CompareAndSwap(false, true) {
@@ -108,12 +113,17 @@ func TestCallerGone_OtherWriteRoutesAre401(t *testing.T) {
 				"SELECT COUNT(*) FROM cooks WHERE user_id = ?",
 				"SELECT COUNT(*) FROM tips WHERE user_id = ?",
 				"SELECT COUNT(*) FROM tip_thanks WHERE user_id = ?",
-				"SELECT COUNT(*) FROM write_log WHERE user_id = ?",
 				"SELECT COUNT(*) FROM idempotency_keys WHERE user_id = ?",
 			} {
 				if n := e.count(t, q, e.a.id); n != 0 {
 					t.Errorf("A が消えたのに行が残る（%s = %d）", q, n)
 				}
+			}
+			if n := e.count(t, writeLogQ, e.a.id); n != writeBefore {
+				t.Errorf("write_log が %d → %d 行（消えた人の記録を足した）", writeBefore, n)
+			}
+			if n := e.count(t, postLogQ, e.a.id); n != postBefore {
+				t.Errorf("post_log が %d → %d 行（消えた人の記録を足した）", postBefore, n)
 			}
 		})
 	}

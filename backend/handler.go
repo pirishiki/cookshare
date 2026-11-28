@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"hash/fnv"
@@ -230,6 +231,9 @@ func (a *App) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/api/me/favorites":
 		// 自分のお気に入り（形は定番・作りたいと同じ。mine.go）
 		a.only(w, r, http.MethodGet, func(w http.ResponseWriter, r *http.Request) { a.listMarked(w, r, markFavorite) })
+	case strings.HasPrefix(path, "/api/users/"):
+		// フォロー（3-6。follow.go）：/api/users/{id}・/follow・/followers・/following。ない道・読めない番号は、メソッドと札のあるなしによらず 404（F3）
+		a.handleUserRoute(w, r)
 	case strings.HasPrefix(path, "/api/comments/"):
 		// コメントを消す：DELETE /api/comments/{id}（social.go）。ほかの下の道・読めない番号は、メソッドによらず 404
 		a.handleCommentRoute(w, r)
@@ -386,8 +390,31 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // 札を確かめている途中の失敗も 500 にする（401 にすると、画面が札を捨ててしまうため）。
 // err には送られた値は入らない（DB には値を「?」の引数で渡しているので、DB のエラー文に値は載らない）
 func serverError(w http.ResponseWriter, what string, err error) {
+	// 呼ぶ人が途中で消えた（札の確認のあと、保存のトランザクションの中で見つけた。checkCaller）は、DB の失敗ではないので 500 にしない。
+	// 札の人がいないのと同じ 401 にする（docs/api-design-stage3.md の 7 節の F8 と、分かれ道 G7）。
+	// 書く道の関数は、この合図をエラーとして返し、呼び出し元はいつもどおり serverError に渡す（道ごとに書き分けると、書き忘れが出るため）
+	if errors.Is(err, errCallerGone) {
+		reqLogger(w).Info("呼ぶ人が途中で消えた", "what", what)
+		writeError(w, http.StatusUnauthorized, "unauthorized", textRelogin, nil)
+		return
+	}
 	reqLogger(w).Error(what, "err", err) // JSON の handler は error を Error() の文字で出す（nil でも落ちない）
 	writeError(w, http.StatusInternalServerError, "server_error", textServer, nil)
+}
+
+// errCallerGone は、札の確認のあと、保存のトランザクションの中で、呼ぶ人がもういなかったことの合図（serverError が 401 にする）
+var errCallerGone = errors.New("呼ぶ人が途中で消えた")
+
+// checkCaller は、書く道のトランザクションの最初に、呼ぶ人がまだいるかを確かめる。いなければ errCallerGone を返す。
+// トランザクションの中で確かめるので、確かめてから書くまでの間に消えることはない（接続は 1 本。消すのも同じ接続で順番になる）。
+// 先に確かめないと、その人の番号を付けた行が外部キーの失敗（500）になるか、持ち物が一緒に消えて 404 になる（F8・G7）
+func checkCaller(q queryer, userID int64) error {
+	var one int
+	err := q.QueryRow("SELECT 1 FROM users WHERE id = ?", userID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errCallerGone
+	}
+	return err
 }
 
 // readBody は、本文をまるごと読む（64KB まで）。

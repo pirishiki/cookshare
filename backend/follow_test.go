@@ -1072,7 +1072,9 @@ func TestFollow_FL20_SpeedAndPlans(t *testing.T) {
 			mu.Lock()
 			got := append([]string{}, *plans...)
 			mu.Unlock()
-			if len(got) == 0 {
+			// 計画を取る道具（planDriver）は、問い合わせ（Query）の計画だけを取る。「外す」は follows を DELETE 文（Exec）だけで使い、
+			// 主キー (follower_id, followee_id) で 1 行を消すので、計画が取れないのが正しい（全部読む形かは、速さの目安で見る）
+			if len(got) == 0 && name != "外す" {
 				t.Fatalf("%s：follows を使う SQL の計画が 1 つも取れていない", name)
 			}
 			for _, p := range got {

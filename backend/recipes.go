@@ -529,6 +529,9 @@ func (a *App) insertRecipe(userID int64, key string, c cleanRecipe, arr *arrange
 		return insertResult{}, err
 	}
 	defer tx.Rollback() // コミットしたあとは何も起きない。途中で失敗したら、全部なかったことになる
+	if err := checkCaller(tx, userID); err != nil { // 札の確認のあとに消えた人は 401（F8・G7。番号札より先）
+		return insertResult{}, err
+	}
 
 	// トランザクションの中で、もう一度キーを確かめる（接続が 1 本なので、同時の送信はここで順番になる）。
 	// 中では tx だけを使う（db を使うと、接続の順番待ちで止まる）。
@@ -789,6 +792,9 @@ func (a *App) saveEdit(id, userID, version int64, c cleanRecipe) (changeResult, 
 		return 0, recipeJSON{}, err
 	}
 	defer tx.Rollback() // コミットしたあとは何も起きない。途中で失敗したら、全部なかったことになる
+	if err := checkCaller(tx, userID); err != nil { // 消えた人のレシピは一緒に消えて 404 に見えるので、先に 401 にする（F8・G7）
+		return 0, recipeJSON{}, err
+	}
 
 	// 中では tx だけを使う（接続が 1 本なので、db を使うと、自分の終わりを待って止まる）
 	res, err := tx.Exec(
@@ -886,6 +892,9 @@ func (a *App) removeRecipe(id, userID int64) (changeResult, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 消えた人は 401（F8・G7）
+		return 0, err
+	}
 
 	owner, found, err := recipeOwner(tx, id)
 	switch {

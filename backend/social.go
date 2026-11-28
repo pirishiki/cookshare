@@ -302,6 +302,9 @@ func (a *App) insertComment(userID int64, key string, recipeID int64, body strin
 		return commentOutcome{}, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 札の確認のあとに消えた人は 401（F8）
+		return commentOutcome{}, err
+	}
 
 	if key != "" {
 		out, done, err := findDoneComment(tx, userID, recipeID, key)

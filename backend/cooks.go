@@ -422,6 +422,9 @@ func (a *App) insertCook(userID int64, key string, recipeID int64, req cookReque
 		return cookOutcome{}, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 札の確認のあとに消えた人は 401（F8）
+		return cookOutcome{}, err
+	}
 
 	if key != "" {
 		var prev int64
@@ -562,14 +565,9 @@ func (a *App) deleteCook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.runBeforeTxHook("cook-delete")
-	res, err := a.store.db.Exec("DELETE FROM cooks WHERE id = ? AND user_id = ?", id, user.ID)
+	n, err := a.removeOwnCook(id, user.ID)
 	if err != nil {
-		serverError(w, "記録の削除に失敗", err)
-		return
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		serverError(w, "記録の削除に失敗", err)
+		serverError(w, "記録の削除に失敗", err) // 呼ぶ人が途中で消えたときは、serverError が 401 にする（F8・G7）
 		return
 	}
 	if n == 0 {
@@ -577,6 +575,28 @@ func (a *App) deleteCook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// removeOwnCook は、本人の記録を消し、消した行の数を返す（0 なら、ない・他人の記録）。
+// 呼ぶ人がまだいるかの確認と削除を、1 つのトランザクションで行う（消えた人の記録は一緒に消えているので、確かめないと 404 に見える。F8・G7）
+func (a *App) removeOwnCook(id, userID int64) (int64, error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec("DELETE FROM cooks WHERE id = ? AND user_id = ?", id, userID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
 }
 
 // ---------------------------------------------------------------------------
@@ -663,6 +683,9 @@ func (a *App) replaceTip(userID, cookID int64, tip string, fields map[string]str
 		return tipPutOutcome{}, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 消えた人の記録は一緒に消えて 404 に見えるので、先に 401（F8・G7）
+		return tipPutOutcome{}, err
+	}
 
 	var recipeID int64
 	var result string

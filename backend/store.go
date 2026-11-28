@@ -222,6 +222,16 @@ const (
 	comment_id INTEGER NOT NULL,
 	PRIMARY KEY (user_id, key)
 )`
+	// フォロー（3-6。docs/api-design-stage3.md の 2 節・7 節）。1 人 1 回を複合の主キーで守る（2 回押し・2 つのタブでも 1 行）。
+	// 自分自身は CHECK で入らない（API を通さず入れても失敗する）。番号（id）は持たない（戻しで番号を進める表に入らない。12 節）。
+	// どちらの人が消えても行が消える（9 節。数はそのつど数えるので、自動で正しくなる）
+	followsTable = `CREATE TABLE IF NOT EXISTS follows (
+	follower_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	followee_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	created_at  TEXT NOT NULL,
+	PRIMARY KEY (follower_id, followee_id),
+	CHECK (follower_id <> followee_id)
+)`
 	// 写真（3-5。docs/photo-design.md の 2 節）。1 つのレシピに 1 枚（recipe_id が一意）。画像のバイトは入れない（置き場に置く）。
 	// 利用者・レシピが消えたら行も消える（ON DELETE CASCADE。置き場の物は、掃除が 24 時間後に消す＝P10）。
 	// 番号（id）は外に出さない（返事は url・縦横だけ）ので AUTOINCREMENT にしない（戻しで番号を進める表に入らない。12 節）
@@ -296,6 +306,11 @@ var cookTableSteps = []string{
 	commentsTable,
 	"CREATE INDEX IF NOT EXISTS comments_recipe_id ON comments (recipe_id, id)",
 	commentKeysTable,
+	// 3-6：フォロー。write_log の索引より前に作る（途中で失敗したとき、この表も残らないように）。
+	// follows_followee_created はフォロワーの一覧・数、follows_follower_created はフォロー中の一覧（数は主キーの範囲で数える）
+	followsTable,
+	"CREATE INDEX IF NOT EXISTS follows_followee_created ON follows (followee_id, created_at, follower_id)",
+	"CREATE INDEX IF NOT EXISTS follows_follower_created ON follows (follower_id, created_at, followee_id)",
 	writeLogTable,
 	"CREATE INDEX IF NOT EXISTS write_log_user_kind_created ON write_log (user_id, kind, created_at)",
 }

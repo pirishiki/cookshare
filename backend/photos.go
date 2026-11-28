@@ -534,6 +534,10 @@ func (a *App) savePhotoRow(userID, recipeID int64, key, objKey string, c cleanPh
 		return photoSaveResult{}, err
 	}
 	defer tx.Rollback()
+	// 置き場に置いたあと、行を書く前に作者が消えたら 401（呼び出し元が、今置いた物を消してから serverError に渡す。F8・G7）
+	if err := checkCaller(tx, userID); err != nil {
+		return photoSaveResult{}, err
+	}
 
 	if raw, rowRecipe, found, err := findPhotoKey(tx, userID, key); err != nil {
 		return photoSaveResult{}, err
