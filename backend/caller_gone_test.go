@@ -1,0 +1,148 @@
+package main
+
+import (
+	"fmt"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+)
+
+// 呼ぶ人が途中で消える（F8 の同じ形。分かれ道 G7）：札の確認のあと、保存のトランザクションの前に、呼ぶ人が（手で）消された。
+// 決まりの本体は docs/api-design-stage3.md の 7 節「付ける・外す」の判定の順の 4（F8）と、14 節の 3-6。
+// FL11（follow_test.go）が、フォローと、今の 5 か所（定番・作りたい・お気に入り・コメント・作ってみた）を見る。
+// ここは、同じ形のほかの書く道（差しこみ口 runBeforeTxHook があるもの）：レシピの投稿・編集・削除・記録の削除・
+// あとからのコツ・コツを消す・なるほどの付け外し・写真。どれも 401（外部キーの失敗の 500 にも、消えた持ち物の 404 にもしない）。
+// 「ある」の対：呼ぶ人がいるままなら、同じ要求が成功する（差しこみ口の名前・要求の形が正しい）
+
+// cgSpot は、確かめる 1 つの道。setup は新しい環境で前の準備をして、送る関数を返す
+type cgSpot struct {
+	name, hook string
+	okStatus   int
+	setup      func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder
+}
+
+// cgGoodTip は、token の人が recipe に good とコツを記録する（記録の番号とコツの番号を返す）
+func cgGoodTip(t *testing.T, e *flEnv, token string, recipe int64) (cook, tip int64) {
+	t.Helper()
+	m := okMap(t, e.call("POST", fmt.Sprintf("/api/recipes/%d/cooks", recipe), map[string]any{"result": "good", "tip": "水を少なめに"}, token, "Idempotency-Key", nextKey()), 201)
+	cook = asInt(dig(m, "cook", "id"))
+	tip = int64(e.count(t, "SELECT id FROM tips WHERE cook_id = ?", cook))
+	return cook, tip
+}
+
+func cgSpots() []cgSpot {
+	return []cgSpot{
+		{"レシピの投稿", "create", 201, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder {
+				return e.call("POST", "/api/recipes", validRecipe(), e.a.access, "Idempotency-Key", nextKey())
+			}
+		}},
+		{"レシピの編集", "edit", 200, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			id := asInt(e.mustRecipe(t, e.a.access, validRecipe())["id"])
+			body := validRecipe()
+			body["version"] = 1
+			return func() *httptest.ResponseRecorder { return e.call("PUT", fmt.Sprintf("/api/recipes/%d", id), body, e.a.access) }
+		}},
+		{"レシピの削除", "delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			id := asInt(e.mustRecipe(t, e.a.access, validRecipe())["id"])
+			return func() *httptest.ResponseRecorder { return e.call("DELETE", fmt.Sprintf("/api/recipes/%d", id), nil, e.a.access) }
+		}},
+		{"記録の削除", "cook-delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
+			cook, _ := cgGoodTip(t, e, e.a.access, recipe)
+			return func() *httptest.ResponseRecorder { return e.call("DELETE", fmt.Sprintf("/api/cooks/%d", cook), nil, e.a.access) }
+		}},
+		{"あとからのコツ", "tip", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
+			cook, _ := cgGoodTip(t, e, e.a.access, recipe)
+			return func() *httptest.ResponseRecorder {
+				return e.call("PUT", fmt.Sprintf("/api/cooks/%d/tip", cook), map[string]any{"body": "火を弱めに"}, e.a.access)
+			}
+		}},
+		{"コツを消す", "tip-delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
+			cook, _ := cgGoodTip(t, e, e.a.access, recipe)
+			return func() *httptest.ResponseRecorder { return e.call("DELETE", fmt.Sprintf("/api/cooks/%d/tip", cook), nil, e.a.access) }
+		}},
+		{"なるほどを付ける", "thanks", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
+			_, tip := cgGoodTip(t, e, e.c.access, recipe)
+			return func() *httptest.ResponseRecorder { return e.call("PUT", fmt.Sprintf("/api/tips/%d/thanks", tip), nil, e.a.access) }
+		}},
+		{"なるほどを外す", "thanks-delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
+			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
+			_, tip := cgGoodTip(t, e, e.c.access, recipe)
+			assertStatus(t, e.call("PUT", fmt.Sprintf("/api/tips/%d/thanks", tip), nil, e.a.access), 204)
+			return func() *httptest.ResponseRecorder { return e.call("DELETE", fmt.Sprintf("/api/tips/%d/thanks", tip), nil, e.a.access) }
+		}},
+	}
+}
+
+func TestCallerGone_OtherWriteRoutesAre401(t *testing.T) {
+	for _, s := range cgSpots() {
+		t.Run(s.name, func(t *testing.T) {
+			// 対：呼ぶ人がいるままなら成功する
+			ok := newFlEnv(t)
+			send := s.setup(t, ok)
+			if rec := send(); rec.Code != s.okStatus {
+				t.Fatalf("（前提の確かめ）A がいるときの状態 = %d、期待 %d（%s）", rec.Code, s.okStatus, rec.Body.String())
+			}
+			// 札の確認のあと・保存の前に A を消す
+			e := newFlEnv(t)
+			send = s.setup(t, e)
+			var fired atomic.Bool
+			e.app.beforeTxHook = func(op string) {
+				if op == s.hook && fired.CompareAndSwap(false, true) {
+					e.exec(t, "DELETE FROM users WHERE id = ?", e.a.id)
+				}
+			}
+			rec := send()
+			e.app.beforeTxHook = nil
+			if !fired.Load() {
+				t.Fatalf("%s が runBeforeTxHook(%q) を呼んでいない", s.name, s.hook)
+			}
+			assertErr(t, rec, 401, "unauthorized")
+			// A を指す行は 1 行も残らない（消えた人の行を作らない）
+			for _, q := range []string{
+				"SELECT COUNT(*) FROM recipes WHERE user_id = ?",
+				"SELECT COUNT(*) FROM cooks WHERE user_id = ?",
+				"SELECT COUNT(*) FROM tips WHERE user_id = ?",
+				"SELECT COUNT(*) FROM tip_thanks WHERE user_id = ?",
+				"SELECT COUNT(*) FROM write_log WHERE user_id = ?",
+				"SELECT COUNT(*) FROM idempotency_keys WHERE user_id = ?",
+			} {
+				if n := e.count(t, q, e.a.id); n != 0 {
+					t.Errorf("A が消えたのに行が残る（%s = %d）", q, n)
+				}
+			}
+		})
+	}
+}
+
+// 写真（PUT /api/recipes/{id}/photo）：置き場に置いたあと、行を書く前に作者が消えた → 401・今置いた物も残さない
+func TestCallerGone_PhotoIs401(t *testing.T) {
+	// 対：作者がいるままなら 201
+	ok := newPhEnv(t)
+	if rec := ok.putImg(ok.o.access, ok.r, nextKey(), phJPEG(40, 30)); rec.Code != 201 {
+		t.Fatalf("（前提の確かめ）作者がいるときの状態 = %d、期待 201（%s）", rec.Code, rec.Body.String())
+	}
+	e := newPhEnv(t)
+	var fired atomic.Bool
+	e.app.beforeTxHook = func(op string) {
+		if op == "photo" && fired.CompareAndSwap(false, true) {
+			e.exec(t, "DELETE FROM users WHERE id = ?", e.o.id)
+		}
+	}
+	rec := e.putImg(e.o.access, e.r, nextKey(), phJPEG(40, 30))
+	e.app.beforeTxHook = nil
+	if !fired.Load() {
+		t.Fatalf("写真の PUT が runBeforeTxHook(%q) を呼んでいない", "photo")
+	}
+	assertErr(t, rec, 401, "unauthorized")
+	if n := e.count(t, "SELECT COUNT(*) FROM photos"); n != 0 {
+		t.Errorf("作者が消えたのに photos が %d 行", n)
+	}
+	if objs := e.objects(t); len(objs) != 0 {
+		t.Errorf("作者が消えたのに置き場に %d 個残る（今置いた物を消していない）", len(objs))
+	}
+}
