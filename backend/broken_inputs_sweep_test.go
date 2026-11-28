@@ -151,6 +151,8 @@ func (c *bsCtx) idFor(r *bsRoute) string {
 		return fmt.Sprint(c.comment) // B のコメント（3-4。消す道の相手）
 	case "f":
 		return fmt.Sprint(c.fail) // A の fail の記録（3-3 の dismiss の相手。本人の fail の記録だけが相手になる）
+	case "u":
+		return fmt.Sprint(c.b.id) // B（3-6 のフォローの相手。A が B をフォローする）
 	}
 	return ""
 }
@@ -231,6 +233,13 @@ var bsRoutes = []*bsRoute{
 	{name: "post comment", method: "POST", tmpl: "/api/recipes/{id}/comments", idOf: "r", source: []string{"/api/recipes/"}, body: bsComment, user: "B", readsAuth: true, keyed: true, want: 201},
 	{name: "list comments", method: "GET", tmpl: "/api/recipes/{id}/comments", idOf: "r", source: []string{"/api/recipes/"}, queries: []string{"before"}, user: "B", readsAuth: true, want: 200},
 	{name: "delete comment", method: "DELETE", tmpl: "/api/comments/{id}", idOf: "m", source: []string{"/api/comments/"}, user: "B", readsAuth: true, want: 204},
+	// 3-6：フォロー（決まりの本体は api-design-stage3.md の 7 節。FL19）。A が B をフォローする。並びは、付ける→読む→外す。
+	// ユーザーと人の一覧は札なしでも読める（readsAuth＝札が付いていて正しくないときは 401）。before は「<フォローした秒>-<番号>」
+	{name: "put follow", method: "PUT", tmpl: "/api/users/{id}/follow", idOf: "u", source: []string{"/api/users/"}, user: "A", readsAuth: true, want: 204},
+	{name: "user", method: "GET", tmpl: "/api/users/{id}", idOf: "u", source: []string{"/api/users/"}, user: "A", readsAuth: true, want: 200},
+	{name: "followers", method: "GET", tmpl: "/api/users/{id}/followers", idOf: "u", source: []string{"/api/users/"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
+	{name: "following", method: "GET", tmpl: "/api/users/{id}/following", idOf: "u", source: []string{"/api/users/"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
+	{name: "delete follow", method: "DELETE", tmpl: "/api/users/{id}/follow", idOf: "u", source: []string{"/api/users/"}, user: "A", readsAuth: true, want: 204},
 	{name: "revenge waiting", method: "GET", tmpl: "/api/me/revenge-waiting", source: []string{"/api/me/revenge-waiting"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
 	{name: "put dismiss", method: "PUT", tmpl: "/api/cooks/{id}/dismiss", idOf: "f", source: []string{"/api/cooks/"}, user: "A", readsAuth: true, want: 204},
 	{name: "delete dismiss", method: "DELETE", tmpl: "/api/cooks/{id}/dismiss", idOf: "f", source: []string{"/api/cooks/"}, user: "A", readsAuth: true, want: 204},
@@ -271,6 +280,10 @@ var nonRouteLiterals = map[string]string{
 	"/api/recipes/{id}/favorite":   "mine.go の markFavorite.route（ログ用の道の名前。3-4）",
 	"/api/recipes/{id}/comments":   "social.go の routeRecipeComments（ログ用の道の名前。3-4）",
 	"/api/comments/{id}":           "social.go の routeComment（ログ用の道の名前。3-4）",
+	"/api/users/{id}":              "ログ用の道の名前（3-6 のフォロー。ユーザーを読む）",
+	"/api/users/{id}/follow":       "ログ用の道の名前（3-6 のフォロー。付ける・外す）",
+	"/api/users/{id}/followers":    "ログ用の道の名前（3-6 のフォロー。フォロワーの一覧）",
+	"/api/users/{id}/following":    "ログ用の道の名前（3-6 のフォロー。フォロー中の一覧）",
 	"/api/tips/{id}/thanks":        "logging.go のログ用の道の名前",
 	"/api/recipes/{id}/tips":       "logging.go のログ用の道の名前",
 	"/api/cooks/{id}":              "logging.go のログ用の道の名前",
@@ -1004,6 +1017,9 @@ var bsUnknownPaths = []string{
 	"/api/cooks/1/dismiss/", "/api/cooks/1/dismissed", "/api/cooks/1/Dismiss", "/api/cooks/1/dismiss/x", "/api/cooks/%00/dismiss", "/api/cooks/%FF/dismiss",
 	// 3-5：写真
 	"/api/recipes/1/photo/", "/api/recipes/1/photos", "/api/recipes/1/Photo", "/api/recipes/1/photo/x", "/api/recipes/%00/photo", "/api/recipes/%FF/photo", "/api/recipes/1/cooks/photo",
+	// 3-6：フォロー（FL19）
+	"/api/users", "/api/users/", "/api/users/1/", "/api/users/1/x", "/api/users/1/follow/", "/api/users/1/Follow", "/api/users/1/follows", "/api/users/1/followers/",
+	"/api/users/1/following/x", "/api/users/1/follow/x", "/api/users/%00/follow", "/api/users/%FF", "/api/users/%FF/followers", "/api/Users/1", "/api/me/follow",
 	"/api/%00", "/api/%FF", "/api/%ED%A0%80", "/api/recipes/%FF/cooks/mine", "/api/cooks/%00/tip",
 	"/api/" + strings.Repeat("a", 100000),
 }

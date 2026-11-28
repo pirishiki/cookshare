@@ -1583,6 +1583,7 @@ INSERT INTO comments (id, recipe_id, user_id, body, created_at) VALUES (4, 1, 1,
   assert_eq "$(seq_of "$FAKE_DB" comments)" "1000000004" "comments の番号（第 3 段階 3-4）"
   assert_eq "$(seq_of "$FAKE_DB" favorites)" "なし" "番号を持たない favorites の番号の行ができた"
   assert_eq "$(seq_of "$FAKE_DB" comment_keys)" "なし" "番号を持たない comment_keys の番号の行ができた"
+  assert_eq "$(seq_of "$FAKE_DB" follows)" "なし" "番号を持たない follows の番号の行ができた（第 3 段階 3-6。FL18）"
   assert_eq "$(seq_of "$FAKE_DB" recipes)" "1000000002" "recipes の番号（今までどおり）"
   assert_eq "$(seq_of "$FAKE_OBJECT" cooks)" "5" "S3 の版の cooks の番号が変わった"
 
@@ -1607,11 +1608,11 @@ DELETE FROM sqlite_sequence WHERE name = 'cooks';"
   assert_restore_success "$FAKE_DB"
   assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000007" "行がなかった cooks の番号"
 
-  CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log・tip_thanks・revenge_links・wants・staples・favorites・comments・comment_keys の表がない）"
+  CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log・tip_thanks・revenge_links・wants・staples・favorites・comments・comment_keys・follows の表がない）"
   reset_restore_state
   reset_fake_logs
   prep_object
-  db_sql "$FAKE_OBJECT" "DROP TABLE revenge_links; DROP TABLE tip_thanks; DROP TABLE tips; DROP TABLE cook_keys; DROP TABLE cooks; DROP TABLE write_log; DROP TABLE wants; DROP TABLE staples; DROP TABLE favorites; DROP TABLE comments; DROP TABLE comment_keys;"
+  db_sql "$FAKE_OBJECT" "DROP TABLE revenge_links; DROP TABLE tip_thanks; DROP TABLE tips; DROP TABLE cook_keys; DROP TABLE cooks; DROP TABLE write_log; DROP TABLE wants; DROP TABLE staples; DROP TABLE favorites; DROP TABLE comments; DROP TABLE comment_keys; DROP TABLE follows;"
   assert_eq "$(seq_of "$FAKE_OBJECT" cooks)" "なし" "（準備）cooks の行が消えていない"
   assert_eq "$(seq_of "$FAKE_OBJECT" comments)" "なし" "（準備）comments の行が消えていない"
   run_script restore

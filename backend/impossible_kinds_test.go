@@ -124,8 +124,8 @@ func TestImpossibleReason_AllServerTables(t *testing.T) {
 			t.Errorf("%s：%v", k, p)
 		}
 	}
-	// 数はちょうど（お気に入り 256−160＝96・書く 2688−1536＝1152・写真 18900−5684・コツ 3 組）。読み出しが壊れて 0 件で緑にならないように
-	if want := 96 + 1152 + (18900 - 5684) + 3; total != want {
+	// 数はちょうど（お気に入り 256−160＝96・書く 2688−1536＝1152・写真 18900−5684・コツ 3 組・フォロー 640−352＝288）。読み出しが壊れて 0 件で緑にならないように
+	if want := 96 + 1152 + (18900 - 5684) + 3 + (640 - 352); total != want {
 		t.Errorf("除いたマスの数 = %d、期待 %d", total, want)
 	}
 }
@@ -133,7 +133,7 @@ func TestImpossibleReason_AllServerTables(t *testing.T) {
 // ---------------------------------------------------------------- 除く関数の一覧（網から漏れる表を止める）
 
 // serverExclusionFuncs は、TestImpossibleReason_AllServerTables が理由を読む、マスを除く関数の名前（足したら、ここと上のテストの両方に足す）
-var serverExclusionFuncs = []string{"favImpossible", "phImpossible", "postImpossible", "tmImpossible"}
+var serverExclusionFuncs = []string{"favImpossible", "foImpossible", "phImpossible", "postImpossible", "tmImpossible"}
 
 // serverExclusionTables は、除く関数ごとに、全部のマスの理由（除かないマスは空）を返す部品。TestImpossibleReason_AllServerTables はここから読む
 var serverExclusionTables = map[string]func() []string{
@@ -141,6 +141,13 @@ var serverExclusionTables = map[string]func() []string{
 		var out []string
 		for _, c := range favCells() {
 			out = append(out, favImpossible(c))
+		}
+		return out
+	},
+	"foImpossible": func() []string {
+		var out []string
+		for _, c := range foCells() {
+			out = append(out, foImpossible(c))
 		}
 		return out
 	},
