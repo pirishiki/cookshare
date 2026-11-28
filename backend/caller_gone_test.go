@@ -99,7 +99,9 @@ func cgSpots() []cgSpot {
 			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])
 			m := okMap(t, e.call("POST", fmt.Sprintf("/api/recipes/%d/comments", recipe), map[string]any{"body": "おいしそう"}, e.a.access, "Idempotency-Key", nextKey()), 201)
 			id := asInt(m["id"])
-			return func() *httptest.ResponseRecorder { return e.call("DELETE", fmt.Sprintf("/api/comments/%d", id), nil, e.a.access) }
+			return func() *httptest.ResponseRecorder {
+				return e.call("DELETE", fmt.Sprintf("/api/comments/%d", id), nil, e.a.access)
+			}
 		}},
 		{"なるほどを外す", "thanks-delete", 204, func(t *testing.T, e *flEnv) func() *httptest.ResponseRecorder {
 			recipe := asInt(e.mustRecipe(t, e.c.access, validRecipe())["id"])

@@ -342,7 +342,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		serverError(w, "失敗の記録の消去に失敗", err)
 		return
 	}
-	unlock() // 回数を消したら、鍵は開ける（札の発行は、順番を待たなくてよい）
+	unlock()                   // 回数を消したら、鍵は開ける（札の発行は、順番を待たなくてよい）
 	a.runBeforeTxHook("login") // テスト用の差しこみ口（本番では何もしない）
 	user, found, err := a.loadUser(userID)
 	if err != nil {
