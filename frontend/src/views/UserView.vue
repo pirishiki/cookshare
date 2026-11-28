@@ -36,6 +36,8 @@ const toggle = shallowRef<MineToggleState | null>(null)
 const goneBox = ref<HTMLElement | null>(null)
 /** 見出し（表示名。「もう一度読む」が読めたときの印の行き先） */
 const heading = ref<HTMLElement | null>(null)
+/** 読み込みの失敗の「もう一度読む」（また失敗したときの印の行き先） */
+const errorRetry = ref<HTMLElement | null>(null)
 /** 人が変わったあとの読み直しの最中か（ボタンを「確認中」にして押せなくする） */
 const checking = ref(false)
 /**
@@ -112,7 +114,8 @@ async function load(keep = false) {
       }
       // 取り直しが使えなかった（取り直しの 500・通信切れ。人は同じでログインのまま）：フォローしているかを確かめられず、
       // ボタンは押していない表示になるので、黙らない（G20。詳細の画面の DETAIL_MINE_UNSURE と同じ考え）
-      if (alive && id === loadId && e instanceof RefreshUnavailableError) cs.flash.show(FOLLOW_STATE_UNSURE, 'notice')
+      // 自分自身の画面はボタンがないので出さない（G24）
+      if (alive && id === loadId && e instanceof RefreshUnavailableError && viewerId !== target) cs.flash.show(FOLLOW_STATE_UNSURE, 'notice')
     }
     if (!alive || id !== loadId || wanted !== idParam.value) return // 古い返事は捨てる（:id が変わった・あとの読み込みが始まった）
     // 読んでいる間に人が変わった：前の人向けの followedByMe は使わない（下の watch が、いまの人でもう一度読む）
@@ -192,14 +195,14 @@ watch(
 // 画面が替わった：押したボタン（フォロー・「もう一度読む」）は画面ごと消えるので、押したときの控えがあり、そのあと別の場所を押しておらず、
 // 印が行き場を失っているときだけ、印を移す（読み上げで「押しても何も起きない」にしない。最初のレビューの R4・再レビュー 1 回目の推奨 5・
 // 再レビュー 2 回目の R4・C3）。「見つかりません」ならその文へ、「もう一度読む」が読めたら見出し（表示名）へ
+// 行き先は 1 か所で決める（分かれ道 G23。出口ごとに書き足すと漏れる）：見つかりません → その文・読み込みの失敗 → 出し直した「もう一度読む」・読めた → 見出し
 watch(view, async (v, old) => {
   if (v === old || v === 'loading') return
-  if (v !== 'notfound' && v !== 'ready') return
   const ticket = actionTicket
   actionTicket = null
   if (!ticket) return
   await nextTick()
-  focusAfter(ticket, v === 'notfound' ? goneBox.value : heading.value)
+  focusAfter(ticket, v === 'notfound' ? goneBox.value : v === 'error' ? errorRetry.value : heading.value)
 })
 
 /** ボタン・「もう一度読む」を押したときに、印の控えを取ってから動かす */
@@ -237,7 +240,7 @@ const followingN = computed(() => (user.value && isCount(user.value.following) ?
     <p v-else-if="view === 'notfound'" ref="goneBox" tabindex="-1">{{ USER_GONE }}</p>
     <div v-else-if="view === 'error'" class="banner banner-error" role="alert">
       {{ USER_LOAD_FAIL }}
-      <button type="button" class="btn" @click="retry">{{ MINE_RETRY }}</button>
+      <button ref="errorRetry" type="button" class="btn" @click="retry">{{ MINE_RETRY }}</button>
     </div>
     <template v-else-if="user">
       <h1 ref="heading" tabindex="-1"><UserText tag="span" :text="user.displayName" /></h1>

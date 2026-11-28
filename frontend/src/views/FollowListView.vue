@@ -36,14 +36,36 @@ let alive = true
 let listGen = 0
 const now = (): LoadNow => ({ alive, listGen, successSeq: 0, user: null, logoutSeq: 0 })
 
-// 印の行き先（押したボタンが消えたとき）と、押したときの控え（focus.ts）
+// ---------------------------------------------------------------- 押した操作が終わったときの印（focus.ts。分かれ道 G23）
+// 押したボタン（もっと見る・先頭から読み直す・もう一度読む）は、成功・失敗・見つからないのどれでも画面の替わりで消えることがある。
+// 出口ごとに行き先を書き足すと漏れる（「押したボタンが消えて印が行き場を失う」が 4 回続いた）ので、操作が終わったら focusTarget の 1 か所で決める
+// （コツの一覧 TipsSection.vue と同じ作り）。移すのは、押したときの控えがあり、そのあと別の場所を押しておらず、印が行き場を失っているときだけ
 const goneBox = ref<HTMLElement | null>(null)
 const heading = ref<HTMLElement | null>(null)
 const listEl = ref<HTMLElement | null>(null)
+const errorRetry = ref<HTMLElement | null>(null)
+const moreRetry = ref<HTMLElement | null>(null)
+const moreBtn = ref<HTMLElement | null>(null)
 let actionTicket: FocusTicket | null = null
-function act(run: () => unknown) {
-  actionTicket = takeFocusTicket()
-  void run()
+/** いちばん最近の「続き」で足した最初の行の位置（足していなければ -1。読み込みのたびに始めに戻す） */
+let firstAdded = -1
+/** 行き先：見つかりません → 読み込みの失敗の「もう一度読む」→ 続きの失敗の「もう一度読む」→ 足した最初の行 → 「もっと見る」→ 見出し */
+function focusTarget(): HTMLElement | null {
+  if (phase.value === 'notfound') return goneBox.value
+  if (phase.value === 'error') return errorRetry.value
+  if (moreState.value === 'fail') return moreRetry.value
+  if (firstAdded >= 0) return listEl.value?.querySelectorAll<HTMLElement>('a')[firstAdded] ?? null
+  if (next.value !== null) return moreBtn.value
+  return heading.value
+}
+async function act(run: () => unknown) {
+  const ticket = takeFocusTicket()
+  actionTicket = ticket
+  await run()
+  if (actionTicket !== ticket) return // あとの操作・:id や種類の変更で外れた（その時点の控えは使わない）
+  actionTicket = null
+  await nextTick()
+  focusAfter(ticket, focusTarget())
 }
 
 /** 返事の 1 件の形を確かめる（番号が 1 以上の整数・表示名が文字のものだけ） */
@@ -74,6 +96,7 @@ async function fetchPage(kind: LoadKind, before: string | null) {
 async function loadHead(showLoading: boolean) {
   listGen++
   moreState.value = 'idle'
+  firstAdded = -1
   if (target.value === null) {
     phase.value = 'notfound'
     return
@@ -101,6 +124,7 @@ function dedupe(list: Person[]): Person[] {
 async function loadMore() {
   if (moreState.value === 'loading' || headLoading.value || next.value === null) return
   moreState.value = 'loading'
+  firstAdded = -1
   const r = await fetchPage('more', next.value)
   if (r.verdict !== 'use') return
   if (!r.ok) {
@@ -116,36 +140,25 @@ async function loadMore() {
   people.value = dedupe([...people.value, ...readPeople(r.data?.items)])
   next.value = readNext(r.data?.nextBefore)
   moreState.value = 'idle'
-  // 最後のページだった：押した「もっと見る」は消えるので、控えがあれば印を足した最初の行（のリンク）へ移す（再レビュー 2 回目の R4・C3）
-  const ticket = actionTicket
-  actionTicket = null
-  if (next.value === null && ticket && people.value.length > before) {
-    await nextTick()
-    focusAfter(ticket, listEl.value?.querySelectorAll<HTMLElement>('a')[before] ?? null)
-  }
+  firstAdded = people.value.length > before ? before : -1 // 印の行き先（focusTarget）が使う
 }
 
 /** 読んでいる間（先頭・続きのどちらでも）か。「先頭から読み直す」を押せなくする */
 const busy = computed(() => headLoading.value || moreState.value === 'loading')
-function reloadFromTop() {
+/** 読み込みの終わりを返す（押した操作の終わりを act が待って、印の行き先を決めるため） */
+function reloadFromTop(): Promise<void> | undefined {
   if (busy.value) return // 読んでいる間は押せない（aria-disabled）
-  void loadHead(false)
+  return loadHead(false)
 }
 
-watch([idParam, () => props.kind], () => void loadHead(true), { immediate: true })
-
-// 押したボタン（もっと見る・先頭から読み直す・もう一度読む）が画面の替わりで消えたとき、印を移す
-// （押したときの控えがあり、そのあと別の場所を押しておらず、印が行き場を失っているときだけ。focus.ts。再レビュー 1 回目の推奨 4・2 回目の R4・C3）。
-// 「見つかりません」ならその文へ、最初の「もう一度読む」が読めたら見出しへ
-watch(phase, async (v, old) => {
-  if (v === old || v === 'loading') return
-  if (v !== 'notfound' && v !== 'ready') return
-  const ticket = actionTicket
-  actionTicket = null
-  if (!ticket) return
-  await nextTick()
-  focusAfter(ticket, v === 'notfound' ? goneBox.value : heading.value)
-})
+watch(
+  [idParam, () => props.kind],
+  () => {
+    actionTicket = null // :id・種類が変わった：前の画面で押した控えは持ち越さない（再レビュー 3 回目の指摘 4）
+    void loadHead(true)
+  },
+  { immediate: true },
+)
 onBeforeUnmount(() => {
   alive = false
 })
@@ -161,7 +174,7 @@ const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOL
     <div v-else-if="phase === 'notfound'" ref="goneBox" tabindex="-1" class="banner banner-error" role="alert">{{ USER_GONE }}</div>
     <div v-else-if="phase === 'error'" class="banner banner-error" role="alert">
       <span>{{ PEOPLE_LOAD_FAIL }}</span>
-      <button type="button" class="btn" @click="act(() => loadHead(true))">{{ MINE_RETRY }}</button>
+      <button ref="errorRetry" type="button" class="btn" @click="act(() => loadHead(true))">{{ MINE_RETRY }}</button>
     </div>
     <template v-else>
       <p v-if="people.length === 0">{{ PEOPLE_EMPTY }}</p>
@@ -173,10 +186,11 @@ const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOL
       <!-- 続きの失敗：出した行は残し、一言と「もう一度読む」（同じ目印で続きを読み直す） -->
       <p v-if="moreState === 'fail'" class="banner banner-error" role="alert">
         <span>{{ MINE_MORE_FAIL }}</span>
-        <button type="button" class="btn" @click="act(() => { moreState = 'idle'; return loadMore() })">{{ MINE_RETRY }}</button>
+        <button ref="moreRetry" type="button" class="btn" @click="act(() => { moreState = 'idle'; return loadMore() })">{{ MINE_RETRY }}</button>
       </p>
       <button
         v-else-if="next !== null"
+        ref="moreBtn"
         type="button"
         class="btn"
         :aria-disabled="moreState === 'loading' || headLoading ? 'true' : undefined"

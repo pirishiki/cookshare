@@ -375,6 +375,45 @@ describe('SC124：「もう一度読む」のあとの印（再レビュー 2 �
   })
 })
 
+describe('SC124：押した操作が終わったときの印（再レビュー 3 回目の指摘 1・5・分かれ道 G23）', () => {
+  it('もう一度読む → また失敗：印は、出し直した「もう一度読む」へ（body に落とさない）', async () => {
+    const w = followWorld()
+    w.api.replyWith((r) => r.path === `/api/users/${w.t.id}`, 500, { code: 'x', detail: 'x' }, { times: 2 })
+    const ctx = await mountAt(userUrl(w.t), { api: w.api, user: w.me })
+    const btn = ctx.get(MINE_RETRY)
+    btn.focus()
+    click(btn)
+    await settle(12)
+    expect(ctx.has(USER_LOAD_FAIL), '前提：また失敗').toBe(true)
+    expect(squash(document.activeElement?.textContent ?? ''), '印の行き先').toBe(squash(MINE_RETRY))
+  })
+  it('押した（204）あと、:id が別のユーザーへ変わっただけなら、前の控えで印を見出しへ動かさない（再レビュー 2 回目の R7 の守り）', async () => {
+    const w = await openFollow({ init: 'off', others: 1 })
+    const btn = needFollowBtn(w.ctx)
+    btn.focus()
+    click(btn)
+    await settle(12)
+    expect(isFollowPressed(w.ctx), '前提：204').toBe(true)
+    await w.ctx.router.push(userUrl(w.t2))
+    await settle(12)
+    expect(followBtn(w.ctx), '前提：移った先が出た').not.toBeNull()
+    expect(document.activeElement?.tagName, '見出しへ飛ばない').not.toBe('H1')
+  })
+})
+
+describe('SC124：自分自身の画面では、確かめられなかった一言を出さない（再レビュー 3 回目の指摘 3・分かれ道 G24）', () => {
+  it('取り直しが 500 で自分の画面を開く：ボタンがないので「フォローしているか確かめられませんでした」は出さない', async () => {
+    const w = followWorld()
+    const ctx = await mountAt('/', { api: w.api, user: w.me })
+    w.api.expireAccessTokens()
+    w.api.replyWith((r) => r.path === '/api/auth/refresh', 500, { code: 'x', detail: 'x' }, { times: 1000 })
+    await ctx.router.push(userUrl(w.me))
+    await settle(60)
+    expect(ctx.has(FAVORITES_TITLE), '前提：自分の画面（お気に入りしたレシピのリンク）').toBe(true)
+    expect(ctx.has(FOLLOW_STATE_UNSURE)).toBe(false)
+  })
+})
+
 describe('SC124：札の取り直しが使えないとき、確かめられなかったことを黙らない（再レビュー 2 回目の R1・分かれ道 G20）', () => {
   it('取り直しが 500：札なしで読んだ中身を出し、「フォローしているか確かめられませんでした」を一言で出す（フォロー済みでも押していない表示になるため）', async () => {
     const w = followWorld()
