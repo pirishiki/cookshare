@@ -12,7 +12,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useCookShare } from '../context'
-import { announceMineChanged, mineChangedKey, mineChangedSignals } from '../mineChanged'
+import { announceMineChanged, mineChangedKey, mineChangedSignals, shouldAnnounce, type ActionOutcome } from '../mineChanged'
 import { ApiError, SessionExpiredError } from '../session'
 import { isLimitError } from '../saveError'
 import { focusAfter, focusLost, focusQuietly, takeFocusTicket, type FocusTicket } from '../focus'
@@ -379,7 +379,7 @@ function start() {
 watch(() => props.active, (a) => a && start(), { immediate: true })
 
 /**
- * 外れた画面（A→B→A の前の画面）の外す・戻すが成功した合図（mineChanged.ts）：同じタブ・いまの人の一覧なら、先頭から読み直す。
+ * 返事を入れなかった画面（A→B→A の前の画面・人が変わった画面）の外す・戻すで、一覧が変わった（かもしれない）合図（mineChanged.ts）：同じタブ・いまの人の一覧なら、先頭から読み直す。
  * 最初の読み込みが、その外す・戻すより先にサーバーで読まれていると、外した行が残る・戻した行が出ないため。
  * 読み込み中に合図が来ても読み直す（loadHead が世代を進めるので、前の読み込みの返事は捨てられる）。まだ見せていないタブは、見せたときに読むので何もしない
  */
@@ -488,9 +488,11 @@ watch(stuckEmpty, (stuck) => {
  * 外す・戻すの失敗の返事（SessionExpiredError を含む）を、どう扱うか決める：
  *  - ignore：人が変わった（成功も失敗も、いまの画面に混ぜない）・離れたあとの札切れ（ログイン画面へ動かさず、一言も出さない）
  *  - login：札を取り直せない（ログイン画面へ。ログイン後に自動では外さない・戻さない）
+ *  - userChanged：人が変わった（札切れ以外の返事）。いまの画面に混ぜないが、what で合図を出すかを決める（2026-11-28、再レビュー 2 回目の R5）
  *  - その他：here＝いまの画面に出す・left＝別の画面へ移ったあと（移った先に一言）。what は 404・429・結果が分からない
  */
-type Failure = 'ignore' | 'login' | { here: boolean; what: 'gone' | 'limit' | 'unsure'; detail: string }
+type What = 'gone' | 'limit' | 'unsure'
+type Failure = 'ignore' | 'login' | { userChanged: What } | { here: boolean; what: What; detail: string }
 function judgeFailure(e: unknown, ticket: LoadTicket): Failure {
   if (e instanceof SessionExpiredError) {
     // 札切れの行き先は judgeExpiry だけが決める（要求を出した時点の人・明示のログアウトの通し番号と、いまの値を比べる）：
@@ -500,11 +502,15 @@ function judgeFailure(e: unknown, ticket: LoadTicket): Failure {
     const x = judgeExpiry(ticket, loadNow())
     if (x === 'ignore') return 'ignore'
     if (x === 'login') return alive ? 'login' : 'ignore'
-  } else if (judgeReply(ticket, loadNow()) === 'userChanged') return 'ignore'
-  const here = alive
-  if (e instanceof ApiError && e.status === 404) return { here, what: 'gone', detail: '' }
-  if (isLimitError(e)) return { here, what: 'limit', detail: e.detail }
-  return { here, what: 'unsure', detail: '' }
+  } else if (judgeReply(ticket, loadNow()) === 'userChanged') return { userChanged: whatOf(e) }
+  return { here: alive, what: whatOf(e), detail: isLimitError(e) ? e.detail : '' }
+}
+/** 札切れ以外の失敗の種類：404・上限（429）・結果が分からない */
+const whatOf = (e: unknown): What => (e instanceof ApiError && e.status === 404 ? 'gone' : isLimitError(e) ? 'limit' : 'unsure')
+
+/** いまの画面に返事を入れないとき、同じタブ・同じ人の画面（A→B→A で戻った画面など）に合図を出す（決めるのは shouldAnnounce だけ） */
+const announceIfChanged = (outcome: ActionOutcome, userId: number) => {
+  if (shouldAnnounce(outcome, false)) announceMineChanged(cs, tab, userId)
 }
 
 // ---------------------------------------------------------------- 外す
@@ -532,9 +538,10 @@ async function remove(row: Row) {
   try {
     await cs.session.call(REMOVE_METHOD, changePath(row.id), { auth: true })
     // 離れた・人が変わったあとの成功は、いまの画面に混ぜない（離れた先にも一言を出さない。反映は消えない）。
-    // 離れていたら、同じタブの新しい画面（A→B→A で戻った画面）に、一覧が変わったことを知らせる（mineChanged.ts）
+    // 同じタブ・同じ人の画面（A→B→A で戻った画面・同じ画面のままログインし直した画面）に、一覧が変わったことを知らせる（mineChanged.ts）。
+    // 離れていなくても出す（2026-11-28、再レビュー 2 回目の R5：ログアウト→同じ人で再ログインした画面は、読み直しが外すより先に読まれると行が残る）
     if (judgeReply(ticket, loadNow()) !== 'use') {
-      if (!alive) announceMineChanged(cs, tab, userId)
+      announceIfChanged('ok', userId)
       return
     }
     await dropRow(row, removedText(row.title), true, focusTicket)
@@ -545,9 +552,14 @@ async function remove(row: Row) {
       await cs.goLogin()
       return
     }
+    if ('userChanged' in f) {
+      announceIfChanged(f.userChanged, userId) // 人が変わったあとの 404・結果が分からない（成功と同じく R5）
+      return
+    }
     if (!f.here) {
       cs.flash.show(f.what === 'limit' ? f.detail : leftMessage(f.what === 'gone' ? 'gone' : 'unsure', row.title), 'error')
-      if (f.what === 'gone') announceMineChanged(cs, tab, userId) // 404 も「行がない」と確定した（戻った画面に残っていれば外す）
+      // 404 は「行がない」と確定した・結果が分からないは外れたかもしれない（R7）：戻った画面に読み直させる
+      announceIfChanged(f.what, userId)
     } else if (f.what === 'gone') {
       // レシピ（リベンジ待ちでは記録）が消えていた：行を外して一言（戻すは出さない）。404 も「成功が確定した」に数える（古い一覧の返事を捨てて読み直し直す）
       await dropRow(row, GONE_TEXT, false, focusTicket)
@@ -579,7 +591,7 @@ async function restore(id: number) {
   try {
     await cs.session.call(RESTORE_METHOD, changePath(id), { auth: true })
     if (judgeReply(ticket, loadNow()) !== 'use') {
-      if (!alive) announceMineChanged(cs, tab, userId) // 外す（上）と同じ。戻した行を、戻った画面に出す
+      announceIfChanged('ok', userId) // 外す（上）と同じ。戻した行を、戻った画面・ログインし直した画面に出す（R5）
       return
     }
     dropNote(id)
@@ -594,9 +606,14 @@ async function restore(id: number) {
       await cs.goLogin()
       return
     }
+    if ('userChanged' in f) {
+      announceIfChanged(f.userChanged, userId) // 外す（上）と同じ（R5）
+      return
+    }
     if (!f.here) {
       cs.flash.show(f.what === 'limit' ? f.detail : leftMessage(f.what === 'gone' ? 'gone' : 'unsure', note.title), 'error')
-      if (f.what === 'gone') announceMineChanged(cs, tab, userId) // 戻す前に消えていた：戻った画面の先頭の中身も変わっている
+      // 戻す前に消えていた（戻った画面の先頭の中身も変わっている）・結果が分からない（戻ったかもしれない。R7）
+      announceIfChanged(f.what, userId)
     } else if (f.what === 'gone') {
       // 外したレシピ（リベンジ待ちでは記録）が、戻す前に消された：「外しました」の文を置きかえ、戻すは消す
       setNote({ id, title: note.title, base: GONE_TEXT, restorable: false })

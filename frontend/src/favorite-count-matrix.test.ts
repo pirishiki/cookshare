@@ -1,5 +1,5 @@
 // 3-4 の画面：♡ の 204 のあとの数の読み直しを、画面に当てはめた確かめ（SC115。決まりの本体は docs/screen-design-social.md の 1 節「数の合わせ方」）。
-// 届く順の決まりそのもの（540 マス）は src/toggleCount.test.ts が純粋な関数で確かめる。ここは、画面が
+// 届く順と離れたときの決まりそのもの（900 マス）は src/toggleCount.test.ts が純粋な関数で確かめる。ここは、画面が
 //   ①204 のたびに詳細を札なしで 1 回読み直す ②返事を台帳に入れる（成功・失敗・404・形が外れた値）③届く順を台帳に任せる
 //   ④離れたら入れない・人が変わっても入れる（その場でログアウトの 12 マス。2026-11-28 にユーザーが決定）⑤押したら一言を消す
 // を、本物の画面（DetailView の上の段）で確かめる。台帳に入れる行を消すと、ここが落ちる（共通の手順 3）。
@@ -112,6 +112,28 @@ describe('♡ の数：204 のあとの読み直し', () => {
     await settle(6)
     expect(favNoteShown(v.ctx), '新しい人の画面に、前の人の読み直しの一言を出さない').toBe(false)
     expect(isDisabled(needFavBtn(v.ctx))).toBe(false)
+  })
+
+  // ♡ を送っている間（204 の前）に離れた：204 が届いても、数を読み直さない（countStep の 204 は捨てる。toggleCount.test.ts の leftWhilePressing の行。
+  // 2026-11-28、再レビュー 2 回目の R2：前は表で「204 なら必ず読み直す」として除いていた）。対：離れなければ 1 回読み直す
+  it.each([
+    ['離れた', 0, true],
+    ['（対）この画面のまま', 1, false],
+  ] as const)('♡ を送っている間に%s：204 が届いたあとの、前のレシピの詳細の読み直しは %s 回', async (_n, want, leave) => {
+    const w = await openFavorite({ init: 'off', others: 1 })
+    const gate = w.api.hold(isFavoriteChange())
+    click(needFavBtn(w.ctx))
+    await settle(4)
+    expect(gate.pending, '前提：付ける要求が止まっている').toBe(1)
+    if (leave) {
+      await w.ctx.router.push(urlOf(w.r2))
+      await settle(6)
+    }
+    w.api.clearCalls()
+    gate.release()
+    await settle(8)
+    expect(w.api.callsTo(isDetailGet(w.r1.id))).toHaveLength(want)
+    if (leave) expect(favNoteShown(w.ctx), '移った先に数の一言を出さない').toBe(false)
   })
 
   // その場でログアウト（詳細の画面はそのまま）：数は札なしで読む、だれが見ても同じ値なので、人が変わっても入れる（2026-11-28 にユーザーが決定。

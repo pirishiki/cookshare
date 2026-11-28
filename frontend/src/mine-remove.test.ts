@@ -825,4 +825,48 @@ describe.each(MINE_KINDS)('A→B→A：前の画面の外す・戻すと、戻�
     await settle(12)
     expect(meRows(o.ctx, o.tab), 'サーバーと同じ並び（外した行は出ない・戻した行は出る）').toEqual(serverHead(o.w.api, kind, o.w.me))
   })
+
+  // 2026-11-28、再レビュー 2 回目の R7（ユーザー決定 A）：結果が分からない返事でも合図を出す（サーバーでは済んでいたかもしれない）
+  it.each(['remove', 'restore'] as const)('%s：前の画面の返事が「結果が分からない」（実はサーバーで済んでいた）：戻った画面は読み直してサーバーと同じになる', async (op) => {
+    const o = await openWith(kind, 3)
+    const target = o.newest[0]
+    const recipe = o.rs.find((r) => r.id === target)!
+    if (op === 'restore') await removeRow(o.ctx, kind, target)
+    const gate = op === 'remove' ? await pressRemoveHeld(o.ctx, o.w.api, kind, target) : await pressRestoreHeld(o.ctx, o.w.api, kind, target)
+    await o.ctx.router.push(urlOf(o.w.r2))
+    await settle(6)
+    const head = o.w.api.hold(isHeadRead(kind))
+    await o.ctx.router.push(mePath(o.tab))
+    await settle(6)
+    expect(head.pending, '前提：戻った画面の最初の読み込みが止まっている').toBe(1)
+    head.releaseAll() // サーバーはまだ外す・戻すの前
+    await settle(8)
+    expect(meRows(o.ctx, o.tab).includes(target), '前提：読み込みの中身は、前の状態').toBe(op === 'remove')
+    // サーバーでは済んだが、返事は届かない（通信切れ）
+    if (op === 'remove') o.w.api.removeMineBehindTheScenes(kind, o.w.me, recipe)
+    else o.w.api.seedMine(kind, o.w.me, recipe)
+    gate.fail()
+    await settle(12)
+    expect(meRows(o.ctx, o.tab), 'サーバーと同じ並び').toEqual(serverHead(o.w.api, kind, o.w.me))
+  })
+
+  // 2026-11-28、再レビュー 2 回目の R4：合図が、戻った画面の最初の読み込みの最中に届く（その読み込みの返事は、外す・戻すの前の古い中身）
+  it.each(['remove', 'restore'] as const)('%s：前の画面の成功が、戻った画面の最初の読み込みの最中に届き、そのあと古い中身の返事が届く：古い返事は捨て、サーバーと同じになる', async (op) => {
+    const o = await openWith(kind, 3)
+    const target = o.newest[0]
+    if (op === 'restore') await removeRow(o.ctx, kind, target)
+    const gate = op === 'remove' ? await pressRemoveHeld(o.ctx, o.w.api, kind, target) : await pressRestoreHeld(o.ctx, o.w.api, kind, target)
+    await o.ctx.router.push(urlOf(o.w.r2))
+    await settle(6)
+    const head = o.w.api.hold(isHeadRead(kind)) // 最初の読み込みだけを止める（合図のあとの読み直しは止めない）
+    await o.ctx.router.push(mePath(o.tab))
+    await settle(6)
+    expect(head.pending, '前提：戻った画面の最初の読み込みが止まっている').toBe(1)
+    const old = o.w.api.mineBody(kind, o.w.me) // 外す・戻すの前の中身
+    gate.release() // 前の画面の成功（合図）が、読み込みの最中に届く
+    await settle(8)
+    head.releaseMapped(() => old) // 最初の読み込みの返事は、古い中身
+    await settle(12)
+    expect(meRows(o.ctx, o.tab), 'サーバーと同じ並び（古い返事で上書きしない）').toEqual(serverHead(o.w.api, kind, o.w.me))
+  })
 })

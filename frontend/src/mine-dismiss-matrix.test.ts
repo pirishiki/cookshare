@@ -78,7 +78,7 @@ const ROWS: Row[] = withOrder([
   {
     name: 'ありえない：もう気にしないの 429',
     m: { 出来事: ['dismiss'], 結果: ['429'] },
-    impossible: '返らない：もう気にしない（PUT）は上限で断らない（api-design-stage3.md の 5 節：dismiss は L1・上限で断らない。backend/mine.go の handleDismissRoute に 429 の道がない）',
+    impossible: '返らない：もう気にしない（PUT）は上限で断らない（api-design-stage3.md の 5 節：dismiss は L1・上限で断らない。backend/mine.go の handleDismissRoute に 429 の道がない）（時点：どの状況・順番・対象でも、この道は上限を見ないので 429 を返さない）',
     never: { road: 'PUT /api/cooks/{id}/dismiss', status: [429] },
   },
   {

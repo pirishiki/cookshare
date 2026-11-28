@@ -98,6 +98,17 @@ export function judgeToggleStart(
   return { kind: 'ended', on: entry.result }
 }
 
+/**
+ * ♡ の数の、離れたときの決まり（2026-11-28、再レビュー 2 回目の R2・R3。純粋な関数。全マスは src/toggleCount.test.ts が、この関数を呼んで流す）。
+ *   - '204'：付け外しの 204 が届いた。いまの画面なら数を読み直す（'send'）。離れたあとなら読み直さない（'drop'。移った先には数を出す所がない）
+ *   - 'reread'：数の読み直しの返事が届いた。いまの画面なら台帳に入れる（'learn'）。離れたあとなら捨てる（'drop'）
+ * 人が変わったか（ログアウト）は見ない：数は札なしで読む、だれが見ても同じ値（docs/screen-design-social.md の 1 節「数の合わせ方」）
+ */
+export function countStep(event: '204' | 'reread', alive: boolean): 'send' | 'learn' | 'drop' {
+  if (!alive) return 'drop'
+  return event === '204' ? 'send' : 'learn'
+}
+
 export function createMineToggle(o: MineToggleOptions) {
   const { cs, recipeId, title, kind } = o
   const texts = toggleTexts(kind)
@@ -148,10 +159,10 @@ export function createMineToggle(o: MineToggleOptions) {
     const seq = ledger.stamp()
     try {
       const { data } = await cs.session.call<{ favorites?: unknown }>('GET', `/api/recipes/${recipeId}`)
-      if (!alive) return
+      if (countStep('reread', alive) === 'drop') return
       ledger.learn(seq, data?.favorites)
     } catch (e) {
-      if (!alive) return
+      if (countStep('reread', alive) === 'drop') return
       if (e instanceof ApiError && e.status === 404) {
         ledger.gone(seq)
         bandNow.value = { user, text: texts.gone } // 数は前のまま。レシピが消えたことだけ帯で知らせる
@@ -212,7 +223,7 @@ export function createMineToggle(o: MineToggleOptions) {
       // reread より先に付ける：reread が作り直しを起こしても、記録はもう終わった形になっている
       entry.endedAt = tick(cs)
       entry.result = putting
-      if (alive) void reread(user) // 人が変わっていても数は読み直す（上の reread の説明）
+      if (countStep('204', alive) === 'send') void reread(user) // 人が変わっていても数は読み直す（上の reread の説明）
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) result = false
       fail(e, user, putting, seq)

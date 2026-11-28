@@ -61,7 +61,19 @@ describe('impossibleProblems（ありえない行の理由の形）', () => {
     expect(() => classify(cells, [run, good, rest], { timed: ['状況'] })).not.toThrow()
     expect(() => classify(cells, [run, bad, rest], { timed: [] }), '時点の軸がなければ止めない').not.toThrow()
     expect(() => classify(cells, [run, good, rest], { timed: ['ない軸'] })).toThrow('表の軸にない')
-    expect(timedProblems([{ name: 'x', m: { 押す: ['yes'] }, impossible: '押せない：押すボタンがない行（確かめ：「b は押すボタンがない場面」）' }], ['状況'], ['状況', '押す']), '時点の軸に触れない行は止めない').toEqual([])
+  })
+  it('時点の軸（2026-11-28 の R1）：時点の軸を m に書かない除く行は、その軸の全部の値を巻き込むので止まる。ふつうの行・時点を書いた行は通る', () => {
+    const noTimed: Row = { name: 'x', m: { 押す: ['yes'] }, impossible: '押せない：押すボタンがない行（確かめ：「b は押すボタンがない場面」）' }
+    const p = timedProblems([noTimed], ['状況'], ['状況', '押す'])
+    expect(p).toHaveLength(1)
+    expect(p[0]).toContain('m に書かず、全部の値を巻き込んで除く')
+    expect(p[0]).toContain('状況')
+    expect(timedProblems([{ ...noTimed, impossible: `${noTimed.impossible}（時点：いつの状況でも押すボタンがない）` }], ['状況'], ['状況', '押す'])).toEqual([])
+    expect(timedProblems([{ name: 'ふつう', m: { 押す: ['yes'] } }], ['状況'], ['状況', '押す']), '流す行は止めない').toEqual([])
+    // 書いた軸と書かない軸が両方あるときは、両方を名前で知らせる
+    const both = timedProblems([{ ...noTimed, m: { 状況: ['left'] } }], ['状況', '届く順'], ['状況', '届く順', '押す'])
+    expect(both[0]).toContain('（状況）に触れて除く')
+    expect(both[0]).toContain('（届く順）を m に書かず')
   })
 })
 
@@ -232,11 +244,19 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
       'const IMPOSSIBLE = rows.concat(rows.map((r) => r.impossible))',
       'const a = 1, impossible = 2',
       'const { impossible } = x',
+      // 2026-11-28、再レビュー 2 回目の R6 で足した悪い例（前はすり抜けた 7 通り）
+      'async function isImpossible(c: Cell) {',
+      'export default function excludeCells(c: Cell) {',
+      'const {\n  a,\n  impossible,\n} = x',
+      'foo(); const impossible = new Set()',
+      'const impossible = new Set(ROWS.filter((r) => r.impossible || r.name === "x"))',
+      'const { a: impossibleCells } = x',
+      'import { classify as excludeCells } from "./x"',
+      'let a = 1; let impossible = 2',
     ]
-    for (const b of bads) {
-      const r = sweepImpossibleSource(b)
-      expect(r.problems.join('／'), b).toContain('マスを除く宣言')
-    }
+    // 止まらなかった例を全部並べる（最初の 1 つで止めない。どの例がすり抜けたかが全部分かる）
+    const missed = bads.filter((b) => !sweepImpossibleSource(b).problems.join('／').includes('マスを除く宣言'))
+    expect(missed).toEqual([])
   })
   it('良い例：Row の impossible から作った一覧・読む所・型は止めない', () => {
     const goods = [
@@ -245,6 +265,10 @@ describe('sweepImpossibleSource（テストのファイルの文字から、あ�
       'if (row.impossible) continue',
       'type Row = { impossible?: string }',
       "  // const IMPOSSIBLE はコメントの中の言葉（行頭が // なので宣言ではない）",
+      // 2026-11-28 の R6：文字・行の途中のコメントの中の宣言の形は、宣言ではない
+      "const why = 'const impossible = 1 は文字'",
+      'const a = 1 /* const impossible = 2 */',
+      'for (const [name, cells] of byRow) use(name, cells)',
     ]
     for (const g of goods) expect(sweepImpossibleSource(g).problems, g).toEqual([])
   })
@@ -331,7 +355,7 @@ describe('実物：画面のテストのファイル全部の、ありえない�
       'photo-matrix.test.ts': 1,
       'tips-doc.test.ts': 1,
       'tips-matrix.test.ts': 8,
-      'toggleCount.test.ts': 5,
+      'toggleCount.test.ts': 8,
     })
   })
 })

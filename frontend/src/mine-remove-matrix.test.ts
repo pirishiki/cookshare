@@ -89,7 +89,7 @@ const ROWS: Row[] = withOrder([
     (tab): Row => ({
       name: `ありえない：外すの 429（${tab}）`,
       m: { タブ: [tab], 出来事: ['remove'], 結果: ['429'] },
-      impossible: '返らない：外す道は上限で断らない（api-design-stage3.md の 5 節・8 節。外す（DELETE）は常に通る）。設計書の表の結果の注：外すはありえない',
+      impossible: '返らない：外す道は上限で断らない（api-design-stage3.md の 5 節・8 節。外す（DELETE）は常に通る）。設計書の表の結果の注：外すはありえない（時点：どの状況・順番・対象でも、この道は上限を見ないので 429 を返さない）',
       never: { road: `DELETE /api/recipes/{id}/${tab === 'staples' ? 'staple' : 'want'}`, status: [429] },
     }),
   ),

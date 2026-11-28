@@ -10,6 +10,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -174,8 +177,9 @@ var serverExclusionTables = map[string]func() []string{
 // exclusionWords は、マスを除くように見える名前の語（小文字で比べる）。2026-11-28、再レビュー 1 回目の F4 で足した：除外・対象外・skip・omit・unreachable・notpossible
 var exclusionWords = []string{"impossible", "exclud", "除く", "除き", "ありえない", "除外", "対象外", "skip", "omit", "unreachable", "notpossible"}
 
+// exclusionName は、名前に除く語があるか。_ を外して比べる（not_possible を notpossible として拾う。2026-11-28、再レビュー 2 回目の R6）
 func exclusionName(name string) bool {
-	low := strings.ToLower(name)
+	low := strings.ReplaceAll(strings.ToLower(name), "_", "")
 	for _, w := range exclusionWords {
 		if strings.Contains(low, w) {
 			return true
@@ -184,43 +188,56 @@ func exclusionName(name string) bool {
 	return false
 }
 
-func exclusionDecls(src string) []string {
-	head := regexp.MustCompile(`^(?:func|var|const)\s+(?:\([^)]*\)\s*)?([\p{L}\p{N}_]+)`)
-	blockOpen := regexp.MustCompile(`^(?:var|const)\s*\(\s*$`)
-	blockItem := regexp.MustCompile(`^\t([\p{L}\p{N}_]+)`)
+// exclusionDecls は、ファイルの一番外の段の宣言（func・var・const。メソッドもふくむ）のうち、名前に除く語があるものを、出てきた順に返す。
+// 2026-11-28、再レビュー 2 回目の R6：前は行ごとの正規表現で、var ( … ) の 1 行に並べた 2 つ目の名前（a, impossibleX = 1, 2）を見ていなかった。
+// Go の標準の構文解析（go/parser）で読むので、並べた名前・かっこの宣言・行の途中の書き方の区別なく、全部の名前を拾う。
+// 関数の中の宣言は見ない（表の行を集める一番外の段の名前だけ）。Test で始まる関数は、テストそのもの（マスを除く部品ではない）。読めないソースはエラー
+func exclusionDecls(src string) ([]string, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
 	var out []string
-	inBlock := false
-	for _, line := range strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n") {
-		if inBlock {
-			if strings.HasPrefix(line, ")") {
-				inBlock = false
+	add := func(name string) {
+		if exclusionName(name) {
+			out = append(out, name)
+		}
+	}
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if !strings.HasPrefix(d.Name.Name, "Test") {
+				add(d.Name.Name)
+			}
+		case *ast.GenDecl:
+			if d.Tok != token.VAR && d.Tok != token.CONST {
 				continue
 			}
-			// var ( … ) の中の名前（一番外の段だけ。関数の中の var は見ない）
-			if m := blockItem.FindStringSubmatch(line); m != nil && exclusionName(m[1]) {
-				out = append(out, m[1])
+			for _, s := range d.Specs {
+				for _, n := range s.(*ast.ValueSpec).Names {
+					add(n.Name)
+				}
 			}
-			continue
 		}
-		if blockOpen.MatchString(line) {
-			inBlock = true
-			continue
-		}
-		m := head.FindStringSubmatch(line)
-		if m == nil || strings.HasPrefix(m[1], "Test") || !exclusionName(m[1]) {
-			continue // テストの関数そのもの（マスを除く部品ではない）・除く語のない名前
-		}
-		out = append(out, m[1])
 	}
-	return out
+	return out, nil
 }
 
 func TestExclusionDecls_BadExamples(t *testing.T) {
-	src := "func fooImpossible(c x) string {\nvar excludedCells = 1\nconst 除くマス = 2\nfunc (w *world) isImpossible() bool {\n\tvar impossibleLocal = 3\n// func commentImpossible()\nfunc fine() {}\nfunc TestImpossibleThing(t *testing.T) {\n" +
-		"var (\n\tskipCells = 1\n\tfine2 = 2\n)\nconst (\n\t除外マス = 1\n)\nfunc unreachableRows() {}\nvar omitted = 1\nvar 対象外 = 1\nfunc notPossible() {}\n"
-	want := []string{"fooImpossible", "excludedCells", "除くマス", "isImpossible", "skipCells", "除外マス", "unreachableRows", "omitted", "対象外", "notPossible"}
-	if got := exclusionDecls(src); !reflect.DeepEqual(got, want) {
+	src := "package x\nfunc fooImpossible(c x) string { return \"\" }\nvar excludedCells = 1\nconst 除くマス = 2\nfunc (w *world) isImpossible() bool {\n\tvar impossibleLocal = 3\n\treturn impossibleLocal > 0\n}\n// func commentImpossible()\nfunc fine() {}\nfunc TestImpossibleThing(t *testing.T) {}\n" +
+		"var (\n\tskipCells = 1\n\tfine2 = 2\n)\nconst (\n\t除外マス = 1\n)\nfunc unreachableRows() {}\nvar omitted = 1\nvar 対象外 = 1\nfunc notPossible() {}\n" +
+		// 2026-11-28、再レビュー 2 回目の R6 で足した悪い例（前はすり抜けた）：_ の入った名前・かっこの中に並べた 2 つ目・1 行に並べた 2 つ目
+		"func not_possible() {}\nvar (\n\tfine3, impossibleRows = 1, 2\n)\nvar fine4, excludedTwo = 1, 2\n"
+	want := []string{"fooImpossible", "excludedCells", "除くマス", "isImpossible", "skipCells", "除外マス", "unreachableRows", "omitted", "対象外", "notPossible", "not_possible", "impossibleRows", "excludedTwo"}
+	got, err := exclusionDecls(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("exclusionDecls = %v、期待 %v（関数の中の宣言・コメントは見ない）", got, want)
+	}
+	if _, err := exclusionDecls("func broken( {"); err == nil {
+		t.Error("読めないソースは、エラーにする（黙って 0 件にしない）")
 	}
 }
 
@@ -247,7 +264,11 @@ func TestExclusionDecls_AllRegistered(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range exclusionDecls(string(b)) {
+		names, err := exclusionDecls(string(b))
+		if err != nil {
+			t.Fatalf("%s：%v", f, err)
+		}
+		for _, name := range names {
 			if _, ok := allowed[name]; ok {
 				continue
 			}
