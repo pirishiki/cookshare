@@ -36,6 +36,16 @@ let alive = true
 let listGen = 0
 const now = (): LoadNow => ({ alive, listGen, successSeq: 0, user: null, logoutSeq: 0 })
 
+// 印の行き先（押したボタンが消えたとき）と、押したときの控え（focus.ts）
+const goneBox = ref<HTMLElement | null>(null)
+const heading = ref<HTMLElement | null>(null)
+const listEl = ref<HTMLElement | null>(null)
+let actionTicket: FocusTicket | null = null
+function act(run: () => unknown) {
+  actionTicket = takeFocusTicket()
+  void run()
+}
+
 /** 返事の 1 件の形を確かめる（番号が 1 以上の整数・表示名が文字のものだけ） */
 function readPeople(items: unknown): Person[] {
   if (!Array.isArray(items)) return []
@@ -102,9 +112,17 @@ async function loadMore() {
     moreState.value = 'fail'
     return
   }
+  const before = people.value.length
   people.value = dedupe([...people.value, ...readPeople(r.data?.items)])
   next.value = readNext(r.data?.nextBefore)
   moreState.value = 'idle'
+  // 最後のページだった：押した「もっと見る」は消えるので、控えがあれば印を足した最初の行（のリンク）へ移す（再レビュー 2 回目の R4・C3）
+  const ticket = actionTicket
+  actionTicket = null
+  if (next.value === null && ticket && people.value.length > before) {
+    await nextTick()
+    focusAfter(ticket, listEl.value?.querySelectorAll<HTMLElement>('a')[before] ?? null)
+  }
 }
 
 /** 読んでいる間（先頭・続きのどちらでも）か。「先頭から読み直す」を押せなくする */
@@ -116,21 +134,17 @@ function reloadFromTop() {
 
 watch([idParam, () => props.kind], () => void loadHead(true), { immediate: true })
 
-// 押したボタン（もっと見る・先頭から読み直す・もう一度読む）が「見つかりません」で画面ごと消えたとき、印をその文へ移す
-// （押したときの控えがあり、そのあと別の場所を押しておらず、印が行き場を失っているときだけ。focus.ts。再レビュー 1 回目の推奨 4・C3）
-const goneBox = ref<HTMLElement | null>(null)
-let actionTicket: FocusTicket | null = null
-function act(run: () => unknown) {
-  actionTicket = takeFocusTicket()
-  void run()
-}
+// 押したボタン（もっと見る・先頭から読み直す・もう一度読む）が画面の替わりで消えたとき、印を移す
+// （押したときの控えがあり、そのあと別の場所を押しておらず、印が行き場を失っているときだけ。focus.ts。再レビュー 1 回目の推奨 4・2 回目の R4・C3）。
+// 「見つかりません」ならその文へ、最初の「もう一度読む」が読めたら見出しへ
 watch(phase, async (v, old) => {
-  if (v !== 'notfound' || old === 'notfound') return
+  if (v === old || v === 'loading') return
+  if (v !== 'notfound' && v !== 'ready') return
   const ticket = actionTicket
   actionTicket = null
   if (!ticket) return
   await nextTick()
-  focusAfter(ticket, goneBox.value)
+  focusAfter(ticket, v === 'notfound' ? goneBox.value : heading.value)
 })
 onBeforeUnmount(() => {
   alive = false
@@ -142,7 +156,7 @@ const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOL
 <template>
   <section class="people-page">
     <p v-if="target !== null" class="people-back"><RouterLink :to="`/users/${target}`">{{ BACK_TO_USER }}</RouterLink></p>
-    <h1>{{ title }}</h1>
+    <h1 ref="heading" tabindex="-1">{{ title }}</h1>
     <p v-if="phase === 'loading'">{{ LOADING }}</p>
     <div v-else-if="phase === 'notfound'" ref="goneBox" tabindex="-1" class="banner banner-error" role="alert">{{ USER_GONE }}</div>
     <div v-else-if="phase === 'error'" class="banner banner-error" role="alert">
@@ -151,7 +165,7 @@ const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOL
     </div>
     <template v-else>
       <p v-if="people.length === 0">{{ PEOPLE_EMPTY }}</p>
-      <ul v-else class="people-list">
+      <ul v-else ref="listEl" class="people-list">
         <li v-for="p in people" :key="p.id">
           <RouterLink :to="`/users/${p.id}`"><UserText tag="span" :text="p.displayName" /></RouterLink>
         </li>

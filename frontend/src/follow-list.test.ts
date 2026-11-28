@@ -217,6 +217,29 @@ describe('SC126：読めない（最初の失敗・続きの失敗）', () => {
   })
 })
 
+describe('SC126：押したボタンが消えたときの印（再レビュー 2 回目の R3・R4。C3）', () => {
+  it('「先頭から読み直す」を押して 404：印は「このユーザーは見つかりません」の文へ', async () => {
+    const w = await open(2)
+    const btn = w.ctx.get(MINE_RELOAD)
+    btn.focus()
+    w.api.removeUserBehindTheScenes(w.t)
+    click(btn)
+    await settle(12)
+    expect(showsGone(w.ctx)).toBe(true)
+    expect(squash(document.activeElement?.textContent ?? '')).toBe(squash(USER_GONE))
+  })
+  it('最後のページの「もっと見る」：押したボタンは消えるので、印は足した最初の行（のリンク）へ', async () => {
+    const w = await open(PAGE + 1)
+    const more = w.ctx.get(MINE_MORE)
+    more.focus()
+    click(more)
+    await settle(12)
+    expect(w.ctx.find(MINE_MORE), '前提：もっと見るは消えた').toBeNull()
+    const oldest = newestFirst(w.people)[PAGE]
+    expect(document.activeElement?.getAttribute('href'), '足した最初の行').toBe(userUrl(oldest))
+  })
+})
+
 describe('SC126：404 で画面を替えたときの印（再レビュー 1 回目の推奨 4・C3）', () => {
   it('「もっと見る」を押して 404（その人が途中で消えた）：押したボタンは消えるので、印は「このユーザーは見つかりません」の文へ移る', async () => {
     const w = await open(PAGE + 1)

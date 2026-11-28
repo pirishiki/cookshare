@@ -29,6 +29,8 @@ export const followLeftMessage = (reason: 'unsure' | 'gone', name: string): stri
 export const USER_GONE = 'このユーザーは見つかりません'
 /** 開いたときの読み込みの失敗 */
 export const USER_LOAD_FAIL = 'ユーザーを読み込めませんでした'
+/** 札の取り直しが使えず（取り直しの 500・通信切れ）札なしで読んだ：フォローしているかを確かめられなかった（G20。詳細の画面の DETAIL_MINE_UNSURE と同じ考え） */
+export const FOLLOW_STATE_UNSURE = 'フォローしているか確かめられませんでした'
 
 // ---------------------------------------------------------------- 人の一覧
 export const FOLLOWERS_TITLE = 'フォロワー'

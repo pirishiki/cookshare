@@ -14,7 +14,7 @@ import {
   followersOf, followingOf, showsGone, followRequests, BAD_FOLLOWED,
 } from './testing/followScenes'
 import {
-  FOLLOWERS_LINK, FOLLOWING_LINK, USER_GONE, USER_LOAD_FAIL,
+  FOLLOWERS_LINK, FOLLOWING_LINK, USER_GONE, USER_LOAD_FAIL, FOLLOW_STATE_UNSURE,
 } from './followText'
 import { FAVORITES_TITLE } from './socialText'
 import { MINE_RETRY } from './mineText'
@@ -293,6 +293,98 @@ describe('SC124：404 で画面を替えたとき、ほかへ動かした印は�
     await settle(12)
     expect(showsGone(w.ctx), '前提：画面が替わった').toBe(true)
     expect(squash(document.activeElement?.textContent ?? '') === squash(USER_GONE), 'クリックで外した印を奪わない').toBe(false)
+  })
+})
+
+describe('SC124：「見つかりません」の外れ方（再レビュー 2 回目の R2・R3。G18）', () => {
+  it('押下の 404 で「見つかりません」→ :id が別のユーザーへ変わると、その人の画面が出る（前の相手の「見つかりません」を持ち越さない）', async () => {
+    const w = await openFollow({ init: 'off', others: 1 })
+    const gate = w.api.hold(isFollowChange('PUT'))
+    click(needFollowBtn(w.ctx))
+    await settle(4)
+    gate.respond(404, { code: 'not_found', detail: 'x' })
+    await settle(12)
+    expect(showsGone(w.ctx), '前提：見つかりません').toBe(true)
+    await w.ctx.router.push(userUrl(w.t2))
+    await settle(12)
+    expect(showsGone(w.ctx), '移った先は見つかりませんにしない').toBe(false)
+    expect(followBtn(w.ctx), '移った先のボタン').not.toBeNull()
+  })
+  it('押下の 404 で「見つかりません」→ 別の人がログイン：見つかりませんのまま・読み直しをくり返さない', async () => {
+    const w = await openFollow({ init: 'off', others: 1 })
+    const gate = w.api.hold(isFollowChange('PUT'))
+    click(needFollowBtn(w.ctx))
+    await settle(4)
+    gate.respond(404, { code: 'not_found', detail: 'x' })
+    await settle(12)
+    expect(showsGone(w.ctx), '前提').toBe(true)
+    await loginInPlace(w.ctx, w.third)
+    await settle(30)
+    const n = w.api.callsTo(isUserGet(w.t.id)).length
+    await settle(30)
+    expect(w.api.callsTo(isUserGet(w.t.id)).length, 'くり返さない').toBe(n)
+    expect(showsGone(w.ctx), '見つかりませんのまま').toBe(true)
+  })
+  it('ログアウトのあとの読み直しが 404 で「見つかりません」→ 別の人がログインしても、見つかりませんのまま', async () => {
+    const w = await openFollow({ init: 'on', others: 1 })
+    w.api.removeUserBehindTheScenes(w.t)
+    await logoutInPlace(w.ctx)
+    await settle(20)
+    expect(showsGone(w.ctx), '前提').toBe(true)
+    await loginInPlace(w.ctx, w.third)
+    await settle(30)
+    expect(showsGone(w.ctx)).toBe(true)
+  })
+  it('ログアウトのあとの読み直しが失敗 → 同じ人がその場でログインし直す：札つきで読み直し、その人の押した状態が出る', async () => {
+    const w = await openFollow({ init: 'on', others: 1 })
+    w.api.replyWith((r) => r.path === `/api/users/${w.t.id}` && !r.headers['authorization'], 500, { code: 'x', detail: 'x' }, { times: 1 })
+    await logoutInPlace(w.ctx)
+    await settle(20)
+    w.api.clearCalls()
+    await loginInPlace(w.ctx, w.me)
+    await settle(30)
+    const authed = w.api.callsTo(isUserGet(w.t.id)).filter((r) => (r.headers['authorization'] ?? '').startsWith('Bearer'))
+    expect(authed.length, '札つきで読み直した').toBeGreaterThanOrEqual(1)
+    expect(isFollowPressed(w.ctx), 'A は t をフォローしている').toBe(true)
+  })
+})
+
+describe('SC124：「もう一度読む」のあとの印（再レビュー 2 回目の R3・R4。C3）', () => {
+  it('もう一度読む → 404：印は「このユーザーは見つかりません」の文へ', async () => {
+    const w = followWorld()
+    w.api.replyWith((r) => r.path === `/api/users/${w.t.id}`, 500, { code: 'x', detail: 'x' }, { times: 1 })
+    const ctx = await mountAt(userUrl(w.t), { api: w.api, user: w.me })
+    w.api.removeUserBehindTheScenes(w.t)
+    const btn = ctx.get(MINE_RETRY)
+    btn.focus()
+    click(btn)
+    await settle(12)
+    expect(showsGone(ctx)).toBe(true)
+    expect(squash(document.activeElement?.textContent ?? '')).toBe(squash(USER_GONE))
+  })
+  it('もう一度読む → 成功：押したボタンは消えるので、印は見出し（表示名）へ', async () => {
+    const w = followWorld()
+    w.api.replyWith((r) => r.path === `/api/users/${w.t.id}`, 500, { code: 'x', detail: 'x' }, { times: 1 })
+    const ctx = await mountAt(userUrl(w.t), { api: w.api, user: w.me })
+    const btn = ctx.get(MINE_RETRY)
+    btn.focus()
+    click(btn)
+    await settle(12)
+    expect(followBtn(ctx), '前提：読めた').not.toBeNull()
+    expect(document.activeElement?.tagName, '印は見出しへ（body に落とさない）').toBe('H1')
+  })
+})
+
+describe('SC124：札の取り直しが使えないとき、確かめられなかったことを黙らない（再レビュー 2 回目の R1・分かれ道 G20）', () => {
+  it('取り直しが 500：札なしで読んだ中身を出し、「フォローしているか確かめられませんでした」を一言で出す（フォロー済みでも押していない表示になるため）', async () => {
+    const w = followWorld()
+    w.api.seedFollow(w.me, w.t)
+    const ctx = await mountAt('/', { api: w.api, user: w.me })
+    w.api.expireAccessTokens()
+    w.api.replyWith((r) => r.path === '/api/auth/refresh', 500, { code: 'x', detail: 'x' }, { times: 1000 })
+    await ctx.router.push(userUrl(w.t))
+    await settle(60)
+    expect(ctx.has(FOLLOW_STATE_UNSURE), '確かめられなかった一言').toBe(true)
   })
 })
 

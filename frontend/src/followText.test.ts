@@ -46,6 +46,7 @@ const IMPL: Record<string, string> = {
   '送っている間に離れた（相手がいない）': T.followLeftMessage('gone', NAME),
   '相手がいない（404）': T.USER_GONE,
   '開いたときの読み込みの失敗': T.USER_LOAD_FAIL,
+  '札の取り直しが使えず札なしで読んだとき（G20）': T.FOLLOW_STATE_UNSURE,
   '人の一覧の見出し（フォロワー）': T.FOLLOWERS_TITLE,
   '人の一覧の見出し（フォロー中）': T.FOLLOWING_TITLE,
   '人の一覧からユーザーの画面へ戻るリンク': T.BACK_TO_USER,
@@ -56,9 +57,9 @@ const IMPL: Record<string, string> = {
 describe('3-6 の画面の文言（設計書の表と 1 文字ずつ）', () => {
   const rows = docTable()
 
-  it('表はちょうど 18 行で、場面の名前は重ならない（行が消える・増える・同じ名前を止める）', () => {
-    expect(rows).toHaveLength(18)
-    expect(new Set(rows.map(([k]) => k)).size).toBe(18)
+  it('表はちょうど 19 行で、場面の名前は重ならない（行が消える・増える・同じ名前を止める。2026-11-29 に G20 の 1 行を足した）', () => {
+    expect(rows).toHaveLength(19)
+    expect(new Set(rows.map(([k]) => k)).size).toBe(19)
   })
 
   it('設計書の場面と、ここの場面の一覧が 1 つずつ同じ（どちらかにしかないものを止める）', () => {
