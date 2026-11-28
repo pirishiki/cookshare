@@ -445,6 +445,12 @@ func roadStatusesFromMatrix(t *testing.T) map[string][]int {
 	for _, c := range listCells() {
 		put("GET /api/recipes/{id}/comments", soFirst(t, listRules, c, used).status)
 	}
+	// 3-6 のフォロー（follow_matrix_test.go の FO の表。画面の follow-toggle-matrix の「返らない」がこの一覧と結びつく）
+	for _, c := range foCells() {
+		if foImpossible(c) == "" {
+			put(c.event+" /api/users/{id}/follow", soFirst(t, foRules, c, used).status)
+		}
+	}
 	out := map[string][]int{}
 	for road, set := range m {
 		for st := range set {
@@ -501,6 +507,13 @@ var whenConds = []whenCond{
 	}},
 	{"POST /api/recipes/{id}/comments", "レシピが消えた・番号札が新しい", func(t *testing.T) []int {
 		return statusesWhere(t, postRules, postCells(), func(c postCell) bool { return c.key == keyNew && c.target == stGone }, postImpossible)
+	}},
+	// 3-6 のフォロー：自分自身の 400 は、相手が自分自身のときだけ（画面の follow-toggle-matrix の「付ける・外すの 400（自分自身でない相手）」）
+	{"PUT /api/users/{id}/follow", "相手が自分自身でない", func(t *testing.T) []int {
+		return statusesWhere(t, foRules, foCells(), func(c foCell) bool { return c.event == "PUT" && c.target != foTSelf }, foImpossible)
+	}},
+	{"DELETE /api/users/{id}/follow", "相手が自分自身でない", func(t *testing.T) []int {
+		return statusesWhere(t, foRules, foCells(), func(c foCell) bool { return c.event == "DELETE" && c.target != foTSelf }, foImpossible)
 	}},
 }
 

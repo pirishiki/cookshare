@@ -1,7 +1,9 @@
 {
   "DELETE /api/comments/{id}": [204, 401, 403, 404, 500],
   "DELETE /api/recipes/{id}/favorite": [204, 401, 404, 500],
+  "DELETE /api/users/{id}/follow": [204, 400, 401, 404, 500],
   "GET /api/recipes/{id}/comments": [200, 400, 401, 404, 500],
   "POST /api/recipes/{id}/comments": [200, 201, 400, 401, 404, 409, 415, 429, 500],
-  "PUT /api/recipes/{id}/favorite": [204, 401, 404, 429, 500]
+  "PUT /api/recipes/{id}/favorite": [204, 401, 404, 429, 500],
+  "PUT /api/users/{id}/follow": [204, 400, 401, 404, 429, 500]
 }

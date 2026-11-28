@@ -192,15 +192,18 @@ describe('goTestProblems（「返らない」を本物のサーバーの Go の�
 })
 
 describe('loadRoadStatuses（本物のサーバーの表から作った一覧を読む）', () => {
-  it('5 つの道があり、消す道は 401・403・404・204 と 500 を返す（Go の TestRoadStatuses_MatchMatrix が表と同じことを縛る）', () => {
+  it('7 つの道（3-6 のフォローの 2 つを足した）があり、消す道は 401・403・404・204 と 500 を返す（Go の TestRoadStatuses_MatchMatrix が表と同じことを縛る）', () => {
     const r = loadRoadStatuses()
     expect(Object.keys(r).sort()).toEqual([
       'DELETE /api/comments/{id}',
       'DELETE /api/recipes/{id}/favorite',
+      'DELETE /api/users/{id}/follow',
       'GET /api/recipes/{id}/comments',
       'POST /api/recipes/{id}/comments',
       'PUT /api/recipes/{id}/favorite',
+      'PUT /api/users/{id}/follow',
     ])
+    expect(r['DELETE /api/users/{id}/follow']).toEqual([204, 400, 401, 404, 500]) // 外すは上限で断らない（429 がない）
     expect(r['DELETE /api/comments/{id}']).toEqual([204, 401, 403, 404, 500])
   })
 })
@@ -427,6 +430,8 @@ describe('実物：画面のテストのファイル全部の、ありえない�
       'comments-matrix.test.ts': 12,
       'cooks-matrix.test.ts': 12,
       'favorite-toggle-matrix.test.ts': 4,
+      'follow-count-matrix.test.ts': 6, // 3-6：数の読み直しの出来事の並びの順番の決まり（押すのは離れる前・R1 が 404 のあとは押せない・返事は押したあと・R2 の 3 つ）
+      'follow-toggle-matrix.test.ts': 4, // 3-6：フォローの全マスの表のありえない行（ログイン・外すの 429・400×自分自身でない相手 2 つ）
       'mine-dismiss-matrix.test.ts': 7,
       'mine-list-matrix.test.ts': 4,
       'mine-remove-matrix.test.ts': 7,

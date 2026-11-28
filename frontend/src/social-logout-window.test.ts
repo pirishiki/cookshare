@@ -1,8 +1,8 @@
 // 3-4 の画面の手順 13：ログアウトの窓の全マスの表（表 6）。mine-review-fixes.test.ts の T4 と同じ形を、3-4 で増えた出口に当てる。
 // 決まりの本体は docs/screen-design-stage3.md の 2.2 節「ログアウトを押してから通信が終わるまでの窓」（明示のログアウトの通し番号・judgeExpiry）と、
 // docs/screen-design-social.md の 2 節（コメントの一覧・書く・削除の 401 の行き先）。
-// 軸：出口 10（お気に入り一覧の 読み直し・続き・外す・戻す／詳細の ♡ 付ける・外す／コメントの 一覧の先頭・続き・書く・消す）
-//     × 状況 3（ログアウトの通信が終わる前の窓・終わったあと・ログアウトしていない）× 返事 4（401 札切れ・401 のあと取り直せる・成功・結果が分からない）＝ 120 マス。
+// 軸：出口 12（お気に入り一覧の 読み直し・続き・外す・戻す／詳細の ♡ 付ける・外す／コメントの 一覧の先頭・続き・書く・消す／ユーザーの画面のフォロー 付ける・外す）
+//     × 状況 3（ログアウトの通信が終わる前の窓・終わったあと・ログアウトしていない）× 返事 4（401 札切れ・401 のあと取り直せる・成功・結果が分からない）＝ 144 マス。
 // 期待は状況 × 返事の 12 行（SPEC。T4 と同じ）。ただしコメントの一覧（先頭・続き）は札なしでも読めるので、ログアウトしていない札切れでもログイン画面へ動かさない
 // （先頭は「読み込めませんでした」・続きはログインなしで先頭から読み直す＝comment-list-matrix.test.ts の札切れのマスと同じ）。
 // ありえない組み合わせ：除くマスは 0（窓・あと × 取り直せる は、取り直しに行かず札切れと同じ結果になるが、別のマスとして走らせ、取り直さないことも確かめる）。
@@ -11,6 +11,9 @@ import { mountAt, settle, click, controls, squash, type Ctx } from './testing/ha
 import { MSG, isFavoriteChange, isFavoritesGet, isCommentPost, isCommentDelete, type FakeApi, type FakeRequest } from './testing/fakeApi'
 import { mineWorld } from './testing/mineScenes'
 import { needFavBtn, isFavPressed, shownFavMessages } from './testing/favoriteScenes'
+import { openFollow, needFollowBtn, isFollowPressed, shownFollowMessages, userUrl } from './testing/followScenes'
+import { isFollowChange } from './testing/fakeApi'
+import { followUnsure } from './followText'
 import { commentsWorld, seedComments, rowIds as commentRowIds, needReload as needCommentReload, needMore as needCommentMore, isHead, isCont, typeComment, needSubmit, pressDelete, bandText, rowMsg, headIdsNow, urlOf } from './testing/commentsScenes'
 import { MINE_MORE, MINE_MORE_FAIL, MINE_RELOAD, MINE_REMOVE, MINE_RESTORE, MINE_RESTORE_UNSURE } from './mineText'
 import {
@@ -22,8 +25,9 @@ vi.setConfig({ testTimeout: 60000 })
 const UNAUTH = { code: 'unauthorized', detail: MSG.unauthorized }
 const LOGIN_AGAIN = 'もう一度ログインしてください'
 
-type Exit = 'favHead' | 'favMore' | 'favRemove' | 'favRestore' | 'favPut' | 'favDelete' | 'cmHead' | 'cmMore' | 'cmWrite' | 'cmDelete'
-const EXITS: readonly Exit[] = ['favHead', 'favMore', 'favRemove', 'favRestore', 'favPut', 'favDelete', 'cmHead', 'cmMore', 'cmWrite', 'cmDelete']
+// 3-6 で、ユーザーの画面のフォローの付ける・外す（fwPut・fwDelete）を足した（2026-11-29。docs/screen-design-social.md の 3 節「札切れ」＝♡ と同じ）
+type Exit = 'favHead' | 'favMore' | 'favRemove' | 'favRestore' | 'favPut' | 'favDelete' | 'cmHead' | 'cmMore' | 'cmWrite' | 'cmDelete' | 'fwPut' | 'fwDelete'
+const EXITS: readonly Exit[] = ['favHead', 'favMore', 'favRemove', 'favRestore', 'favPut', 'favDelete', 'cmHead', 'cmMore', 'cmWrite', 'cmDelete', 'fwPut', 'fwDelete']
 type Situation = 'window' | 'after' | 'none'
 const SITUATIONS: readonly Situation[] = ['window', 'after', 'none']
 type Reply = 'expired' | 'refreshable' | 'ok' | 'unsure'
@@ -48,8 +52,8 @@ const READABLE: readonly Exit[] = ['cmHead', 'cmMore']
 const CELLS = EXITS.flatMap((exit) => SITUATIONS.flatMap((situation) => REPLIES.map((reply) => ({ exit, situation, reply }))))
 
 describe('表 6 ログアウトの窓：表の数がちょうど', () => {
-  it('マスは 10 × 3 × 4 ＝ 120。期待の表は 12 行（T4 と同じ。ログイン画面へは「ログアウトしていない本物の札切れ」だけ）', () => {
-    expect(CELLS).toHaveLength(120)
+  it('マスは 12 × 3 × 4 ＝ 144。期待の表は 12 行（T4 と同じ。ログイン画面へは「ログアウトしていない本物の札切れ」だけ）', () => {
+    expect(CELLS).toHaveLength(144)
     expect(Object.keys(SPEC)).toHaveLength(12)
     expect(Object.entries(SPEC).filter(([, v]) => v === 'login').map(([k]) => k)).toEqual(['none/expired'])
   })
@@ -158,6 +162,30 @@ async function arm(exit: Exit): Promise<Armed> {
         expect(shownFavMessages(ctx)).toContain(favoriteUnsure(putting))
       },
       stray: () => [...shownFavMessages(ctx), ...(ctx.has(LOGIN_AGAIN) ? [LOGIN_AGAIN] : [])],
+    }
+  }
+  if (exit === 'fwPut' || exit === 'fwDelete') {
+    // ユーザーの画面（札なしでも読める画面。ログアウトのあとも同じ /users/:id に残る）
+    const putting = exit === 'fwPut'
+    const f = await openFollow({ init: putting ? 'off' : 'on' })
+    await settle(6)
+    const gate = f.api.hold(isFollowChange(putting ? 'PUT' : 'DELETE'))
+    click(needFollowBtn(f.ctx))
+    await settle(4)
+    expect(gate.pending, '前提：要求が止まっている').toBe(1)
+    return {
+      ctx: f.ctx,
+      api: f.api,
+      gate,
+      sent: authed(f.api, gate.requests[0]),
+      here: userUrl(f.t),
+      home: userUrl(f.t),
+      success: () => expect(isFollowPressed(f.ctx), '確定した状態').toBe(putting),
+      unsure: () => {
+        expect(isFollowPressed(f.ctx), '押す前に戻る').toBe(!putting)
+        expect(shownFollowMessages(f.ctx, f)).toContain(followUnsure(putting))
+      },
+      stray: () => [...shownFollowMessages(f.ctx, f), ...(f.ctx.has(LOGIN_AGAIN) ? [LOGIN_AGAIN] : [])],
     }
   }
   // コメント

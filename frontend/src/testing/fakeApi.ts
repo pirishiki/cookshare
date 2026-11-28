@@ -195,6 +195,28 @@ export const isFavoriteChange = (method?: 'PUT' | 'DELETE') => (r: FakeRequest) 
   (r.method === 'PUT' || r.method === 'DELETE') && (method === undefined || r.method === method) && /^\/api\/recipes\/[^/]+\/favorite$/.test(r.path)
 /** GET /api/me/favorites */
 export const isFavoritesGet = (r: FakeRequest) => r.method === 'GET' && r.path === '/api/me/favorites'
+// 3-6：フォロー（api-design-stage3.md の 7 節・8 節）。文言は本物（backend/follow.go）と同じ。fakeApi-follow.test.ts が設計書と突き合わせる
+/** 1 人がフォローできる人の数（8 節の表） */
+export const FOLLOW_LIMIT = 500
+/** フォローの 429 `collection_limit` の `detail`（8 節の表の文言） */
+export const FOLLOW_LIMIT_DETAIL = 'フォローできるのは 500 人までです。いらないフォローを外してから、もう一度フォローしてください'
+/** 自分自身のフォローの 400 `invalid` の `detail`（7 節の F12。fields なし） */
+export const FOLLOW_SELF_DETAIL = '自分自身はフォローできません'
+/** 人の一覧の 1 ページの件数（7 節） */
+export const FOLLOW_PAGE = 20
+/** PUT／DELETE /api/users/{id}/follow（method を渡すとその方法だけ。id を渡すとその人への分だけ） */
+export const isFollowChange = (method?: 'PUT' | 'DELETE', id?: number) => (r: FakeRequest) =>
+  (r.method === 'PUT' || r.method === 'DELETE') &&
+  (method === undefined || r.method === method) &&
+  (id === undefined ? /^\/api\/users\/[^/]+\/follow$/.test(r.path) : r.path === `/api/users/${id}/follow`)
+/** GET /api/users/{id}（ユーザーを読む。id を渡すとその人だけ） */
+export const isUserGet = (id?: number) => (r: FakeRequest) => r.method === 'GET' && (id === undefined ? /^\/api\/users\/[^/]+$/.test(r.path) : r.path === `/api/users/${id}`)
+/** GET /api/users/{id}/followers・/following（kind・id を渡すとその分だけ。before があるものだけ・ないものだけは hasBefore） */
+export const isPeopleGet = (kind?: 'followers' | 'following', id?: number, hasBefore?: boolean) => (r: FakeRequest) =>
+  r.method === 'GET' &&
+  (id === undefined ? /^\/api\/users\/[^/]+\/(followers|following)$/.test(r.path) : /^\/api\/users\/[^/]+\/(followers|following)$/.test(r.path) && r.path.startsWith(`/api/users/${id}/`)) &&
+  (kind === undefined || r.path.endsWith(`/${kind}`)) &&
+  (hasBefore === undefined || (r.query.before !== undefined) === hasBefore)
 // 3-4：コメント（api-design-stage3.md の 6 節「コメント」・8 節）。文言は本物（backend/social.go）と同じ。fakeApi-comments.test.ts が設計書と突き合わせる
 /** 1 回の一覧の大きさ（20 件） */
 export const COMMENTS_PAGE = 20
@@ -381,6 +403,8 @@ export type Gate = {
   releaseAll(): void
   /** 止めていた先頭の要求に、決めた返事を返す（サーバーの状態は変えない） */
   respond(status: number, body?: unknown): void
+  /** 止めていた先頭の要求に、本文を文字のまま返す（JSON でない・code のない JSON の 4xx などの「読めない返事」を作る） */
+  respondRaw(status: number, text: string, contentType?: string): void
   /** 止めていた先頭の要求を、ふつうに処理し、返事の JSON を fn で差しかえて返す（待たせた返事の中身を、届ける前に差しかえる）。fn が undefined を返せば、そのまま */
   releaseMapped(fn: (body: any) => any): void
   /** 止めていた要求のうち、いちばん最後に来たものを、ふつうに処理して返事を返す（いちばん新しい送り直しの返事を、先に届ける） */
@@ -1298,6 +1322,101 @@ export function createFakeApi(options: { onHeldAbort?: (message: string) => void
     return json(had ? 200 : 201, { photo: { ...photo } })
   }
 
+  // ---------- フォロー（3-6。api-design-stage3.md の 7 節。判定の順は本物の backend/follow.go と同じ） ----------
+  // 本物の `follows`（主キー (follower_id, followee_id)・両方の利用者へ ON DELETE CASCADE・自分自身の行は作れない）に当たる。
+  // 数は保存せず、そのつど数える（足し引きしない）。並びの日時は秒の単位で比べる（同じ秒は相手の番号の大きい順）
+  type FollowRow = { followerId: number; followeeId: number; atMs: number }
+  const followRows: FollowRow[] = []
+  /** いま生きている行：両方の利用者が残っているもの（利用者を消すと行も消える＝CASCADE。数にも一覧にも入れない） */
+  const liveFollows = () => followRows.filter((f) => users.some((u) => u.id === f.followerId) && users.some((u) => u.id === f.followeeId))
+  const followersOf = (id: number) => liveFollows().filter((f) => f.followeeId === id).length
+  const followingOf = (id: number) => liveFollows().filter((f) => f.followerId === id).length
+  const followHas = (followerId: number, followeeId: number) => liveFollows().some((f) => f.followerId === followerId && f.followeeId === followeeId)
+  /** ユーザーを読む返事の最上段に、最後に上書きする欄（形が外れた値の確かめ用。値が undefined の欄は返事から欠ける） */
+  const userRaw = new Map<number, Record<string, unknown>>()
+  /** 読む人：札なしは null（読める）・札が付いているのに正しくないときは 401（7 節の F1） */
+  function viewerOrNull(req: FakeRequest): FakeUser | null | Response {
+    if (req.headers['authorization'] === undefined) return null
+    return authed(req)
+  }
+  /** /api/users/{id} の下。判定の順：番号として読めない（404。メソッドによらず）→ メソッド（405）→ 札 → それぞれの道 */
+  function userRoute(req: FakeRequest, rawId: string, sub: string | undefined): Response {
+    if (!readableId(rawId)) return errorResponse(404, 'not_found', MSG.notFound)
+    const id = Number(rawId)
+    if (sub === 'follow') return changeFollow(req, id)
+    if (req.method !== 'GET') return notAllowed('GET')
+    return sub === undefined ? readUser(req, id) : listFollowPeople(req, id, sub as 'followers' | 'following')
+  }
+  /** GET /api/users/{id}：札 401（付いているのに正しくない）→ その人がいない 404 → 200 `{id, displayName, followers, following}` ＋ ログイン中だけ followedByMe */
+  function readUser(req: FakeRequest, id: number): Response {
+    const viewer = viewerOrNull(req)
+    if (viewer instanceof Response) return viewer
+    const u = users.find((x) => x.id === id)
+    if (!u) return errorResponse(404, 'not_found', MSG.notFound)
+    const body: Record<string, unknown> = {
+      id: u.id,
+      displayName: u.displayName,
+      followers: followersOf(id),
+      following: followingOf(id),
+      // 自分自身を見たときは false（自分自身の行は作れない）。ログインなしはキーごと出さない
+      ...(viewer ? { followedByMe: viewer.id !== id && followHas(viewer.id, id) } : {}),
+    }
+    for (const [k, v] of Object.entries(userRaw.get(id) ?? {})) {
+      if (v === undefined) delete body[k]
+      else body[k] = v
+    }
+    return json(200, body)
+  }
+  /**
+   * PUT／DELETE /api/users/{id}/follow。判定の順（7 節）：メソッド 405（Allow: DELETE, PUT）→ 札 401 → 相手がいない 404 →
+   * 自分自身 400（PUT・DELETE のどちらも）→ DELETE は行を消して 204（無くても 204）／PUT はもう付いていれば 204（上限に当たっていても）→
+   * 500 人 429 `collection_limit` → 行を入れて 204。呼ぶ人が札の確認のあとに消える場合（F8）は、偽のサーバーでは作らない（札の確認と保存が同じ瞬間）
+   */
+  function changeFollow(req: FakeRequest, target: number): Response {
+    if (req.method !== 'PUT' && req.method !== 'DELETE') return notAllowed('DELETE, PUT')
+    const u = authed(req)
+    if (u instanceof Response) return u
+    if (!users.some((x) => x.id === target)) return errorResponse(404, 'not_found', MSG.notFound)
+    if (u.id === target) return errorResponse(400, 'invalid', FOLLOW_SELF_DETAIL) // fields なし（F12）
+    const i = followRows.findIndex((f) => f.followerId === u.id && f.followeeId === target)
+    if (req.method === 'DELETE') {
+      if (i >= 0) followRows.splice(i, 1)
+      return json(204)
+    }
+    if (followHas(u.id, target)) return json(204) // すでに付いている：上限に当たっていても 204。日時は変えない
+    if (followingOf(u.id) >= FOLLOW_LIMIT) return errorResponse(429, 'collection_limit', FOLLOW_LIMIT_DETAIL)
+    followRows.push({ followerId: u.id, followeeId: target, atMs: nowMs })
+    return json(204)
+  }
+  /** 人の一覧の本文（20 件ずつ。cut があれば、その目印の「あと」から） */
+  function followPeopleBody(id: number, kind: 'followers' | 'following', cut: { sec: number; id: number } | null) {
+    const sec = (f: FollowRow) => Math.floor(f.atMs / 1000)
+    const mine = kind === 'followers' ? (f: FollowRow) => f.followeeId === id : (f: FollowRow) => f.followerId === id
+    const otherOf = (f: FollowRow) => (kind === 'followers' ? f.followerId : f.followeeId)
+    let rows = liveFollows().filter(mine)
+    rows.sort((a, b) => sec(b) - sec(a) || otherOf(b) - otherOf(a)) // フォローした日時（秒）の新しい順・同じ秒は相手の番号の大きい順
+    if (cut) rows = rows.filter((f) => sec(f) < cut.sec || (sec(f) === cut.sec && otherOf(f) < cut.id))
+    const page = rows.slice(0, FOLLOW_PAGE)
+    const items = page.map((f) => ({ id: otherOf(f), displayName: users.find((x) => x.id === otherOf(f))!.displayName, followedAt: isoSec(f.atMs) }))
+    const last = page[page.length - 1]
+    return { items, nextBefore: rows.length > FOLLOW_PAGE && last ? `${sec(last)}-${otherOf(last)}` : null }
+  }
+  /** GET /api/users/{id}/followers・/following。判定の順（7 節）：札 401 → before の形 400 `fields.before` → その人がいない 404 → 200（`?` の値が URL として読めない 400 は、偽のサーバーでは作らない） */
+  function listFollowPeople(req: FakeRequest, id: number, kind: 'followers' | 'following'): Response {
+    const viewer = viewerOrNull(req)
+    if (viewer instanceof Response) return viewer
+    const before = new URLSearchParams(req.search).get('before') // 2 つ付いたら最初の値
+    let cut: { sec: number; id: number } | null = null
+    if (before !== null) {
+      const m = /^(\d+)-([1-9]\d*)$/.exec(before)
+      const MAX64 = 2n ** 63n - 1n
+      if (!m || BigInt(m[1]) > MAX64 || BigInt(m[2]) > MAX64) return errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
+      cut = { sec: Number(m[1]), id: Number(m[2]) }
+    }
+    if (!users.some((x) => x.id === id)) return errorResponse(404, 'not_found', MSG.notFound)
+    return json(200, followPeopleBody(id, kind, cut))
+  }
+
   async function handle(req: FakeRequest): Promise<Response> {
     const { method, path } = req
     const only = (m: string, f: () => Response) => (method === m ? f() : errorResponse(405, 'method_not_allowed', 'この方法は使えません'))
@@ -1352,6 +1471,9 @@ export function createFakeApi(options: { onHeldAbort?: (message: string) => void
       if (!readableId(commentPath[1])) return errorResponse(404, 'not_found', MSG.notFound)
       return method === 'DELETE' ? deleteComment(req, Number(commentPath[1])) : notAllowed('DELETE')
     }
+    // フォロー（3-6）：/api/users/{id} と、その下の follow・followers・following。番号として読めない id は、メソッドと札によらず 404
+    const userPath = /^\/api\/users\/([^/]+)(?:\/(follow|followers|following))?$/.exec(path)
+    if (userPath) return userRoute(req, userPath[1], userPath[2])
     const mineRoute = /^\/api\/recipes\/([^/]+)\/(want|staple|favorite)$/.exec(path)
     if (mineRoute) return changeMine(req, mineRoute[2] as MarkKind, mineRoute[1])
     const sub = /^\/api\/recipes\/([1-9]\d*)\/(diff|family)$/.exec(path)
@@ -1474,6 +1596,8 @@ export function createFakeApi(options: { onHeldAbort?: (message: string) => void
         while (pending.length) pending.shift()!.run()
       },
       respond: (status, body) => pending.shift()?.respond(json(status, body)),
+      respondRaw: (status, text, contentType) =>
+        pending.shift()?.respond(new Response(text, { status, headers: { 'Content-Type': contentType ?? 'application/json; charset=utf-8' } })),
       releaseMapped: (fn) => pending.shift()?.runMapped(fn),
       releaseLast: () => pending.pop()?.run(),
       fail: () => pending.shift()?.fail(),
@@ -1883,6 +2007,44 @@ export function createFakeApi(options: { onHeldAbort?: (message: string) => void
         mineRows[kind].push({ userId: user.id, recipeId: recipe.id, atMs: p.atMs ?? nowMs })
       }
       tick()
+    },
+    // ---- フォロー（3-6） ----
+    /** PUT／DELETE /api/users/:id/follow の呼び出し */
+    followCalls: (method?: 'PUT' | 'DELETE') => calls.filter(isFollowChange(method)),
+    /** GET /api/users/:id の呼び出し */
+    userGets: (id?: number) => calls.filter(isUserGet(id)),
+    /** GET /api/users/:id/followers・/following の呼び出し */
+    peopleGets: (kind?: 'followers' | 'following') => calls.filter(isPeopleGet(kind)),
+    /** その人をフォローしている人の数・その人がフォローしている人の数（そのつど数える。ユーザーを読む返事の followers・following と同じ数え方） */
+    followersOf: (user: FakeUser) => followersOf(user.id),
+    followingOf: (user: FakeUser) => followingOf(user.id),
+    /** follower が followee をフォローしているか */
+    isFollowing: (follower: FakeUser, followee: FakeUser) => followHas(follower.id, followee.id),
+    /** 前からフォローしていた状態を作る（別のタブ・前の画面の出来事。上限・自分自身の確認はしない）。日時は atMs（既定はいまの時計）。同じ組があれば何もしない。呼ぶたびに時計を 1 秒進める */
+    seedFollow(follower: FakeUser, followee: FakeUser, p: { atMs?: number } = {}) {
+      if (!followRows.some((f) => f.followerId === follower.id && f.followeeId === followee.id)) {
+        followRows.push({ followerId: follower.id, followeeId: followee.id, atMs: p.atMs ?? nowMs })
+      }
+      tick()
+    },
+    /** 別のタブ（本人）が外した状態を作る */
+    removeFollowBehindTheScenes(follower: FakeUser, followee: FakeUser) {
+      const i = followRows.findIndex((f) => f.followerId === follower.id && f.followeeId === followee.id)
+      if (i >= 0) followRows.splice(i, 1)
+    },
+    /** 利用者が消えた状態を作る（その人の行も消える＝CASCADE。その人の札は 401。レシピは残す） */
+    removeUserBehindTheScenes(user: FakeUser) {
+      const i = users.findIndex((u) => u.id === user.id)
+      if (i >= 0) users.splice(i, 1)
+    },
+    /** ユーザーを読む返事の最上段に、最後に上書きする欄（値が undefined の欄は返事から欠ける＝キーなし）。形が外れた値の確かめ用 */
+    setUserRaw(user: FakeUser, raw: Record<string, unknown>) {
+      userRaw.set(user.id, raw)
+    },
+    /** いまの時点の人の一覧の本文（呼び出しの記録に残らない・札は要らない）。before は前の返事の nextBefore */
+    peopleBody: (user: FakeUser, kind: 'followers' | 'following', before?: string | null) => {
+      const m = before ? /^(\d+)-(\d+)$/.exec(before) : null
+      return followPeopleBody(user.id, kind, m ? { sec: Number(m[1]), id: Number(m[2]) } : null)
     },
     /** 別のタブ（本人）が外した状態を作る */
     removeMineBehindTheScenes(kind: MarkKind, user: FakeUser, recipe: FakeRecipe) {

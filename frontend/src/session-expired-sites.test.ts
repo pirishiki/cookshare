@@ -94,6 +94,7 @@ const ALLOW: Allow = {
     'views/DiffView.vue': '札を付けない読み取り（auth: true なし）なので、札切れは起きない。読めなかったときは読み込み失敗の画面にするだけ',
     'views/FamilyView.vue': '札を付けない読み取り（auth: true なし）なので、札切れは起きない。読めなかったときは読み込み失敗の画面にするだけ',
     'views/ListView.vue': '札を付けない読み取り（auth: true なし）なので、札切れは起きない。読めなかったときは読み込み失敗の表示にするだけ',
+    'views/FollowListView.vue': '札を付けない読み取り（auth: true なし。3-6 の G11：中身はだれが見ても同じなので、札切れ・人の入れかわりで動きを変えない）なので、札切れは起きない。読めなかったときは読み込み失敗の表示にするだけ',
   },
   bAuth: {
     'components/ReceivedSection.vue': '札つきの読み取り（auth: true）なので札切れは起きうるが、失敗は静かに「届いたことを読み込めませんでした」だけ（通信切れと同じ。ログイン画面へ動かさず、一言も出さない。設計書 2.1 節の「届いたこと」）',
@@ -151,8 +152,8 @@ describe('SessionExpiredError を受ける全部の所が、判定の部品を�
     expect(countExpiredReceivers(files)).toEqual(EXPECTED_COUNTS)
     expect(Object.values(EXPECTED_COUNTS).reduce((a, b) => a + b, 0)).toBe(23)
   })
-  it('許す一覧は、札なし 3・札つき 1・A 2（合計 6 行）', () => {
-    expect([Object.keys(ALLOW.a).length, Object.keys(ALLOW.bNoAuth).length, Object.keys(ALLOW.bAuth).length]).toEqual([2, 3, 1])
+  it('許す一覧は、札なし 4・札つき 1・A 2（合計 7 行。3-6 で人の一覧 views/FollowListView.vue を札なしに足した。ユーザーの画面 views/UserView.vue は、ログイン中は札つきで読むので、札切れの扱いを実装で決めて、ここ〔A・B のどちらか〕と数に足す）', () => {
+    expect([Object.keys(ALLOW.a).length, Object.keys(ALLOW.bNoAuth).length, Object.keys(ALLOW.bAuth).length]).toEqual([2, 4, 1])
   })
   it('違反なし（判定の部品・許す一覧・札切れの印・数・札の有無）', () => {
     expect(auditSessionExpiredSites(files, ALLOW, EXPECTED_COUNTS)).toEqual([])
