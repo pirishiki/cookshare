@@ -1,4 +1,4 @@
-// 3-6 の画面：フォローの 204 のあとの「フォロワー」の数の読み直しを、画面に当てはめた全マスの表（SO9。決まりの本体は docs/screen-design-social.md の 3 節
+// 3-6 の画面：フォローの 204 のあとの「フォロワー」の数の読み直しを、画面に当てはめた全マスの表（SC125。もとの SO9。決まりの本体は docs/screen-design-social.md の 3 節
 // 「数」と「フォローの全マスの表」の「出来事の並び」の行。届く順・離れたとき・人が変わっても入れる・一言の消え方は 1 節「数の合わせ方」と
 // frontend/src/toggleCount.ts・mineToggle.ts の countStep と同じ。書き写さない）。雛形は favorite-count-matrix.test.ts と toggleCount.test.ts（出来事の並びの表）。
 // 時点は「出来事の並び」1 つだけが持つ（testing/orderMatrix.ts）。出来事：A＝最初の 204 のあとの読み直し R1 が届く・P＝次に押す（外す）・

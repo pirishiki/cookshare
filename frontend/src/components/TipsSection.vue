@@ -549,7 +549,7 @@ async function removeTip(row: Row) {
           <p v-if="r.gone" class="muted">{{ TIP_ROW_GONE }}</p>
           <template v-else>
             <!-- 作者の表示名は、ユーザーの画面（3-6）へのリンク。番号の形が外れていればリンクにしない -->
-            <RouterLink v-if="r.authorId !== null" :to="`/users/${r.authorId}`" class="muted"><UserText tag="span" :text="r.authorName" /></RouterLink>
+            <RouterLink v-if="r.authorId !== null" :to="`/users/${r.authorId}`" class="muted author-link"><UserText tag="span" :text="r.authorName" /></RouterLink>
             <UserText v-else :text="r.authorName" class="muted" />
             <!-- ユーザーが書いた文：改行を残し、長い英数字を折り返す（共通の部品。C7） -->
             <UserText :data-testid="`tip-body-${r.id}`" :text="r.body" />

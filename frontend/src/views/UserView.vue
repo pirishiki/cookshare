@@ -181,13 +181,13 @@ const followingN = computed(() => (user.value && isCount(user.value.following) ?
         <RouterLink :to="`/users/${user.id}/following`">{{ followingN !== null ? followingCount(followingN) : FOLLOWING_LINK }}</RouterLink>
       </p>
       <!-- 自分自身の画面：フォローを出さず、お気に入りしたレシピへのリンク -->
-      <p v-if="isSelf"><RouterLink to="/me/favorites">{{ FAVORITES_TITLE }}</RouterLink></p>
+      <p v-if="isSelf" class="mine-favorites-link"><RouterLink to="/me/favorites">{{ FAVORITES_TITLE }}</RouterLink></p>
       <p v-else-if="toggle" class="mine-toggle">
         <!-- 名前はいつも「フォロー」（aria-label。G8）。付いているかは aria-pressed と、見た目の印「✓ フォロー中」（読み上げない）で出す。
              送っている間・人が変わった直後は disabled にせず aria-disabled（印がページの先頭へ飛ばないように）。押しても何もしない -->
         <button
           type="button"
-          class="btn mine-btn"
+          class="btn follow-btn"
           :aria-label="FOLLOW_BUTTON"
           :aria-pressed="!showChecking && toggle.pressed ? 'true' : 'false'"
           :aria-disabled="toggle.sending || showChecking ? 'true' : undefined"

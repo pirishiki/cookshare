@@ -123,7 +123,7 @@ const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOL
 
 <template>
   <section class="people-page">
-    <p v-if="target !== null"><RouterLink :to="`/users/${target}`">{{ BACK_TO_USER }}</RouterLink></p>
+    <p v-if="target !== null" class="people-back"><RouterLink :to="`/users/${target}`">{{ BACK_TO_USER }}</RouterLink></p>
     <h1>{{ title }}</h1>
     <p v-if="phase === 'loading'">{{ LOADING }}</p>
     <div v-else-if="phase === 'notfound'" class="banner banner-error" role="alert">{{ USER_GONE }}</div>

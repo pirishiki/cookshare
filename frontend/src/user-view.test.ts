@@ -1,4 +1,4 @@
-// 3-6 の画面：ユーザーの画面（/users/:id）。SO8。決まりの本体は docs/screen-design-social.md の 3 節（「3-6 の画面の細部」と「3-6 の画面の文言」）と、
+// 3-6 の画面：ユーザーの画面（/users/:id）。SC124（もとの SO8）。決まりの本体は docs/screen-design-social.md の 3 節（「3-6 の画面の細部」と「3-6 の画面の文言」）と、
 // docs/api-design-stage3.md の 7 節（返事の形）。押したときの全マスは follow-toggle-matrix.test.ts・数の読み直しは follow-count-matrix.test.ts。ここは、
 //   ①開いたとき（札つき／札なし・読み込み中・失敗ともう一度読む・404）②数の表示（0・形が外れた値）③自分自身の画面④メール／ユーザー名を出さない
 //   ⑤:id が変わる（/users/1 → /users/2。前の返事が遅れて届いても入れない）⑥人が変わった直後の「確認中」と読み直し⑦ログインなしで押す→ログイン画面
@@ -26,7 +26,7 @@ afterEach(() => {
 
 const LOADING = '読み込み中…'
 
-describe('SO8：開いたとき', () => {
+describe('SC124：開いたとき', () => {
   it('ログイン中：札を付けてちょうど 1 回読み、表示名・「フォロワー {n} 人」「フォロー中 {n} 人」（それぞれ人の一覧へのリンク）・押していない「フォロー」を出す', async () => {
     const w = await openFollow({ init: 'off', others: 3 })
     const { ctx, api, t } = w
@@ -111,7 +111,7 @@ describe('SO8：開いたとき', () => {
   })
 })
 
-describe('SO8：数の表示', () => {
+describe('SC124：数の表示', () => {
   it('0 人も出す（「フォロワー 0 人」「フォロー中 0 人」）。リンクは人の一覧へ', async () => {
     const w = await openFollow({ init: 'off', others: 0 })
     expect(followersText(w.ctx, w.t)).toBe(followersOf(0))
@@ -143,7 +143,7 @@ describe('SO8：数の表示', () => {
   })
 })
 
-describe('SO8：自分自身の画面・メール／ユーザー名を出さない', () => {
+describe('SC124：自分自身の画面・メール／ユーザー名を出さない', () => {
   it('自分自身の画面：「フォロー」を出さず、「お気に入りしたレシピ」（/me/favorites）へのリンクを出す。表示名・数は出る。対：ほかの人の画面にはそのリンクはなく、「フォロー」がある', async () => {
     const w = followWorld()
     const mine = await mountAt(userUrl(w.me), { api: w.api, user: w.me })
@@ -188,7 +188,7 @@ describe('SO8：自分自身の画面・メール／ユーザー名を出さな�
   })
 })
 
-describe('SO8：:id が変わる（/users/1 → /users/2）', () => {
+describe('SC124：:id が変わる（/users/1 → /users/2）', () => {
   it('前の部品を外して読み直す：移った先は、移った先の表示名・数・押した状態になる（前の人の状態を残さない）', async () => {
     const w = await openFollow({ init: 'on', others: 2 })
     const { ctx, api, t, t2 } = w
@@ -263,7 +263,7 @@ describe('SO8：:id が変わる（/users/1 → /users/2）', () => {
   })
 })
 
-describe('SO8：人が変わった直後の「確認中」と読み直し（G10）', () => {
+describe('SC124：人が変わった直後の「確認中」と読み直し（G10）', () => {
   it('同じ画面のまま別の人になった（人が変わった）：読み直しが届くまで、ボタンは「確認中」で押せず（aria-disabled）、前の人の「押している」を出さない。届いたら新しい人の状態で出る', async () => {
     const w = await openFollow({ init: 'on', others: 1, thirdHas: false })
     expect(isFollowPressed(w.ctx)).toBe(true)
@@ -330,7 +330,7 @@ describe('SO8：人が変わった直後の「確認中」と読み直し（G10�
   })
 })
 
-describe('SO8：ログインなしで押す', () => {
+describe('SC124：ログインなしで押す', () => {
   it('ログインなしで押すと、要求を送らずログイン画面へ移る（戻る先は同じ /users/:id）。ログインしたあとに自動ではフォローしない', async () => {
     const w = await openFollow({ init: 'off', others: 1, as: 'anon' })
     w.api.clearCalls()
@@ -375,7 +375,7 @@ function mapBody(api: FakeApi, match: Parameters<FakeApi['intercept']>[0], fn: (
 const BAD_IDS: readonly unknown[] = [0, -1, 1.5, '3', null, undefined, [2]]
 const detailBody = (ctx: Ctx) => ctx.container
 
-describe('SO8：作者の名前のリンク', () => {
+describe('SC124：作者の名前のリンク', () => {
   it('詳細：作者の表示名が /users/{author.id} へのリンク。押すとそのユーザーの画面が開く（表示名・数・フォロー）', async () => {
     const w = authorWorld()
     const ctx = await mountAt(`/recipes/${w.r1.id}`, { api: w.api, user: w.me })

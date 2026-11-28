@@ -680,7 +680,7 @@ const errorId = `comment-error-${uid2}`
         <li v-for="r in rows" :key="r.id" :data-testid="`comment-${r.id}`" class="comment-row" tabindex="-1">
           <div class="comment-meta muted">
             <!-- 作者の表示名は、ユーザーの画面（3-6）へのリンク。番号の形が外れていればリンクにしない（何もない道を指さない） -->
-            <RouterLink v-if="r.authorId !== null" :to="`/users/${r.authorId}`" :data-testid="`comment-author-${r.id}`"><UserText tag="span" :text="r.authorName" /></RouterLink>
+            <RouterLink v-if="r.authorId !== null" :to="`/users/${r.authorId}`" class="author-link" :data-testid="`comment-author-${r.id}`"><UserText tag="span" :text="r.authorName" /></RouterLink>
             <UserText v-else :data-testid="`comment-author-${r.id}`" :text="r.authorName" />
             <span :data-testid="`comment-date-${r.id}`">{{ localDateTime(r.createdAt) }}</span>
           </div>

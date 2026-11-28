@@ -1,4 +1,4 @@
-// 3-6 の画面：人の一覧（/users/:id/followers・/users/:id/following。views/FollowListView.vue を想定）。SO10。決まりの本体は docs/screen-design-social.md の 3 節
+// 3-6 の画面：人の一覧（/users/:id/followers・/users/:id/following。views/FollowListView.vue を想定）。SC126（もとの SO10）。決まりの本体は docs/screen-design-social.md の 3 節
 // 「人の一覧」と「3-6 の画面の細部」の G11・G12（札なしで読む・見出しと戻るリンク・20 件ずつ・同じ番号は 1 つ・0 件・404・失敗・遅れた返事）。
 // 読み進め・遅れた返事の札の確かめは screen-design-stage3.md の 2.1 節「読み進め」と frontend/src/tipsLoadGuard.ts（書き写さない）。
 // 落ちる理由（今）：src/followText.ts・views/FollowListView.vue・/users/:id/followers・/following の道がまだない。
@@ -51,7 +51,7 @@ async function open(n: number, kind: Kind = 'followers', o: { as?: 'me' | 'anon'
   return { ...w, people, ctx }
 }
 
-describe('SO10：人の一覧（読み方・1 行・見出し）', () => {
+describe('SC126：人の一覧（読み方・1 行・見出し）', () => {
   it.each(['followers', 'following'] as const)('%s：札を付けずに読む（ログイン中でも）。見出し・「← ユーザーの画面へ」（/users/:id）・新しい順の行（表示名が /users/{行の id} へのリンク）', async (kind) => {
     const w = await open(3, kind)
     const got = reads(w.api, kind)
@@ -109,7 +109,7 @@ describe('SO10：人の一覧（読み方・1 行・見出し）', () => {
   })
 })
 
-describe('SO10：20 件ずつ「もっと見る」・同じ番号は 1 つ', () => {
+describe('SC126：20 件ずつ「もっと見る」・同じ番号は 1 つ', () => {
   it('21 人：1 回目は新しい 20 人と「もっと見る」。押すと before に nextBefore を付けて読み、残り 1 人を足す（重なりなし）。最後は「もっと見る」が消える', async () => {
     const w = await open(PAGE + 1)
     expect(names(w.ctx, w.t)).toHaveLength(PAGE)
@@ -187,7 +187,7 @@ describe('SO10：20 件ずつ「もっと見る」・同じ番号は 1 つ', () 
   })
 })
 
-describe('SO10：読めない（最初の失敗・続きの失敗）', () => {
+describe('SC126：読めない（最初の失敗・続きの失敗）', () => {
   it.each(UNCERTAIN_KINDS.map((k) => [k.name, k] as const))('最初の読み込みが失敗（%s）：「読み込めませんでした」と「もう一度読む」。行・もっと見るは出さない。もう一度読むで読める', async (_n, kind) => {
     const w = followWorld()
     seedPeople(w.api, w.t, 2, 'followers')
@@ -217,7 +217,7 @@ describe('SO10：読めない（最初の失敗・続きの失敗）', () => {
   })
 })
 
-describe('SO10：遅れた返事（離れた・:id が変わった・札切れ・人が変わった）', () => {
+describe('SC126：遅れた返事（離れた・:id が変わった・札切れ・人が変わった）', () => {
   it('最初の読み込みの返事が、別の画面へ離れたあとに届いても、いまの画面に混ぜない（移った先は、移った先の一覧のまま）', async () => {
     const w = followWorld()
     seedPeople(w.api, w.t, 2, 'followers')

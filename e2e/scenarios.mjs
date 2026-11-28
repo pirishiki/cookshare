@@ -869,6 +869,53 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
           }
         }
       }
+      // ---- SC127（3-6。docs/screen-design-stage3.md 6 節の SC127）：ユーザーの画面（押したフォロー・自分自身の画面）・人の一覧・作者の名前のリンクを、
+      //      暗い色・360px・文字 100%／150%／200% で。横スクロールなし・コントラスト 4.5 以上・ボタンとリンク 44px 以上・
+      //      押したフォローが色以外（「✓ フォロー中」の字・太字）でも分かり、✓ が 2 つにならない
+      {
+        const followed = await register('followed')
+        const fans = [maker, owner]
+        for (const f of fans) {
+          const r = await api('PUT', `/api/users/${followed.id}/follow`, null, f.token)
+          if (r.status !== 204) throw new Error(`SC127 の準備（フォロー）: ${r.status}`)
+        }
+        for (const scale of ['100%', '150%', '200%']) {
+          const tag = scale.replace('%', '')
+          const big = async (page) => { if (scale !== '100%') await page.addStyleTag({ content: `html{font-size:${scale} !important}` }) }
+          const { ctx, page } = await newCtx(SCHEME)
+          try {
+            await loginUi(page, maker.email)
+            // 他人の画面（押したフォロー）
+            await page.goto(`${WEB}/users/${followed.id}`)
+            await page.locator('button[aria-label="フォロー"]').waitFor({ timeout: 8000 })
+            await big(page)
+            await measure(page, `SC127 文字 ${scale} ユーザーの画面（押したフォロー）`)
+            const mark = await page.evaluate(() => {
+              const b = document.querySelector('button[aria-label="フォロー"]')
+              if (!b || b.getAttribute('aria-pressed') !== 'true') return 'not-pressed'
+              const before = getComputedStyle(b, '::before').content
+              const checks = (b.textContent.match(/✓/g) ?? []).length + (before.includes('✓') ? 1 : 0)
+              return b.textContent.includes('✓ フォロー中') && checks === 1 && Number(getComputedStyle(b).fontWeight) >= 600 ? 'ok' : `checks=${checks} text=${b.textContent.trim()}`
+            })
+            log(`${T} SC127 文字 ${scale}：押したフォローは「✓ フォロー中」の字と太字でも分かる（✓ は 1 つ）`, mark === 'ok', mark)
+            await shot(page, `s14-sc127-user-${tag}`)
+            // 人の一覧（フォロワー）
+            await page.goto(`${WEB}/users/${followed.id}/followers`)
+            await page.locator('.people-list a').first().waitFor({ timeout: 8000 })
+            await big(page)
+            await measure(page, `SC127 文字 ${scale} フォロワーの一覧`)
+            await shot(page, `s14-sc127-followers-${tag}`)
+            // 自分自身の画面（フォローのボタンなし・お気に入りしたレシピのリンク）
+            await page.goto(`${WEB}/users/${maker.id}`)
+            await page.locator('.mine-favorites-link a').waitFor({ timeout: 8000 })
+            await big(page)
+            await measure(page, `SC127 文字 ${scale} 自分自身のユーザーの画面`)
+            log(`${T} SC127 文字 ${scale}：自分自身の画面にフォローのボタンはない`, (await page.locator('button[aria-label="フォロー"]').count()) === 0)
+            await shot(page, `s14-sc127-self-${tag}`)
+          } catch (e) { log(`${T} SC127 文字 ${scale} ユーザーの画面・人の一覧 実行`, false, String(e).slice(0, 300)) }
+          await ctx.close()
+        }
+      }
     }
     }
   } catch (e) {

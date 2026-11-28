@@ -580,7 +580,7 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
       :announce-gone="goneAnnouncer(recipe.id)"
     />
     <p class="muted">
-      <RouterLink v-if="authorLinkId !== null" :to="`/users/${authorLinkId}`"><UserText tag="span" :text="recipe.author.displayName" /></RouterLink>
+      <RouterLink v-if="authorLinkId !== null" :to="`/users/${authorLinkId}`" class="author-link"><UserText tag="span" :text="recipe.author.displayName" /></RouterLink>
       <UserText v-else tag="span" :text="recipe.author.displayName" />{{ metaRest }}
     </p>
     <p class="muted">

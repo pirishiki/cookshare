@@ -1058,6 +1058,12 @@ fieldset.plain > .drag-hint + .rows {
 .mine-btn[aria-pressed='true']::before {
   content: '✓ ' / '';
 }
+/* フォローのボタン（3-6）：押した状態の枠と太字は ♡ と同じ。✓ は CSS で付けず、ボタンの中の見た目の印「✓ フォロー中」（aria-hidden）で出す（G8。✓ が 2 つにならないように） */
+.follow-btn[aria-pressed='true'] {
+  border-color: var(--green);
+  border-width: 2px;
+  font-weight: bold;
+}
 /* 一覧のカードの ♡ の数（3-4。見せるだけ・小さく） */
 .card-favorites {
   color: var(--muted);
@@ -1082,6 +1088,21 @@ fieldset.plain > .drag-hint + .rows {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
+}
+/* 3-6：ユーザーの画面の数のリンク・人の一覧の行と戻るリンク・作者の名前のリンク（詳細・コメント・コツ）も、押せる高さ 44px 以上（C4）。
+   文字が 200% でも折り返して広がるよう、高さは min-height で決める */
+.user-counts a,
+.people-list a,
+.people-back a,
+a.author-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+.user-counts {
+  display: flex;
+  flex-wrap: wrap; /* 2 つのリンクが 360px・文字 200% でも横にはみ出さない */
+  gap: 16px;
 }
 .mine-tabs {
   display: flex;

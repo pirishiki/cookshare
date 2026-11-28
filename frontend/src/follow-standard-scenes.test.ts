@@ -1,4 +1,4 @@
-// 標準の場面（src/testing/standardScenes.ts）を、フォローの 2 つの「押す操作」に当てる（3-6 の画面。SO9）。雛形は favorite-standard-scenes.test.ts。
+// 標準の場面（src/testing/standardScenes.ts）を、フォローの 2 つの「押す操作」に当てる（3-6 の画面。SC125。もとの SO9）。雛形は favorite-standard-scenes.test.ts。
 // 2 回押し・離れて戻る（A→B→A）・別の人・通信切れ・時間切れ・読めない返事・人が変わった直後の窓を、手で書き漏らさない仕組み。
 // 「確かな失敗（code のある 4xx）」は当てはまらない（理由は NOT_CERTAIN）：フォローの失敗で意味があるのは 400（自分自身）・429・404・401 で、
 // 全マスの表（follow-toggle-matrix.test.ts）が確かめる。
