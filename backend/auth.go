@@ -33,6 +33,11 @@ const (
 	maxPasswordLen          = 72 // bcrypt が見るのは 72 バイトまで
 )
 
+// maxLoginAttemptRows は、ログインの失敗の記録（login_attempts）の全体の行の上限。登録されていないメールも数えるので、
+// でたらめなメールで行が増え続けないように、超えたらロック中でない古い行から消す（4-1 の見直しの F5。1 行は約 100 バイト）。
+// テストで小さくするので変数
+var maxLoginAttemptRows = 10000
+
 // bcryptCost は、パスワードのハッシュの重さ。大きいほど、総当たりに強く、遅い。
 // テストでは、時間を短くするために小さくする（kill_test.go の TestMain）
 var bcryptCost = bcrypt.DefaultCost
@@ -480,6 +485,25 @@ func (a *App) recordFailure(email string) error {
 	err = tx.QueryRow("SELECT failed_count, locked_until, updated_at FROM login_attempts WHERE email = ?", email).Scan(&count, &until, &updatedAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		// 新しいメールの行を入れる前に、全体の行が上限なら、ロック中でない古い行（updated_at の古い順）から消す（F5）。
+		// ロック中の行は消さない（消すとロックが外れる）。ロック中かは lockedAt と同じ決まり（終わりの時刻ちょうどで外れる）を、
+		// 同じ書き方の時刻の文字の比べで行う。消せる行がなければ消さずに入れる（上限を少し超えるが、ロックは守る）
+		var rows int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM login_attempts").Scan(&rows); err != nil {
+			return err
+		}
+		if over := rows - maxLoginAttemptRows + 1; over > 0 {
+			if _, err := tx.Exec(
+				`DELETE FROM login_attempts WHERE email IN (
+				   SELECT email FROM login_attempts
+				    WHERE locked_until IS NULL OR locked_until = '' OR locked_until <= ?
+				    ORDER BY updated_at, email LIMIT ?)`,
+				formatTS(now), over); err != nil {
+				return err
+			}
+		}
 	}
 	// 同時に来た別の失敗が先にロックしていたら、数えない（ロックを延ばさない）
 	if lockedAt(until, now) {
