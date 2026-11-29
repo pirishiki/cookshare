@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -23,6 +24,9 @@ const (
 	soOther    = "他人"
 	soOwner    = "レシピの作者"
 	soSelfOwns = "書いた人＝レシピの作者"
+	// soGone は、本人（W）の札で送り、札の確認のあと・保存のトランザクションの前（差しこみ口）に本人が（手で）消された
+	// （4-1 全体の見直しのサーバーの F7。決まりの本体は docs/api-design-stage3.md の 7 節の F8 と分かれ道 G7：どの道も 401）
+	soGone = "本人・途中で消えた"
 )
 
 // 対象
@@ -122,15 +126,50 @@ func (s *soWorld) callRawQuery(method, path, raw, token string) *httptest.Respon
 // soWorld は、O（レシピの作者）・W（書く人）・X（他人）がいる環境。上限は外してある
 type soWorld struct {
 	*ckEnv
+	app  *App // 差しこみ口（beforeTxHook）を付ける
 	w, x session
+	wRow flUserRow // 「途中で消えた」のマスのあとに W を同じ番号・同じ札で戻す
 }
 
 func newSoWorld(t *testing.T) *soWorld {
 	t.Helper()
-	e := newCkEnv(t)
+	base, app := hookEnv(t)
+	o := base.signup(t, 1)
+	e := &ckEnv{testEnv: base, o: o, r: asInt(base.mustRecipe(t, o.access, validRecipe())["id"])}
 	noRates(t)
 	swapVar(t, &maxCommentsPerHour, 1<<30)
-	return &soWorld{ckEnv: e, w: e.signup(t, 2), x: e.signup(t, 3)}
+	s := &soWorld{ckEnv: e, app: app, w: e.signup(t, 2), x: e.signup(t, 3)}
+	s.wRow = s.userRow(t, s.w.id)
+	return s
+}
+
+// goneAt は、呼ぶ人が soGone のとき、差しこみ口 hook で W を消す。返す関数は、差しこみ口が呼ばれたかを確かめて
+// （reached＝そのマスが差しこみ口まで進むはずか）、W を戻す。soGone でなければ何もしない
+func (s *soWorld) goneAt(t *testing.T, actor, hook string) func(reached bool) {
+	t.Helper()
+	if actor != soGone {
+		return func(bool) {}
+	}
+	var fired atomic.Bool
+	s.app.beforeTxHook = func(op string) {
+		if op == hook && fired.CompareAndSwap(false, true) {
+			s.dropUser(t, s.w.id)
+		}
+	}
+	return func(reached bool) {
+		t.Helper()
+		s.app.beforeTxHook = nil
+		if fired.Load() != reached {
+			t.Errorf("差しこみ口 %q が呼ばれた = %v、期待 %v（判定の順が表とちがう）", hook, fired.Load(), reached)
+		}
+		s.reviveUser(t, s.wRow)
+	}
+}
+
+// userRows は、user の行の数（table の user_id の列で数える）
+func (s *soWorld) userRows(t *testing.T, table string, user int64) int {
+	t.Helper()
+	return s.count(t, "SELECT COUNT(*) FROM "+table+" WHERE user_id = ?", user)
 }
 
 func (s *soWorld) who(actor string) (token string, user session) {
@@ -205,6 +244,8 @@ func favNoTarget(c favCell) bool {
 
 var favRules = []soRule[favCell]{
 	{"FP1", 401, "unauthorized", favNoPerson},
+	// 番号は足した順（FP7 は 4-1 で足した）。上から見る順は、この並び（設計書の表も同じ並び）
+	{"FP7", 401, "unauthorized", func(c favCell) bool { return c.actor == soGone && c.target != stUnreadable }},
 	{"FP2", 404, "not_found", favNoTarget},
 	{"FP3", 204, "-", func(c favCell) bool { return c.event == "DELETE" }},
 	{"FP4", 204, "-", func(c favCell) bool { return c.hasRow }},
@@ -228,7 +269,7 @@ func favCells() []favCell {
 	var out []favCell
 	bools := []bool{false, true}
 	for _, ev := range []string{"PUT", "DELETE"} {
-		for _, actor := range []string{soNone, soBad, soSelf, soOwner} {
+		for _, actor := range []string{soNone, soBad, soSelf, soOwner, soGone} {
 			for _, target := range []string{stOK, stMissing, stGone, stUnreadable} {
 				for _, hasRow := range bools {
 					for _, atCap := range bools {
@@ -257,9 +298,10 @@ func TestSocialMatrix_Favorite(t *testing.T) {
 		})
 	}
 	soAllUsed(t, favRules, used)
-	// 全部で 2×4×4×2×2×2＝256 マス。ありえないのは「行あり」のうち、人がいない（2 人×4 対象）と、人がいて対象がない・読めない（2 人×2 対象）の 12 組 × 出来事 2 × 上限 2 × 満杯 2 ＝ 96
-	if cells != 160 {
-		t.Errorf("流したマス = %d、期待 160", cells)
+	// 全部で 2×5×4×2×2×2＝320 マス。ありえないのは「行あり」のうち、人がいない（2 人×4 対象）と、人がいて対象がない・読めない
+	// （本人・作者・途中で消えた本人の 3 人×2 対象）の 14 組 × 出来事 2 × 上限 2 × 満杯 2 ＝ 112
+	if cells != 208 {
+		t.Errorf("流したマス = %d、期待 208", cells)
 	}
 }
 
@@ -295,8 +337,25 @@ func (s *soWorld) runFav(t *testing.T, c favCell, want soRule[favCell]) {
 	if c.target == stUnreadable {
 		id = "abc"
 	}
+	hook := "favorite"
+	if c.event == "DELETE" {
+		hook = "favorite-delete"
+	}
+	done := s.goneAt(t, c.actor, hook)
 	rec := s.call(c.event, "/api/recipes/"+id+"/favorite", nil, token)
+	// 差しこみ口まで進むのは、途中で消えた本人で、番号が読めるとき（読めない番号は、差しこみ口の前の 404）
+	reached := c.actor == soGone && c.target != stUnreadable
+	if reached {
+		// 消えた人の行は CASCADE で全部消え（このマスの行は全部 W の行）、この要求では何も書かない（外部キーの失敗の 500・黙った 204 にしない）
+		if got := total(); got != 0 {
+			t.Errorf("%s：消えた人のあとに favorites が %d 行", want.id, got)
+		}
+	}
+	done(reached)
 	soCheck(t, rec, want.id, want.status, want.code)
+	if reached {
+		return
+	}
 	if want.id == "FP5" {
 		assertLimit(t, rec, "collection_limit", textFavoriteLimit, retryNone)
 	}
@@ -352,6 +411,8 @@ var postRules = []soRule[postCell]{
 	{"CP6", 409, "conflict", func(c postCell) bool { return c.key == keyElsewhere }},
 	{"CP7", 400, "invalid", func(c postCell) bool { return c.body == bodyNotObject }},
 	{"CP8", 400, "invalid", func(c postCell) bool { return c.body == bodyWrong }},
+	// 番号は足した順（CP14 は 4-1 で足した）。番号札・本文の確かめ（CP3〜CP8）は差しこみ口の前なので、そちらが先に返る
+	{"CP14", 401, "unauthorized", func(c postCell) bool { return c.actor == soGone }},
 	{"CP9", 404, "not_found", func(c postCell) bool { return c.target == stMissing || c.target == stGone }},
 	{"CP10", 429, "storage_full", func(c postCell) bool { return c.full }},
 	{"CP11", 429, "collection_limit", func(c postCell) bool { return c.atCap }},
@@ -375,7 +436,7 @@ func postImpossible(c postCell) string {
 func postCells() []postCell {
 	var out []postCell
 	bools := []bool{false, true}
-	for _, actor := range []string{soNone, soBad, soSelf, soOwner} {
+	for _, actor := range []string{soNone, soBad, soSelf, soOwner, soGone} {
 		for _, key := range []string{keyNone, keyNew, keyBad, keyDone, keyDeleted, keyRecipeGone, keyElsewhere} {
 			for _, target := range []string{stOK, stMissing, stGone, stUnreadable} {
 				for _, body := range []string{bodyOK, bodyWrong, bodyNotObject} {
@@ -408,9 +469,9 @@ func TestSocialMatrix_CommentPost(t *testing.T) {
 	}
 	soAllUsed(t, postRules, used)
 	// （番号札, 対象）で行けるのは、「済みでコメントがある」の 1 組と、ほかの 6 種の各 4 組 ＝ 25 組。
-	// 「上限」の軸は対象が「ある」の 7 組（番号札の 7 種）だけ 2 通り（25＋7＝32）。32 × 呼ぶ人 4 × 本文 3 × 満杯 2 × 速さ 2 ＝ 1536
-	if cells != 1536 {
-		t.Errorf("流したマス = %d、期待 1536", cells)
+	// 「上限」の軸は対象が「ある」の 7 組（番号札の 7 種）だけ 2 通り（25＋7＝32）。32 × 呼ぶ人 5 × 本文 3 × 満杯 2 × 速さ 2 ＝ 1920
+	if cells != 1920 {
+		t.Errorf("流したマス = %d、期待 1920", cells)
 	}
 }
 
@@ -485,13 +546,35 @@ func (s *soWorld) runPost(t *testing.T, c postCell, want soRule[postCell]) {
 	if c.target == stUnreadable {
 		id = "abc"
 	}
+	// 途中で消えた本人のマス：本人以外の行と、本人の write_log（外部キーがなく、消えても残る）の数を控える
+	others := func() [3]int {
+		return [3]int{s.count(t, "SELECT COUNT(*) FROM comments WHERE user_id != ?", user.id), s.count(t, "SELECT COUNT(*) FROM write_log WHERE user_id != ?", user.id), s.count(t, "SELECT COUNT(*) FROM comment_keys WHERE user_id != ?", user.id)}
+	}
+	beforeOthers, beforeOwnLog := others(), s.userRows(t, "write_log", user.id)
+	done := s.goneAt(t, c.actor, "comment")
 	var rec *httptest.ResponseRecorder
 	if sendKey == "" {
 		rec = s.call("POST", "/api/recipes/"+id+"/comments", body, token)
 	} else {
 		rec = s.call("POST", "/api/recipes/"+id+"/comments", body, token, "Idempotency-Key", sendKey)
 	}
+	if want.id == "CP14" {
+		// 消えた人のコメント・番号札は CASCADE で消え、この要求では何も書かない（write_log も増えない）。ほかの人の行は変わらない
+		if got := [2]int{s.userRows(t, "comments", user.id), s.userRows(t, "comment_keys", user.id)}; got != [2]int{} {
+			t.Errorf("CP14：消えた人のコメント・番号札が残った %v", got)
+		}
+		if got := s.userRows(t, "write_log", user.id); got != beforeOwnLog {
+			t.Errorf("CP14：消えた人の write_log %d → %d", beforeOwnLog, got)
+		}
+		if got := others(); got != beforeOthers {
+			t.Errorf("CP14：ほかの人の行が変わった %v → %v", beforeOthers, got)
+		}
+	}
+	done(want.id == "CP14")
 	soCheck(t, rec, want.id, want.status, want.code)
+	if want.id == "CP14" {
+		return
+	}
 
 	wantSnap := before
 	switch want.id {
@@ -537,6 +620,8 @@ type delCell struct {
 var delRules = []soRule[delCell]{
 	{"CD1", 404, "not_found", func(c delCell) bool { return c.target == stUnreadable }},
 	{"CD2", 401, "unauthorized", func(c delCell) bool { return c.actor == soNone || c.actor == soBad }},
+	// 番号は足した順（CD6 は 4-1 で足した）。消えた人のコメントは一緒に消えていて 404 に見えるので、その前に 401
+	{"CD6", 401, "unauthorized", func(c delCell) bool { return c.actor == soGone }},
 	{"CD3", 404, "not_found", func(c delCell) bool { return c.target != stOK }},
 	{"CD4", 403, "forbidden", func(c delCell) bool { return c.actor == soOther || c.actor == soOwner }},
 	{"CD5", 204, "-", func(c delCell) bool { return true }},
@@ -545,7 +630,7 @@ var delRules = []soRule[delCell]{
 // delCells は、消すの表の全部のマス（ありえないマスはない）
 func delCells() []delCell {
 	var out []delCell
-	for _, actor := range []string{soNone, soBad, soSelf, soOther, soOwner, soSelfOwns} {
+	for _, actor := range []string{soNone, soBad, soSelf, soOther, soOwner, soSelfOwns, soGone} {
 		for _, target := range []string{stOK, stMissing, stDeleted, stRecipeGone, stUnreadable} {
 			for _, full := range []bool{false, true} {
 				out = append(out, delCell{actor, target, full})
@@ -596,8 +681,23 @@ func (s *soWorld) runDel(t *testing.T, c delCell, want soRule[delCell]) {
 		swapVar(t, &maxCommentsPerHour, 0)
 	}
 	n, logs, keys := s.count(t, "SELECT COUNT(*) FROM comments"), s.count(t, "SELECT COUNT(*) FROM write_log"), s.count(t, "SELECT COUNT(*) FROM comment_keys")
+	otherComments := s.count(t, "SELECT COUNT(*) FROM comments WHERE user_id != ?", s.w.id)
+	done := s.goneAt(t, c.actor, "comment-delete")
 	rec := s.call("DELETE", path, nil, token)
+	if want.id == "CD6" {
+		// 消えた本人（＝コメントを書いた人）のコメントは CASCADE で消える。ほかの人のコメントは残る
+		if got := s.userRows(t, "comments", s.w.id); got != 0 {
+			t.Errorf("CD6：消えた人のコメントが %d 件残った", got)
+		}
+		if got := s.count(t, "SELECT COUNT(*) FROM comments WHERE user_id != ?", s.w.id); got != otherComments {
+			t.Errorf("CD6：ほかの人のコメント %d → %d", otherComments, got)
+		}
+	}
+	done(want.id == "CD6")
 	soCheck(t, rec, want.id, want.status, want.code)
+	if want.id == "CD6" {
+		return
+	}
 	if want.id == "CD4" {
 		if d := okMap(t, rec, 403)["detail"]; d != textCommentOther {
 			t.Errorf("detail = %v、期待 %s", d, textCommentOther)

@@ -124,8 +124,9 @@ func TestImpossibleReason_AllServerTables(t *testing.T) {
 			t.Errorf("%s：%v", k, p)
 		}
 	}
-	// 数はちょうど（お気に入り 256−160＝96・書く 2688−1536＝1152・写真 18900−5684・コツ 3 組・フォロー 640−352＝288）。読み出しが壊れて 0 件で緑にならないように
-	if want := 96 + 1152 + (18900 - 5684) + 3 + (640 - 352); total != want {
+	// 数はちょうど（お気に入り 320−208＝112・書く 3360−1920＝1440・写真 18900−5684・コツ 3 組・コツの途中で消えた人 1 組・フォロー 640−352＝288。
+	// お気に入りと書くは、4-1 の F7 で呼ぶ人に「本人・途中で消えた」を足して増えた）。読み出しが壊れて 0 件で緑にならないように
+	if want := 112 + 1440 + (18900 - 5684) + 3 + 1 + (640 - 352); total != want {
 		t.Errorf("除いたマスの数 = %d、期待 %d", total, want)
 	}
 }
@@ -133,7 +134,7 @@ func TestImpossibleReason_AllServerTables(t *testing.T) {
 // ---------------------------------------------------------------- 除く関数の一覧（網から漏れる表を止める）
 
 // serverExclusionFuncs は、TestImpossibleReason_AllServerTables が理由を読む、マスを除く関数の名前（足したら、ここと上のテストの両方に足す）
-var serverExclusionFuncs = []string{"favImpossible", "foImpossible", "phImpossible", "postImpossible", "tmImpossible"}
+var serverExclusionFuncs = []string{"favImpossible", "foImpossible", "phImpossible", "postImpossible", "tgImpossible", "tmImpossible"}
 
 // serverExclusionTables は、除く関数ごとに、全部のマスの理由（除かないマスは空）を返す部品。TestImpossibleReason_AllServerTables はここから読む
 var serverExclusionTables = map[string]func() []string{
@@ -170,6 +171,17 @@ var serverExclusionTables = map[string]func() []string{
 		for _, a := range tmActors {
 			for _, s := range tmStates {
 				if why, imp := tmImpossible(a, s); imp {
+					out = append(out, why)
+				}
+			}
+		}
+		return out
+	},
+	"tgImpossible": func() []string {
+		var out []string
+		for _, r := range tgRoles {
+			for _, s := range tmStates {
+				if why, imp := tgImpossible(r, s); imp {
 					out = append(out, why)
 				}
 			}
@@ -362,6 +374,7 @@ func TestExclusionDecls_AllRegistered(t *testing.T) {
 		"tips_matrix_doc_test.go:impossibleCells:field":   "ありえないマスの数を数える int の欄（設計書の数と突き合わせる）",
 		"tips_matrix_doc_test.go:impossibleCells:assign":  "上の欄に数を入れる所（c.impossibleCells = …）",
 		"tips_matrix_test.go:skipped:assign":              "tmImpossible で除いた組の数を数える（数で縛る。除くのは tmImpossible）",
+		"tips_caller_gone_matrix_test.go:skipped:assign":  "tgImpossible で除いた組の数を数える（数で縛る。除くのは tgImpossible）",
 	}
 	files, err := filepath.Glob("*_test.go")
 	if err != nil {

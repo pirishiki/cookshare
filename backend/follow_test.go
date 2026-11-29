@@ -147,7 +147,8 @@ type flTokenRow struct {
 	hash, expiresAt string
 }
 
-func (e *flEnv) userRow(t *testing.T, id int64) flUserRow {
+// userRow・dropUser・reviveUser は testEnv に置く（フォローの表のほか、3-4 の全マスの表〔social_matrix_test.go〕の「本人が途中で消えた」も使う）
+func (e *testEnv) userRow(t *testing.T, id int64) flUserRow {
 	t.Helper()
 	u := flUserRow{id: id}
 	err := e.store.DB().QueryRow("SELECT email, password_hash, username, username_lower, display_name, created_at FROM users WHERE id = ?", id).
@@ -174,14 +175,14 @@ func (e *flEnv) userRow(t *testing.T, id int64) flUserRow {
 }
 
 // dropUser は、利用者を（手で）消す。外部キーの ON DELETE CASCADE で、その人の行も消える
-func (e *flEnv) dropUser(t *testing.T, id int64) {
+func (e *testEnv) dropUser(t *testing.T, id int64) {
 	t.Helper()
 	e.exec(t, "DELETE FROM users WHERE id = ?", id)
 }
 
 // reviveUser は、消した利用者を同じ番号・同じ中身で戻す。ログインの札の行も同じ番号で戻す（アクセストークンは、
 // 人の番号と、作ったログインの札の行の番号で引くので、また使える）
-func (e *flEnv) reviveUser(t *testing.T, u flUserRow) {
+func (e *testEnv) reviveUser(t *testing.T, u flUserRow) {
 	t.Helper()
 	e.exec(t, "INSERT OR IGNORE INTO users (id, email, password_hash, username, username_lower, display_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
 		u.id, u.email, u.hash, u.username, u.lower, u.display, u.createdAtValue)

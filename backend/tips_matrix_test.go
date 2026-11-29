@@ -163,6 +163,7 @@ type tmFix struct {
 
 type tmWorld struct {
 	e          *ckEnv
+	app        *App    // 差しこみ口（呼ぶ人が途中で消えた表＝tips_caller_gone_matrix_test.go が使う）
 	a, b, c, d session // A＝コツの作者、B＝他人、C＝他人（予備）、D＝いつも 1 行付けている人
 	act        map[tmActor]string
 	actID      map[tmActor]int64
@@ -172,9 +173,11 @@ type tmWorld struct {
 
 func newTmWorld(t *testing.T) *tmWorld {
 	t.Helper()
-	e := newCkEnv(t)
+	base, app := hookEnv(t)
+	o := base.signup(t, 1)
+	e := &ckEnv{testEnv: base, o: o, r: asInt(base.mustRecipe(t, o.access, validRecipe())["id"])}
 	noRates(t)
-	w := &tmWorld{e: e}
+	w := &tmWorld{e: e, app: app}
 	w.byRecipe = asInt(e.mustRecipe(t, e.o.access, validRecipe())["id"])
 	w.a, w.b, w.c, w.d = e.signup(t, 2), e.signup(t, 3), e.signup(t, 4), e.signup(t, 5)
 	w.act = map[tmActor]string{actNone: "", actAuthor: w.a.access, actOther: w.b.access, actOwner: e.o.access, actBoth: e.o.access}
