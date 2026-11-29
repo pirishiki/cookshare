@@ -19,15 +19,17 @@
 
 | 鍵 | 意味（サーバーで変わったかもしれないもの） |
 | --- | --- |
-| `recipe:{id}` | そのレシピの中身：タイトル・説明・材料・手順・分・人数・更新日・アレンジ元の題と削除済み（子から見た親）・子の数 |
-| `family:{root}` | その家族：家系図の枝・題・変更の 1 行・`familySize`・`familyAuthorCount` |
+| `recipe:{id}` | そのレシピの中身：タイトル・説明・材料・手順・分・人数・更新日と、消えたこと（子から見た「アレンジ元：削除されたレシピ」もこの鍵） |
+| `kidcount:{id}` | そのレシピの詳細に出る子の数（`childCount`） |
+| `famcount:{root}` | 元のレシピの詳細に出る「家系図（N 件）」「N 人がアレンジしました」（`familySize`・`familyAuthorCount`） |
+| `family:{root}` | 家系図の画面の中身：枝・題・変更の 1 行 |
 | `cooks:{id}` | そのレシピの作ってみた：作った人数・前回の一言・メモ・定番・届いたこと |
 | `tips:{id}` | そのレシピのみんなのコツ・なるほどの数 |
 | `mine:{tab}` | マイ記録・お気に入りのタブ（`revenge`・`staples`・`wants`・`stories`・`favorites`）の行。人は鍵に入れない（LG3） |
 | `mystate:{id}` | そのレシピの、自分の作りたい・♡・定番と ♡ の数 |
 | `user:{user}` | その人のフォロワー・フォロー中の数と一覧 |
 | `list` | 一覧（cs.listVersion への橋。7 節） |
-| `kids:{id}` | 一覧の「子の数が変わったかもしれない」番号（今の notifyList の番号。7 節） |
+| `listkids:{id}` | 一覧の「子の数が変わったかもしれない」番号（今の notifyList の番号。7 節） |
 | `photo:{id}` | 写真（cs.photoSignal への橋。7 節） |
 
 **鍵は、道ごとに `frontend/src/changeKeys.ts` の 1 つの関数が決める**（道の名前と、そのとき分かっている番号を渡す）。画面のコードに鍵の文字列を書かない。
@@ -38,9 +40,9 @@
 
 | 道（changeKeys.ts の名前） | 送る所 | 鍵 |
 | --- | --- | --- |
-| `editRecipe` | EditView の保存（PUT） | `recipe:{id}`・`family:{元}`・`mine:revenge`・`mine:staples`・`mine:wants`・`mine:stories`・`mine:favorites`・`list` |
-| `postRecipe` | NewView の投稿（POST） | `list`。アレンジなら＋`recipe:{親}`・`family:{元}`・`kids:{親}`。リベンジ版なら＋`mine:revenge`・`mine:stories` |
-| `deleteRecipe` | DetailView の削除（DELETE） | `recipe:{id}`（子から見た親の削除済み）・`list`・`mine:staples`・`mine:wants`・`mine:favorites`。子なら＋`recipe:{親}`・`family:{元}`・`kids:{親}`。元のレシピなら＋`family:{id}` |
+| `editRecipe` | EditView の保存（PUT） | `recipe:{id}`・`family:{元}`（子の数・家系図の件数は変わらないので `famcount` は出さない）・`mine:revenge`・`mine:staples`・`mine:wants`・`mine:stories`・`mine:favorites`・`list` |
+| `postRecipe` | NewView の投稿（POST） | `list`。アレンジなら＋`kidcount:{親}`・`famcount:{親の元}`・`family:{親の元}`・`listkids:{親}`。リベンジ版なら＋`mine:revenge`・`mine:stories` |
+| `deleteRecipe` | DetailView の削除（DELETE） | `recipe:{id}`（子から見た親の削除済みもこの鍵）・`famcount:{元}`・`family:{元}`・`mine:staples`・`mine:wants`・`mine:favorites`・`list`。子なら＋`kidcount:{親}`・`listkids:{親}` |
 | `putPhoto`・`deletePhoto` | PhotoSection（PUT・DELETE） | `photo:{id}`・`list` |
 | `toggleWant`・`toggleFavorite`・`toggleStaple` | mineToggle.ts の押す（PUT・DELETE） | `mystate:{id}` と、`mine:wants`・`mine:favorites`・`mine:staples` のその種類の 1 つ。♡ は＋`list`（一覧のカードの数） |
 | `toggleFollow` | mineToggle.ts の押す（フォロー） | `user:{相手}`・`user:{自分}` |
@@ -56,7 +58,7 @@
 
 | 画面 | 鍵 |
 | --- | --- |
-| DetailView（レシピ X。親 P・元 R） | `recipe:{X}`・`cooks:{X}`・`mystate:{X}`・`family:{X}`。子なら＋`recipe:{P}` |
+| DetailView（レシピ X。親 P） | `recipe:{X}`・`kidcount:{X}`・`cooks:{X}`・`mystate:{X}`。子なら＋`recipe:{P}`、元のレシピなら＋`famcount:{X}` |
 | TipsSection（X） | `tips:{X}` |
 | ReceivedSection（X） | `cooks:{X}` |
 | DiffView（子 X・親 P） | `recipe:{X}`・`recipe:{P}` |
@@ -112,7 +114,7 @@
 
 ## 7. 今ある仕組みとの関係（LG1・LG5・LG6）
 
-- **一覧**：`list`・`kids:{id}` の合図は、台帳が `cs.notifyList(kids の番号)` に、結果が分からないときは `cs.rereadListAfter(e, kids の番号)` に渡す。一覧（ListView）の受け方は変えない。変える道は notifyList・rereadListAfter を直接呼ばない（台帳に任せる）。
+- **一覧**：`list`・`listkids:{id}` の合図は、台帳が `cs.notifyList(listkids の番号)` に、結果が分からないときは `cs.rereadListAfter(e, listkids の番号)` に渡す。一覧（ListView）の受け方は変えない。変える道は notifyList・rereadListAfter を直接呼ばない（台帳に任せる）。
 - **写真**：`photo:{id}` は、台帳が `cs.photoSignal` に渡す（結果が分からないときの 5 秒・15 秒の出し直しも、今の rereadListAfter の photoIds と同じ）。詳細・一覧の写真の受け方（photo-design.md の 5.4 節「「写真が変わった」の合図と、写真だけの読み直し」）は変えない。
 - **削除（gone）**：今の `announceGone` は残す（「見つかりませんでした」にする合図で、「変わったかもしれない」とは別）。
 - **押した状態**：mineToggle.ts の inflights・judgeToggleStart（作り直した部品が、送っている最中は押せない・終わった結果に合わせる）は残す。台帳は、それが拾わない「ほかの画面の中身」を拾う。
@@ -122,7 +124,7 @@
 ## 8. 機械の検査
 
 - **変える道は台帳を通る**：`frontend/src/change-ledger-static.test.ts` が、`sourceAst.ts` で本体の .ts・.vue を読み、`session.call` の第 1 引数が文字 `'GET'` でない呼び出しを止める（許すのは changeLedger.ts の `write` の中と session.ts だけ）。`write` の道の名前は changeKeys.ts の名前で、どの名前も 1 回以上使う。`emitChange` を呼ぶ所は、同じテストの一覧（ファイルと理由）と突き合わせる。
-- **道 × 画面の表**：`frontend/src/change-ledger-matrix.test.ts` が、3 節と 4 節の表から作った全マス（道 × 画面 × 番号の関係〔同じレシピ・親・元・ほかのレシピ〕）で、鍵が重なるか（直る）・重ならないか（関係なし）を、11 節「付録：調べものの表」の ✕ が ◎ になった期待と突き合わせる。
+- **道 × 画面の表**：`frontend/src/change-ledger-matrix.test.ts` が、道 95 通り × 画面 33 通り（レシピは元・子・孫・関係ないレシピ、人は自分・ほかの人）の全マスで、鍵が重なるかを、鍵の作りを見ずに書いた「画面が映すもの・道が変えるもの」と突き合わせる（重なるのに変わらない＝余分な読み直しも、変わるのに重ならない＝古いままも落ちる）。11 節「付録：調べものの表」の ✕ だったマスの代表も、重なることを確かめる。
 - **出し方・受け方**：`frontend/src/changeLedger.test.ts` が、出来事の並び（読み込みを始める・読み込みの返事・変える道の返事・5 秒・15 秒・離れる・読み直しの返事）を `testing/orderMatrix.ts` の `permutations` で全部作り、返事の結果 × 鍵の重なり方 × 画面の状態で、読み直しの回数と最後に出る中身を確かめる。
 
 ## 9. 全マスの表の軸（changeLedger.test.ts）

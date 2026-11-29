@@ -1,0 +1,134 @@
+// 変える道ごとの鍵と、映す画面ごとの鍵（決まりの本体は docs/change-ledger.md の 2〜4 節）。
+// 画面のコードに鍵の文字列を書かず、ここの 2 つの関数だけが鍵を作る。全マスは src/change-ledger-matrix.test.ts
+// （鍵の作りを見ずに書いた「映すもの・変えるもの」と、全部の組み合わせで突き合わせる）。
+
+/** レシピの家族の中の位置。parent＝直接の親（ない・分からないなら null）、root＝元のレシピ（元自身は自分の番号。分からなければ自分の番号） */
+export type Fam = { id: number; parent: number | null; root: number }
+/** マイ記録・お気に入りのタブ */
+export type LedgerTab = 'revenge' | 'staples' | 'wants' | 'stories' | 'favorites'
+const ALL_TABS: readonly LedgerTab[] = ['revenge', 'staples', 'wants', 'stories', 'favorites']
+
+export type RoadCtx =
+  | { road: 'editRecipe'; recipe: Fam }
+  | { road: 'postRecipe'; parent: Fam | null; revenge: boolean }
+  | { road: 'deleteRecipe'; recipe: Fam }
+  | { road: 'putPhoto' | 'deletePhoto'; id: number }
+  | { road: 'toggleWant' | 'toggleFavorite' | 'toggleStaple'; id: number }
+  | { road: 'toggleFollow'; target: number; me: number }
+  | { road: 'mineRemove' | 'mineRestore'; tab: LedgerTab; id: number }
+  | { road: 'postCook'; id: number }
+  | { road: 'putTip' | 'deleteTip' | 'toggleThanks'; id: number }
+export type RoadName = RoadCtx['road']
+export const ROADS: readonly RoadName[] = [
+  'editRecipe',
+  'postRecipe',
+  'deleteRecipe',
+  'putPhoto',
+  'deletePhoto',
+  'toggleWant',
+  'toggleFavorite',
+  'toggleStaple',
+  'toggleFollow',
+  'mineRemove',
+  'mineRestore',
+  'postCook',
+  'putTip',
+  'deleteTip',
+  'toggleThanks',
+]
+
+export type ScreenCtx =
+  | { screen: 'detail'; recipe: Fam }
+  | { screen: 'tips' | 'received' | 'edit' | 'newParent'; id: number }
+  | { screen: 'diff'; id: number; parent: number | null }
+  | { screen: 'family'; root: number }
+  | { screen: 'mine'; tab: LedgerTab }
+  | { screen: 'user' | 'followList'; id: number }
+export type ScreenName = ScreenCtx['screen']
+export const SCREENS: readonly ScreenName[] = ['detail', 'tips', 'received', 'edit', 'newParent', 'diff', 'family', 'mine', 'user', 'followList']
+
+/** 一覧への橋の鍵（changeLedger の write が notifyList・rereadListAfter・photoSignal に渡す。7 節） */
+export const LIST_KEY = 'list'
+export const LIST_KIDS_PREFIX = 'listkids:'
+export const PHOTO_PREFIX = 'photo:'
+
+const mineKey = (t: LedgerTab) => `mine:${t}`
+
+/** 変える道の鍵（3 節の表） */
+export function roadKeys(r: RoadCtx): string[] {
+  switch (r.road) {
+    case 'editRecipe':
+      // 題が変わるので、家系図の題・変更の 1 行・マイ記録とお気に入りの行の題も古くなる
+      return [`recipe:${r.recipe.id}`, `family:${r.recipe.root}`, ...ALL_TABS.map(mineKey), LIST_KEY]
+    case 'postRecipe': {
+      const k = [LIST_KEY]
+      if (r.parent !== null) {
+        const p = r.parent
+        // 親の子の数・元の「家系図（N 件）」・家系図の枝
+        k.push(`kidcount:${p.id}`, `famcount:${p.root}`, `family:${p.root}`, `${LIST_KIDS_PREFIX}${p.id}`)
+      }
+      if (r.revenge) k.push(mineKey('revenge'), mineKey('stories'))
+      return k
+    }
+    case 'deleteRecipe': {
+      const f = r.recipe
+      // recipe:{id} は、そのレシピを映す画面と、子から見た「アレンジ元：削除されたレシピ」
+      const k = [`recipe:${f.id}`, `famcount:${f.root}`, `family:${f.root}`, mineKey('staples'), mineKey('wants'), mineKey('favorites'), LIST_KEY]
+      if (f.parent !== null) k.push(`kidcount:${f.parent}`, `${LIST_KIDS_PREFIX}${f.parent}`)
+      return k
+    }
+    case 'putPhoto':
+    case 'deletePhoto':
+      return [`${PHOTO_PREFIX}${r.id}`, LIST_KEY]
+    case 'toggleWant':
+      return [`mystate:${r.id}`, mineKey('wants')]
+    case 'toggleFavorite':
+      return [`mystate:${r.id}`, mineKey('favorites'), LIST_KEY] // 一覧のカードの ♡ の数
+    case 'toggleStaple':
+      return [`mystate:${r.id}`, mineKey('staples')]
+    case 'toggleFollow':
+      return [`user:${r.target}`, `user:${r.me}`]
+    case 'mineRemove':
+    case 'mineRestore': {
+      const k = [mineKey(r.tab)]
+      if (r.tab !== 'revenge') k.push(`mystate:${r.id}`) // リベンジ待ちは詳細の押した状態と関係がない
+      if (r.tab === 'favorites') k.push(LIST_KEY)
+      return k
+    }
+    case 'postCook':
+      return [`cooks:${r.id}`, mineKey('revenge'), mineKey('stories')]
+    case 'putTip':
+    case 'deleteTip':
+    case 'toggleThanks':
+      return [`tips:${r.id}`]
+  }
+}
+
+/** 映す画面の鍵（4 節の表） */
+export function screenKeys(s: ScreenCtx): string[] {
+  switch (s.screen) {
+    case 'detail': {
+      const f = s.recipe
+      const k = [`recipe:${f.id}`, `kidcount:${f.id}`, `cooks:${f.id}`, `mystate:${f.id}`]
+      if (f.parent !== null) k.push(`recipe:${f.parent}`) // アレンジ元の題・削除済み
+      else k.push(`famcount:${f.id}`) // 元のレシピだけ「家系図（N 件）」「N 人がアレンジしました」
+      return k
+    }
+    case 'tips':
+      return [`tips:${s.id}`]
+    case 'received':
+      return [`cooks:${s.id}`]
+    case 'edit':
+    case 'newParent':
+      return [`recipe:${s.id}`]
+    case 'diff':
+      return [`recipe:${s.id}`, ...(s.parent !== null ? [`recipe:${s.parent}`] : [])]
+    case 'family':
+      return [`family:${s.root}`]
+    case 'mine':
+      return [mineKey(s.tab)]
+    case 'user':
+    case 'followList':
+      return [`user:${s.id}`]
+  }
+}
