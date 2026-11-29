@@ -52,7 +52,23 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
   const key = () => 'k-' + Math.random().toString(36).slice(2) + Date.now()
   const shot = (page, name) => page.screenshot({ path: path.join(OUT, name + '.png'), fullPage: true })
 
+  // 登録した人の、いまの札（札 → 人）。サーバーはログインの札を 1 人 10 本までにし、消えたログインの札は 401 にする（4-1 の B-F5a・B-F5c。
+  // 決まりの本体は api-design-limits.md）。この通しは画面でのログインを何度もするので、最初に API で取った札が途中で消える。
+  // その札の 401 だけは、同じ人で API のログインをし直して、1 回だけ送り直す（2026-11-30。E5・SC93 の準備が 401 になっていた）。
+  // 登録していない札・ログインし直しても 401 のときは、そのまま返す（札切れを確かめる場面を隠さない）
+  const people = new Map()
   async function api(method, p, body, token, extra = {}) {
+    const r = await rawApi(method, p, body, token, extra)
+    const u = token ? people.get(token) : undefined
+    if (r.status !== 401 || !u) return r
+    const l = await rawApi('POST', '/api/auth/login', { email: u.email, password: PASS })
+    if (l.status >= 300 || typeof l.json?.accessToken !== 'string') return r
+    people.delete(token)
+    u.token = l.json.accessToken
+    people.set(u.token, u)
+    return rawApi(method, p, body, u.token, extra)
+  }
+  async function rawApi(method, p, body, token, extra = {}) {
     const res = await fetch(API + p, {
       method,
       headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}), ...extra },
@@ -68,7 +84,9 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
     if (r.status >= 300) throw new Error('register ' + r.status + ' ' + JSON.stringify(r.json))
     const l = await api('POST', '/api/auth/login', { email, password: PASS })
     if (l.status >= 300) throw new Error('login ' + l.status + ' ' + JSON.stringify(l.json))
-    return { email, token: l.json.accessToken, id: l.json.user?.id }
+    const u = { email, token: l.json.accessToken, id: l.json.user?.id }
+    people.set(u.token, u)
+    return u
   }
   async function createRecipe(token, title, extra = {}) {
     const r = await api('POST', '/api/recipes', {
