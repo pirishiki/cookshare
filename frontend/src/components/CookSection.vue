@@ -2,7 +2,7 @@
 // 詳細の「作ってみた」の箇所（第 3 段階 3-1。docs/screen-design-stage3.md の 2 節の 4・7、3 節、6 節の SC1〜SC7・SC10・SC13）。
 // 名前（文言・data-testid・role）の一覧の本体は src/testing/cooksScenes.ts の先頭のコメント。
 // 送信中の旗・番号札・預かりは、部品の外（cookStore.ts）に置く：離れて戻ってきても 2 回送らない・開き直しても同じ札で送り直せる。
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
@@ -14,7 +14,8 @@ import { applyCookPlan } from '../cookExec'
 import { DRAFT_UNREADABLE, PENDING_NOT_STORED, PENDING_RESTORED } from '../draft'
 import { focusAfter, takeFocusTicket } from '../focus'
 import MineToggle from './MineToggle.vue'
-import { createMineToggle } from '../mineToggle'
+import { createMineToggle, refreshable } from '../mineToggle'
+import { write } from '../changeLedger'
 import { inLogoutWindow } from '../tipsLoadGuard'
 import {
   COOK_DIFFERENT,
@@ -46,6 +47,11 @@ const props = defineProps<{
   myStaple: boolean
   /** その詳細の GET を送る直前に取った番号（mineToggle.ts の toggleStamp。GET のあとに終わった ⭐ の結果を、古い中身より先に使う） */
   loadedAt: number
+  /**
+   * 詳細の台帳の読み手の札（changeLedger.ts の useChangeReread の token）。この画面が作ってみたの結果を自分で出したとき、詳細がその合図を受けないように渡す。
+   * 詳細が静かに読み直すと loadedAt が変わる：送っていなければ、作った人の数と ⭐ を新しい中身にする（下の watch）
+   */
+  readerToken: object | null
 }>()
 /**
  * コツを送った PUT が 204 になった合図（3-2：SC90。詳細がみんなのコツを先頭から読み直す）。成功を知らせる 1 本だけで、
@@ -57,7 +63,7 @@ const cs = useCookShare()
 let alive = true
 onBeforeUnmount(() => {
   alive = false
-  stapleToggle.dispose() // 送っている間に離れたあとの返事は、移った先に一言だけ出す
+  stapleToggle.value.dispose() // 送っている間に離れたあとの返事は、移った先に一言だけ出す
   // 送る前に離れる（別の画面へ移る・ログアウトでログイン画面へ・開き直し）：書きかけを黙って預かりに書く（2026-11-20 に決定＝B）
   stashUnsent(true)
   window.removeEventListener('pagehide', onPageHide)
@@ -83,7 +89,8 @@ const title = props.recipe.title
  * 状態は箱の中ではなくここ（レシピごとに 1 つ）に持つ（押した結果が、作り直しで最初の状態に戻って食いちがわないように）。
  * 最初の状態は、詳細の myStaple がちょうど true のときだけ「押している」（詳細を読んだ人がいまもログインしている人のときだけ）
  */
-const stapleToggle = createMineToggle({ cs, recipeId: rid, title, kind: 'staple', viewerId: props.viewerId, loadedOn: props.myStaple, loadedAt: props.loadedAt })
+const makeStaple = () => createMineToggle({ cs, recipeId: rid, title, kind: 'staple', viewerId: props.viewerId, loadedOn: props.myStaple, loadedAt: props.loadedAt })
+const stapleToggle = shallowRef(makeStaple())
 /** いまログインしている人の番号 */
 const me = () => cs.session.state.user?.id ?? null
 /**
@@ -101,9 +108,23 @@ watch(
 const isViewer = computed(() => props.viewerId !== null && me() === props.viewerId)
 
 // ---------------------------------------------------------------- 数（F4：「12 → 13」の前の数は、詳細を読んだときの cookers）
-const loadedCookers = props.cookers
+let loadedCookers = props.cookers
 const shownCookers = ref<number | null>(props.cookers)
 const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0
+// 詳細が静かに読み直した（docs/change-ledger.md の 6 節）：送っていなければ数を新しい中身にする（送っている最中は、その返事が数を出す）。
+// 成功の画面を出している間は「12 → 13」の前の数を変えない。⭐ は、送っていない・一言を出していないときだけ作り直す
+watch(
+  () => props.loadedAt,
+  () => {
+    if (sending.value) return
+    if (panel.value === null) loadedCookers = props.cookers
+    shownCookers.value = props.cookers
+    if (refreshable(stapleToggle.value)) {
+      stapleToggle.value.dispose()
+      stapleToggle.value = makeStaple()
+    }
+  },
+)
 
 // ---------------------------------------------------------------- 失敗の理由のまとめ（作者本人だけ。SC13）
 const failRows = computed(() => {
@@ -420,10 +441,15 @@ async function send(result: 'good' | 'fail') {
   }
   const ticket = takeFocusTicket()
   try {
-    const { status, data } = await cs.session.call<{ cook?: Record<string, unknown>; cookers?: unknown; firstTime?: unknown }>(
+    // 台帳を通して送る（docs/change-ledger.md の 3 節 postCook）。返事のときまだこの画面・同じ人なら、この画面が数と成功の画面を自分で出すので、
+    // 詳細（readerToken）はその合図を受けない。離れていれば、戻った詳細が静かに読み直す
+    const { status, data } = await write<{ cook?: Record<string, unknown>; cookers?: unknown; firstTime?: unknown }>(
+      cs,
+      { road: 'postCook', id: rid },
       'POST',
       `/api/recipes/${rid}/cooks`,
       { auth: true, body, headers: { 'Idempotency-Key': key } },
+      () => (same() ? props.readerToken : null),
     )
     const cook = data?.cook
     // 2xx でも、記録の番号がない返事は読めない返事（結果が分からない失敗）として扱う

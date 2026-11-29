@@ -346,3 +346,9 @@ export function createMineToggle(o: MineToggleOptions) {
   return reactive({ pressed, sending: isSending, band, count, countNote, gone, press, dispose, stampCount, learnCount, failCount })
 }
 export type MineToggle = ReturnType<typeof createMineToggle>
+
+/**
+ * 詳細の静かな読み直し（docs/change-ledger.md の 6 節）で、この部品を新しい中身で作り直してよいか。
+ * 送っている最中・帯や数の一言を出している間は作り直さない（押した結果・出している一言を、読み直しで消さない）
+ */
+export const refreshable = (t: MineToggle): boolean => !t.sending && !t.band && !t.countNote
