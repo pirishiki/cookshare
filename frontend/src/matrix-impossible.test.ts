@@ -425,6 +425,7 @@ describe('実物：画面のテストのファイル全部の、ありえない�
   it('読んだ理由の数は、ファイルごとにちょうど（読み出しが壊れて 0 件で緑にならない。表の行を足し引きしたら、ここも直す）', () => {
     const counts = Object.fromEntries(swept.map(({ f, r }) => [f, r.count] as const).filter(([, n]) => n > 0))
     expect(counts).toEqual({
+      'changeLedger.test.ts': 4, // 4-1 の C-F3・F4：変わったものの台帳の出来事の並びの順番の決まり（読み込みの順・成功は済ませたあと・出し直しの順・開く前に離れない。docs/change-ledger.md の 9 節）
       'comment-list-matrix.test.ts': 3,
       'commentPlan.test.ts': 15,
       'comments-matrix.test.ts': 12,
