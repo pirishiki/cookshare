@@ -181,7 +181,11 @@ export type DraftStore = ReturnType<typeof createDraftStore>
 // ---------------------------------------------------------------- 結果が分からない失敗のあとの預かり（U1〜U16）
 
 /** 投稿の預かりの 1 件（番号札ごと） */
-export type PendingPost = { userId: number; idempotencyKey: string; savedAt: number; form: unknown } & ArrangeFields
+/**
+ * sent：false は、タブが隠れた・閉じるときに預けた、まだその札で送っていない書きかけ（期限の判定をしない）。
+ * ないときは送ったもの（前の版の画面が書いた預かり＝安全側）。screen-design.md の 2.4 節「タブが隠れたとき・閉じるときの書きかけの預かり」
+ */
+export type PendingPost = { userId: number; idempotencyKey: string; savedAt: number; form: unknown; sent?: false } & ArrangeFields
 /** 投稿の預かりの上限（U14）。超えたら最も古いものを捨て、一言を出す */
 export const PENDING_POST_LIMIT = 5
 export const PENDING_DROPPED = '古い書きかけを 1 件、保存できませんでした'

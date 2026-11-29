@@ -119,6 +119,12 @@ let key = ''
  * 新しい時刻に書きかえると、6 日の期限が実際より遅れて、期限切れの札で 2 件になることがある）
  */
 let heldSince: number | null = null
+/**
+ * いまの番号札の預かりが「送ったことのある」ものか（screen-design.md の 2.4 節「タブが隠れたとき・閉じるときの書きかけの預かり」）。
+ * false は、タブが隠れた・閉じるときに預けた、まだその札で送っていない書きかけ（sent: false）。期限の判定をしない。
+ * 預けていない（heldSince が null）ときは、いつも true のまま（次に預けるのが結果の分からない失敗なら、そのまま送ったものになる）
+ */
+let heldSent = true
 
 /**
  * この画面が戻してよい預かりか：URL の ?parent= が同じ画面の預かりだけ（決めたこと 9）。
@@ -204,7 +210,8 @@ if (ownerId !== null && canRestore) {
       // 預かりの書き込みは arrangeForm.ts の screenFieldsOf の 1 か所のまま（pending にも revengeDropped は書かれるが、ここでは読まない）
       // 親の欄は ① のものを先に使い、なければ預かりのもの（期限切れでも、親の欄は預かりのまま使う。決めたこと 10）
       if (parentId !== null && !restoredParent && !restoredDetached) restoredParent = readParentFields(p, parentId)
-      if (isPendingExpired(p.savedAt, cs.now())) {
+      // まだ送っていない書きかけ（sent: false。タブが隠れた・閉じるときに預けた）は、期限の判定をしない（サーバーに札がないので 2 件にならない。2.4 節）
+      if (p.sent !== false && isPendingExpired(p.savedAt, cs.now())) {
         // 6 日を過ぎた・時計が戻った：サーバーで番号札が切れているかもしれないので使わない（入力は戻したまま）。
         // 番号札は新しく作り、前の投稿が保存されたかを一覧で確かめてもらう（古い札は置き場からも外す。ほかの札の預かりは残す）。
         // ただし、アレンジ画面で親の欄が読めず親を読み直すときは、親を読めるまで外さない
@@ -220,6 +227,7 @@ if (ownerId !== null && canRestore) {
       } else {
         key = p.idempotencyKey
         heldSince = p.savedAt
+        heldSent = p.sent !== false
         // 預かりから戻した（① の引き継ぎではない）：黙って出さず、一言を付ける（U16）
         if (!restored) cs.flash.show(PENDING_RESTORED, 'notice')
       }
@@ -271,6 +279,8 @@ function writePending(k: string, fields: ArrangeFields = currentFields()) {
     savedAt: heldSince,
     form: plainForm(form),
     ...fields,
+    // まだ送っていない書きかけだけ印を付ける（いまの札の預かりのときだけ。送った札の後始末で書くときは送ったもの）
+    ...(k === key && !heldSent ? { sent: false } : {}),
   })
   // 上限（5 件）を超えて、最も古い書きかけを捨てた：黙って捨てない（U14）
   if (dropped > 0) cs.flash.show(PENDING_DROPPED, 'notice')
@@ -284,7 +294,40 @@ function syncPending() {
 /** 番号札を捨てるとき（成功・404）：その札の預かりだけを外す。別の札の預かり（② で残したもの）は消さない */
 function dropPending(k: string) {
   cs.pendingPost.remove(k)
-  if (k === key) heldSince = null
+  if (k === key) {
+    heldSince = null
+    heldSent = true
+  }
+}
+/**
+ * その札で送って、結果が分からない（または 2xx が届いた）：預かりが「送っていない書きかけ」なら、送ったものにする。
+ * 期限は送った時刻から数える（それまでサーバーに札はなかった）。2.4 節「タブが隠れたとき・閉じるときの書きかけの預かり」
+ */
+function noteSent(k: string) {
+  if (k === key && heldSince !== null && !heldSent) {
+    heldSent = true
+    heldSince = cs.now()
+  }
+  const cur = cs.pendingPost.find(k)
+  if (cur && cur.sent === false) {
+    const { sent: _s, ...rest } = cur
+    cs.pendingPost.upsert({ ...rest, savedAt: cs.now() })
+  }
+}
+/**
+ * タブが隠れた（visibilitychange の hidden）・閉じる（pagehide）：送っていないときの書きかけを預ける（2.4 節の同じ節）。
+ * 入力があるとき（変えていない形でない）か、もう預けているときだけ。別の人がログインしているときは触らない。
+ * 送っている間は、その送信の後始末に任せる
+ */
+function stashOnHide() {
+  if (ownerId === null || phase.value !== 'ready' || sending.value) return
+  const now = cs.session.state.user?.id ?? null
+  if (now !== null && now !== ownerId) return
+  if (heldSince === null) {
+    if (formFingerprint(plainForm(form)) === baseline) return
+    heldSent = false
+  }
+  writePending(key)
 }
 /**
  * 送っている間に離れた画面の後始末で、その札の預かりを外すとき：預かりの中身が、この画面が送った中身のままのときだけ外す。
@@ -330,7 +373,13 @@ const isHeld = () => heldSince !== null && previous.value.length === 0 && cs.pen
 watch(
   form,
   () => {
-    if (heldSince !== null && !sending.value) writePending(key)
+    if (heldSince === null || sending.value) return
+    // 送っていない書きかけの預かりのまま、入力を変えていない形に戻した：中身のない預かりを残さない（2.4 節。送ったことのある預かりは札を持つので残す）
+    if (!heldSent && formFingerprint(plainForm(form)) === baseline) {
+      dropPending(key)
+      return
+    }
+    writePending(key)
   },
   { deep: true },
 )
@@ -349,7 +398,16 @@ const leave = useLeaveGuard(dirty)
 let alive = true
 onBeforeUnmount(() => {
   alive = false
+  window.removeEventListener('pagehide', stashOnHide)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
+// 再読み込み・タブを閉じるときは、部品が外れる前に画面が消えるので pagehide で書く。スマホでアプリを切りかえたあと
+// OS がタブを殺すときは pagehide が来ないことがあるので、隠れた時点でも書く（2.4 節。作ってみたの SC80 と同じ）
+const onVisibilityChange = () => {
+  if (document.visibilityState === 'hidden') stashOnHide()
+}
+window.addEventListener('pagehide', stashOnHide)
+document.addEventListener('visibilitychange', onVisibilityChange)
 
 // 送っている間も、印（フォーカス）が行き場を失わないように使う（focus.ts）
 const formEl = ref<HTMLFormElement | null>(null)
@@ -725,6 +783,8 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
       body: sendBody,
       headers: { 'Idempotency-Key': sentKey },
     })
+    // 2xx が届いた：この札はサーバーに届いている。送っていない書きかけの預かりなら、送ったものにする（2.4 節）
+    noteSent(sentKey)
     const saved = res.data?.recipe
     // 2xx でも、返事にできたレシピがない（途中の機械が別の JSON を返した、など）：保存できたか分からない失敗として扱う
     if (!saved || typeof saved.id !== 'number') throw new NetworkError('サーバーの返事を読めませんでした')
@@ -785,6 +845,8 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
       if (!differs) cs.flash.show(`「${body.title}」を投稿しました`, 'done')
     }
   } catch (e) {
+    // 結果が分からない：この札はサーバーに届いたかもしれない。送っていない書きかけの預かりなら、送ったものにする（期限は送った時刻から。2.4 節）
+    if (isUncertain(e)) noteSent(sentKey)
     if (!alive) {
       // 送っている間に別の画面へ移った（「移る」を選んだ）。結果だけは黙らずに伝える。
       // 通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い、いまの一覧も読み直させる
