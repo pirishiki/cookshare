@@ -100,12 +100,15 @@ export function roadKeys(r: RoadCtx): string[] {
     case 'putPhoto':
     case 'deletePhoto':
       return [`${PHOTO_PREFIX}${r.id}`, LIST_KEY]
+    // 詳細で押す作りたい・♡・定番は、詳細の押した状態（mystate）の鍵を出さない：同じレシピの詳細の押した状態と ♡ の数は、
+    // mineToggle.ts の送っている最中の記録（inflights・judgeToggleStart）がもう直す（A→B→A・送っている間に出た GET）。
+    // 出すと詳細が余分に読み直し、404 のときは帯の代わりに「見つかりませんでした」になる（2026-11-30、既存のテストで分かった）
     case 'toggleWant':
-      return [`mystate:${r.id}`, mineKey('wants')]
+      return [mineKey('wants')]
     case 'toggleFavorite':
-      return [`mystate:${r.id}`, mineKey('favorites'), LIST_KEY] // 一覧のカードの ♡ の数
+      return [mineKey('favorites'), LIST_KEY] // 一覧のカードの ♡ の数
     case 'toggleStaple':
-      return [`mystate:${r.id}`, mineKey('staples')]
+      return [mineKey('staples')]
     case 'toggleFollow':
       return [`user:${r.target}`, `user:${r.me}`]
     case 'mineRemove':

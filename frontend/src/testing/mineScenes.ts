@@ -458,7 +458,7 @@ export function leftMessageFor(res: 'unsure' | '404' | '429' | 'none', kind: Min
 export const meTraceCount = (ctx: Ctx): number => ctx.container.querySelectorAll('[data-testid^="mine-"]').length
 
 // ---------------------------------------------------------------- 人が変わる
-/** 画面の中のアプリ（CookShare）。合図の数（mineChanged.ts）のように、画面に出ない状態を確かめるときだけ使う */
+/** 画面の中のアプリ（CookShare）。台帳の合図（cs.changes）のように、画面に出ない状態を確かめるときだけ使う */
 export const csOf = (ctx: Ctx): CookShare => (ctx.container as unknown as { __vue_app__: { _context: { provides: Record<symbol, CookShare> } } }).__vue_app__._context.provides[COOKSHARE as symbol]
 /** 同じ画面のまま、ログアウトする（ログアウトの通信を待っている間と同じ状態。ヘッダーのログアウトは、この直後に一覧へ移る。部品は作り直されない） */
 export async function logoutInPlace(ctx: Ctx) {

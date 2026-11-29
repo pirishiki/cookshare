@@ -15,6 +15,8 @@ import { MINE_RECIPE_GONE, mineButtonName, mineLeftMessage, mineUnsure, type Min
 import { FAVORITE_BUTTON, FAVORITE_RECIPE_GONE, favoriteLeftMessage, favoriteUnsure } from './socialText'
 import { FOLLOW_BUTTON, USER_GONE, followLeftMessage, followUnsure } from './followText'
 import { createCountLedger } from './toggleCount'
+import { write } from './changeLedger'
+import type { RoadCtx } from './changeKeys'
 
 /**
  * 付ける・外すの種類。マイ記録のタブと 1 対 1 の MineKind に、3-4 の ♡ と 3-6 のフォローを足したもの。
@@ -67,8 +69,20 @@ export type MineToggleOptions = {
    * 読み直しは札なしで 1 回（♡ は GET /api/recipes/{id}＝S12、フォローは GET /api/users/{id}＝G9）。届く順の決まりは toggleCount.ts
    */
   count?: { initial: unknown }
+  /**
+   * 持ち主の画面の台帳の読み手の札（changeLedger.ts の useChangeReread の token。docs/change-ledger.md の 5.1 節）。
+   * 押した結果をこの部品が自分で出す（まだ外れていない）とき、持ち主の画面はその合図を受けない。読み手でない持ち主は渡さない
+   */
+  readerToken?: object | null
 }
 
+/** 種類ごとの台帳の道（id はレシピの番号。フォローは相手の人の番号で、押した人も鍵に入る） */
+function roadOf(kind: ToggleKind, id: number, me: number): RoadCtx {
+  if (kind === 'follow') return { road: 'toggleFollow', target: id, me }
+  if (kind === 'want') return { road: 'toggleWant', id }
+  if (kind === 'favorite') return { road: 'toggleFavorite', id }
+  return { road: 'toggleStaple', id }
+}
 /** 種類ごとの道（付け外しの道・数を読み直す道と、その返事の数の欄） */
 function toggleRoads(kind: ToggleKind, id: number) {
   if (kind === 'follow') return { change: `/api/users/${id}/follow`, reread: `/api/users/${id}`, countField: 'followers' }
@@ -255,7 +269,9 @@ export function createMineToggle(o: MineToggleOptions) {
     inflightOf(cs).set(keyOf(user), entry)
     let result: boolean | null = null
     try {
-      await cs.session.call(putting ? 'PUT' : 'DELETE', roads.change, { auth: true })
+      // 台帳を通して送る（docs/change-ledger.md の 3 節 toggleWant・toggleFavorite・toggleStaple・toggleFollow）。マイ記録・お気に入りのタブ、
+      // 一覧のカードの ♡ の数、人の数に合図が出る。この部品がまだ外れていなければ、持ち主の画面は合図を受けない（押した状態はこの部品が出す）
+      await write(cs, roadOf(kind, recipeId, user), putting ? 'PUT' : 'DELETE', roads.change, { auth: true }, () => (alive ? (o.readerToken ?? null) : null))
       result = putting
       // 返事が届いた時点の番号（これより前に送った GET は、この結果を知らないかもしれない）。
       // reread より先に付ける：reread が作り直しを起こしても、記録はもう終わった形になっている

@@ -109,14 +109,12 @@ function sourceFiles(): string[] {
 // 行の番号は書かない（行が増えるとずれる）。ファイルごとの数で縛る
 const NOT_YET: Record<string, number> = {
   'components/CommentsSection.vue': 2,
-  'components/MineTabPanel.vue': 2,
   'components/PhotoSection.vue': 5,
-  'mineToggle.ts': 1,
   'views/DetailView.vue': 5,
   'views/NewView.vue': 4,
 }
 // まだ本体で使っていない道の名前（移したら消す。最後は空）
-const NOT_YET_ROADS: string[] = ROADS.filter((r) => !['postCook', 'putTip', 'deleteTip', 'toggleThanks', 'editRecipe'].includes(r))
+const NOT_YET_ROADS: string[] = ['postRecipe', 'deleteRecipe', 'putPhoto', 'deletePhoto', 'postComment', 'deleteComment']
 // write の外で emitChange を呼んでよい所（ファイル → [数, 理由]）。docs/change-ledger.md の 5.1 節
 const EMIT_ALLOWED: Record<string, [number, string]> = {
   'views/EditView.vue': [1, '409 で「先に保存された内容が自分の送った内容と同じ」＝前の送信が保存されていた。write から見ると変わっていないので、成功と同じ合図を出す'],

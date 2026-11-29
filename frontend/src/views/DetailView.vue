@@ -248,6 +248,7 @@ function applyDetail(data: DetailReply, readAs: number | null, loadedAt: number,
       viewerId: readAs,
       loadedOn: readAs !== null && data.myWant === true,
       loadedAt,
+      readerToken: reader.token,
     })
   }
   // ♡：最初の状態は favoritedByMe がちょうど true のときだけ。数は favorites（形が外れた値は出さない。204 のあとに読み直す）
@@ -262,6 +263,7 @@ function applyDetail(data: DetailReply, readAs: number | null, loadedAt: number,
       loadedOn: readAs !== null && data.favoritedByMe === true,
       loadedAt,
       count: { initial: data.favorites },
+      readerToken: reader.token,
     })
   }
   recipe.value = { ...data.recipe, photo: photos.latest(data.recipe.id, data.recipe.photo ?? null) as Recipe['photo'] }

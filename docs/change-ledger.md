@@ -44,7 +44,7 @@
 | `postRecipe` | NewView の投稿（POST） | `list`。アレンジなら＋`kidcount:{親}`・`famcount:{親の元}`・`family:{親の元}`・`listkids:{親}`。リベンジ版なら＋`mine:revenge`・`mine:stories` |
 | `deleteRecipe` | DetailView の削除（DELETE） | `recipe:{id}`（子から見た親の削除済みもこの鍵）・`famcount:{元}`・`family:{元}`・`mine:staples`・`mine:wants`・`mine:favorites`・`list`。子なら＋`kidcount:{親}`・`listkids:{親}` |
 | `putPhoto`・`deletePhoto` | PhotoSection（PUT・DELETE） | `photo:{id}`・`list` |
-| `toggleWant`・`toggleFavorite`・`toggleStaple` | mineToggle.ts の押す（PUT・DELETE） | `mystate:{id}` と、`mine:wants`・`mine:favorites`・`mine:staples` のその種類の 1 つ。♡ は＋`list`（一覧のカードの数） |
+| `toggleWant`・`toggleFavorite`・`toggleStaple` | mineToggle.ts の押す（PUT・DELETE） | `mine:wants`・`mine:favorites`・`mine:staples` のその種類の 1 つ。♡ は＋`list`（一覧のカードの数）。詳細の押した状態（`mystate`）は出さない（同じレシピの詳細は mineToggle.ts の inflights が直す。出すと 404 の帯の代わりに「見つかりませんでした」になる） |
 | `toggleFollow` | mineToggle.ts の押す（フォロー） | `user:{相手}`・`user:{自分}` |
 | `mineRemove`・`mineRestore` | MineTabPanel の外す・戻す | `mine:{そのタブ}`。リベンジ待ち以外は＋`mystate:{id}`。お気に入りは＋`list` |
 | `postCook` | CookSection の作ってみた（POST） | `cooks:{id}`・`mine:revenge`・`mine:stories` |
@@ -82,7 +82,7 @@
 | 結果が分からない（`isUncertain`：通信切れ・時間切れ・5xx・読めない返事・札を確かめられない） | すぐ 1 回と、5 秒あと・15 秒あと（`rereadListAfter` と同じ時刻。サーバーがあとで終えることがある） |
 | 確かな失敗（404 以外の 4xx・札切れ） | 出さない（サーバーは変えていない） |
 
-**自分で結果を当てた画面は受けない**：送った部品がまだ同じ画面にいて、成功を自分の表示に当てたとき（今の mineChanged.ts の「shownHere」）、その画面の読み手は、その合図を受けない（その場で先頭から読み直すと、読み進めた分・枠が崩れるため）。`write` に「当てた読み手」を返す関数を渡し、返事のあとに呼ぶ（離れていれば null）。
+**自分で結果を当てた画面は受けない**：送った部品がまだ同じ画面にいて、成功を自分の表示に当てたとき（前の mineChanged.ts の「shownHere」と同じ）、その画面の読み手は、その合図を受けない（その場で先頭から読み直すと、読み進めた分・枠が崩れるため）。`write` に「当てた読み手」を返す関数を渡し、返事のあとに呼ぶ（離れていれば null）。
 
 2xx なのに返事が読めない（NewView の `saved` がない、など）は、`write` から見ると成功なので、合図は「すぐ 1 回」。画面は今までどおり「結果が分からない」の文言を出す。409 で「先に保存された内容が自分の送った内容と同じ」と分かったとき（EditView の afterSaved）は、`write` の外で `emitChange`（成功と同じ合図）を呼ぶ。`emitChange` を呼んでよい所は、機械の検査の一覧（8 節）に理由つきで載せた所だけ。
 
@@ -108,7 +108,7 @@
 | TipsSection | 先頭から読み直す（前の詳細経由の `reload` の合図はやめた。読み込み中でも、先頭からの読み込みが前の返事を追い越して捨てる） | 送っている最中のなるほど・消す。「読み込めませんでした」「レシピがない」の欄は読み直さない（札切れのあとに読み直しを繰り返さない） |
 | ReceivedSection | 読み直す | — |
 | DiffView・FamilyView・UserView・FollowListView | 読み直す（読み進めた分があれば、今の「先頭から読み直す」と同じ） | — |
-| MineTabPanel | 今の mineChanged の合図と同じ（先頭から読み直す） | 送っている最中の外す・戻す |
+| MineTabPanel | 先頭から読み直す（前の mineChanged の合図と同じ。読み込み中でも、先頭からの読み込みが前の返事を捨てる） | 送っている最中の外す・戻す。まだ見せていないタブ・「読み込めませんでした」の一覧・ログアウトしている間は読み直さない（ログアウトの窓でログイン画面へ動かさない） |
 
 ## 7. 今ある仕組みとの関係（LG1・LG5・LG6）
 
@@ -117,7 +117,7 @@
 - **削除（gone）**：今の `announceGone` は残す（「見つかりませんでした」にする合図で、「変わったかもしれない」とは別）。
 - **押した状態**：mineToggle.ts の inflights・judgeToggleStart（作り直した部品が、送っている最中は押せない・終わった結果に合わせる）は残す。台帳は、それが拾わない「ほかの画面の中身」を拾う。
 - **コメント**：欄は commentInflight.ts のまま（戻った画面が送っている最中を引き継ぐ）。送るのは `write` を通すが、鍵がないので合図は出ない（8 節の見張りを例外なしにするため）。
-- **マイ記録**：mineChanged.ts の `announceMineChanged` は、台帳の `mine:{tab}` に置きかえる（MineTabPanel の受け方は同じ）。
+- **マイ記録**：前の mineChanged.ts（`announceMineChanged`・`shouldAnnounce`）は、台帳の `mine:{tab}` に置きかえて消した（2026-11-30。MineTabPanel の受け方は同じ）。
 
 ## 8. 機械の検査
 

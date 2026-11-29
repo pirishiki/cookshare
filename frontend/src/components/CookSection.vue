@@ -84,7 +84,7 @@ const title = props.recipe.title
  * 状態は箱の中ではなくここ（レシピごとに 1 つ）に持つ（押した結果が、作り直しで最初の状態に戻って食いちがわないように）。
  * 最初の状態は、詳細の myStaple がちょうど true のときだけ「押している」（詳細を読んだ人がいまもログインしている人のときだけ）
  */
-const makeStaple = () => createMineToggle({ cs, recipeId: rid, title, kind: 'staple', viewerId: props.viewerId, loadedOn: props.myStaple, loadedAt: props.loadedAt })
+const makeStaple = () => createMineToggle({ cs, recipeId: rid, title, kind: 'staple', viewerId: props.viewerId, loadedOn: props.myStaple, loadedAt: props.loadedAt, readerToken: props.readerToken })
 const stapleToggle = shallowRef(makeStaple())
 /** いまログインしている人の番号 */
 const me = () => cs.session.state.user?.id ?? null

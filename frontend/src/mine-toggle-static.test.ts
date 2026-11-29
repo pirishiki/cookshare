@@ -57,6 +57,17 @@ function aliveOk(id: ts.Identifier): boolean {
   // else は、離れた先の一言（cs.flash.show(…)。数に触れない）だけを許す
   const elseOk = (s: ts.Statement | undefined) =>
     s === undefined || (ts.isExpressionStatement(s) && ts.isCallExpression(s.expression) && s.expression.expression.getText() === 'cs.flash.show' && s.expression.arguments.every((a) => ts.isIdentifier(a) || ts.isStringLiteral(a)))
+  // 台帳の当てた読み手（docs/change-ledger.md の 5.1 節）：ちょうど alive ? (o.readerToken ?? null) : null の形だけ（数・読み直しに触れない。
+  // 2026-11-30 に足した。ほかの値を選ぶ形・呼び出しを入れた形は止める）
+  if (ts.isConditionalExpression(p) && p.condition === id) {
+    const t = ts.isParenthesizedExpression(p.whenTrue) ? p.whenTrue.expression : p.whenTrue
+    const token =
+      ts.isBinaryExpression(t) &&
+      t.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken &&
+      t.left.getText() === 'o.readerToken' &&
+      t.right.kind === ts.SyntaxKind.NullKeyword
+    return token && p.whenFalse.kind === ts.SyntaxKind.NullKeyword
+  }
   if (ts.isIfStatement(p) && p.expression === id && elseOk(p.elseStatement) && ts.isExpressionStatement(p.thenStatement)) {
     const e = p.thenStatement.expression
     const band =
@@ -105,6 +116,8 @@ describe('countGuardProblems（悪い例で止まる）', () => {
     // 波かっこつきの { return } も同じ守り（2026-11-28、再レビュー 5 回目の小さい指摘：前は止めていた）
     expect(countGuardProblems(ok2.replace("=== 'drop') return", "=== 'drop') {\n    return\n  }")).problems).toEqual([])
     expect(countGuardProblems('if (alive) bandNow.value = { user, text: texts.gone }\nif (alive) void cs.goLogin()').problems).toEqual([])
+    // 台帳の当てた読み手（2026-11-30）
+    expect(countGuardProblems('const f = () => (alive ? (o.readerToken ?? null) : null)').problems).toEqual([])
   })
   it.each([
     ['守りなしの読み直し', 'void reread(before.user)', '守りがない'],
@@ -124,6 +137,10 @@ describe('countGuardProblems（悪い例で止まる）', () => {
     ['帯の代入の中に隠した数の入れ分け', 'if (alive) bandNow.value = (ledger.learn(seq, n), null)', 'countStep の外'],
     ['帯の代入の値に呼び出し', 'if (alive) bandNow.value = { user, text: f(ledger.learn(seq, n)) }', 'countStep の外'],
     ['else つき', 'if (alive) void cs.goLogin()\nelse ledger.learn(seq, n)', 'countStep の外'],
+    // 2026-11-30：台帳の当てた読み手の形に似せて、数の入れ分け・読み直しを隠す
+    ['当てた読み手の形に呼び出しを隠す', 'const f = () => (alive ? (ledger.learn(seq, n), o.readerToken ?? null) : null)', 'countStep の外'],
+    ['当てた読み手の形でほかの値を選ぶ', 'const f = () => (alive ? (o.readerToken ?? fallback()) : null)', 'countStep の外'],
+    ['偽のときに呼び出し', 'const f = () => (alive ? (o.readerToken ?? null) : ledger.learn(seq, n))', 'countStep の外'],
   ])('%s', (_n, src, want) => {
     expect(countGuardProblems(src).problems.join('／')).toContain(want)
   })
@@ -134,9 +151,9 @@ describe('実物：mineToggle.ts', () => {
   it('読み直しは、どれも countStep を通る。alive を countStep の外で見るのは、帯とログイン画面へだけ（数はちょうど）', () => {
     const r = countGuardProblems(src)
     expect(r.problems).toEqual([])
-    // 読み直し 3（press の 204・start が ended・待っていた before.done）。alive 11＝宣言 1・書きかえ 1・countStep の定義 2（引数・if）・
-    // countStep を呼ぶ 5（reread の返事 2・204 の 3）・帯とログイン画面へ 2。足し引きしたら、守りを確かめて数を直す
+    // 読み直し 3（press の 204・start が ended・待っていた before.done）。alive 12＝宣言 1・書きかえ 1・countStep の定義 2（引数・if）・
+    // countStep を呼ぶ 5（reread の返事 2・204 の 3）・帯とログイン画面へ 2・台帳の当てた読み手 1（2026-11-30）。足し引きしたら、守りを確かめて数を直す
     expect(r.rereads).toBe(3)
-    expect(r.aliveUses).toBe(11)
+    expect(r.aliveUses).toBe(12)
   })
 })

@@ -65,12 +65,13 @@ function changes(r: RoadCtx): Thing[] {
     case 'putPhoto':
     case 'deletePhoto':
       return [] // 写真は photoSignal（7 節）
+    // 詳細で押す作りたい・♡・定番は、詳細の押した状態も変えるが、それは台帳の外（mineToggle.ts の inflights。docs/change-ledger.md の 7 節「押した状態」）
     case 'toggleWant':
-      return [`mystate:${r.id}`, 'tab:wants']
+      return ['tab:wants']
     case 'toggleFavorite':
-      return [`mystate:${r.id}`, 'tab:favorites']
+      return ['tab:favorites']
     case 'toggleStaple':
-      return [`mystate:${r.id}`, 'tab:staples']
+      return ['tab:staples']
     case 'toggleFollow':
       return [`follow:${r.target}`, `follow:${r.me}`]
     case 'mineRemove':
