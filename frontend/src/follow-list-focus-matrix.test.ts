@@ -6,7 +6,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { mountAt, settle, click, squash, type Ctx } from './testing/harness'
 import { isPeopleGet, type FakeApi, type FakeUser } from './testing/fakeApi'
 import { followWorld, peopleUrl, userUrl } from './testing/followScenes'
-import { USER_GONE, PEOPLE_LOAD_FAIL } from './followText'
+import { USER_GONE, PEOPLE_LOAD_FAIL, BACK_TO_USER } from './followText'
 import { MINE_MORE, MINE_MORE_FAIL, MINE_RETRY, MINE_RELOAD } from './mineText'
 import { classify, crossProduct, type Cell, type Row } from './testing/matrixRows'
 
@@ -23,8 +23,17 @@ const T0 = Date.parse('2026-11-09T09:00:00Z')
 const EVENTS = ['E1', 'E2', 'E3', 'E4'] as const
 /** 結果：R1 読めて続きあり・R2 読めて続きなし・R3 重なりだけ（足した行 0）で続きあり・R3n 重なりだけで続きなし・R4 失敗（500）・R5 404 */
 const RESULTS = ['R1', 'R2', 'R3', 'R3n', 'R4', 'R5'] as const
-/** 状況：S0 返事を待つ間に印が行き場を失った（押したボタンが外れたのと同じ）・S1 返事を待つ間に別の場所を押した */
-const SITUATIONS = ['S0', 'S1'] as const
+/**
+ * 状況（返事を待つ間に起きたこと）。設計書の「移すのは、押したときの控えがあり、そのあと別の場所を押しておらず、印が行き場を失っているときだけ。
+ * :id・種類が変わったら前の操作の控えは捨てる」の条件を、1 つずつ外した値で全部覆う（再レビュー 7 回目：軸の外に :id・Tab・控えなしが残ったため）
+ *   S0 印が行き場を失った（押したボタンが外れたのと同じ。条件が全部そろう）
+ *   S1 別の場所を押した（pointerdown のあと印が外れた）
+ *   S2 Tab で別の場所（戻るリンク）へ印を動かした（印は行き場を失っていない）
+ *   S3 押したとき印がボタンになかった（控えがない。そのあと印は外れたまま）
+ *   S4 :id だけ変わった（/users/A/followers → /users/B/followers）
+ *   S5 種類だけ変わった（/users/A/followers → /users/A/following）
+ */
+const SITUATIONS = ['S0', 'S1', 'S2', 'S3', 'S4', 'S5'] as const
 type Ev = (typeof EVENTS)[number]
 type Res = (typeof RESULTS)[number]
 type Sit = (typeof SITUATIONS)[number]
@@ -43,9 +52,10 @@ const ROWS: Row[] = [
 const table = classify(crossProduct({ 出来事: EVENTS, 結果: RESULTS, 状況: SITUATIONS }), ROWS, { timed: [], untimed: ['出来事', '結果', '状況'] })
 
 /** 印の行き先（設計書の箇条 1〜7 を、そのまま写したもの。コードからは写さない） */
-type Target = 'stay' | 'gone' | 'loadRetry' | 'bandRetry' | 'heading' | 'firstAdded' | 'more'
+type Target = 'stay' | 'other' | 'gone' | 'loadRetry' | 'bandRetry' | 'heading' | 'firstAdded' | 'more'
 function expected(e: Ev, r: Res, s: Sit): Target {
-  if (s === 'S1') return 'stay' // 別の場所を押したなら印を奪わない（focus.ts の控え）
+  if (s === 'S2') return 'other' // 印は行き場を失っていない：動かした先のまま
+  if (s !== 'S0') return 'stay' // 別の場所を押した・控えがない・:id や種類が変わった：印を動かさない（外れたまま）
   if (r === 'R5') return 'gone' // 1
   if (r === 'R4') return isHead(e) ? 'loadRetry' : 'bandRetry' // 2・3（先頭の失敗は読み込みの失敗の画面、続きの失敗は帯）
   if (isHead(e)) return 'heading' // 4（先頭からの読み込みが読めた＝G27）
@@ -70,9 +80,11 @@ function seedPeople(api: FakeApi, t: FakeUser, n: number): FakeUser[] {
 const item = (p: FakeUser) => ({ id: p.id, displayName: p.displayName, followedAt: '2026-11-09T09:00:00Z' })
 
 /** 押す前の画面を作り、押すボタンと、止めた返事の口を返す */
-async function arrange(e: Ev): Promise<{ ctx: Ctx; people: FakeUser[]; t: FakeUser; gate: ReturnType<FakeApi['hold']>; button: HTMLElement }> {
+async function arrange(e: Ev): Promise<{ ctx: Ctx; people: FakeUser[]; t: FakeUser; t2: FakeUser; gate: ReturnType<FakeApi['hold']>; button: HTMLElement }> {
   const w = followWorld()
   const people = seedPeople(w.api, w.t, PAGE * 3)
+  w.api.seedFollow(w.api.seedUser(), w.t2) // :id が変わった先（S4）にも行がある
+  w.api.seedFollow(w.t, w.api.seedUser()) // 種類が変わった先（S5）にも行がある
   if (e === 'E1') w.api.replyWith(isPeopleGet('followers', w.t.id), 500, { code: 'x', detail: 'x' }, { times: 1 })
   const ctx = await mountAt(peopleUrl(w.t, 'followers'), { api: w.api, user: w.me })
   if (e === 'E1') expect(ctx.has(PEOPLE_LOAD_FAIL), '前提：最初の読み込みが失敗').toBe(true)
@@ -84,7 +96,7 @@ async function arrange(e: Ev): Promise<{ ctx: Ctx; people: FakeUser[]; t: FakeUs
   }
   const gate = w.api.hold(isPeopleGet('followers', w.t.id, !isHead(e)))
   const button = ctx.get(e === 'E2' ? MINE_RELOAD : e === 'E3' ? MINE_MORE : MINE_RETRY)
-  return { ctx, people, t: w.t, gate, button }
+  return { ctx, people, t: w.t, t2: w.t2, gate, button }
 }
 
 /** 止めた返事を、結果どおりに返す */
@@ -99,9 +111,10 @@ function reply(gate: ReturnType<FakeApi['hold']>, e: Ev, r: Res, people: FakeUse
   gate.respond(200, { items: page.map(item), nextBefore: r === 'R1' || r === 'R3' ? '1762678800-1' : null })
 }
 
-function describeFocus(ctx: Ctx, people: FakeUser[]): Target | string {
+function describeFocus(ctx: Ctx, people: FakeUser[], other: HTMLElement | null): Target | string {
   const a = document.activeElement as HTMLElement | null
   if (!a || a === document.body) return 'stay'
+  if (other !== null && a === other) return 'other'
   const text = squash(a.textContent ?? '')
   if (a.tagName === 'H1') return 'heading'
   if (text === squash(USER_GONE)) return 'gone'
@@ -117,51 +130,49 @@ describe('SC126：印の行き先の全マスの表', () => {
     expect(table.unmatched, '行に入らないマス').toEqual([])
     expect(table.multi, '2 つの行に入るマス').toEqual([])
     expect(table.unusedRows, '使わない行').toEqual([])
-    // 4 × 6 × 2 = 48 から、先頭の読み込み 2 つ × 重なり 2 つ × 状況 2 つ = 8 を除く
-    expect(table.byRow.get('先頭からの読み込みの重なり')).toHaveLength(8)
-    expect(CELLS).toHaveLength(40)
+    // 4 × 6 × 6 = 144 から、先頭の読み込み 2 つ × 重なり 2 つ × 状況 6 つ = 24 を除く
+    expect(table.byRow.get('先頭からの読み込みの重なり')).toHaveLength(24)
+    expect(CELLS).toHaveLength(120)
   })
-  it('期待の関数は、行き先の 7 種類（とそのまま）を全部使う（使わない枝が残っていない）', () => {
+  it('期待の関数は、行き先の 8 種類（とそのまま・動かした先のまま）を全部使う（使わない枝が残っていない）', () => {
     const used = new Set(CELLS.map((c) => expected(c.e, c.r, c.s)))
-    expect([...used].sort()).toEqual(['bandRetry', 'firstAdded', 'gone', 'heading', 'loadRetry', 'more', 'stay'])
+    expect([...used].sort()).toEqual(['bandRetry', 'firstAdded', 'gone', 'heading', 'loadRetry', 'more', 'other', 'stay'])
   })
 })
 
 describe('SC126：押した操作が終わったときの印の行き先（全マス）', () => {
   it.each(CELLS.map((c) => [c.key, c] as const))('%s', async (_k, c) => {
-    const { ctx, people, gate, button } = await arrange(c.e)
-    button.focus()
+    const { ctx, people, t, t2, gate, button } = await arrange(c.e)
+    if (c.s !== 'S3') button.focus() // S3：印は body のまま押す（キーボードでなく、印の付かない押し方）
     click(button)
     await settle(4)
     expect(gate.pending, '前提：返事が止まっている').toBe(1)
+    let other: HTMLElement | null = null
     if (c.s === 'S1') {
       // 別の場所（文字だけの所）を押した：印は body に移る。その印を、終わったときに奪わない
       const elsewhere = ctx.container.querySelector('h1')!.parentElement!
       elsewhere.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
       button.blur()
+    } else if (c.s === 'S2') {
+      other = ctx.get(BACK_TO_USER) // Tab で戻るリンクへ（押していないので pointerdown はない）
+      other.focus()
+    } else if (c.s === 'S4' || c.s === 'S5') {
+      button.blur() // 印も行き場を失っている（:id・種類の変更だけが、印を動かさない理由になる）
+      await ctx.router.push(c.s === 'S4' ? peopleUrl(t2, 'followers') : peopleUrl(t, 'following'))
+      await settle(12)
+      expect(ctx.pathname(), '前提：移った').toBe(c.s === 'S4' ? peopleUrl(t2, 'followers') : peopleUrl(t, 'following'))
+      ;(document.activeElement as HTMLElement | null)?.blur?.()
     } else {
-      button.blur() // 印が行き場を失った（押したボタンが書きかえで外れたのと同じ）
+      button.blur() // S0：印が行き場を失った（押したボタンが書きかえで外れたのと同じ）。S3 は もとから body
     }
     reply(gate, c.e, c.r, people)
     await settle(12)
-    expect(describeFocus(ctx, people)).toBe(expected(c.e, c.r, c.s))
+    expect(describeFocus(ctx, people, other)).toBe(expected(c.e, c.r, c.s))
   })
 })
 
-// ---------------------------------------------------------------- 表の外の出来事（E5 :id・種類が変わる・E6 押せない間の押下）
+// ---------------------------------------------------------------- 表の外の出来事（E6 押せない間の押下。ほかの 2 つの形は follow-list.test.ts の SC126）
 describe('SC126：返事を待つ間の、ほかの出来事', () => {
-  it('E5：「先頭から読み直す」の返事を待つ間に別の一覧へ移った：前の操作の返事が届いても、新しい画面の印を動かさない', async () => {
-    const { ctx, t, gate, button } = await arrange('E2')
-    button.focus()
-    click(button)
-    await settle(4)
-    expect(gate.pending, '前提').toBe(1)
-    await ctx.router.push(peopleUrl(t, 'following'))
-    await settle(12)
-    gate.release()
-    await settle(12)
-    expect(document.activeElement?.tagName, '前の控えで見出しへ飛ばない').not.toBe('H1')
-  })
   it('E6：「先頭から読み直す」の最中に「もっと見る」を押した（キーボード。押せない間）：何もせず、読み直しが終わると印は見出しへ（G26）', async () => {
     const { ctx, people, gate, button } = await arrange('E2')
     button.focus()
