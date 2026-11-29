@@ -128,6 +128,20 @@ resource "aws_cloudwatch_log_metric_filter" "photo_delete_failed" {
   }
 }
 
+# 写真を置き場に置けなかった回（ERROR）を数える（4-1 全体の見直しのインフラの R3。決まりは docs/photo-design.md の 4 節「置けなかった回の知らせ」。
+# 文は backend/photos.go の photoPutFailedMessage と同じ。TestPhotos_PutFailed_AlarmFilterMatchesMessage が突き合わせる）
+resource "aws_cloudwatch_log_metric_filter" "photo_put_failed" {
+  name           = "cookshare-photo-put-failed"
+  log_group_name = aws_cloudwatch_log_group.app.name
+  pattern        = "{ $.msg = \"写真を置き場に置けない\" }"
+
+  metric_transformation {
+    name      = "PhotoPutFailed"
+    namespace = local.metric_namespace
+    value     = "1"
+  }
+}
+
 # 知らせの先。メールアドレスは変数（Git に入れない）。購読の確認メールはユーザーが承認する
 # Trivy の指摘のうち「わざと」のもの（理由）
 #   AVD-AWS-0095（SNS の暗号化なし）：AWS 管理のキー（aws/sns）で暗号化すると、そのキーのポリシーが
@@ -255,6 +269,21 @@ resource "aws_cloudwatch_metric_alarm" "photo_delete_failed" {
   metric_name         = "PhotoDeleteFailed"
   statistic           = "Sum"
   period              = 7200
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+# 1 回でも鳴らす（利用者が少ないと、2・3 回失敗してあきらめられたとき、回数の条件では知らせが出ないため）
+resource "aws_cloudwatch_metric_alarm" "photo_put_failed" {
+  alarm_name          = "cookshare-photo-put-failed"
+  alarm_description   = "CookShare: 写真を置き場（S3）に置けなかった（利用者には 502）。app.log の同じ行の err を見る（キーは伏せてある）。EC2 のロールの PhotosWriteDelete・S3 の状態を見る。docs/photo-design.md の 4 節"
+  namespace           = local.metric_namespace
+  metric_name         = "PhotoPutFailed"
+  statistic           = "Sum"
+  period              = 300
   evaluation_periods  = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   threshold           = 1

@@ -420,7 +420,7 @@ func (a *App) putPhoto(w http.ResponseWriter, r *http.Request, userID, recipeID 
 	cancel()
 	if err != nil {
 		// 置き場の失敗。DB は変えない・番号札も記録しない（同じ札で、もう一度押せる。D9）
-		reqLogger(w).Error("写真を置き場に置けない", "err", err)
+		reqLogger(w).Error(photoPutFailedMessage, "err", err)
 		writeError(w, http.StatusBadGateway, "bad_gateway", textPhotoSaveFail, nil)
 		// 途中まで置かれた物が残っていれば、掃除が 24 時間後に消す
 		return
@@ -839,6 +839,11 @@ const photoSweepAbortedMessage = "写真の掃除をやめた"
 // （消せないのが続くと、利用者が消した・替えた写真が残り、URL を知っていれば読める）。
 // 変えるなら両方。TestPhotos_SweepDelete_AlarmFilterMatchesMessage が突き合わせる
 const photoDeleteFailedMessage = "写真の掃除で、消せない孤児があった"
+
+// photoPutFailedMessage は、写真を置き場に置けなかった回の文（ERROR）。infra/app/monitor.tf のフィルターがこの文を数え、1 回でアラームが鳴る
+// （置けないのが続くと、利用者は写真を付けられないまま 502 を見続ける。docs/photo-design.md の 4 節「置けなかった回の知らせ」）。
+// 変えるなら両方。TestPhotos_PutFailed_AlarmFilterMatchesMessage が突き合わせる
+const photoPutFailedMessage = "写真を置き場に置けない"
 
 // photoSweepInterruptedMessage は、サーバーを止める合図で打ち切った回の文（アラームは数えない）
 const photoSweepInterruptedMessage = "写真の掃除を中断した（サーバーを止める）"

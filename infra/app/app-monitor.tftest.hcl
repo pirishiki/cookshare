@@ -386,3 +386,18 @@ run "M9_photo_delete_failed_alarm" {
     error_message = "孤児を消せなかったアラームが「1 件で鳴る・データなしは鳴らさない・SNS へ」ではない"
   }
 }
+
+# M11：写真を置き場に置けなかった回（4-1 全体の見直しのインフラの R3。docs/photo-design.md の 4 節「置けなかった回の知らせ」）
+run "M11_photo_put_failed_alarm" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.photo_put_failed.log_group_name == aws_cloudwatch_log_group.app.name && aws_cloudwatch_log_metric_filter.photo_put_failed.pattern == "{ $.msg = \"写真を置き場に置けない\" }" && one(aws_cloudwatch_log_metric_filter.photo_put_failed.metric_transformation).value == "1"
+    error_message = "写真を置けなかった行を、msg の欄で数えるフィルターがない"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.photo_put_failed.metric_name == one(aws_cloudwatch_log_metric_filter.photo_put_failed.metric_transformation).name && aws_cloudwatch_metric_alarm.photo_put_failed.namespace == one(aws_cloudwatch_log_metric_filter.photo_put_failed.metric_transformation).namespace && aws_cloudwatch_metric_alarm.photo_put_failed.statistic == "Sum" && aws_cloudwatch_metric_alarm.photo_put_failed.period == 300 && aws_cloudwatch_metric_alarm.photo_put_failed.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.photo_put_failed.threshold == 1 && aws_cloudwatch_metric_alarm.photo_put_failed.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.photo_put_failed.treat_missing_data == "notBreaching" && join(",", tolist(aws_cloudwatch_metric_alarm.photo_put_failed.alarm_actions)) == aws_sns_topic.alerts.arn
+    error_message = "写真を置けなかったアラームが「5 分に 1 件で鳴る・データなしは鳴らさない・SNS へ」ではない"
+  }
+}
