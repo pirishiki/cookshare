@@ -116,6 +116,13 @@ resource "aws_iam_role_policy" "app" {
         Action   = ["s3:GetBucketVersioning"]
         Resource = [data.aws_s3_bucket.backup.arn]
       },
+      # 写真の掃除が消す前に、写真用のバージョン管理が Enabled かを確かめる（4-1 の見直しの R4。docs/photo-design.md の 4 節「掃除の前の版の確かめ」）
+      {
+        Sid      = "PhotosVersioningStatus"
+        Effect   = "Allow"
+        Action   = ["s3:GetBucketVersioning"]
+        Resource = [data.aws_s3_bucket.photos.arn]
+      },
       # JWT_SECRET：読む・作る・上書きする。消す権限は付けない（4.2 は上書きで作り直す）。
       # SecureString は AWS 管理のキー（aws/ssm）で暗号化するので、KMS の権限は足さない
       {

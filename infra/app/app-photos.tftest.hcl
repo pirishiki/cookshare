@@ -130,13 +130,14 @@ run "PH4_same_name_as_backup_is_rejected" {
   expect_failures = [aws_s3_bucket_policy.photos]
 }
 
-# PH5：EC2 のロールは、photos/* に置く・消すと、photos/ の一覧だけ。読む（GetObject）・古い版を消す権限はない
+# PH5：EC2 のロールは、photos/* に置く・消すと、photos/ の一覧と、バージョン管理の状態を読む（掃除の前の確かめ。4-1 の R4）だけ。
+# 読む（GetObject）・古い版を消す権限はない
 run "PH5_iam_photos_minimum" {
   command = apply
 
   assert {
-    condition     = join(",", sort(flatten([for s in jsondecode(aws_iam_role_policy.app.policy).Statement : s.Action if anytrue([for r in flatten([s.Resource]) : startswith(r, "arn:aws:s3:::cookshare-photos-test")])]))) == "s3:DeleteObject,s3:ListBucket,s3:PutObject"
-    error_message = "写真用バケットへの権限が、PutObject・DeleteObject・ListBucket の 3 つだけではない"
+    condition     = join(",", sort(flatten([for s in jsondecode(aws_iam_role_policy.app.policy).Statement : s.Action if anytrue([for r in flatten([s.Resource]) : startswith(r, "arn:aws:s3:::cookshare-photos-test")])]))) == "s3:DeleteObject,s3:GetBucketVersioning,s3:ListBucket,s3:PutObject"
+    error_message = "写真用バケットへの権限が、PutObject・DeleteObject・ListBucket・GetBucketVersioning の 4 つだけではない"
   }
 
   assert {

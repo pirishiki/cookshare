@@ -308,13 +308,14 @@ run "E9_iam_s3_list_and_versioning" {
   }
 
   assert {
-    condition     = length([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s if contains(flatten([s.Action]), "s3:GetBucketVersioning")]) == 1
-    error_message = "s3:GetBucketVersioning の Statement がちょうど 1 つない"
+    # バックアップ用（空の DB で始める前の確かめ）と写真用（掃除の前の確かめ。4-1 の R4）の 2 つ
+    condition     = length([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s if contains(flatten([s.Action]), "s3:GetBucketVersioning")]) == 2
+    error_message = "s3:GetBucketVersioning の Statement がちょうど 2 つ（バックアップ用・写真用）ない"
   }
 
   assert {
-    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : toset(flatten([s.Resource])) == toset(["arn:aws:s3:::cookshare-backup-test"]) if contains(flatten([s.Action]), "s3:GetBucketVersioning")])
-    error_message = "s3:GetBucketVersioning の対象が、バックアップ用バケット 1 つだけではない"
+    condition     = toset(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : flatten([s.Resource]) if contains(flatten([s.Action]), "s3:GetBucketVersioning")])) == toset(["arn:aws:s3:::cookshare-backup-test", "arn:aws:s3:::cookshare-photos-test"]) && alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : length(flatten([s.Resource])) == 1 && toset(flatten([s.Action])) == toset(["s3:GetBucketVersioning"]) if contains(flatten([s.Action]), "s3:GetBucketVersioning")])
+    error_message = "s3:GetBucketVersioning の対象が、バックアップ用・写真用のバケットそのもの（1 つずつ・ほかの権限と混ぜない）ではない"
   }
 }
 

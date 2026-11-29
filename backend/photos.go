@@ -747,6 +747,21 @@ func sweepPhotos(ctx context.Context, store *Store, photos PhotoStore, clock Clo
 			candidates, len(objs), len(referenced), photoSweepAllowMarker), nil)
 		return
 	}
+	// 消す前の版の確かめ（4-1 の見直しの R4。決まりの本体は docs/photo-design.md の 4 節「掃除の前の版の確かめ」）：
+	// 「消された写真は 7 日は戻せる」は、置き場のバージョン管理が Enabled である前提。消す候補があるときだけ見る（ない回は S3 に問い合わせない）
+	if candidates > 0 {
+		vctx, vcancel := context.WithTimeout(ctx, photoDeleteTimeout)
+		st, err := versioningOf(vctx, photos)
+		vcancel()
+		switch {
+		case err != nil:
+			abortSweep(ctx, "置き場のバージョン管理を読めない（消すと戻せないかもしれない）", err)
+			return
+		case st == versioningOff:
+			abortSweep(ctx, "置き場のバージョン管理が Enabled でない（消すと戻せない。docs/photo-design.md の 4 節）", nil)
+			return
+		}
+	}
 	deleted, failed := 0, 0
 	var lastErr, interrupted error
 	for _, o := range objs {

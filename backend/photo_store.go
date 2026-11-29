@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 const (
@@ -135,6 +136,38 @@ func (s *keyRedactingStore) Delete(ctx context.Context, key string) error {
 func (s *keyRedactingStore) List(ctx context.Context) ([]photoObject, error) {
 	objs, err := s.inner.List(ctx)
 	return objs, redactPhotoErr(err)
+}
+
+// ---------------------------------------------------------------------------
+// 置き場の版の仕組み（4-1 全体の見直しのインフラの R4。決まりの本体は docs/photo-design.md の 4 節「掃除の前の版の確かめ」）
+// ---------------------------------------------------------------------------
+
+// photoVersioning は、置き場が「消した物を前の版として残す」状態か
+type photoVersioning int
+
+const (
+	versioningNone    photoVersioning = iota // 置き場に版の仕組みがない（フォルダ・テストの偽物）。確かめない
+	versioningEnabled                        // 残す（S3 の Enabled）
+	versioningOff                            // 残さない（S3 の Suspended・未設定）
+)
+
+// photoVersioner は、版の仕組みを持つ置き場（S3 だけ）。持たない置き場は、この型を満たさない
+type photoVersioner interface {
+	VersioningState(ctx context.Context) (photoVersioning, error)
+}
+
+// versioningOf は、置き場の版の状態。版の仕組みを持たない置き場は versioningNone
+func versioningOf(ctx context.Context, p PhotoStore) (photoVersioning, error) {
+	if v, ok := p.(photoVersioner); ok {
+		return v.VersioningState(ctx)
+	}
+	return versioningNone, nil
+}
+
+// VersioningState は、中の置き場に取り次ぐ（包んでも、包む前と同じ答え。エラーの文のキーは伏せる）
+func (s *keyRedactingStore) VersioningState(ctx context.Context) (photoVersioning, error) {
+	st, err := versioningOf(ctx, s.inner)
+	return st, redactPhotoErr(err)
 }
 
 // checkPhotoKey は、置き場に渡すキーが、このアプリの作る形かを確かめる（フォルダの外を指すキーを置き場に渡さない）
@@ -286,6 +319,18 @@ func (s *s3PhotoStore) Delete(ctx context.Context, key string) error {
 	}
 	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
 	return err
+}
+
+// VersioningState は、バケットのバージョン管理が Enabled か（Suspended・一度も設定していない〔Status が空〕は versioningOff）
+func (s *s3PhotoStore) VersioningState(ctx context.Context) (photoVersioning, error) {
+	out, err := s.client.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: aws.String(s.bucket)})
+	if err != nil {
+		return versioningOff, err
+	}
+	if out.Status == types.BucketVersioningStatusEnabled {
+		return versioningEnabled, nil
+	}
+	return versioningOff, nil
 }
 
 // List は、photos/ の下を全部（1,000 件ごとのページを続けて）読む
