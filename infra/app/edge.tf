@@ -126,3 +126,12 @@ resource "aws_cloudfront_distribution" "main" {
   # ログ用 S3 の ACL を有効にしてから、ログの設定を付ける
   depends_on = [aws_s3_bucket_ownership_controls.cloudfront_logs]
 }
+
+# CloudFront の URL を SSM に書く（死活の見張りが、CloudFront を通した /api/healthz を見るため。
+# 決まりは docs/scenarios-terraform.md の「CloudFront を通した見張り」。4-1 全体の見直しのインフラの R2）。
+# 秘密ではないので String。EC2 はこの名前だけを知っていて（user_data の edge_param）、値は毎回読む
+resource "aws_ssm_parameter" "edge_url" {
+  name  = local.edge_param_name
+  type  = "String"
+  value = "https://${aws_cloudfront_distribution.main.domain_name}"
+}

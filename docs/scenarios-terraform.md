@@ -11,7 +11,7 @@
 | # | 場面 | 期待 | 方法 |
 | --- | --- | --- | --- |
 | T1 | `*.tfstate`・`*.tfstate.*`・`.terraform/`・`*.tfvars`（`*.tfvars.example` は除く）が Git に入りそうになる | `.gitignore` が止める（`git check-ignore` で 4 つとも ignored） | script |
-| T2 | 設計図に秘密を書いてしまう | `.tf` に `jwt`・`secret` の値・パスワード・アクセスキー（`AKIA`）が書かれていない。SSM のパラメータを `resource` で作らない（D5） | script（grep） |
+| T2 | 設計図に秘密を書いてしまう | `.tf` に `jwt`・`secret` の値・パスワード・アクセスキー（`AKIA`）が書かれていない。SSM のパラメータを `resource` で作らない（D5）。例外は、秘密でない `String` の `edge_url`（CloudFront の URL。値はもともと CloudFront の資源として tfstate にある。2026-11-29、4-1 の R2・「CloudFront を通した見張り」）だけで、名前と型を検査が確かめる | script（grep） |
 | T3 | 変数の既定値に、本物のメールアドレス・アカウント番号が入る | 既定値なし（必須の変数）にする。例は `terraform.tfvars.example` に | script |
 | T4 | provider の場所を間違えて他のリージョンに作る | provider は `ap-southeast-2` の 1 つだけ。**us-east-1 の provider を作らない**（CloudFront は世界共通でリージョン指定なし） | test＋script |
 
@@ -125,6 +125,19 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 | 2 分動いて落ちる、をくり返す（諦めない周期） | 動いている間は返る | 返るたびに 0 に戻る | **知らせが出ないことがある**（アプリのログの再起動の行で見る。1-5 で見る） |
 
 「止めた」と「落ちた」の区別は、`inactive` かどうかと、**自動で動く設定（`is-enabled`）かどうか**で決めた（手順の側で timer を止める案はとらない。2026-11-29 に `is-enabled` を足した＝4-1 全体の見直しのインフラの M1。決めたのはおすすめの A で、PR のときに A/B で確かめる）。人が止める手順は `disable --now`（自動で動かない）なので、見張りの timer を止める手順を足さなくても鳴らない。止め忘れた timer が手作業のあとに残る心配もない。5.2 だけは一時的な `stop`（`enabled` のまま）なので、30 分より長く止めていると知らせが出る（手順の中で知らせが出ても、作業中の人には害がない）。落ちたときは `Restart=on-failure` で `activating` か、諦めて `failed` になる。戻しが一時的に失敗したあと `restart cookshare-restore` だけ打つと、サーバーは `Requires` の失敗で `inactive`（`enabled` のまま）に残る：前はこれを人の操作と見なして黙っていた（M1）。終了コード 0 で自分から止まった場合（だれかが TERM を送った）も、`enabled` のままなら 30 分で知らせる。
+
+**CloudFront を通した見張り**（2026-11-29、4-1 全体の見直しのインフラの R2。この決まりの本体はここだけ）：上の見張りは EC2 の中から `127.0.0.1` を見るだけなので、CloudFront から EC2 までの道（VPC オリジン・セキュリティグループ・CloudFront そのもの）が壊れても知らせが出なかった。CloudFront のメトリクスのアラームは us-east-1 にしか作れない（このプロジェクトでは us-east-1 に置けるのは WAF と CloudWatch Logs だけ）ので、**同じ見張りが、自分の healthz が返った回にだけ、CloudFront の URL を通した `/api/healthz` も見る**（EC2 → インターネット → CloudFront → VPC オリジン → EC2 の道を丸ごと通る。`/api/*` はキャッシュしないので、毎回 EC2 まで届く）。URL は Terraform が SSM パラメータ `/cookshare/edge-url` に書き、見張りは毎回読む（起動の台本に URL を入れると、CloudFront と EC2 が互いを待つ輪になる。毎回読むのは、CloudFront を作り直して URL が変わっても古い URL を見続けないため）。SSM の読みと curl は、それぞれ 10 秒で打ち切る（見張りの unit の `TimeoutStartSec` 45 秒に、自分の healthz の 10 秒と合わせて収まる）。知らせは `edge failed: health check` の行（アラームは infrastructure.md の 3 節の「失敗の知らせ」の行）。
+
+| 自分の healthz | URL（SSM） | CloudFront を通した healthz | 数えた回数（edge） | edge の notified | 動き | 知らせ |
+| --- | --- | --- | --- | --- | --- | --- |
+| 返らない・見ない（上の表のどの行も） | 読まない | 見ない | 変えない | 変えない | 上の表のとおり | 上の表のとおり（`server failed`。1 つの止まりで 2 通にしない） |
+| 返る | 読める | 返る（10 秒以内に 2xx） | 0 に戻す | 消す | ― | なし |
+| 返る | 読める | 返らない（道が壊れた・CloudFront の障害・時間切れ） | +1（上限 1000） | ― | 5 回目（5 分）で notified がなければ書いて、notified を置く | `edge failed: health check`（文は「CloudFront を通した /api/healthz が N 回続けて返りません」） |
+| 返る | 読めない（SSM の失敗・時間切れ・空） | 見ない（返らない扱い） | +1 | ― | 同上 | 同上（文は「CloudFront の URL（SSM）を N 回続けて読めません」。最後の回の理由で書く） |
+| 返る | どちらでも | 6 回目以降も返らない | +1 | ある | 書かない（毎分鳴らない） | なし |
+| 人が止めた（`disable --now`）・印がない（戻しの途中・4.4） | 読まない | 見ない | 変えない | 変えない | 見張りが動かない・すぐ終わる | なし |
+
+数えた回数と notified は、自分の healthz の分（`fails`・`notified`）とは別のファイル（`efails`・`enotified`）。どちらも `/run`（再起動で消える）。確かめは `scripts/test/test_health.sh` の HE1〜HE6（SSM と curl は偽物。本物の CloudFront・SSM を通した確かめは、4-3 のデプロイのときに手で見る＝実機の確認）。
 
 印がないときに `ConditionPathExists` のまま（黙って起動しない）にしたのは、印がない理由が「戻しの失敗（もう知らせてある）」か「人の手作業」の 2 つだけだから。DB がないのは、どちらでもない異常なので、失敗にして知らせる。`AssertPathExists` は使わない：起動の求めが失敗になるだけで、unit は failed にならず `OnFailure` が動かない（と読める）ため、確かめを `ExecStartPre` に入れた。
 

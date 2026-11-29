@@ -360,13 +360,14 @@ run "E10_iam_ssm_parameter" {
   }
 
   assert {
-    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : toset(flatten([s.Action])) == toset(["ssm:GetParameter", "ssm:PutParameter"]) if contains(flatten([s.Action]), "ssm:GetParameter")])
-    error_message = "パラメータの権限が GetParameter・PutParameter の 2 つだけではない（DeleteParameter などを足していないか）"
+    # CloudFront の URL（/cookshare/edge-url。4-1 の R2）は、見張りが読むだけ（書くのは Terraform）
+    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : toset(flatten([s.Action])) == (alltrue([for r in flatten([s.Resource]) : endswith(r, ":parameter/cookshare/edge-url")]) ? toset(["ssm:GetParameter"]) : toset(["ssm:GetParameter", "ssm:PutParameter"])) if contains(flatten([s.Action]), "ssm:GetParameter")])
+    error_message = "パラメータの権限が、jwt-secret・active-instance は GetParameter・PutParameter の 2 つ、edge-url は GetParameter だけ、になっていない（DeleteParameter を足していないか・edge-url に書く権限を付けていないか）"
   }
 
   assert {
-    condition     = alltrue([for r in flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Resource if contains(flatten([s.Action]), "ssm:GetParameter")]) : endswith(r, ":parameter/cookshare/jwt-secret") || endswith(r, ":parameter/cookshare/active-instance")])
-    error_message = "パラメータの権限の Resource に、/cookshare/jwt-secret・/cookshare/active-instance の ARN 以外がある（* や別のパラメータが入っていないか）"
+    condition     = alltrue([for r in flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Resource if contains(flatten([s.Action]), "ssm:GetParameter")]) : endswith(r, ":parameter/cookshare/jwt-secret") || endswith(r, ":parameter/cookshare/active-instance") || endswith(r, ":parameter/cookshare/edge-url")])
+    error_message = "パラメータの権限の Resource に、/cookshare/jwt-secret・/cookshare/active-instance・/cookshare/edge-url の ARN 以外がある（* や別のパラメータが入っていないか）"
   }
 
   assert {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# restore.sh・backup.sh のテスト（と、go test -race を分ける scripts/race-groups.sh のテスト G1〜G12。docs/scenarios-race-groups.md）を全部動かす入口（docs/scenarios-restore.md の場面 R1〜R60・B1〜B39・S1〜S3。枠組みの自己テストは T0。9 節の札の場面 R50〜R59・B30〜B39 は test_active.sh。死活の見張り〔infra/app/user_data.sh.tftpl の cookshare-health〕の H1〜H6 は test_health.sh＝docs/scenarios-terraform.md の見張りの状態の表）。
+# restore.sh・backup.sh のテスト（と、go test -race を分ける scripts/race-groups.sh のテスト G1〜G12。docs/scenarios-race-groups.md）を全部動かす入口（docs/scenarios-restore.md の場面 R1〜R60・B1〜B39・S1〜S3。枠組みの自己テストは T0。9 節の札の場面 R50〜R59・B30〜B39 は test_active.sh。死活の見張り〔infra/app/user_data.sh.tftpl の cookshare-health〕の H1〜H6 と、CloudFront を通した見張りの HE1〜HE6 は test_health.sh＝docs/scenarios-terraform.md の見張りの状態の表と「CloudFront を通した見張り」）。
 # 場面の一覧は、関数名の前置き（test_T0・test_R・test_B・test_S・test_G）で自動で拾う。新しい場面は test_*.sh に test_R… / test_B… の関数を足し、下の EXPECTED_TESTS を同じ数だけ増やす（新しいファイルなら TEST_FILES と source の行にも足す）。確かめは assert_* か checked で数える（何も確かめないテストは FAIL）。
 #   Linux（CI の ubuntu・Docker の amazonlinux）で動かす：bash scripts/test/run.sh
 #   手元の Windows では Git Bash から：bash scripts/test/docker-run.sh（Docker の中でこの run.sh を動かす）
@@ -63,7 +63,7 @@ GUARD_ON_EXIT_HOOK=cleanup_suite
 guard_install_exit_trap
 
 # 動かすテストの件数（PASS＋FAIL＋SKIP）。**ちょうど**で比べる。テストを足したり減らしたりしたら、この数を直す
-EXPECTED_TESTS=134
+EXPECTED_TESTS=140
 # run.sh が拾うテストの名前の前置き（この順に動かす。H は死活の見張り＝test_health.sh。4-1 の見直しの M1）
 TEST_PREFIXES=(test_T0 test_R test_B test_S test_G test_H)
 # 読み込むテストのファイル（この順に読む）。フォルダの test_*.sh は、全部ここに書く（下で突き合わせる）

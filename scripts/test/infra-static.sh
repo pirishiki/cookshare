@@ -196,7 +196,18 @@ done
 # ---------------------------------------------------------------- T2：設計図に秘密を書かない
 echo "== T2 秘密 =="
 absent "T2 アクセスキー（AKIA...）が設計図にない" 'AKIA[0-9A-Z]{16}' "${ALL_SRC[@]}"
-absent "T2 SSM のパラメータ・Secrets Manager を resource で作らない（D5。値が tfstate に入る）" '^(resource|data)[[:space:]]+"(aws_ssm_parameter|aws_secretsmanager_secret[a-z_]*)"' "${ALL_TF[@]}"
+absent "T2 Secrets Manager を resource・data で作らない／SSM のパラメータを data で読まない（D5。値が tfstate に入る）" '^(resource|data)[[:space:]]+"aws_secretsmanager_secret[a-z_]*"|^data[[:space:]]+"aws_ssm_parameter"' "${ALL_TF[@]}"
+# SSM のパラメータを resource で作ってよいのは、秘密でない String の edge_url（CloudFront の URL）だけ（2026-11-29、4-1 の見直しの R2。
+# 値は CloudFront の資源として、もともと tfstate にある。決まりは docs/scenarios-terraform.md の「CloudFront を通した見張り」）
+ssm_others="$(grep -nEH '^resource[[:space:]]+"aws_ssm_parameter"' "${ALL_TF[@]}" 2>/dev/null | grep -vE ':[0-9]+:resource[[:space:]]+"aws_ssm_parameter"[[:space:]]+"edge_url"[[:space:]]*[{]')"
+if [ -n "$ssm_others" ]; then
+  fail "T2 SSM のパラメータを resource で作るのは edge_url だけ（秘密の値は作らない。D5）"
+  printf '%s\n' "$ssm_others" | head -n 5 | indent
+else
+  pass "T2 SSM のパラメータを resource で作るのは edge_url だけ（秘密の値は作らない。D5）"
+fi
+edge_param_block="$(block 'resource "aws_ssm_parameter" "edge_url" {' "${APP_TF[@]}" | grep -v '^[[:space:]]*#')"
+text_has "T2 edge_url は type = \"String\"（秘密を入れる SecureString にしない）" "$edge_param_block" '(^|[[:space:]])type[[:space:]]*=[[:space:]]*"String"'
 absent_i "T2 パスワード・秘密の値を文字で直接書かない（大文字・小文字を問わない）" '(password|secret_access_key|secret_key|jwt_secret)[[:space:]]*=[[:space:]]*"[^"$]+"' "${ALL_TF[@]}"
 absent "T2 JWT_SECRET= のあとに値が直接ある" "JWT_SECRET=['\"]?[A-Za-z0-9+/_=-]{16,}" "${ALL_SRC[@]}"
 absent "T2 乱数で秘密を作る resource（random_password など）がない（値が tfstate に入る）" '^resource[[:space:]]+"random_' "${ALL_TF[@]}"

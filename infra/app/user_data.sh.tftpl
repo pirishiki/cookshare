@@ -1,8 +1,6 @@
 #!/bin/bash
-# CookShare の EC2 を最初の起動で整える（root で 1 回だけ動く）。決まりは docs/infrastructure.md の 3 節「起動のしくみ」。
-# 順番：① sqlite3・CloudWatch エージェントを入れる ② エージェントを先に動かす ③ プログラムを S3 から取る
-#       ④ JWT_SECRET を用意する ⑤ unit を有効にする。戻しは毎回の起動で cookshare-restore が受け持つ（4.2）。
-# 秘密の値は出力に出さない（実行の行を表示する設定は使わない）。止まるときは restore failed の行を setup.log に書く（アラームが数える）
+# CookShare の EC2 を最初の起動で整える（root で 1 回だけ）。順番・秘密を出さない決まり・止まるときの行は、
+# docs/infrastructure.md の 3 節「起動のしくみ」（この台本は 16 KB までなので、理由は設計書に書く）
 set -euo pipefail
 set -E
 umask 022
@@ -118,14 +116,12 @@ mv -f -- "$tmp" /run/cookshare.env
 SCRIPT
 chmod 0700 /usr/local/sbin/cookshare-write-env
 
-# 知らせ：unit が起動を諦めて failed になったとき（OnFailure）、日時で始まる「server failed」の行を restore.log に書く（アラームが数える）。
-# 書けないとき（ディスク満杯など）は journal にも出す
+# 知らせ：unit が failed になったとき（OnFailure）「server failed」の行を restore.log に書く（書けなければ journal）
 cat > /usr/local/sbin/cookshare-alert <<'SCRIPT'
 #!/bin/bash
 unit=$1
 result=$(systemctl show -p Result --value "$unit" 2>/dev/null)
-# 戻しのふつうの失敗（restore.sh が restore failed を書いて終了コード 1 で止まった＝Result が exit-code）は書かない（1 出来事で 2 通にしない）。
-# timeout・signal・core-dump などは、script が行を書けなかったかもしれないので書く
+# Result が exit-code（restore.sh が restore failed を書いた）なら書かない（infrastructure.md の 3 節。ほかの Result は書く）
 if [ "$unit" = cookshare-restore.service ] && [ "$result" = exit-code ]; then
   echo "cookshare-alert: $unit は restore failed をもう書いています（Result=exit-code）。知らせは書きません"
   exit 0
@@ -151,8 +147,7 @@ Type=oneshot
 ExecStart=/usr/local/sbin/cookshare-alert %i
 UNIT
 
-# 死活の見張り：1 分ごとに /api/healthz を見る。3 回続けて返らなければ server failed: health check を書く（root。restore.log に書くため）。
-# 決まりは docs/scenarios-terraform.md の見張りの状態の表（人が止めた＝disabled は見ない・enabled のまま止まりは 30 回）
+# 死活の見張り（1 分ごと・root）。決まりは docs/scenarios-terraform.md の見張りの状態の表と「CloudFront を通した見張り」
 cat > /usr/local/sbin/cookshare-health <<'SCRIPT'
 #!/bin/bash
 set -uo pipefail
@@ -177,6 +172,24 @@ esac
 # curl の打ち切りは 10 秒（healthz は混んでいると最長 8 秒待つ。backend/web.go の healthzTimeout）
 if [ "$state" = active ] && curl -fsS --max-time 10 -o /dev/null http://127.0.0.1:8080/api/healthz; then
   rm -f -- "$fails" "$notified"
+  # CloudFront を通した道（docs/scenarios-terraform.md の「CloudFront を通した見張り」）
+  url=$(timeout -k 2 10 aws ssm get-parameter --name ${edge_param} --query Parameter.Value --output text </dev/null 2>/dev/null)
+  if [ -n "$url" ] && curl -fsS --max-time 10 -o /dev/null "$url/api/healthz"; then
+    rm -f -- "$dir/efails" "$dir/enotified"
+    exit 0
+  fi
+  e=$(cat "$dir/efails" 2>/dev/null)
+  case $e in '' | *[!0-9]*) e=0 ;; esac
+  [ "$e" -lt 1000 ] && e=$((e + 1))
+  printf '%s\n' "$e" > "$dir/efails"
+  if [ "$e" -ge 5 ] && [ ! -e "$dir/enotified" ]; then
+    why="CloudFront を通した /api/healthz が $e 回続けて返りません"
+    [ -n "$url" ] || why="CloudFront の URL（SSM）を $e 回続けて読めません"
+    line="$(date -u +%Y-%m-%dT%H:%M:%SZ) edge failed: health check（$why。docs/infrastructure.md の 5.4）"
+    printf '%s\n' "$line"
+    { printf '%s\n' "$line" >> "$log"; } 2>/dev/null || logger -t cookshare-health -- "$line" || true
+    : > "$dir/enotified"
+  fi
   exit 0
 fi
 n=$(cat "$fails" 2>/dev/null)
@@ -200,7 +213,7 @@ exit 0
 SCRIPT
 chmod 0700 /usr/local/sbin/cookshare-health
 
-# 印がない間（戻しの途中・4.4 の作業中）は見ない（条件は service に付ける。timer に付けると、起動の時点で印がないとき、その起動の間ずっと動かない）
+# 印がない間（戻しの途中・4.4）は見ない（条件を service に付ける理由は infrastructure.md の 3 節）
 cat > /etc/systemd/system/cookshare-health.service <<'UNIT'
 [Unit]
 Description=CookShare health watch
@@ -281,8 +294,7 @@ PrivateTmp=yes
 WantedBy=multi-user.target
 UNIT
 
-# バックアップ：1 時間ごと。サーバーと同じユーザー。戻し完了の印がないときは動かない（4.1）。
-# 印の条件は service に付ける（timer に付けると、起動の時点で印がまだないとき、その起動の間ずっと timer が動かない）
+# バックアップ：1 時間ごと・サーバーと同じユーザー・印がないときは動かない（4.1。条件を service に付ける理由は 3 節）
 cat > /etc/systemd/system/cookshare-backup.service <<'UNIT'
 [Unit]
 Description=CookShare backup to S3

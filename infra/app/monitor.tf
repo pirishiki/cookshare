@@ -58,6 +58,20 @@ resource "aws_cloudwatch_log_metric_filter" "server_failed" {
   }
 }
 
+# 死活の見張りが、CloudFront を通した /api/healthz が 5 回続けて返らない（・URL を読めない）ときに書く「edge failed」の行を数える
+# （4-1 全体の見直しのインフラの R2。決まりは docs/scenarios-terraform.md の「CloudFront を通した見張り」）
+resource "aws_cloudwatch_log_metric_filter" "edge_failed" {
+  name           = "cookshare-edge-failed"
+  log_group_name = aws_cloudwatch_log_group.app.name
+  pattern        = "${local.script_line_prefix}edge failed%"
+
+  metric_transformation {
+    name      = "EdgeFailed"
+    namespace = local.metric_namespace
+    value     = "1"
+  }
+}
+
 # backup.sh が上げられなかったときの「backup failed」の行を数える。作り直しが途中で止まると、新しい EC2 の backup ok で
 # backup_missing が黙り、古い EC2（利用者の書き込みを受けている）の失敗だけが出るので、これで知らせる（docs/infrastructure.md の 5.3 の 3b）
 resource "aws_cloudwatch_log_metric_filter" "backup_failed" {
@@ -166,6 +180,20 @@ resource "aws_cloudwatch_metric_alarm" "server_failed" {
   alarm_description   = "CookShare: server failed の行が出た（サーバーか戻しの unit が起動を諦めた。Session Manager で journalctl -u cookshare と app.log・restore.log を見る。回復の手順は docs/infrastructure.md の 5.4）"
   namespace           = local.metric_namespace
   metric_name         = "ServerFailed"
+  statistic           = "Sum"
+  period              = 60
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "edge_failed" {
+  alarm_name          = "cookshare-edge-failed"
+  alarm_description   = "CookShare: edge failed の行が出た（EC2 の中では動いているのに、CloudFront を通すと /api/healthz が 5 分返らない、か CloudFront の URL を SSM から読めない。回復の手順は docs/infrastructure.md の 5.4）"
+  namespace           = local.metric_namespace
+  metric_name         = "EdgeFailed"
   statistic           = "Sum"
   period              = 60
   evaluation_periods  = 1

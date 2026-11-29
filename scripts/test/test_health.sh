@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
 # （CTX は lib.sh の fail が読む。ここから見ると「使われていない」ように見えるだけ）
-# 死活の見張り（infra/app/user_data.sh.tftpl の cookshare-health）の場面 H1〜H6。決まりの本体は docs/scenarios-terraform.md の
-# 「見張りの状態の表」。4-1 全体の見直しのインフラの M1：見張りが inactive を全部「人が止めた」と見なしていたので、
+# 死活の見張り（infra/app/user_data.sh.tftpl の cookshare-health）の場面 H1〜H6 と HE1〜HE6（下の方。CloudFront を通した見張り＝R2）。
+# 決まりの本体は docs/scenarios-terraform.md の「見張りの状態の表」と「CloudFront を通した見張り」。4-1 全体の見直しのインフラの M1：見張りが inactive を全部「人が止めた」と見なしていたので、
 # 戻しの一時的な失敗のあと・5.2 で start を忘れたとき、サーバーが止まったままでも知らせが出なかった。
 # 人が止める手順は disable --now（自動で動かない）なので、「自動で動く設定のまま（enabled）止まっている」が 30 分続いたら知らせる。
 # run.sh から source される（lib.sh が先に読まれている）。
@@ -32,11 +32,27 @@ case "$1" in
   *) echo "偽の systemctl：知らない呼び方 $*" >&2; exit 99 ;;
 esac
 FAKE
+  # 偽の curl：自分の healthz（127.0.0.1）は FAKE_HEALTH_OK、それ以外（CloudFront の URL）は FAKE_EDGE_OK で成否。呼ばれた URL を curl.calls に残す
   cat > "$HEALTH_WS/bin/curl" <<'FAKE'
 #!/usr/bin/env bash
-[ "${FAKE_HEALTH_OK:-1}" = 1 ]
+url="${*: -1}"
+printf '%s\n' "$url" >> "$(dirname "$0")/../curl.calls"
+case $url in
+  http://127.0.0.1:8080/*) [ "${FAKE_HEALTH_OK:-1}" = 1 ] ;;
+  *) [ "${FAKE_EDGE_OK:-1}" = 1 ] ;;
+esac
 FAKE
-  chmod +x "$HEALTH_WS/bin/systemctl" "$HEALTH_WS/bin/curl"
+  # 偽の aws：ssm get-parameter だけ。FAKE_SSM_OK=0 なら失敗。読んだ回数を aws.calls に残す
+  cat > "$HEALTH_WS/bin/aws" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$(dirname "$0")/../aws.calls"
+[ "$1 $2" = "ssm get-parameter" ] || { echo "偽の aws：知らない呼び方 $*" >&2; exit 99; }
+[ "${FAKE_SSM_OK:-1}" = 1 ] || exit 254
+printf '%s\n' "${FAKE_EDGE_URL-https://d111.cloudfront.net}"
+FAKE
+  chmod +x "$HEALTH_WS/bin/systemctl" "$HEALTH_WS/bin/curl" "$HEALTH_WS/bin/aws"
+  : > "$HEALTH_WS/curl.calls"
+  : > "$HEALTH_WS/aws.calls"
   HEALTH_LOG="$HEALTH_WS/restore.log"
   : > "$HEALTH_LOG"
 }
@@ -123,4 +139,96 @@ test_H6_disable_resets_count() {
   health_run 1
   assert_eq "$(health_lines)" "1" "disable のあと 30 回目の server failed の行"
   unset FAKE_ACTIVE FAKE_ENABLED FAKE_HEALTH_OK
+}
+
+# ---------------------------------------------------------------- CloudFront を通した見張り（HE1〜HE6。4-1 の見直しの R2）
+# 決まりの本体は docs/scenarios-terraform.md の「CloudFront を通した見張り」の表
+
+health_edge_lines() { count_in_file 'edge failed' "$HEALTH_LOG"; }
+
+test_HE1_edge_fail_notifies_after_5() {
+  describe "HE1: 自分の healthz は返るのに CloudFront を通すと返らないのが 5 回続くと edge failed を 1 行。4 回までは書かない・6 回目以降は書かない。server failed は書かない"
+  health_ws
+  export FAKE_ACTIVE=active FAKE_HEALTH_OK=1 FAKE_EDGE_OK=0
+  health_run 4
+  assert_eq "$(health_edge_lines)" "0" "4 回目までの edge failed の行"
+  health_run 1
+  assert_eq "$(health_edge_lines)" "1" "5 回目の edge failed の行"
+  health_run 3
+  assert_eq "$(health_edge_lines)" "1" "知らせたあとの edge failed の行"
+  assert_eq "$(health_lines)" "0" "server failed の行"
+  assert_eq "$(grep -c 'CloudFront を通した /api/healthz が 5 回' "$HEALTH_LOG")" "1" "知らせの文（返らない回数）"
+  assert_eq "$(grep -c '^https://d111.cloudfront.net/api/healthz$' "$HEALTH_WS/curl.calls")" "8" "CloudFront の URL を見た回数"
+  unset FAKE_ACTIVE FAKE_HEALTH_OK FAKE_EDGE_OK
+}
+
+test_HE2_edge_recovery_resets() {
+  describe "HE2: CloudFront を通して 4 回返らない → 1 回返る → また 4 回返らなくても書かない（数え直す）。知らせたあと返ると、次の止まりでまた 1 行"
+  health_ws
+  export FAKE_ACTIVE=active FAKE_HEALTH_OK=1 FAKE_EDGE_OK=0
+  health_run 4
+  FAKE_EDGE_OK=1 health_run 1
+  health_run 4
+  assert_eq "$(health_edge_lines)" "0" "返ったあと 4 回目までの edge failed の行"
+  health_run 1
+  assert_eq "$(health_edge_lines)" "1" "返ったあと 5 回目の edge failed の行"
+  FAKE_EDGE_OK=1 health_run 1
+  health_run 5
+  assert_eq "$(health_edge_lines)" "2" "知らせのあと返って、また 5 回の edge failed の行"
+  unset FAKE_ACTIVE FAKE_HEALTH_OK FAKE_EDGE_OK
+}
+
+test_HE3_local_down_does_not_check_edge() {
+  describe "HE3: 自分の healthz が返らない間は、SSM も CloudFront も見ず、edge の回数も変えない（1 つの止まりで 2 通にしない）"
+  health_ws
+  export FAKE_ACTIVE=active FAKE_HEALTH_OK=1 FAKE_EDGE_OK=0
+  health_run 3
+  export FAKE_HEALTH_OK=0
+  : > "$HEALTH_WS/aws.calls"
+  health_run 10
+  assert_eq "$(wc -l < "$HEALTH_WS/aws.calls" | tr -d ' ')" "0" "自分が返らない間の SSM の読み"
+  assert_eq "$(health_edge_lines)" "0" "自分が返らない間の edge failed の行"
+  assert_eq "$(health_lines)" "1" "server failed の行（自分の見張りの分だけ）"
+  export FAKE_HEALTH_OK=1
+  health_run 1
+  assert_eq "$(health_edge_lines)" "0" "戻った 1 回目（edge は前の 3 回＋1＝4 回目）"
+  health_run 1
+  assert_eq "$(health_edge_lines)" "1" "戻った 2 回目（edge の 5 回目）"
+  unset FAKE_ACTIVE FAKE_HEALTH_OK FAKE_EDGE_OK
+}
+
+test_HE4_ssm_unreadable_counts() {
+  describe "HE4: SSM の URL が読めない（失敗・空）は、CloudFront を見ず、返らない扱いで数える。5 回で「URL（SSM）を読めません」の 1 行"
+  health_ws
+  export FAKE_ACTIVE=active FAKE_HEALTH_OK=1 FAKE_EDGE_OK=1 FAKE_SSM_OK=0
+  health_run 3
+  FAKE_SSM_OK=1 FAKE_EDGE_URL="" health_run 2
+  assert_eq "$(health_edge_lines)" "1" "読めない 5 回目の edge failed の行"
+  assert_eq "$(grep -c 'CloudFront の URL（SSM）を 5 回' "$HEALTH_LOG")" "1" "知らせの文（読めない回数）"
+  assert_eq "$(grep -vc '^http://127.0.0.1:8080/' "$HEALTH_WS/curl.calls")" "0" "URL が読めない間に CloudFront を見た回数"
+  unset FAKE_ACTIVE FAKE_HEALTH_OK FAKE_EDGE_OK FAKE_SSM_OK
+}
+
+test_HE5_disabled_skips_edge() {
+  describe "HE5: 人が止めた（disabled のまま inactive）間は、SSM も CloudFront も見ず、edge の回数も変えない"
+  health_ws
+  export FAKE_ACTIVE=active FAKE_ENABLED=enabled FAKE_HEALTH_OK=1 FAKE_EDGE_OK=0
+  health_run 4
+  export FAKE_ACTIVE=inactive FAKE_ENABLED=disabled FAKE_HEALTH_OK=0
+  : > "$HEALTH_WS/aws.calls"
+  health_run 10
+  assert_eq "$(wc -l < "$HEALTH_WS/aws.calls" | tr -d ' ')" "0" "止めている間の SSM の読み"
+  assert_eq "$(health_edge_lines)" "0" "止めている間の edge failed の行"
+  unset FAKE_ACTIVE FAKE_ENABLED FAKE_HEALTH_OK FAKE_EDGE_OK
+}
+
+test_HE6_url_change_followed() {
+  describe "HE6: SSM の URL が変わったら（CloudFront を作り直した）、次の回から新しい URL を見る（古い URL を控えない）"
+  health_ws
+  export FAKE_ACTIVE=active FAKE_HEALTH_OK=1 FAKE_EDGE_OK=1
+  FAKE_EDGE_URL=https://dold.cloudfront.net health_run 1
+  FAKE_EDGE_URL=https://dnew.cloudfront.net health_run 1
+  assert_eq "$(grep -c '^https://dnew.cloudfront.net/api/healthz$' "$HEALTH_WS/curl.calls")" "1" "新しい URL を見た回数"
+  assert_eq "$(grep -c '^https://dold.cloudfront.net/api/healthz$' "$HEALTH_WS/curl.calls")" "1" "古い URL を見た回数（最初の 1 回だけ）"
+  unset FAKE_ACTIVE FAKE_HEALTH_OK FAKE_EDGE_OK
 }

@@ -7,6 +7,7 @@ locals {
     programs_bucket = aws_s3_bucket.programs.bucket
     backup_bucket   = data.aws_s3_bucket.backup.bucket
     secret_param    = local.secret_param_name
+    edge_param      = local.edge_param_name
     photo_bucket    = data.aws_s3_bucket.photos.bucket
     region          = local.region
   })

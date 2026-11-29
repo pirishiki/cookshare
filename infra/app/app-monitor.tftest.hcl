@@ -212,14 +212,14 @@ run "M1_M2_M5_patterns_need_timestamp_at_line_start" {
   command = apply
 
   assert {
-    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern, aws_cloudwatch_log_metric_filter.backup_failed.pattern] : startswith(p, "%^[0-9]{4}-[0-9]{2}-[0-9]{2}T")])
+    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern, aws_cloudwatch_log_metric_filter.backup_failed.pattern, aws_cloudwatch_log_metric_filter.edge_failed.pattern] : startswith(p, "%^[0-9]{4}-[0-9]{2}-[0-9]{2}T")])
     error_message = "メトリクスフィルターの pattern が、行の頭が日時であることの縛り（%^[0-9]{4}-[0-9]{2}-[0-9]{2}T…）で始まっていないものがある"
   }
 
   # 1-5 で本物の AWS に試して分かった（2026-11-15）：引用符つきの言葉（"backup ok"）と正規表現（%…%）は 1 つの pattern に並べて書けない
   # （aws logs test-metric-filter が「Invalid character(s) in term '%'」で断る）。だから、日時の縛りと言葉を 1 つの正規表現（%…%）にまとめる
   assert {
-    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern, aws_cloudwatch_log_metric_filter.backup_failed.pattern] : !strcontains(p, "\"") && endswith(p, "%") && length(regexall("%", p)) == 2])
+    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern, aws_cloudwatch_log_metric_filter.backup_failed.pattern, aws_cloudwatch_log_metric_filter.edge_failed.pattern] : !strcontains(p, "\"") && endswith(p, "%") && length(regexall("%", p)) == 2])
     error_message = "メトリクスフィルターの pattern は、引用符を含まない 1 つの正規表現（%…%）にしてください（引用符つきの言葉と正規表現は 1 つの pattern に並べられません）"
   }
 }
@@ -261,6 +261,42 @@ run "M5_server_failed_alarm" {
   assert {
     condition     = strcontains(aws_cloudwatch_metric_alarm.server_failed.alarm_description, "5.4") && strcontains(aws_cloudwatch_metric_alarm.restore_failed.alarm_description, "5.4")
     error_message = "restore_failed・server_failed のアラームの説明に、回復の手順の場所（infrastructure.md の 5.4）が書いていない"
+  }
+}
+
+# M10：CloudFront を通した道（4-1 全体の見直しのインフラの R2。決まりは docs/scenarios-terraform.md の「CloudFront を通した見張り」）。
+# 見張りが書く edge failed が 1 件でもあれば、すぐ鳴る。URL は SSM に Terraform が書き、EC2 は読むだけ
+run "M10_edge_failed_alarm_and_url" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.edge_failed.log_group_name == aws_cloudwatch_log_group.app.name && strcontains(aws_cloudwatch_log_metric_filter.edge_failed.pattern, "edge failed")
+    error_message = "metric filter が、/cookshare/app の「edge failed」の行を数える形になっていない"
+  }
+
+  assert {
+    condition     = length(aws_cloudwatch_log_metric_filter.edge_failed.metric_transformation) == 1 && one(aws_cloudwatch_log_metric_filter.edge_failed.metric_transformation).value == "1" && aws_cloudwatch_metric_alarm.edge_failed.metric_name == one(aws_cloudwatch_log_metric_filter.edge_failed.metric_transformation).name && aws_cloudwatch_metric_alarm.edge_failed.namespace == one(aws_cloudwatch_log_metric_filter.edge_failed.metric_transformation).namespace
+    error_message = "edge_failed アラームが見ているメトリクスが、edge failed のフィルターが出すもの（1 行につき 1）と違う"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.edge_failed.treat_missing_data == "notBreaching" && aws_cloudwatch_metric_alarm.edge_failed.period == 60 && aws_cloudwatch_metric_alarm.edge_failed.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.edge_failed.statistic == "Sum" && aws_cloudwatch_metric_alarm.edge_failed.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.edge_failed.threshold == 1
+    error_message = "edge_failed アラームが、データなし＝鳴らさない・1 分で合計 1 以上で鳴る形になっていない"
+  }
+
+  assert {
+    condition     = contains(aws_cloudwatch_metric_alarm.edge_failed.alarm_actions, aws_sns_topic.alerts.arn) && strcontains(aws_cloudwatch_metric_alarm.edge_failed.alarm_description, "5.4")
+    error_message = "edge_failed アラームの alarm_actions に SNS がない・説明に回復の手順の場所（infrastructure.md の 5.4）がない"
+  }
+
+  assert {
+    condition     = aws_ssm_parameter.edge_url.name == "/cookshare/edge-url" && aws_ssm_parameter.edge_url.type == "String" && startswith(aws_ssm_parameter.edge_url.value, "https://")
+    error_message = "CloudFront の URL の SSM パラメータが、/cookshare/edge-url・String・https:// の形になっていない"
+  }
+
+  assert {
+    condition     = strcontains(aws_iam_role_policy.app.policy, "parameter/cookshare/edge-url") && strcontains(local.user_data, "--name /cookshare/edge-url")
+    error_message = "EC2 のロールに /cookshare/edge-url を読む許可がない、か、見張りがその名前を読んでいない"
   }
 }
 

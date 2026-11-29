@@ -132,6 +132,13 @@ resource "aws_iam_role_policy" "app" {
         Action   = ["ssm:GetParameter", "ssm:PutParameter"]
         Resource = ["arn:aws:ssm:${local.region}:${local.account_id}:parameter${local.active_param_name}"]
       },
+      # CloudFront の URL：死活の見張りが読むだけ（書くのは Terraform。docs/scenarios-terraform.md の「CloudFront を通した見張り」）
+      {
+        Sid      = "EdgeUrlParameter"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = ["arn:aws:ssm:${local.region}:${local.account_id}:parameter${local.edge_param_name}"]
+      },
       # CloudWatch エージェント：/cookshare/app にログを送る（ロググループは Terraform が先に作る。作る権限は付けない）。
       # 対象はロググループそのもの（DescribeLogStreams はこちらで判定されることがある）と、その中のログストリーム（:*）の 2 つ
       {
