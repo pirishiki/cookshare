@@ -30,6 +30,8 @@ import { parseRecipeId } from '../recipeId'
 import { ARRANGE_MSG as M, GEN_LIMIT, PARENT_BODY_FIELDS, REVENGE_MSG, bodyParentFields, readParentDetail, readParentFields, readRevengeDropped, readRevengeOf, screenFieldsOf, screenOf } from '../arrangeForm'
 import { KIND_REVENGE_MARK } from '../tipText'
 import type { ParentInfo } from '../arrangeForm'
+import { emitChange, write } from '../changeLedger'
+import { famFromDetail, type Fam } from '../changeKeys'
 import RecipeFields from '../components/RecipeFields.vue'
 import LeaveConfirm from '../components/LeaveConfirm.vue'
 
@@ -76,6 +78,11 @@ const RV = REVENGE_MSG
 const revengeDropped = ref<number | null>(null)
 /** 持っている親の情報（番号・読んだ version・写し・タイトル）。4 つはいつもそろって入れかえる（FA5b） */
 const parent = ref<ParentInfo | null>(null)
+/**
+ * 親の家族の位置（台帳の鍵：親の子の数・元の「家系図（N 件）」・家系図。docs/change-ledger.md の 3 節 postRecipe）。
+ * 親の詳細を読んだ返事から覚える（預かりから戻した親は読まない決まり＝FA8 なので分からない。成功の返事の元の番号で補う＝LG9）。番号が送る親とちがえば使わない
+ */
+let parentFam: Fam | null = null
 /** 赤の帯の種類：409（親が先に更新）・404（投稿で親が見つからない）・400（親の情報の形のまちがい） */
 const arrangeBand = ref<'conflict' | 'notfound' | 'badinfo' | null>(null)
 /** 400／404 の fields.revengeOf の赤の帯（null＝出さない・文字＝サーバーの文言。空のこともある）。「アレンジ版として投稿する」で外す */
@@ -490,6 +497,7 @@ async function fetchParent(): Promise<ParentResult> {
     if (!current()) return { kind: 'stale' }
     if (userChanged()) return { kind: 'switched' }
     const got = readParentDetail(data?.recipe, parentId as number)
+    if (got) parentFam = famFromDetail(data?.recipe)
     // 2xx でも中身が読めない（番号がちがう・version がない）：使わず、読み込めなかった扱い
     return got ? { kind: 'ok', ...got } : { kind: 'failed' }
   } catch (e) {
@@ -627,6 +635,7 @@ if (arranging.value) {
     // 預かりの親の欄で開く（親を読まない。読み込みの前に親が削除されても、開けて同じ番号札で送れる。FA8b）
     parent.value = restoredParent
     phase.value = 'ready'
+    // 親の家族の位置は分からないまま（親を読まない決まり＝FA8。台帳の鍵は、成功の返事の元の番号で補う。docs/change-ledger.md の LG9）
     // ① の預かりに親の欄がなく、② の同じ番号札の預かりから親の欄が読めたとき：① の預かりはもう画面に移し終えた
     if (draftPending) {
       cs.draft.clear()
@@ -647,6 +656,7 @@ async function rewrite() {
   if (arrangeBand.value !== 'conflict' || rewriting.value || sending.value || parentId === null) return
   const ticket = takeFocusTicket()
   let got = readParentDetail(conflictParent, parentId)
+  if (got) parentFam = famFromDetail(conflictParent) ?? parentFam
   if (!got) {
     // ログアウトしたあと・別の人に変わったあと：読まずに、ログインし直す道へ（入力は預ける）
     if (userChanged()) return void goLoginKeeping(currentFields(), true, true)
@@ -817,19 +827,28 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
   // アレンジは、親の番号・読んだ version・写しを、いつも一緒に送る（親が生きていても。写しは入力欄の写しではない）
   // リベンジ版は、親の欄と一緒に revengeOf（失敗の記録の番号）も送る
   const sendBody = sentParent ? { ...body, ...bodyParentFields(sentParent), ...(sentRevenge !== null ? { revengeOf: sentRevenge } : {}) } : body
+  // 台帳の道（送った時点の親で決める）。親の家族の位置が分からなければ、親を元とみなす（成功の返事の元の番号で、あとで補う）
+  const knownFam = sentParent && parentFam?.id === sentParent.id ? parentFam : null
+  const sentFam = sentParent ? (knownFam ?? { id: sentParent.id, parent: null, root: sentParent.id }) : null
   try {
-    const res = await cs.session.call<{ recipe: RecipeDetail & { arrange?: { parentDeleted?: unknown } } }>('POST', '/api/recipes', {
-      auth: true,
-      body: sendBody,
-      headers: { 'Idempotency-Key': sentKey },
-    })
+    // 台帳を通して送る：成功・404・結果が分からないとき、一覧（親の子の数）・親と元の詳細・家系図・マイ記録（リベンジ版）に合図が出る。
+    // この画面は読み手ではないので、当てる読み手はない
+    const res = await write<{ recipe: RecipeDetail & { arrange?: { parentDeleted?: unknown } } }>(
+      cs,
+      { road: 'postRecipe', parent: sentFam, revenge: sentRevenge !== null },
+      'POST',
+      '/api/recipes',
+      { auth: true, body: sendBody, headers: { 'Idempotency-Key': sentKey } },
+    )
     // 2xx が届いた：この札はサーバーに届いている。送っていない書きかけの預かりなら、送ったものにする（2.4 節）
     noteSent(sentKey)
     const saved = res.data?.recipe
     // 2xx でも、返事にできたレシピがない（途中の機械が別の JSON を返した、など）：保存できたか分からない失敗として扱う
     if (!saved || typeof saved.id !== 'number') throw new NetworkError('サーバーの返事を読めませんでした')
-    // 一覧が開いていても古くならないよう、読み直させる。アレンジなら、送った親の番号を付ける（親の子の数が変わる。200 の再送でも付ける）
-    cs.notifyList(sentParent ? [sentParent.id] : [])
+    // 一覧・詳細の読み直しは台帳が頼んだ（アレンジなら親の番号つき。200 の再送でも）。親の家族の位置が分からないまま送ったときは、
+    // できた子の元の番号（親と同じ家族）で、元の「家系図（N 件）」と家系図に合図を足す（emitChange を呼んでよい所。src/change-ledger-static.test.ts）
+    const savedRoot = famFromDetail(saved)?.root
+    if (sentFam && !knownFam && savedRoot !== undefined && savedRoot !== sentFam.root) emitChange(cs, [`famcount:${savedRoot}`, `family:${savedRoot}`], 'changed')
     const differs = res.status === 200 && !sameRecipe(body, saved)
     // 書いている間に親が削除されていた：201（この送信で作られた）で parentDeleted が真のときだけ。
     // 200（同じ番号札の再送）・預かりを戻した画面では出さない（親が生きているうちに保存されたかもしれず、「書いている間に」が嘘になる）
@@ -894,8 +913,7 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
       // 通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い、いまの一覧も読み直させる
       // （「一覧で確かめて」と言ったとき、開いている一覧が古いままにならないように）
       if (isUncertain(e)) {
-        // アレンジなら親の番号を付ける（作られたかもしれず、親の子の数が変わったかもしれないため）
-        cs.rereadListAfter(e, sentParent ? [sentParent.id] : [])
+        // 一覧の読み直しは台帳が頼んだ（アレンジなら親の番号つき：作られたかもしれず、親の子の数が変わったかもしれないため）
         // 入力と番号札（アレンジなら親の欄も）を預ける（このあと投稿画面を開き直して書き直しても、同じ札で送れて 2 件にならない）。
         // ただし、同じ札の預かりがもうあれば書きかえない（新しく開いた画面がそれを戻して直していたら、古い中身で上書きしない）
         if (!cs.pendingPost.has(sentKey)) writePending(sentKey, sentFields)
@@ -910,9 +928,8 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
     // 400 などサーバーが断ったと確かな失敗では預けない（札は使い切られず、入力も画面に残っている）
     if (isUncertain(e)) {
       writePending(sentKey, sentFields)
-      // 画面にいたままでも、一覧に読み直しを頼む（離れたときと同じ。詳細の削除とそろえる）。時間切れなら 5 秒・15 秒あとにも確かめる。
-      // このあと 15 秒以内に一覧へ移ると、サーバーがあとで済ませた投稿・親の「アレンジ N 件」が一覧に出る（LS53）。アレンジなら親の番号を付ける
-      cs.rereadListAfter(e, sentParent ? [sentParent.id] : [])
+      // 画面にいたままでも、一覧・詳細の読み直しは台帳が頼む（離れたときと同じ。時間切れなら 5 秒・15 秒あとにも。
+      // このあと 15 秒以内に一覧へ移ると、サーバーがあとで済ませた投稿・親の「アレンジ N 件」が一覧に出る。LS53）
     }
     const fields: Record<string, string> = e instanceof ApiError ? { ...(e.fields ?? {}) } : {}
     if (e instanceof SessionExpiredError) {
