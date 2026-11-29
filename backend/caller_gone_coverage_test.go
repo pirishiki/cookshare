@@ -350,14 +350,15 @@ func TestFollow_FL11_X(a *App) { a.beforeTxHook = func(op string) { if op == "ee
 		wantMissing string
 		wantProblem string
 	}{
-		"JSON のキーの同じ字は数えない":    {`var m = map[string]any{"tip": "x"}`, "tip", ""},
-		"差しこみ口の外の op == は数えない": {`func TestCallerGone_G(op string) bool { return op == "comment" }`, "comment", ""},
-		"同時処理のテストの差しこみ口は数えない":  {`func TestFollow_FL1_X(a *App) { a.beforeTxHook = func(op string) { if op == "follow" {} } }`, "follow", ""},
-		"関数の外の差しこみ口は数えない":      {`var h = func(a *App) { a.beforeTxHook = func(op string) { if op == "outer" {} } }`, "outer", ""},
-		"型の名前がちがう表は数えない":       {`var rows = []other{{"名", "zzz", 1}}`, "zzz", ""},
-		"キー付きの行は読めない形で止まる":     {`var rows = []cgSpot{{name: "名", hook: "kkk"}}`, "kkk", "キー付き"},
-		"行が複合リテラルでないと止まる":      {`var rows = []cgSpot{mk()}`, "", "読めない形"},
-		"名前が文字でも定数でもないと止まる":    {`var rows = []cgSpot{{"名", f(), 1}}`, "", "文字の値でも文字の定数でもない"},
+		"JSON のキーの同じ字は数えない":       {`var m = map[string]any{"tip": "x"}`, "tip", ""},
+		"差しこみ口の外の op == は数えない":    {`func TestCallerGone_G(op string) bool { return op == "comment" }`, "comment", ""},
+		"同時処理のテストの差しこみ口は数えない":     {`func TestFollow_FL1_X(a *App) { a.beforeTxHook = func(op string) { if op == "follow" {} } }`, "follow", ""},
+		"名前のちがう手伝いの関数の差しこみ口は数えない": {`func helperX(a *App) { a.beforeTxHook = func(op string) { if op == "helper" {} } }`, "helper", ""},
+		"関数の外の差しこみ口は数えない":         {`var h = func(a *App) { a.beforeTxHook = func(op string) { if op == "outer" {} } }`, "outer", ""},
+		"型の名前がちがう表は数えない":          {`var rows = []other{{"名", "zzz", 1}}`, "zzz", ""},
+		"キー付きの行は読めない形で止まる":        {`var rows = []cgSpot{{name: "名", hook: "kkk"}}`, "kkk", "キー付き"},
+		"行が複合リテラルでないと止まる":         {`var rows = []cgSpot{mk()}`, "", "読めない形"},
+		"名前が文字でも定数でもないと止まる":       {`var rows = []cgSpot{{"名", f(), 1}}`, "", "文字の値でも文字の定数でもない"},
 	} {
 		got, p := read(c.src)
 		if c.wantMissing != "" && got[c.wantMissing] {
