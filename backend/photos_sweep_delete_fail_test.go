@@ -92,6 +92,7 @@ func TestPhotos_SweepDelete_Outcomes(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			e := newPhEnv(t)
+			e.livePhoto(t) // 掃除の歯止め（DB の写真が 0 枚）にかからない、ふつうの形（DB が指すので削除は呼ばない）
 			phOrphans(t, e, 3)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()

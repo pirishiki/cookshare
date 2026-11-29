@@ -422,20 +422,24 @@ func TestPhotos_Sweep_OnlyOldOrphansAreDeleted(t *testing.T) {
 // レシピを消したあとの孤児：消した直後は残り、24 時間たつと消える（P10）
 func TestPhotos_Sweep_RecipeDeletedOrphanWaits24Hours(t *testing.T) {
 	e := newPhEnv(t)
+	live := e.livePhoto(t) // ほかの人の生きている写真（掃除の歯止め〔DB の写真が 0 枚〕にかからない、ふつうの形）
 	e.putOK(t, e.o.access, e.r, phJPEG(10, 10))
 	assertStatus(t, e.deleteRecipe(e.o.access, e.r), 204)
 	e.sweep()
-	if len(e.objects(t)) != 1 {
+	if len(e.objectsExcept(t, live)) != 1 {
 		t.Fatalf("消した直後の掃除で、置き場の物が消えた（24 時間たつまで消さない）")
 	}
 	e.clock.Advance(23 * time.Hour)
 	e.sweep()
-	if len(e.objects(t)) != 1 {
+	if len(e.objectsExcept(t, live)) != 1 {
 		t.Fatalf("23 時間後の掃除で消えた")
 	}
 	e.clock.Advance(2 * time.Hour)
 	e.sweep()
-	if n := len(e.objects(t)); n != 0 {
+	if _, ok := e.objects(t)[live]; !ok {
+		t.Errorf("生きている写真が消えた")
+	}
+	if n := len(e.objectsExcept(t, live)); n != 0 {
 		t.Errorf("25 時間後の掃除のあと、置き場の物が %d 個（期待 0）", n)
 	}
 }
@@ -455,6 +459,7 @@ func TestPhotos_Sweep_NothingDeletedRightAfterRestore(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			e := newPhEnv(t)
+			e.livePhoto(t) // 掃除の歯止め（DB の写真が 0 枚）にかからない、ふつうの形
 			now := e.clock.Now()
 			key := phNewKey("jpg")
 			e.place(t, key, []byte("orphan"), now.Add(-30*time.Hour))
@@ -474,13 +479,14 @@ func TestPhotos_Sweep_NothingDeletedRightAfterRestore(t *testing.T) {
 // 対：同じ掃除が、24 時間以上たった孤児は消す（掃除が動いていないのですり抜けたのではない）
 func TestPhotos_Sweep_DuringSaveKeepsInFlightObject(t *testing.T) {
 	e := newPhEnv(t)
+	live := e.livePhoto(t) // 掃除の歯止め（DB の写真が 0 枚）にかからない、ふつうの形
 	stale := phNewKey("jpg")
 	e.place(t, stale, []byte("orphan"), e.clock.Now().Add(-25*time.Hour))
 	var called bool
 	var midKeys []string
 	e.onPhoto(&called, func() {
 		e.sweep()
-		midKeys = phKeys(e.objects(t))
+		midKeys = phKeys(e.objectsExcept(t, live))
 	})
 	assertStatus(t, e.putImg(e.o.access, e.r, nextKey(), phJPEG(10, 10)), 201)
 	if !called {
@@ -493,7 +499,7 @@ func TestPhotos_Sweep_DuringSaveKeepsInFlightObject(t *testing.T) {
 	if !ok {
 		t.Fatalf("行がない")
 	}
-	if got := e.objects(t); len(got) != 1 || got[cur.key] == nil {
+	if got := e.objectsExcept(t, live); len(got) != 1 || got[cur.key] == nil {
 		t.Errorf("保存のあとの置き場 %v、期待 行が指す 1 個 %s（置いている最中に消されて、行が S3 にない物を指す）", phKeys(got), cur.key)
 	}
 }
@@ -505,6 +511,7 @@ func TestPhotos_Sweep_LogsOneLine(t *testing.T) {
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(old) })
+	e.livePhoto(t) // 掃除の歯止め（DB の写真が 0 枚）にかからない、ふつうの形
 	now := e.clock.Now()
 	for i := 0; i < 2; i++ {
 		e.place(t, phNewKey("png"), []byte("o"), now.Add(-48*time.Hour))

@@ -595,6 +595,7 @@ func TestPhotoImpl_SweepRestoreMarkerEdges(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			e := newPhEnv(t)
+			e.livePhoto(t) // 掃除の歯止め（DB の写真が 0 枚）にかからない、ふつうの形
 			buf := lgCapture(t)
 			now := e.clock.Now()
 			key := phNewKey("jpg")
@@ -660,6 +661,8 @@ func TestPhotoImpl_SweepFailureLogLevels(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			e := newPhEnv(t)
+			// 生きている写真（DB の行と、一覧の古い物）。掃除の歯止め（DB の写真が 0 枚）にかからない、ふつうの形
+			c.f.objs = append(c.f.objs, photoObject{e.livePhotoRow(t), old})
 			buf := lgCapture(t)
 			sweepPhotos(context.Background(), e.store, c.f, realClock{})
 			lines := lgParse(t, buf.String())

@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -685,6 +686,8 @@ const (
 	photoRestoreWait = 24 * time.Hour  // 戻した直後のこの間は、何も消さない
 	photoListTimeout = 5 * time.Minute // 置き場の一覧を読む時間切れ（全部のページで）
 	restoreMarker    = ".restore-done" // 戻しの印（scripts/restore.sh の MARKER。DB と同じフォルダ）
+	// 掃除の歯止めを 1 回だけ外す印（人が調べて置く。DB と同じフォルダ。docs/photo-design.md の 4 節「掃除の歯止め」）
+	photoSweepAllowMarker = ".photo-sweep-allow"
 )
 
 // sweepPhotos は、置き場の photos/ のうち、DB の photos.key にない物（孤児）で、作ってから 24 時間以上たった物を消す。
@@ -720,6 +723,25 @@ func sweepPhotos(ctx context.Context, store *Store, photos PhotoStore, clock Clo
 		slog.Info("写真の掃除（戻した直後なので、何も消さない）", "deleted", 0, "failed", 0, "restored_at", formatTS(at))
 		return
 	}
+	// 掃除の歯止め（4-1 の見直しの M2。決まりの本体は docs/photo-design.md の 4 節「掃除の歯止め」）：
+	// 空の DB・古い版から始めると、DB にない写真（新しい写真の全部）を一度に消してしまう。候補が多すぎるときは消さずに知らせる。
+	// 人が調べて印（.photo-sweep-allow）を置いたときだけ、この 1 回は歯止めを外す
+	allow, allowPath, err := sweepAllowed(store)
+	if err != nil {
+		abortSweep(ctx, "掃除の歯止めの印を読めない", err)
+		return
+	}
+	candidates := 0
+	for _, o := range objs {
+		if !referenced[o.key] && now.Sub(o.modified) >= photoOrphanAge {
+			candidates++
+		}
+	}
+	if !allow && tooManyOrphans(candidates, len(referenced), len(objs)) {
+		abortSweep(ctx, fmt.Sprintf("消す孤児が多すぎる（候補 %d 個・置き場の %d 個のうち・DB の写真 %d 枚）。調べて消してよければ、DB と同じフォルダに %s を置く（docs/photo-design.md の 4 節）",
+			candidates, len(objs), len(referenced), photoSweepAllowMarker), nil)
+		return
+	}
 	deleted, failed := 0, 0
 	var lastErr, interrupted error
 	for _, o := range objs {
@@ -750,7 +772,57 @@ func sweepPhotos(ctx context.Context, store *Store, photos PhotoStore, clock Clo
 		slog.Info(photoSweepInterruptedMessage, "deleted", deleted, "failed", 0, "reason", "孤児を消せない", "err", interrupted)
 		return
 	}
+	// 歯止めを外したのは 1 回だけ：全部消し終えたら印を消す（消せない物・打ち切りがあった回は残し、次の回にまた消す。上の return で抜ける）
+	if allow {
+		if err := os.Remove(allowPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("写真の掃除の歯止めの印を消せない（次の回も歯止めを外したまま消す）", "err", err)
+		}
+	}
 	slog.Info("写真の掃除", "deleted", deleted, "failed", failed)
+}
+
+// 掃除の歯止めの数（docs/photo-design.md の 4 節「掃除の歯止め」）
+const (
+	photoSweepGuardMin     = 10 // 候補がこの数より少なければ、割合が大きくても止めない（ふつうの付け替え・削除）
+	photoSweepGuardPercent = 20 // 候補が置き場の全部のこの割合（%）を超えたら止める
+)
+
+// tooManyOrphans は、消す候補が多すぎるか。DB の写真が 0 枚なのに候補がある（空の DB から始めた）か、
+// 候補が photoSweepGuardMin 個以上で、置き場の全部の photoSweepGuardPercent% を超えるとき
+func tooManyOrphans(candidates, referenced, total int) bool {
+	if candidates == 0 {
+		return false
+	}
+	if referenced == 0 {
+		return true
+	}
+	return candidates >= photoSweepGuardMin && candidates*100 > total*photoSweepGuardPercent
+}
+
+// sweepAllowed は、歯止めを外す印（DB と同じフォルダの .photo-sweep-allow）があるか。メモリの DB（テスト）は印なし
+func sweepAllowed(store *Store) (allow bool, path string, err error) {
+	dir, err := dbDirOf(store)
+	if err != nil || dir == "" {
+		return false, "", err
+	}
+	path = filepath.Join(dir, photoSweepAllowMarker)
+	info, err := statFile(path)
+	if err != nil {
+		return false, "", err
+	}
+	return info != nil, path, nil
+}
+
+// dbDirOf は、DB のファイルがあるフォルダ（戻しの印・歯止めの印の場所）。メモリの DB（テスト）は ""
+func dbDirOf(store *Store) (string, error) {
+	var file string
+	if err := store.db.QueryRow("SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&file); err != nil {
+		return "", err
+	}
+	if file == "" {
+		return "", nil
+	}
+	return filepath.Dir(file), nil
 }
 
 // photoSweepAbortedMessage は、掃除を途中でやめた知らせの文。infra/app/monitor.tf のフィルターがこの文を数え、1 回でアラームが鳴る
@@ -801,14 +873,14 @@ func warnMissingPhotos(before, after map[string]bool, objs []photoObject) {
 
 // restoreWaiting は、戻しの印が 24 時間より新しいか（時計より新しい印も「新しい」側＝消さない）。印がなければ false
 func restoreWaiting(store *Store, now time.Time) (wait bool, at time.Time, err error) {
-	var file string
-	if err := store.db.QueryRow("SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&file); err != nil {
+	dir, err := dbDirOf(store)
+	if err != nil {
 		return false, time.Time{}, err
 	}
-	if file == "" {
+	if dir == "" {
 		return false, time.Time{}, nil // メモリの DB（テスト）。戻しはない
 	}
-	info, err := statMarker(filepath.Join(filepath.Dir(file), restoreMarker))
+	info, err := statMarker(filepath.Join(dir, restoreMarker))
 	if err != nil {
 		return false, time.Time{}, err
 	}

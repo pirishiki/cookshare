@@ -648,7 +648,12 @@ func TestPhotoReview1_StartupReadsPhotoEnvOnce(t *testing.T) {
 	oldOut, oldDef := logOutput, slog.Default()
 	logOutput = buf
 	t.Cleanup(func() { logOutput = oldOut; slog.SetDefault(oldDef) })
-	t.Setenv("COOKSHARE_DB", filepath.Join(t.TempDir(), "once.db"))
+	dbDir := t.TempDir()
+	t.Setenv("COOKSHARE_DB", filepath.Join(dbDir, "once.db"))
+	// 新しい空の DB なので、掃除の歯止め（DB の写真が 0 枚なら止める＝photos_sweep_guard_test.go）を、人が外した形にする
+	if err := os.WriteFile(filepath.Join(dbDir, photoSweepAllowMarker), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("JWT_SECRET", testJWTSecret)
 	t.Setenv(envDevNoWebName, "1")
 	t.Setenv(envPhotoDir, dir)

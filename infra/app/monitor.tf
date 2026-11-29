@@ -207,7 +207,7 @@ resource "aws_cloudwatch_metric_alarm" "photo_missing" {
 # 1 回で鳴らす（2026-11-27 にユーザーが決定）。一時的な失敗 1 回でもメールが来て、次の 2 時間に出なければ OK に戻る
 resource "aws_cloudwatch_metric_alarm" "photo_sweep_aborted" {
   alarm_name          = "cookshare-photo-sweep-aborted"
-  alarm_description   = "CookShare: 写真の掃除が途中でやめた。app.log の「写真の掃除をやめた」の reason と err を見る。続く間は、写真が消えても気づけない。docs/photo-design.md の 4 節"
+  alarm_description   = "CookShare: 写真の掃除が途中でやめた。app.log の「写真の掃除をやめた」の reason と err を見る。続く間は、写真が消えても気づけない。reason が「消す孤児が多すぎる」なら、空の DB・古い版から始めていないか調べ、消してよいときだけ印 .photo-sweep-allow を置く。docs/photo-design.md の 4 節「掃除の歯止め」"
   namespace           = local.metric_namespace
   metric_name         = "PhotoSweepAborted"
   statistic           = "Sum"

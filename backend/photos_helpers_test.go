@@ -727,6 +727,33 @@ func (e *phEnv) place(t *testing.T, key string, data []byte, at time.Time) {
 	}
 }
 
+// livePhotoRow は、x のレシピを 1 件作り、写真の行だけを DB に入れて、そのキーを返す（置き場には置かない）。
+// 掃除の歯止め（DB の写真が 0 枚なら止める＝photos_sweep_guard_test.go）にかからない、ふつうの本番の形にするため
+func (e *phEnv) livePhotoRow(t *testing.T) string {
+	t.Helper()
+	recipe := asInt(e.mustRecipe(t, e.x.access, validRecipe())["id"])
+	key := phNewKey("jpg")
+	e.exec(t, `INSERT INTO photos (user_id, recipe_id, key, bytes, width, height, content_type, created_at)
+	           VALUES (?, ?, ?, 6, 1, 1, 'image/jpeg', ?)`, e.x.id, recipe, key, formatTS(e.clock.Now()))
+	return key
+}
+
+// livePhoto は、livePhotoRow に加えて、置き場にも物を置く（古い時刻で。DB が指しているので掃除は消さない）
+func (e *phEnv) livePhoto(t *testing.T) string {
+	t.Helper()
+	key := e.livePhotoRow(t)
+	e.place(t, key, []byte("living"), e.clock.Now().Add(-48*time.Hour))
+	return key
+}
+
+// objectsExcept は、置き場の物のうち、keep 以外のキー（生きている写真を数えない）
+func (e *phEnv) objectsExcept(t *testing.T, keep string) map[string][]byte {
+	t.Helper()
+	out := e.objects(t)
+	delete(out, keep)
+	return out
+}
+
 var phKeySeq atomic.Int64
 
 // newKey は、決まりの形の（まだ使っていない）キーを作る
