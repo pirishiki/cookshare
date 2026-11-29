@@ -383,6 +383,7 @@ var chWantHolders = []string{
 	"arrange_family.go:readFamilyContents",
 	"arrange_family.go:readFamilyMembers",
 	"auth.go:(*App).findDuplicates",
+	"auth.go:(*App).insertRefreshToken",
 	"auth.go:(*App).insertUser",
 	"auth.go:(*App).recordFailure",
 	"cooks.go:(*App).insertCook",

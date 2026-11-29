@@ -23,11 +23,14 @@ import (
 )
 
 const (
-	accessTTL      = 15 * time.Minute   // アクセストークンの有効期間
-	refreshTTL     = 7 * 24 * time.Hour // リフレッシュトークンの有効期間
-	lockThreshold  = 5                  // この回数だけ続けて失敗すると、ロックされる
-	lockDuration   = time.Minute        // ロックの長さ
-	maxPasswordLen = 72                 // bcrypt が見るのは 72 バイトまで
+	accessTTL     = 15 * time.Minute   // アクセストークンの有効期間
+	refreshTTL    = 7 * 24 * time.Hour // リフレッシュトークンの有効期間
+	lockThreshold = 5                  // この回数だけ続けて失敗すると、ロックされる
+	lockDuration  = time.Minute        // ロックの長さ
+	// 1 人が持てるリフレッシュトークン（ログインの札）の数。超えたら古い順に消す（ログインのたびに行が増え続けないように。
+	// 4-1 の見直しの F5。11 台目の端末でログインすると、いちばん古い端末がログアウトされる）
+	maxRefreshTokensPerUser = 10
+	maxPasswordLen          = 72 // bcrypt が見るのは 72 バイトまで
 )
 
 // bcryptCost は、パスワードのハッシュの重さ。大きいほど、総当たりに強く、遅い。
@@ -367,22 +370,50 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	a.runBeforeTxHook("login-token") // テスト用の差しこみ口（本番では何もしない）
 	// 利用者がまだいるときだけ入れる（1 つの文なので、確かめてから入れるまでの間に消えることはない）。
 	// 読み直したあとに消された人の行は、外部キーの失敗（500）にせず、入れずに 401（G17）
-	res, err := a.store.db.Exec(
-		`INSERT INTO refresh_tokens (user_id, token_hash, revoked, expires_at)
-		 SELECT ?, ?, 0, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)`,
-		userID, sha256Hex(refresh), formatExpiry(a.clock.Now().Add(refreshTTL)), userID)
+	_, inserted, err := a.insertRefreshToken(userID, sha256Hex(refresh))
 	if err != nil {
 		serverError(w, "リフレッシュトークンの保存に失敗", err)
 		return
 	}
-	if n, err := res.RowsAffected(); err != nil {
-		serverError(w, "リフレッシュトークンの保存に失敗", err)
-		return
-	} else if n == 0 {
+	if !inserted {
 		writeError(w, http.StatusUnauthorized, "bad_credentials", textBadCred, nil)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"accessToken": access, "refreshToken": refresh, "user": user})
+}
+
+// insertRefreshToken は、リフレッシュトークンの行を入れ、その人の札が maxRefreshTokensPerUser 本を超えたら古い順に消す
+// （1 つのトランザクション。ログインのたびに行が増え続けないように。4-1 の見直しの F5）。
+// 利用者がもういなければ入れずに inserted=false（G17）。返す id は入れた行の番号。返事もログも書かない（接続を持つ関数）
+func (a *App) insertRefreshToken(userID int64, tokenHash string) (id int64, inserted bool, err error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback() // コミットしたあとは、何も起きない
+	// 利用者がまだいるときだけ入れる（確かめてから入れるまでの間に消えることはない）。
+	// 読み直したあとに消された人の行は、外部キーの失敗（500）にせず、入れずに 401（G17）
+	res, err := tx.Exec(
+		`INSERT INTO refresh_tokens (user_id, token_hash, revoked, expires_at)
+		 SELECT ?, ?, 0, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)`,
+		userID, tokenHash, formatExpiry(a.clock.Now().Add(refreshTTL)), userID)
+	if err != nil {
+		return 0, false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return 0, false, err
+	}
+	if id, err = res.LastInsertId(); err != nil {
+		return 0, false, err
+	}
+	// 新しい順に上限の本数だけ残す（取り消し済み・期限切れの行も 1 本に数える。番号の大きいほうが新しい）
+	if _, err := tx.Exec(
+		`DELETE FROM refresh_tokens WHERE user_id = ? AND id NOT IN
+		   (SELECT id FROM refresh_tokens WHERE user_id = ? ORDER BY id DESC LIMIT ?)`,
+		userID, userID, maxRefreshTokensPerUser); err != nil {
+		return 0, false, err
+	}
+	return id, true, tx.Commit()
 }
 
 // isLocked は、そのメールがロック中か調べる（ロックの終わりの時刻ちょうどで、ロックは解ける）
