@@ -3,7 +3,7 @@
 // 札を付けずに読む（中身はだれが見ても同じなので、札切れ・人の入れかわりで動きを変えない）。遅れた返事は tipsLoadGuard.ts の札で捨てる
 // （離れた・:id や種類が変わった・先頭から読み直した）。人の札を持たないので、人で捨てる判定（userChanged）は起きない（ticket の user はいつも null）。
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { focusAfter, takeFocusTicket, type FocusTicket } from '../focus'
+import { focusAfter, takeFocusTicket } from '../focus'
 import { RouterLink, useRoute } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError } from '../session'
@@ -46,26 +46,35 @@ const listEl = ref<HTMLElement | null>(null)
 const errorRetry = ref<HTMLElement | null>(null)
 const moreRetry = ref<HTMLElement | null>(null)
 const moreBtn = ref<HTMLElement | null>(null)
-let actionTicket: FocusTicket | null = null
+/** :id・種類が変わるたびに進める（返事を待っている間に移ったら、前の操作は終わっても印を動かさない） */
+let opGen = 0
 /** いちばん最近の「続き」で足した最初の行の位置（足していなければ -1。読み込みのたびに始めに戻す） */
 let firstAdded = -1
-/** 行き先：見つかりません → 読み込みの失敗の「もう一度読む」→ 続きの失敗の「もう一度読む」→ 足した最初の行 → 「もっと見る」→ 見出し */
-function focusTarget(): HTMLElement | null {
+/**
+ * 行き先：見つかりません → 読み込みの失敗の「もう一度読む」→ 続きの失敗の「もう一度読む」→（先頭からの読み込みが読めたなら見出し）→
+ * 足した最初の行 → 「もっと見る」→ 見出し（先頭からの読み込みの成功は、コツ・コメントの一覧と同じく見出し＝G27）
+ */
+function focusTarget(kind: 'head' | 'more'): HTMLElement | null {
   if (phase.value === 'notfound') return goneBox.value
   if (phase.value === 'error') return errorRetry.value
   if (moreState.value === 'fail') return moreRetry.value
+  if (kind === 'head') return heading.value
   if (firstAdded >= 0) return listEl.value?.querySelectorAll<HTMLElement>('a')[firstAdded] ?? null
   if (next.value !== null) return moreBtn.value
   return heading.value
 }
-async function act(run: () => unknown) {
+/**
+ * 押した操作を動かし、終わったら印の行き先を決める。控えは操作ごとに持つ（コツ・コメント・マイ記録の一覧と同じ）。
+ * 読んでいる間の押下（押せない間。aria-disabled でもクリックは届く）は、控えを取る前に戻る（進行中の操作の控えに触らない＝G26）
+ */
+async function act(kind: 'head' | 'more', run: () => unknown) {
+  if (busy.value) return
   const ticket = takeFocusTicket()
-  actionTicket = ticket
+  const gen = opGen
   await run()
-  if (actionTicket !== ticket) return // あとの操作・:id や種類の変更で外れた（その時点の控えは使わない）
-  actionTicket = null
+  if (gen !== opGen) return // 返事を待っている間に :id・種類が変わった（新しい画面の印は動かさない）
   await nextTick()
-  focusAfter(ticket, focusTarget())
+  focusAfter(ticket, focusTarget(kind))
 }
 
 /** 返事の 1 件の形を確かめる（番号が 1 以上の整数・表示名が文字のものだけ） */
@@ -154,7 +163,7 @@ function reloadFromTop(): Promise<void> | undefined {
 watch(
   [idParam, () => props.kind],
   () => {
-    actionTicket = null // :id・種類が変わった：前の画面で押した控え（まだ終わっていない操作のものも）は持ち越さない（再レビュー 3 回目の指摘 4）
+    opGen++ // :id・種類が変わった：前の画面で押した操作（まだ終わっていないものも）は、終わっても印を動かさない（再レビュー 3 回目の指摘 4）
     void loadHead(true)
   },
   { immediate: true },
@@ -174,7 +183,7 @@ const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOL
     <div v-else-if="phase === 'notfound'" ref="goneBox" tabindex="-1" class="banner banner-error" role="alert">{{ USER_GONE }}</div>
     <div v-else-if="phase === 'error'" class="banner banner-error" role="alert">
       <span>{{ PEOPLE_LOAD_FAIL }}</span>
-      <button ref="errorRetry" type="button" class="btn" @click="act(() => loadHead(true))">{{ MINE_RETRY }}</button>
+      <button ref="errorRetry" type="button" class="btn" @click="act('head', () => loadHead(true))">{{ MINE_RETRY }}</button>
     </div>
     <template v-else>
       <p v-if="people.length === 0">{{ PEOPLE_EMPTY }}</p>
@@ -186,7 +195,7 @@ const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOL
       <!-- 続きの失敗：出した行は残し、一言と「もう一度読む」（同じ目印で続きを読み直す） -->
       <p v-if="moreState === 'fail'" class="banner banner-error" role="alert">
         <span>{{ MINE_MORE_FAIL }}</span>
-        <button ref="moreRetry" type="button" class="btn" @click="act(() => { moreState = 'idle'; return loadMore() })">{{ MINE_RETRY }}</button>
+        <button ref="moreRetry" type="button" class="btn" @click="act('more', () => { moreState = 'idle'; return loadMore() })">{{ MINE_RETRY }}</button>
       </p>
       <button
         v-else-if="next !== null"
@@ -194,11 +203,11 @@ const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOL
         type="button"
         class="btn"
         :aria-disabled="moreState === 'loading' || headLoading ? 'true' : undefined"
-        @click="act(loadMore)"
+        @click="act('more', loadMore)"
       >
         {{ MINE_MORE }}
       </button>
-      <button type="button" class="btn" :aria-disabled="busy ? 'true' : undefined" @click="act(reloadFromTop)">{{ MINE_RELOAD }}</button>
+      <button type="button" class="btn" :aria-disabled="busy ? 'true' : undefined" @click="act('head', reloadFromTop)">{{ MINE_RELOAD }}</button>
     </template>
   </section>
 </template>

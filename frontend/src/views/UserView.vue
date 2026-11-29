@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // ユーザーの画面（/users/:id。第 3 段階 3-6）。決まりの本体は docs/screen-design-social.md の 3 節「ユーザーの画面・フォロー（3-6）」と
-// 「3-6 の画面の細部」（分かれ道 G8〜G25 のうち画面のもの。表の本体は docs/api-design-stage3.md の 7 節）。文言は followText.ts、付け外しと数の読み直しは mineToggle.ts（種類 follow）に任せ、ここは読み込みと見せ方だけ。
+// 「3-6 の画面の細部」（分かれ道 G8〜G29 のうち画面のもの。表の本体は docs/api-design-stage3.md の 7 節）。文言は followText.ts、付け外しと数の読み直しは mineToggle.ts（種類 follow）に任せ、ここは読み込みと見せ方だけ。
 // ログインなしでも読める（F1）。ログイン中は札を付けて読む（followedByMe のため）。
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { focusAfter, takeFocusTicket, type FocusTicket } from '../focus'
