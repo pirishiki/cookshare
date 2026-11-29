@@ -12,6 +12,8 @@ import { judgeReply, takeLoadTicket, type LoadKind, type LoadNow } from '../tips
 import { MINE_MORE, MINE_MORE_FAIL, MINE_RELOAD, MINE_RETRY } from '../mineText'
 import { BACK_TO_USER, FOLLOWERS_TITLE, FOLLOWING_TITLE, PEOPLE_EMPTY, PEOPLE_LOAD_FAIL, USER_GONE } from '../followText'
 import UserText from '../components/UserText.vue'
+import { useChangeReread } from '../changeLedger'
+import { screenKeys } from '../changeKeys'
 
 const LOADING = '読み込み中…'
 
@@ -172,6 +174,20 @@ watch(
 onBeforeUnmount(() => {
   alive = false
 })
+
+// 変わったものの台帳の読み手（docs/change-ledger.md の 6 節。鍵はこの人）。この人のフォロワー・フォロー中が変わった（かもしれない）とき、
+// 先頭から読み直す（「先頭から読み直す」と同じ。読み進めた分は閉じる）。先頭からの読み込みは前の返事を追い越して捨てるので、
+// 読み込み中に合図が来ても読み直してよい（読み手はいつも表示中）。「読み込めませんでした」「見つかりません」の画面は読み直さない（5.2 節）
+const reader = useChangeReread({
+  cs,
+  keys: () => (target.value === null ? [] : screenKeys({ screen: 'followList', id: target.value })),
+  reread: async () => {
+    if (alive && phase.value !== 'error' && phase.value !== 'notfound') void loadHead(false)
+    return 'done'
+  },
+})
+reader.started()
+reader.loaded(true)
 
 const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOLLOWING_TITLE))
 </script>

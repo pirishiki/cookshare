@@ -10,6 +10,8 @@ import { parseRecipeId } from '../recipeId'
 import { focusAfter, takeFocusTicket } from '../focus'
 import { PLUS, MINUS, TILDE, ARROW } from '../arrangeText'
 import { FAMILY_ARRANGE_MARK, KIND_REVENGE_MARK, kindOf } from '../tipText'
+import { useChangeReread } from '../changeLedger'
+import { screenKeys } from '../changeKeys'
 
 type Item = { name: string; amount: string }
 type Change = { kind: string; from: Item | null; to: Item | null }
@@ -53,6 +55,12 @@ let alive = true
 // 読み直しごとの札（押すたびに作る。2 回押しを弾く）。別のレシピへ移ったとき（番号が変わったとき）は null に戻す
 // （古い読み直しが残っていても、戻った先の「もう一度読み込む」を弾かないため）
 let retryToken: object | null = null
+// 台帳の読み手（鍵は家族の元＝返事の rootId）。読み込み（load）が始めと終わりを知らせるので、watch(immediate) の読み込みより前に置く
+const reader = useChangeReread({
+  cs,
+  keys: () => (family.value ? screenKeys({ screen: 'family', root: family.value.rootId }) : []),
+  reread: quietReload,
+})
 onBeforeUnmount(() => {
   alive = false
   loadId++
@@ -81,9 +89,11 @@ async function load() {
   const wanted = idParam.value
   family.value = null
   expanded.value = false
+  reader.started()
   // 番号として読めないもの（abc・0・符号つき・桁あふれ）は、サーバーに聞かずに「見つからない」
   if (parseRecipeId(wanted) === null) {
     phase.value = 'notfound'
+    reader.loaded(false)
     return
   }
   phase.value = 'loading'
@@ -92,13 +102,39 @@ async function load() {
     if (!alive || id !== loadId || wanted !== idParam.value) return // 古い返事は捨てる（移動も帯も印の移動もしない）
     if (!isFamily(data?.family)) {
       phase.value = 'error' // 2xx でも中身が読めない返事（別の JSON など）
+      reader.loaded(false)
       return
     }
     family.value = data.family
     phase.value = 'ready'
+    reader.loaded(true)
   } catch (e) {
     if (!alive || id !== loadId || wanted !== idParam.value) return
     phase.value = e instanceof ApiError && e.status === 404 ? 'notfound' : 'error'
+    reader.loaded(false)
+  }
+}
+
+// ---- 変わったものの台帳（docs/change-ledger.md の 6 節）：家族の枝・題・変更の 1 行が変わった（かもしれない）とき、静かに読み直す ----
+/** 静かな読み直し 1 回。帯・「読み込んでいます」を出さない。開いた折りたたみ（expanded）はそのまま。レシピが消えていれば「見つかりませんでした」 */
+async function quietReload(seq: number): Promise<'done' | 'failed'> {
+  if (!alive || phase.value !== 'ready') return 'done'
+  const myLoad = loadId
+  const wanted = idParam.value
+  try {
+    const { data } = await cs.session.call<{ family: unknown }>('GET', `/api/recipes/${wanted}/family`)
+    if (!alive || myLoad !== loadId || wanted !== idParam.value) return 'done'
+    if (!isFamily(data?.family)) return 'failed'
+    if (!reader.accept(seq)) return 'done' // あとに送った読み直しが、もう使われた
+    family.value = data.family
+    return 'done'
+  } catch (e) {
+    if (!alive || myLoad !== loadId || wanted !== idParam.value) return 'done'
+    if (e instanceof ApiError && e.status === 404) {
+      phase.value = 'notfound'
+      return 'done'
+    }
+    return 'failed'
   }
 }
 watch(

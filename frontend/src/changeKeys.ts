@@ -110,7 +110,10 @@ export function roadKeys(r: RoadCtx): string[] {
     case 'toggleStaple':
       return [mineKey('staples')]
     case 'toggleFollow':
-      return [`user:${r.target}`, `user:${r.me}`]
+      // 相手のユーザーの画面の数・押した状態は、mineToggle.ts のボタンの部品（inflights・countStep）が直すので、相手の user は出さない
+      // （出すと数の読み直しが 1 本ふえる。2026-11-30、follow-count-matrix で分かった。作りたいの mystate と同じ）。自分の画面の「フォロー N 人」と、
+      // 両方の人の一覧（people）は出す
+      return [`user:${r.me}`, `people:${r.target}`, `people:${r.me}`]
     case 'mineRemove':
     case 'mineRestore': {
       const k = [mineKey(r.tab)]
@@ -152,7 +155,8 @@ export function screenKeys(s: ScreenCtx): string[] {
     case 'mine':
       return [mineKey(s.tab)]
     case 'user':
-    case 'followList':
       return [`user:${s.id}`]
+    case 'followList':
+      return [`people:${s.id}`]
   }
 }

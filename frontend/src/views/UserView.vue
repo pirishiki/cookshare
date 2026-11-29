@@ -11,6 +11,8 @@ import { parseRecipeId } from '../recipeId'
 import { inLogoutWindow } from '../tipsLoadGuard'
 import { createMineToggle, toggleStamp, type MineToggle as MineToggleState } from '../mineToggle'
 import { isCount } from '../toggleCount'
+import { useChangeReread } from '../changeLedger'
+import { screenKeys } from '../changeKeys'
 import { MINE_RETRY } from '../mineText'
 import { FAVORITE_COUNT_FAIL, FAVORITES_TITLE } from '../socialText'
 import {
@@ -75,9 +77,11 @@ async function load(keep = false) {
   const id = ++loadId
   const wanted = idParam.value
   const target = parseRecipeId(wanted) // 番号の形の決まりは、レシピの番号と同じ（サーバーの F3 と同じ。読めなければ送らずに「見つかりません」）
+  reader.started()
   if (target === null) {
     disposeToggle()
     phase.value = 'notfound'
+    reader.loaded(false)
     return
   }
   if (!keep) {
@@ -128,6 +132,7 @@ async function load(keep = false) {
       keptToggle.learnCount(countSeq, data?.followers) // 読み直した数を入れる（あとに送った 204 のあとの読み直しがあれば、そちらが勝つ）
       readFor.value = viewerId
       phase.value = 'ready'
+      reader.loaded(true)
       return
     }
     disposeToggle()
@@ -144,15 +149,18 @@ async function load(keep = false) {
         loadedOn: readBy !== null && data?.followedByMe === true,
         loadedAt,
         count: { initial: data?.followers },
+        readerToken: reader.token,
       })
     }
     phase.value = 'ready'
+    reader.loaded(true)
     // 読んでいる間に別の人になっていた（watch(me) は読み込みの最中だったので読み直していない）：いまの人でもう一度読む
     // （「確認中」のまま止めない。最初のレビューの R1）。いまの人がいない（ログアウト）は、札なしで読んだ中身のままでよい。
     // 比べるのは読み始めた人（viewerId）：札の取り直しが使えず札なしで読んだだけ（人は同じ）なら、読み直さない（くり返さない。G19）
     if (me() !== null && me() !== viewerId) queueMicrotask(() => void load(true))
   } catch (e) {
     if (!alive || id !== loadId || wanted !== idParam.value) return
+    reader.loaded(false)
     const gone = e instanceof ApiError && e.status === 404
     if (keptToggle && toggle.value === keptToggle) {
       // ログアウトのあとの読み直しが失敗（G15）：画面は替えず、数は前のまま「数を更新できませんでした」（台帳の決まり。あとの成功で消える）。
@@ -173,6 +181,41 @@ async function load(keep = false) {
     if (id === loadId) checking.value = false
   }
 }
+
+// ---- 変わったものの台帳（docs/change-ledger.md の 6 節）：この人のフォロワー・フォロー中の数が変わった（かもしれない）とき、静かに読み直す ----
+/**
+ * 静かな読み直し 1 回：数だけを入れかえる（札なしで読む。数はだれが見ても同じ）。押した状態・ボタンの部品・一言は触らない
+ * （押した状態は mineToggle.ts の inflights が直す）。ボタンの部品があれば、フォロワーの数は ♡ と同じ数の台帳（toggleCount.ts）に入れる。
+ * 相手がいない（404）は、付け外しの 404 と同じく「このユーザーは見つかりません」。ほかの失敗は今の表示のまま
+ */
+async function quietReload(seq: number): Promise<'done' | 'failed'> {
+  const u = user.value
+  if (!alive || !u || phase.value !== 'ready') return 'done'
+  const myLoad = loadId
+  const t = toggle.value
+  const countSeq = t ? t.stampCount() : 0
+  try {
+    const { data } = await cs.session.call<UserReply>('GET', `/api/users/${u.id}`)
+    if (!alive || myLoad !== loadId || user.value?.id !== u.id) return 'done'
+    if (!reader.accept(seq)) return 'done' // あとに送った読み直しが、もう使われた
+    user.value = { ...u, followers: data?.followers, following: data?.following }
+    if (t && toggle.value === t) t.learnCount(countSeq, data?.followers)
+    return 'done'
+  } catch (e) {
+    if (!alive || myLoad !== loadId) return 'done'
+    if (e instanceof ApiError && e.status === 404) {
+      goneLatched.value = true
+      return 'done'
+    }
+    return 'failed'
+  }
+}
+// 台帳の読み手（鍵はこの人）。読み込み（load）が始めと終わりを知らせるので、watch(immediate) の読み込みより前に置く
+const reader = useChangeReread({
+  cs,
+  keys: () => (user.value ? screenKeys({ screen: 'user', id: user.value.id }) : []),
+  reread: quietReload,
+})
 
 watch(idParam, () => void load(), { immediate: true })
 

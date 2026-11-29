@@ -27,7 +27,8 @@
 | `tips:{id}` | そのレシピのみんなのコツ・なるほどの数 |
 | `mine:{tab}` | マイ記録・お気に入りのタブ（`revenge`・`staples`・`wants`・`stories`・`favorites`）の行。人は鍵に入れない（LG3） |
 | `mystate:{id}` | そのレシピの、自分の作りたい・♡・定番と ♡ の数 |
-| `user:{user}` | その人のフォロワー・フォロー中の数と一覧 |
+| `user:{user}` | その人のユーザーの画面のフォロワー・フォロー中の数 |
+| `people:{user}` | その人のフォロワー・フォロー中の一覧 |
 | `list` | 一覧（cs.listVersion への橋。7 節） |
 | `listkids:{id}` | 一覧の「子の数が変わったかもしれない」番号（今の notifyList の番号。7 節） |
 | `photo:{id}` | 写真（cs.photoSignal への橋。7 節） |
@@ -45,7 +46,7 @@
 | `deleteRecipe` | DetailView の削除（DELETE） | `recipe:{id}`（子から見た親の削除済みもこの鍵）・`famcount:{元}`・`family:{元}`・`mine:staples`・`mine:wants`・`mine:favorites`・`list`。子なら＋`kidcount:{親}`・`listkids:{親}` |
 | `putPhoto`・`deletePhoto` | PhotoSection（PUT・DELETE） | `photo:{id}`・`list` |
 | `toggleWant`・`toggleFavorite`・`toggleStaple` | mineToggle.ts の押す（PUT・DELETE） | `mine:wants`・`mine:favorites`・`mine:staples` のその種類の 1 つ。♡ は＋`list`（一覧のカードの数）。詳細の押した状態（`mystate`）は出さない（同じレシピの詳細は mineToggle.ts の inflights が直す。出すと 404 の帯の代わりに「見つかりませんでした」になる） |
-| `toggleFollow` | mineToggle.ts の押す（フォロー） | `user:{相手}`・`user:{自分}` |
+| `toggleFollow` | mineToggle.ts の押す（フォロー） | `user:{自分}`・`people:{相手}`・`people:{自分}`。相手のユーザーの画面の数と押した状態は出さない（mineToggle.ts のボタンの部品が直す。出すと数の読み直しが 1 本ふえる） |
 | `mineRemove`・`mineRestore` | MineTabPanel の外す・戻す | `mine:{そのタブ}`。リベンジ待ち以外は＋`mystate:{id}`。お気に入りは＋`list` |
 | `postCook` | CookSection の作ってみた（POST） | `cooks:{id}`・`mine:revenge`・`mine:stories` |
 | `putTip`・`deleteTip` | CookSection のコツ（PUT）・TipsSection のコツを消す（DELETE） | `tips:{id}` |
@@ -65,7 +66,7 @@
 | FamilyView（家族の元 R） | `family:{R}` |
 | MineTabPanel（タブ） | `mine:{そのタブ}` |
 | UserView（人 U） | `user:{U}` |
-| FollowListView（人 U） | `user:{U}` |
+| FollowListView（人 U） | `people:{U}` |
 | EditView・NewView の親の読み込み | 読み手にしない（LG7。古い中身のまま送っても 409 で止まり、食いちがいの画面で両方を見せる） |
 | ListView | 合図は今の listVersion・listCheck・photoSignal のまま（7 節） |
 

@@ -43,8 +43,9 @@ function shows(s: ScreenCtx): Thing[] {
     case 'mine':
       return [`tab:${s.tab}`]
     case 'user':
+      return [`followcount:${s.id}`]
     case 'followList':
-      return [`follow:${s.id}`]
+      return [`people:${s.id}`]
   }
 }
 // ---------------------------------------------------------------- 道が変えるもの（設計書の 3 節の「道」の意味から。一覧・写真は台帳の外の橋なので見ない）
@@ -73,7 +74,8 @@ function changes(r: RoadCtx): Thing[] {
     case 'toggleStaple':
       return ['tab:staples']
     case 'toggleFollow':
-      return [`follow:${r.target}`, `follow:${r.me}`]
+      // 相手の画面の数は台帳の外（mineToggle.ts のボタンの部品。docs/change-ledger.md の 7 節「押した状態」）。自分の画面の数と、両方の一覧は変わる
+      return [`followcount:${r.me}`, `people:${r.target}`, `people:${r.me}`]
     case 'mineRemove':
     case 'mineRestore':
       return [`tab:${r.tab}`, ...(r.tab === 'revenge' ? [] : [`mystate:${r.id}`])]
