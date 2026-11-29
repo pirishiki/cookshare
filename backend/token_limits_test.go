@@ -6,13 +6,101 @@ package main
 //   - F5b：login_attempts（でたらめなメールの失敗のたびに 1 行・7 日残る）→ 全体で maxLoginAttemptRows 行まで。
 //     新しいメールの行を入れるとき、ロック中でない古い行（updated_at の古い順）から消す。ロック中の行は消さない
 //
-// 「ある」の対：上限ちょうどまでは消さない・ほかの人の札は消さない・同じメールの失敗は行を増やさない。
+//   - F5c：revoked_tokens（取り直しで札を何本でも作り、ログアウトのたびに 1 行）→ 行を作らない。
+//     アクセストークンに「どのログインの札から作ったか」（sid＝refresh_tokens の番号）を入れ、札の確認はその行が
+//     取り消されていないかを見る。ログアウトは、その行を取り消す（そのログインから作った札は全部 401）
+//
+// 「ある」の対：上限ちょうどまでは消さない・ほかの人の札は消さない・同じメールの失敗は行を増やさない・
+// ほかのログイン（端末）の札は、ログアウトしても使えるまま。
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
 )
+
+func TestTokenLimits_LogoutRevokesSession(t *testing.T) {
+	e := newTestEnv(t)
+	s := e.signup(t, 1)
+	other := e.loginSession(t, s) // 同じ人のほかの端末
+	// 同じログインの札から、アクセストークンを何本も取り直す
+	var minted []string
+	for i := 0; i < 3; i++ {
+		m := okMap(t, e.refresh(s.refresh), 200)
+		minted = append(minted, m["accessToken"].(string))
+	}
+	for _, tok := range minted {
+		e.assertMeOK(t, tok, s.id)
+	}
+	// ログアウト（最初のアクセストークンと、このログインのリフレッシュトークン）
+	assertStatus(t, e.logout(s.access, s.refresh), 204)
+	// そのログインから作った札は全部 401（取り直した札も）
+	e.assertUnauthorized(t, s.access)
+	for _, tok := range minted {
+		e.assertUnauthorized(t, tok)
+	}
+	assertErr(t, e.refresh(s.refresh), 401, "unauthorized")
+	// ほかの端末は使えるまま
+	e.assertMeOK(t, other.access, s.id)
+	if rec := e.refresh(other.refresh); rec.Code != 200 {
+		t.Errorf("ほかの端末の札で取り直せない：%d", rec.Code)
+	}
+	// 何回ログアウトしても、revoked_tokens に行は増えない
+	for i := 0; i < 5; i++ {
+		ss := e.loginSession(t, s)
+		assertStatus(t, e.logout(ss.access, ss.refresh), 204)
+	}
+	if n := e.count(t, "SELECT COUNT(*) FROM revoked_tokens"); n != 0 {
+		t.Errorf("revoked_tokens = %d 行、期待 0（ログアウトで行を作らない）", n)
+	}
+}
+
+func TestTokenLimits_AccessFollowsSessionRow(t *testing.T) {
+	t.Run("全員ログアウト（戻しの revoked = 1）で、アクセストークンもすぐ 401", func(t *testing.T) {
+		e := newTestEnv(t)
+		s := e.signup(t, 1)
+		e.assertMeOK(t, s.access, s.id)
+		e.exec(t, "UPDATE refresh_tokens SET revoked = 1")
+		e.assertUnauthorized(t, s.access)
+	})
+	t.Run("上限で消えたログインの札から作ったアクセストークンは 401", func(t *testing.T) {
+		e := newTestEnv(t)
+		s := e.signup(t, 1)
+		for i := 0; i < maxRefreshTokensPerUser; i++ {
+			e.loginSession(t, s)
+		}
+		e.assertUnauthorized(t, s.access)
+	})
+	t.Run("ログインの札の番号（sid）のない札は 401", func(t *testing.T) {
+		e := newTestEnv(t)
+		s := e.signup(t, 1)
+		a := newApp(e.store, e.clock, testJWTSecret)
+		now := e.clock.Now()
+		claims, _ := json.Marshal(map[string]any{
+			"sub": fmt.Sprint(s.id), "jti": "no-sid", "iat": now.Unix(), "exp": now.Add(accessTTL).Unix(),
+		})
+		signing := jwtHeader + "." + base64.RawURLEncoding.EncodeToString(claims)
+		e.assertUnauthorized(t, signing+"."+a.sign(signing))
+	})
+	t.Run("ほかの人のログインの札の番号（sid）を入れた札は 401", func(t *testing.T) {
+		e := newTestEnv(t)
+		s := e.signup(t, 1)
+		o := e.signup(t, 2)
+		_, oc, _ := jwtParts(t, o.access)
+		a := newApp(e.store, e.clock, testJWTSecret)
+		now := e.clock.Now()
+		claims, _ := json.Marshal(map[string]any{
+			"sub": fmt.Sprint(s.id), "jti": "other-sid", "sid": oc["sid"], "iat": now.Unix(), "exp": now.Add(accessTTL).Unix(),
+		})
+		if oc["sid"] == nil {
+			t.Fatalf("（前提）ほかの人の札に sid がない: %v", oc)
+		}
+		signing := jwtHeader + "." + base64.RawURLEncoding.EncodeToString(claims)
+		e.assertUnauthorized(t, signing+"."+a.sign(signing))
+	})
+}
 
 func TestTokenLimits_LoginAttemptRows(t *testing.T) {
 	e := newTestEnv(t)

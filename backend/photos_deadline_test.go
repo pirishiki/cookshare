@@ -33,7 +33,7 @@ func TestPhotoDeadline_Matrix(t *testing.T) {
 	assertStatus(t, e.logout(loggedOut.access, loggedOut.refresh), 204)
 
 	forger := &App{secret: []byte(strings.Repeat("z", 64)), clock: e.clock}
-	forged, err := forger.signAccess(1)
+	forged, err := forger.signAccess(1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

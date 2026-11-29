@@ -362,11 +362,6 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "bad_credentials", textBadCred, nil)
 		return
 	}
-	access, err := a.signAccess(userID)
-	if err != nil {
-		serverError(w, "札の発行に失敗", err)
-		return
-	}
 	refresh, err := newUUID()
 	if err != nil {
 		serverError(w, "札の発行に失敗", err)
@@ -375,13 +370,19 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	a.runBeforeTxHook("login-token") // テスト用の差しこみ口（本番では何もしない）
 	// 利用者がまだいるときだけ入れる（1 つの文なので、確かめてから入れるまでの間に消えることはない）。
 	// 読み直したあとに消された人の行は、外部キーの失敗（500）にせず、入れずに 401（G17）
-	_, inserted, err := a.insertRefreshToken(userID, sha256Hex(refresh))
+	sid, inserted, err := a.insertRefreshToken(userID, sha256Hex(refresh))
 	if err != nil {
 		serverError(w, "リフレッシュトークンの保存に失敗", err)
 		return
 	}
 	if !inserted {
 		writeError(w, http.StatusUnauthorized, "bad_credentials", textBadCred, nil)
+		return
+	}
+	// アクセストークンは、入れた行の番号（sid）を入れて作る（札の確認は、この行が取り消されていないかを見る）
+	access, err := a.signAccess(userID, sid)
+	if err != nil {
+		serverError(w, "札の発行に失敗", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"accessToken": access, "refreshToken": refresh, "user": user})
@@ -544,8 +545,11 @@ var jwtHeader = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ
 type accessClaims struct {
 	Sub string `json:"sub"`
 	Jti string `json:"jti"`
-	Iat int64  `json:"iat"`
-	Exp int64  `json:"exp"`
+	// Sid は、この札を作ったログインの札（refresh_tokens の行）の番号。札の確認は、その行が取り消されていないかを見る
+	// （ログアウト・全員ログアウト・上限で消えた行から作った札は 401。ログアウトで行を増やさない。4-1 の見直しの F5）
+	Sid int64 `json:"sid"`
+	Iat int64 `json:"iat"`
+	Exp int64 `json:"exp"`
 }
 
 func (a *App) sign(signing string) string {
@@ -554,15 +558,15 @@ func (a *App) sign(signing string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// signAccess は、アクセストークンを作る。sub はユーザーの番号を文字にしたもの
-func (a *App) signAccess(userID int64) (string, error) {
+// signAccess は、アクセストークンを作る。sub はユーザーの番号を文字にしたもの、sid は作ったログインの札の行の番号
+func (a *App) signAccess(userID, sid int64) (string, error) {
 	jti, err := newUUID()
 	if err != nil {
 		return "", err
 	}
 	now := a.clock.Now()
 	claims, err := json.Marshal(accessClaims{
-		Sub: strconv.FormatInt(userID, 10), Jti: jti, Iat: now.Unix(), Exp: ceilSecond(now.Add(accessTTL)).Unix(),
+		Sub: strconv.FormatInt(userID, 10), Jti: jti, Sid: sid, Iat: now.Unix(), Exp: ceilSecond(now.Add(accessTTL)).Unix(),
 	})
 	if err != nil {
 		return "", err
@@ -573,12 +577,12 @@ func (a *App) signAccess(userID int64) (string, error) {
 
 // verifyAccess は、札の形・署名・アルゴリズム・期限を確かめる（取り消されていないかは、別に確かめる）。
 // だめなら ok=false。時計のずれの許しはなく、期限ちょうどで切れる
-func (a *App) verifyAccess(token string) (userID int64, jti string, exp int64, ok bool) {
-	userID, jti, exp, ok = a.parseSignedAccess(token)
+func (a *App) verifyAccess(token string) (userID, sid int64, ok bool) {
+	userID, sid, exp, ok := a.parseSignedAccess(token)
 	if !ok || a.clock.Now().Unix() >= exp {
-		return 0, "", 0, false
+		return 0, 0, false
 	}
-	return userID, jti, exp, true
+	return userID, sid, true
 }
 
 // signedByUs は、要求にこのアプリが署名した札が付いているかを返す。期限・ログアウト・持ち主は見ない。
@@ -592,22 +596,23 @@ func (a *App) signedByUs(r *http.Request) bool {
 	return ok
 }
 
-// parseSignedAccess は、札の形・署名・アルゴリズムを確かめて中身を返す。**期限は見ない**（ログインの判定には verifyAccess を使う）
-func (a *App) parseSignedAccess(token string) (userID int64, jti string, exp int64, ok bool) {
+// parseSignedAccess は、札の形・署名・アルゴリズムを確かめて中身を返す。**期限は見ない**（ログインの判定には verifyAccess を使う）。
+// sid（作ったログインの札の行の番号）のない札・0 以下の札は、正しくない札（sid を入れる前の古い形。画面は取り直して続けられる）
+func (a *App) parseSignedAccess(token string) (userID, sid, exp int64, ok bool) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return 0, "", 0, false
+		return 0, 0, 0, false
 	}
 	// ヘッダーが HS256 かを確かめる（alg=none や HS384 は断る）
 	rawHeader, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return 0, "", 0, false
+		return 0, 0, 0, false
 	}
 	var header struct {
 		Alg string `json:"alg"`
 	}
 	if json.Unmarshal(rawHeader, &header) != nil || header.Alg != "HS256" {
-		return 0, "", 0, false
+		return 0, 0, 0, false
 	}
 	// 署名は、時間で差が出ない比較（hmac.Equal）で確かめる。
 	// 読むときは Strict（厳しく）にする：32 バイトの署名は 43 字になり、最後の 1 字の下 2 ビットは使われない。
@@ -615,30 +620,31 @@ func (a *App) parseSignedAccess(token string) (userID int64, jti string, exp int
 	// （ヘッダーと中身は、文字のまま署名に入っているので、1 字でもちがえば署名が合わない）
 	sig, err := base64.RawURLEncoding.Strict().DecodeString(parts[2])
 	if err != nil {
-		return 0, "", 0, false
+		return 0, 0, 0, false
 	}
 	mac := hmac.New(sha256.New, a.secret)
 	mac.Write([]byte(parts[0] + "." + parts[1]))
 	if !hmac.Equal(sig, mac.Sum(nil)) {
-		return 0, "", 0, false
+		return 0, 0, 0, false
 	}
 	rawClaims, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return 0, "", 0, false
+		return 0, 0, 0, false
 	}
 	var claims struct {
 		Sub string `json:"sub"`
 		Jti string `json:"jti"`
+		Sid int64  `json:"sid"`
 		Exp *int64 `json:"exp"`
 	}
-	if json.Unmarshal(rawClaims, &claims) != nil || claims.Exp == nil || claims.Jti == "" {
-		return 0, "", 0, false
+	if json.Unmarshal(rawClaims, &claims) != nil || claims.Exp == nil || claims.Jti == "" || claims.Sid <= 0 {
+		return 0, 0, 0, false
 	}
 	id, err := strconv.ParseInt(claims.Sub, 10, 64)
 	if err != nil || id <= 0 {
-		return 0, "", 0, false
+		return 0, 0, 0, false
 	}
-	return id, claims.Jti, *claims.Exp, true
+	return id, claims.Sid, *claims.Exp, true
 }
 
 // bearerToken は、Authorization ヘッダーから札を取り出す。なければ ok=false
@@ -660,18 +666,23 @@ func (a *App) authenticate(r *http.Request) (userJSON, bool, error) {
 	if !ok || tok == "" {
 		return userJSON{}, false, nil
 	}
-	id, jti, _, ok := a.verifyAccess(tok)
+	id, sid, ok := a.verifyAccess(tok)
 	if !ok {
 		return userJSON{}, false, nil
 	}
-	// ログアウト済みの札か
-	var one int
-	err := a.store.db.QueryRow("SELECT 1 FROM revoked_tokens WHERE jti = ?", jti).Scan(&one)
-	if err == nil {
+	// 作ったログインの札（refresh_tokens の行）が、まだあって取り消されていないか。
+	// ログアウト・全員ログアウト（戻し）・上限で消えた行から作った札は、ここで 401（4-1 の見直しの F5。
+	// 行の持ち主も比べる：ほかの人の行の番号を入れた札は、署名が正しくても通さない）
+	var revoked int
+	err := a.store.db.QueryRow("SELECT revoked FROM refresh_tokens WHERE id = ? AND user_id = ?", sid, id).Scan(&revoked)
+	if errors.Is(err, sql.ErrNoRows) {
 		return userJSON{}, false, nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	if err != nil {
 		return userJSON{}, false, err
+	}
+	if revoked != 0 {
+		return userJSON{}, false, nil
 	}
 	// 札の持ち主がいなくなっていないか
 	user, found, err := a.loadUser(id)
@@ -773,12 +784,12 @@ func (a *App) refresh(w http.ResponseWriter, r *http.Request) {
 		unauthorized()
 		return
 	}
-	var userID int64
+	var sid, userID int64
 	var revoked int
 	var expires string
 	err := a.store.db.QueryRow(
-		"SELECT user_id, revoked, expires_at FROM refresh_tokens WHERE token_hash = ?", sha256Hex(token)).
-		Scan(&userID, &revoked, &expires)
+		"SELECT id, user_id, revoked, expires_at FROM refresh_tokens WHERE token_hash = ?", sha256Hex(token)).
+		Scan(&sid, &userID, &revoked, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		unauthorized()
 		return
@@ -803,7 +814,7 @@ func (a *App) refresh(w http.ResponseWriter, r *http.Request) {
 		unauthorized()
 		return
 	}
-	access, err := a.signAccess(userID)
+	access, err := a.signAccess(userID, sid)
 	if err != nil {
 		serverError(w, "札の発行に失敗", err)
 		return
@@ -823,14 +834,12 @@ func (a *App) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// 有効なアクセストークンがついていれば、その札も使えなくする。
+	// 有効なアクセストークンがついていれば、それを作ったログインの札（sid の行）も使えなくする。
+	// そのログインから作ったアクセストークンは、取り直した分も全部 401 になる（行は増やさない。4-1 の見直しの F5）。
 	// 切れている・細工されている札は、ここでは無視して通す
 	if tok, has := bearerToken(r); has {
-		if _, jti, exp, valid := a.verifyAccess(tok); valid {
-			_, err := a.store.db.Exec(
-				"INSERT OR IGNORE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)",
-				jti, formatTS(time.Unix(exp, 0)))
-			if err != nil {
+		if userID, sid, valid := a.verifyAccess(tok); valid {
+			if _, err := a.store.db.Exec("UPDATE refresh_tokens SET revoked = 1 WHERE id = ? AND user_id = ?", sid, userID); err != nil {
 				serverError(w, "アクセストークンの無効化に失敗", err)
 				return
 			}

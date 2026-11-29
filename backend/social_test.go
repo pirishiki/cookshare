@@ -222,10 +222,13 @@ func TestSocial_CM11_CleanupKeepsKeys(t *testing.T) {
 	if got, want := s.rows(t), "コメント 1・番号札 2・write_log 0"; got != want {
 		t.Errorf("%s、期待 %s", got, want)
 	}
-	if got := asInt(okMap(t, s.comment(s.w.access, s.r, s.text("ちがう本文"), kept), 200)["id"]); got != id {
+	// 400 日後の掃除で、期限切れのログインの札の行も消える（そのログインから作ったアクセストークンは 401。4-1 の見直しの F5）ので、
+	// ログインし直してから、同じ番号札を送る
+	w := s.loginSession(t, s.w)
+	if got := asInt(okMap(t, s.comment(w.access, s.r, s.text("ちがう本文"), kept), 200)["id"]); got != id {
 		t.Errorf("同じ番号札の id = %d、期待 %d", got, id)
 	}
-	assertErr(t, s.comment(s.w.access, s.r, s.text("ちがう本文"), gone), 404, "not_found")
+	assertErr(t, s.comment(w.access, s.r, s.text("ちがう本文"), gone), 404, "not_found")
 }
 
 // CM12：前後の空白は取る・途中の改行は保つ・500 字ちょうど（絵文字も 1 字）は通る・501 字は 400・本文の形ごとの文言

@@ -137,6 +137,14 @@ func seedRange(t *testing.T, e *testEnv, follower int64, ids []int64, at string)
 type flUserRow struct {
 	id                                                    int64
 	email, hash, username, lower, display, createdAtValue string
+	// tokens は、その人のログインの札の行（アクセストークンは作ったログインの札の行を見るので、戻すときに一緒に戻す。
+	// 4-1 の見直しの F5 で、札の確認が refresh_tokens の行を見るようになった）
+	tokens []flTokenRow
+}
+
+type flTokenRow struct {
+	id, revoked     int64
+	hash, expiresAt string
 }
 
 func (e *flEnv) userRow(t *testing.T, id int64) flUserRow {
@@ -147,6 +155,21 @@ func (e *flEnv) userRow(t *testing.T, id int64) flUserRow {
 	if err != nil {
 		t.Fatalf("利用者 %d を読めない: %v", id, err)
 	}
+	rows, err := e.store.DB().Query("SELECT id, token_hash, revoked, expires_at FROM refresh_tokens WHERE user_id = ?", id)
+	if err != nil {
+		t.Fatalf("利用者 %d の札を読めない: %v", id, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r flTokenRow
+		if err := rows.Scan(&r.id, &r.hash, &r.revoked, &r.expiresAt); err != nil {
+			t.Fatalf("利用者 %d の札を読めない: %v", id, err)
+		}
+		u.tokens = append(u.tokens, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("利用者 %d の札を読めない: %v", id, err)
+	}
 	return u
 }
 
@@ -156,11 +179,16 @@ func (e *flEnv) dropUser(t *testing.T, id int64) {
 	e.exec(t, "DELETE FROM users WHERE id = ?", id)
 }
 
-// reviveUser は、消した利用者を同じ番号・同じ中身で戻す（札は番号で人を引くので、また使える）
+// reviveUser は、消した利用者を同じ番号・同じ中身で戻す。ログインの札の行も同じ番号で戻す（アクセストークンは、
+// 人の番号と、作ったログインの札の行の番号で引くので、また使える）
 func (e *flEnv) reviveUser(t *testing.T, u flUserRow) {
 	t.Helper()
 	e.exec(t, "INSERT OR IGNORE INTO users (id, email, password_hash, username, username_lower, display_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
 		u.id, u.email, u.hash, u.username, u.lower, u.display, u.createdAtValue)
+	for _, r := range u.tokens {
+		e.exec(t, "INSERT OR IGNORE INTO refresh_tokens (id, user_id, token_hash, revoked, expires_at) VALUES (?, ?, ?, ?, ?)",
+			r.id, u.id, r.hash, r.revoked, r.expiresAt)
+	}
 }
 
 func flNoBody(t *testing.T, rec *httptest.ResponseRecorder) {

@@ -37,7 +37,7 @@ func TestCooks_Detail_BadTokenIs401(t *testing.T) {
 // 詳細：札の確認中の DB の失敗は 500（401・未ログインの 200 にしない）
 func TestCooks_Detail_TokenCheckDBFailureIs500(t *testing.T) {
 	e := newCkEnv(t)
-	e.exec(t, "ALTER TABLE revoked_tokens RENAME TO revoked_tokens_x")
+	e.exec(t, "ALTER TABLE refresh_tokens RENAME TO refresh_tokens_x") // 札の確認が読む表（4-1 の見直しの F5 で revoked_tokens から変わった）
 	assertErr(t, e.call("GET", e.detailURL(), nil, e.o.access), 500, "server_error")
 	okMap(t, e.call("GET", e.detailURL(), nil, ""), 200) // 札なしは、札の表を読まないので 200
 }

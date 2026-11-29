@@ -787,9 +787,10 @@ func TestO01_Logout(t *testing.T) {
 	e.assertUnauthorized(t, s.access)
 	// 同じリフレッシュトークンでの取り直しも 401
 	assertErr(t, e.refresh(s.refresh), 401, "unauthorized")
-	// DB：jti が記録され、リフレッシュトークンは使えない状態
-	if got := e.count(t, "SELECT COUNT(*) FROM revoked_tokens WHERE jti = ?", jti); got != 1 {
-		t.Errorf("revoked_tokens に jti がない")
+	// DB：ログアウトで行は作らない（アクセストークンは、作ったログインの札の行を取り消して使えなくする。4-1 の見直しの F5）。
+	// リフレッシュトークンは使えない状態
+	if got := e.count(t, "SELECT COUNT(*) FROM revoked_tokens"); got != 0 {
+		t.Errorf("revoked_tokens に %d 行できた（ログアウトで行を作らない）", got)
 	}
 	if got := e.count(t, "SELECT COUNT(*) FROM refresh_tokens WHERE token_hash = ? AND revoked = 0", sha256hex(s.refresh)); got != 0 {
 		t.Errorf("ログアウトしたのにリフレッシュトークンが revoked=0 のまま")

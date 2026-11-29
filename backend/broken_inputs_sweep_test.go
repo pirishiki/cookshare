@@ -1225,14 +1225,15 @@ func TestBrokenSweep_LogoutRefreshTokenForms(t *testing.T) {
 		}
 		assertErr(t, c.call("POST", "/api/auth/refresh", body, ""), 401, "unauthorized")
 	}
-	// A が、有効なアクセストークンを付けて、使えない札で logout：204。A のアクセストークンは使えなくなる（決まり）が、
-	// A の取り直しの札・ほかの人（B）の札は巻き込まれない
+	// A が、有効なアクセストークンを付けて、使えない札で logout：204。A のアクセストークンを作ったログイン（端末）が終わる
+	// （決まり。4-1 の見直しの F5 で、ログアウトは「そのログインの札の行を取り消す」になった）ので、同じログインの
+	// 取り直しの札も 401。ほかの人（B）の札は巻き込まれない
 	if rec := c.call("POST", "/api/auth/logout", `{"refreshToken":1e999}`, c.a.access); rec.Code != 204 {
 		t.Errorf("A のアクセストークンつきの logout が %d（204 のはず）", rec.Code)
 	}
 	c.assertUnauthorized(t, c.a.access)
-	if rec := c.refresh(c.a.refresh); rec.Code != 200 {
-		t.Errorf("使えない札の logout で、A 本人の取り直しの札まで失効した（%d。200 のはず）", rec.Code)
+	if rec := c.refresh(c.a.refresh); rec.Code != 401 {
+		t.Errorf("A のアクセストークンつきの logout のあと、同じログインの取り直しの札がまだ使える（%d。401 のはず）", rec.Code)
 	}
 	// ほかの人（B）の札が、生きている
 	c.assertMeOK(t, c.b.access, c.b.id)
