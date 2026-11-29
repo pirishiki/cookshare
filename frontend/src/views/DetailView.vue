@@ -23,8 +23,8 @@ import { createPhotoLedger } from '../photoLedger'
 import { createPhotoRetry } from '../photoRetry'
 import { freshSignalIds } from '../listSignal'
 import { createMineToggle, refreshable, toggleStamp, type MineToggle as MineToggleState } from '../mineToggle'
-import { useChangeReread } from '../changeLedger'
-import { famFromDetail, screenKeys, type Fam } from '../changeKeys'
+import { emitChange, outcomeOf, useChangeReread, write } from '../changeLedger'
+import { famFromDetail, roadKeys, screenKeys, type Fam } from '../changeKeys'
 import { KIND_REVENGE_MARK, kindOf } from '../tipText'
 import { COOK_REASONS } from '../cookStore'
 import { DETAIL_MINE_UNSURE, REASON_NAMES, lastLine } from '../cookText'
@@ -475,14 +475,20 @@ async function remove() {
   const myLoad = loadId
   const same = () => alive && myLoad === loadId
   const seq0 = cs.session.state.logoutSeq // 押した時点の明示のログアウトの通し番号（ログアウトを押したあとの窓の札切れを、本物の札切れと見分ける）
-  // 一覧への合図に付ける番号（子の数が変わったかもしれないレシピ＝消したレシピの親）。押した時点の詳細で決める。
-  // 親が削除済みなら付けない（一覧に出ないため。screen-design-arrange.md 9 節の「合図の番号」）
+  // 台帳の道（押した時点の詳細の家族の位置）。一覧への合図の番号（子の数が変わったかもしれない親）は、親が削除済みなら付けない
+  // （一覧に出ないため。screen-design-arrange.md 9 節の「合図の番号」）ので、そのときは親を外す（削除済みの親を映す画面もない）
   const a = arrange.value
-  const changedIds = a && a.parentRecipeId !== null && !a.parentDeleted ? [a.parentRecipeId] : []
+  const fam = famOf(r)
+  const road = { road: 'deleteRecipe', recipe: a?.parentDeleted ? { ...fam, parent: null } : fam } as const
+  // 台帳の合図（一覧・親と元の詳細・子の詳細のアレンジ元・家系図・マイ記録）。削除の合図（announceGone）と同じ瞬間に出す
+  // （一覧が 2 つの合図をまとめて受け、読み進めた分から消えた行を外すため。前の notifyList と同じ順。2026-11-30、一覧のテスト 43 件で分かった）。
+  // この画面がまだあるなら、この画面は合図を受けない（このあと一覧へ移る）。emitChange を呼んでよい所（src/change-ledger-static.test.ts）
+  const owner = () => (same() ? reader.token : null)
+  const signal = (outcome: 'changed' | 'unsure', e?: unknown) => emitChange(cs, roadKeys(road), outcome, e, owner())
   try {
-    await cs.session.call('DELETE', `/api/recipes/${r.id}`, { auth: true })
-    // 消えたので、一覧が開いていても古くならないよう、読み直させる
-    cs.notifyList(changedIds)
+    // 台帳を通して送る（合図は上の signal で出す＝manual）
+    await write(cs, road, 'DELETE', `/api/recipes/${r.id}`, { auth: true }, owner, 'manual')
+    signal('changed')
     announceGone(r.id)
     if (same()) {
       cs.flash.show('削除しました', 'done', { navigating: true })
@@ -491,6 +497,8 @@ async function remove() {
       cs.flash.show('削除しました', 'done') // いま開いている画面の上に出す（引き戻さない）
     }
   } catch (e) {
+    // 結果が分からない（済んでいたかもしれない）：台帳の合図（一覧の読み直し。時間切れなら 5 秒・15 秒にも）。確かな失敗・札切れは出さない
+    if (outcomeOf({ ok: false, error: e }) === 'unsure') signal('unsure', e)
     if (e instanceof SessionExpiredError) {
       if (inLogoutWindow(seq0, cs.session.state)) {
         // ログアウトを押したあとの窓（まだだれもログインし直していない）に届いた札切れ：ログイン画面へ動かさず、一言も出さない（削除は送られていない。人は、ログアウトしたと分かっている）
@@ -499,7 +507,7 @@ async function remove() {
       else cs.flash.show('もう一度ログインしてください', 'notice')
     } else if (e instanceof ApiError && e.status === 404) {
       // 別のタブで先に削除されていた：削除が成功したときと同じ扱い
-      cs.notifyList(changedIds)
+      signal('changed')
       announceGone(r.id)
       if (same()) {
         cs.flash.show('すでに削除されています', 'notice', { navigating: true })
@@ -512,8 +520,7 @@ async function remove() {
       if (e instanceof ApiError && e.status === 403) cs.flash.show(`「${r.title}」は削除できません`, 'error') // 何度やっても失敗するので「もう一度」とは言わない
       else if (isUncertain(e)) {
         // 通信切れ・時間切れ・5xx・読めない返事（サーバーが断ったと確かでないもの全部）：サーバーでは削除が済んでいて、返事だけが消えたことがある。「失敗しました」とは言わず、
-        // いまの一覧を読み直させて（済んでいたなら一覧から消える）、一覧で確かめてもらう。時間切れなら少しあとにも読み直す
-        cs.rereadListAfter(e, changedIds)
+        // 一覧で確かめてもらう（一覧の読み直しは台帳が頼んだ。済んでいたなら一覧から消える。時間切れなら少しあとにも）
         cs.flash.show(`「${r.title}」は削除できたか確かめられませんでした。一覧で確かめてください`, 'error')
       } else cs.flash.show(`「${r.title}」の削除に失敗しました。もう一度お試しください`, 'error')
     } else if (e instanceof ApiError && e.status === 403) {
@@ -522,9 +529,7 @@ async function remove() {
     } else if (isUncertain(e)) {
       // 通信切れ・時間切れ・5xx・読めない返事（サーバーが断ったと確かでないもの全部。U11）：削除が済んでいて返事だけが消えたことがあるので、
       // 「できませんでした」と言い切らない。レシピは詳細に残し、もう一度「削除する」を押せる（済んでいれば 404 で「すでに削除されています」）
-      banner.value = DELETE_UNSURE
-      // 済んでいたなら一覧から消えるよう、一覧にも読み直させる（時間切れなら少しあとにも）
-      cs.rereadListAfter(e, changedIds)
+      banner.value = DELETE_UNSURE // 済んでいたなら一覧から消えるよう、一覧の読み直しは台帳が頼んだ（時間切れなら少しあとにも）
     } else {
       // サーバーが断ったと確かな失敗（403 以外の 4xx）：レシピは詳細に残し、もう一度「削除する」を押せる
       banner.value = '削除できませんでした。もう一度お試しください'

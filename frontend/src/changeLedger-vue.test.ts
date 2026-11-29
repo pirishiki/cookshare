@@ -101,6 +101,22 @@ describe('write：返事の結果で合図を出し、返事・エラーはそ�
     expect(cs.changes.n).toBe(now)
     expect(timers).toHaveLength(later)
   })
+  it.each([
+    ['成功', undefined],
+    ['404', new ApiError(404, 'not_found', '', {}, null)],
+    ['通信切れ', new NetworkError()],
+  ] as const)('手動の印（manual）：%s でも合図を出さない（呼ぶ側が emitChange で出す）。返事・エラーはそのまま', async (_n, e) => {
+    const { cs, timers } = fakeCs()
+    if (e === undefined) cs.session.call.mockResolvedValue({ status: 204, data: null })
+    else cs.session.call.mockRejectedValue(e)
+    const p = write(cs, road, 'DELETE', '/x', {}, undefined, 'manual')
+    if (e === undefined) await expect(p).resolves.toEqual({ status: 204, data: null })
+    else await expect(p).rejects.toBe(e)
+    expect(cs.changes.n).toBe(0)
+    expect(cs.notifyList).not.toHaveBeenCalled()
+    expect(cs.rereadListAfter).not.toHaveBeenCalled()
+    expect(timers).toEqual([])
+  })
   it('当てた読み手は、返事が届いた時点で決める（送ったときではない）', async () => {
     const { cs } = fakeCs()
     let resolve!: (v: unknown) => void

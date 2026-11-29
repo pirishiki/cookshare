@@ -37,6 +37,8 @@ export function ledgerProblems(src: string, file: string): { problems: Problem[]
     if (ts.isCallExpression(n) && !inLedger) {
       const name = calleeName(n.expression)
       if (name === 'notifyList' || name === 'rereadListAfter' || name === 'emitChange') problems.push({ file, line: lineOf(n), what: `${name} を直接呼んでいる` })
+      // 手動の合図で送る write（7 つ目の引数）。合図を出し忘れても止まらないので、許した所だけ
+      if (name === 'write' && n.arguments.length >= 7) problems.push({ file, line: lineOf(n), what: 'write を手動の合図で呼んでいる' })
     }
     // road: '名前'
     if (ts.isPropertyAssignment(n) && nameOf(n.name) === 'road' && ts.isStringLiteralLike(n.initializer)) roads.push(n.initializer.text)
@@ -71,6 +73,7 @@ describe('ledgerProblems の部品（悪い例で止まる・良い例は通る�
     ['一覧の合図を直接', 'cs.notifyList([1])', 'notifyList を直接呼んでいる'],
     ['遅れた読み直しを直接', 'cs.rereadListAfter(e)', 'rereadListAfter を直接呼んでいる'],
     ['台帳の合図を直接', "emitChange(cs, ['x'], 'changed')", 'emitChange を直接呼んでいる'],
+    ['手動の合図で送る', "await write(cs, road, 'DELETE', p, {}, owner, 'manual')", 'write を手動の合図で呼んでいる'],
   ])('%s', (_n, src, want) => {
     expect(whats(src).join('／')).toContain(want)
   })
@@ -108,16 +111,20 @@ function sourceFiles(): string[] {
 // 移す前の一覧（手順 5 で道を台帳へ移すたびに消し、最後は空にする。docs/change-ledger.md の 3 節の「送る所」）。
 // 行の番号は書かない（行が増えるとずれる）。ファイルごとの数で縛る
 const NOT_YET: Record<string, number> = {
-  'components/CommentsSection.vue': 2,
-  'components/PhotoSection.vue': 5,
-  'views/DetailView.vue': 5,
 }
 // まだ本体で使っていない道の名前（移したら消す。最後は空）
-const NOT_YET_ROADS: string[] = ['deleteRecipe', 'putPhoto', 'deletePhoto', 'postComment', 'deleteComment']
+const NOT_YET_ROADS: string[] = []
 // write の外で emitChange を呼んでよい所（ファイル → [数, 理由]）。docs/change-ledger.md の 5.1 節
 const EMIT_ALLOWED: Record<string, [number, string]> = {
   'views/EditView.vue': [1, '409 で「先に保存された内容が自分の送った内容と同じ」＝前の送信が保存されていた。write から見ると変わっていないので、成功と同じ合図を出す'],
   'views/NewView.vue': [1, 'アレンジの親の家族の位置が分からないまま送って成功したとき、できた子の元の番号で、元の「家系図（N 件）」と家系図に合図を足す'],
+  'views/DetailView.vue': [1, '削除は、台帳の合図を削除の合図（announceGone）と同じ瞬間に出す（一覧が 2 つをまとめて受け、読み進めた分から消えた行を外すため）'],
+  'components/PhotoSection.vue': [2, '写真の合図を出す返事の決まりは photo-design.md の 5.4 節の表（2xx なのに読めない・札切れの窓も出す）で、write の返事の分け方とちがう。もう 1 つはレシピが消えていたときの一覧の合図だけ'],
+}
+// 手動の合図で送ってよい所（ファイル → [数, 理由]）。write は送るだけで、合図は同じファイルの emitChange が出す
+const MANUAL_ALLOWED: Record<string, [number, string]> = {
+  'views/DetailView.vue': [1, '削除：合図を削除の合図と同じ瞬間に出す（EMIT_ALLOWED と同じ理由）'],
+  'components/PhotoSection.vue': [2, '写真を付ける・消す：合図は photo-design.md の 5.4 節の表で出す（EMIT_ALLOWED と同じ理由）'],
 }
 // 台帳の外で呼んでよい所（ファイル → 理由）。session.ts は通信の部品そのもの、createCookShare.ts は notifyList・rereadListAfter の本体
 const ALLOWED_FILES: Record<string, string> = {
@@ -136,17 +143,22 @@ describe('実物：変える道は台帳を通る', () => {
   it('台帳を通らない所は、移す前の一覧とちょうど同じ（許した所を除く）', () => {
     const counts: Record<string, number> = {}
     const emits: Record<string, number> = {}
+    const manuals: Record<string, number> = {}
     for (const { f, problems } of results) {
       if (ALLOWED_FILES[f] !== undefined) continue
-      // emitChange は、許した所でちょうどの数だけ数えから外す（ほかの問題は外さない）
+      // emitChange・手動の write は、許した所でちょうどの数だけ数えから外す（ほかの問題は外さない）
       const e = problems.filter((p) => p.what === 'emitChange を直接呼んでいる').length
+      const m = problems.filter((p) => p.what === 'write を手動の合図で呼んでいる').length
       if (e > 0) emits[f] = e
-      const rest = problems.length - (EMIT_ALLOWED[f] !== undefined ? e : 0)
+      if (m > 0) manuals[f] = m
+      const rest = problems.length - (EMIT_ALLOWED[f] !== undefined ? e : 0) - (MANUAL_ALLOWED[f] !== undefined ? m : 0)
       if (rest > 0) counts[f] = rest
     }
     expect(counts).toEqual(NOT_YET)
-    expect(emits, 'emitChange を呼ぶ所と数は、許した一覧とちょうど同じ').toEqual(Object.fromEntries(Object.entries(EMIT_ALLOWED).map(([f, [n]]) => [f, n])))
-    for (const [f, [, why]] of Object.entries(EMIT_ALLOWED)) expect(why.length, `${f} の理由`).toBeGreaterThan(10)
+    const numbers = (o: Record<string, [number, string]>) => Object.fromEntries(Object.entries(o).map(([f, [n]]) => [f, n]))
+    expect(emits, 'emitChange を呼ぶ所と数は、許した一覧とちょうど同じ').toEqual(numbers(EMIT_ALLOWED))
+    expect(manuals, '手動の write の所と数は、許した一覧とちょうど同じ').toEqual(numbers(MANUAL_ALLOWED))
+    for (const [f, [, why]] of [...Object.entries(EMIT_ALLOWED), ...Object.entries(MANUAL_ALLOWED)]) expect(why.length, `${f} の理由`).toBeGreaterThan(10)
   })
   it('道の名前は、どれも本体で使う（移す前の道は、移したら NOT_YET_ROADS から消す）', () => {
     const used = new Set(results.flatMap((r) => r.roads))

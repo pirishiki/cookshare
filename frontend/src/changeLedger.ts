@@ -174,7 +174,9 @@ export function emitChange(cs: CookShare, keys: readonly string[], outcome: Chan
 /**
  * 変える道を送る（cs.session.call を直接呼ばない。src/change-ledger-static.test.ts が止める）。
  * 返事の結果で合図を出し（outcomeOf）、返事・エラーはそのまま返す（画面の扱いは今までどおり呼ぶ側）。
- * appliedBy：返事が届いた時点で、その結果を自分の表示に当てる読み手の札（useChangeReread の token）を返す。離れていれば null
+ * appliedBy：返事が届いた時点で、その結果を自分の表示に当てる読み手の札（useChangeReread の token）を返す。離れていれば null。
+ * manual：合図を出さず、送るだけ（呼ぶ側が emitChange で出す）。合図の時点・中身を画面の決まりで決める道（削除＝削除の合図と同じ瞬間に出す・
+ * 写真＝photo-design.md の 5.4 節の表）だけが使う。使ってよい所は src/change-ledger-static.test.ts の MANUAL_ALLOWED
  */
 export async function write<T = unknown>(
   cs: CookShare,
@@ -183,16 +185,17 @@ export async function write<T = unknown>(
   path: string,
   opts: CallOptions = {},
   appliedBy?: () => object | null,
+  manual?: 'manual',
 ): Promise<{ status: number; data: T }> {
   const keys = roadKeys(road)
   let res: { status: number; data: T }
   try {
     res = await cs.session.call<T>(method, path, opts)
   } catch (e) {
-    emitChange(cs, keys, outcomeOf({ ok: false, error: e }), e, appliedBy?.() ?? null)
+    if (manual === undefined) emitChange(cs, keys, outcomeOf({ ok: false, error: e }), e, appliedBy?.() ?? null)
     throw e
   }
-  emitChange(cs, keys, 'changed', undefined, appliedBy?.() ?? null)
+  if (manual === undefined) emitChange(cs, keys, 'changed', undefined, appliedBy?.() ?? null)
   return res
 }
 

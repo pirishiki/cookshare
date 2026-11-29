@@ -7,7 +7,8 @@ import { useCookShare } from '../context'
 import { ApiError, SessionExpiredError } from '../session'
 import { isUncertain } from '../saveError'
 import { judgeExpiry, loggedOutSince } from '../tipsLoadGuard'
-import { raiseSignal } from '../listSignal'
+import { emitChange, write } from '../changeLedger'
+import { LIST_KEY, roadKeys } from '../changeKeys'
 import { focusAfter, focusQuietly, takeFocusTicket, type FocusTicket } from '../focus'
 import {
   PHOTO_ADDED, PHOTO_DELETE_QUESTION, PHOTO_DELETE_UNSURE, PHOTO_NOT_AUTHOR, PHOTO_PUT_LOGIN, PHOTO_PUT_UNSURE, PHOTO_RECIPE_GONE, PREPARE_FAILED,
@@ -140,10 +141,11 @@ function cancel() {
 // ---- 返事の共通の扱い ----
 /** 「写真が変わったかもしれない」の合図（5.4）。e を渡すと結果が分からないとき（写真は 5 秒・15 秒にも確かめる。一覧は時間切れのときだけ） */
 function signalChanged(id: number, e?: unknown) {
-  raiseSignal(cs.photoSignal, [id])
-  // 一覧の合図には番号を付けない：番号は「子の数が変わった」の意味で、アレンジが多い順に「並びが変わりました」が出てしまう
-  if (e === undefined) cs.notifyList()
-  else cs.rereadListAfter(e, [], [id])
+  // 台帳を通して出す（docs/change-ledger.md の 3 節 putPhoto・deletePhoto・7 節の写真）。中身は前と同じ：写真の合図（すぐ）と一覧の合図
+  // （分からないときは rereadListAfter で、写真の合図を 5 秒・15 秒にも出し直す）。一覧の合図には番号を付けない：番号は「子の数が変わった」の意味で、
+  // アレンジが多い順に「並びが変わりました」が出てしまう。出す返事の決まりは photo-design.md の 5.4 節の表（2xx なのに読めない・札切れの窓も出す）
+  // なので、write の返事の分け方には任せない（write は manual。emitChange を呼んでよい所＝src/change-ledger-static.test.ts）
+  emitChange(cs, roadKeys({ road: 'putPhoto', id }), e === undefined ? 'changed' : 'unsure', e)
 }
 
 /** 押した時点の控え。返事が届いたとき、いまの値と比べる */
@@ -167,7 +169,7 @@ type Request = ReturnType<typeof takeRequest>
 function recipeGone(req: Request, leftText: string) {
   if (!req.userChanged()) cs.flash.show(alive ? PHOTO_RECIPE_GONE : leftText, 'notice')
   req.announceGone()
-  cs.notifyList()
+  emitChange(cs, [LIST_KEY], 'changed') // 一覧の合図だけ（前の notifyList と同じ。写真の合図は出さない）
 }
 
 // ---- 付ける・替える ----
@@ -181,12 +183,16 @@ async function send() {
   const form = new FormData()
   form.append('file', photo.blob, photo.blob.type === 'image/png' ? 'photo.png' : 'photo.jpg')
   try {
-    const res = await cs.session.call<{ photo?: unknown }>('PUT', `/api/recipes/${req.id}/photo`, {
-      auth: true,
-      body: form,
-      headers: { 'Idempotency-Key': photo.key },
-      timeoutMs: PUT_TIMEOUT_MS,
-    })
+    // 台帳を通して送る（合図は signalChanged で出す＝manual）
+    const res = await write<{ photo?: unknown }>(
+      cs,
+      { road: 'putPhoto', id: req.id },
+      'PUT',
+      `/api/recipes/${req.id}/photo`,
+      { auth: true, body: form, headers: { 'Idempotency-Key': photo.key }, timeoutMs: PUT_TIMEOUT_MS },
+      undefined,
+      'manual',
+    )
     const saved = validPhoto(res.data?.photo)
     if (!saved) {
       // 2xx なのに写真の形がおかしい（PU2）：付いたかもしれない
@@ -278,7 +284,8 @@ async function remove() {
   state.value = 'deleting'
   band.value = ''
   try {
-    const res = await cs.session.call('DELETE', `/api/recipes/${req.id}/photo`, { auth: true })
+    // 台帳を通して送る（合図は signalChanged で出す＝manual）
+    const res = await write(cs, { road: 'deletePhoto', id: req.id }, 'DELETE', `/api/recipes/${req.id}/photo`, { auth: true }, undefined, 'manual')
     if (res.status !== 204) {
       // 204 でない 2xx は、このサーバーの返事ではないかもしれない（PD5）
       if (req.userChanged()) signalChanged(req.id, null)

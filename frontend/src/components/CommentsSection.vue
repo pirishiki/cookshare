@@ -19,6 +19,7 @@ import { applyCommentPlan, type CommentExecResult } from '../commentExec'
 import { announceCommentDeleted, commentDeleted, commentDeleting, commentInflights, type CommentDone, type CommentInflight } from '../commentInflight'
 import { PENDING_NOT_STORED } from '../draft'
 import UserText from './UserText.vue'
+import { write } from '../changeLedger'
 import {
   COMMENTS_HEADING,
   COMMENTS_EMPTY,
@@ -477,7 +478,12 @@ async function submit() {
     if (sendingRec === rec) setSending(null)
   }
   try {
-    const { data } = await cs.session.call('POST', `/api/recipes/${rid}/comments`, { auth: true, body: { body: c.value }, headers: { 'Idempotency-Key': sentKey } })
+    // 台帳を通して送る（docs/change-ledger.md の 3 節 postComment。鍵はないので合図は出ない。戻った画面は commentInflight.ts が引き継ぐ＝LG6）
+    const { data } = await write<{ comment?: unknown }>(cs, { road: 'postComment', id: rid }, 'POST', `/api/recipes/${rid}/comments`, {
+      auth: true,
+      body: { body: c.value },
+      headers: { 'Idempotency-Key': sentKey },
+    })
     let row: Row
     try {
       row = readRow(data)
@@ -600,7 +606,8 @@ async function removeComment(r: Row) {
     focusAfter(focusTicket, next ? rowEl(next.id) : headingEl.value)
   }
   try {
-    await cs.session.call('DELETE', `/api/comments/${id}`, { auth: true })
+    // 台帳を通して送る（3 節 deleteComment。鍵はないので合図は出ない。消えた合図は announceCommentDeleted のまま＝LG6）
+    await write(cs, { road: 'deleteComment', id: rid }, 'DELETE', `/api/comments/${id}`, { auth: true })
     await gone()
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) {
