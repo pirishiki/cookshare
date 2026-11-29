@@ -133,11 +133,15 @@ func hookNamesInSource(t *testing.T) (names map[string]bool, unreadable []string
 // cgTableTypes は、呼ぶ人が途中で消えるテストの表の行の型（2 つ目の値が差しこみ口の名前）。caller_gone_test.go の cgSpot・follow_test.go の FL11 の spot
 var cgTableTypes = map[string]bool{"cgSpot": true, "spot": true}
 
+// cgHookListVars は、差しこみ口の名前の並び（文字の値か文字の定数の []string）として読む変数の名前。
+// ログイン（cgLoginHooks）と、前確認の前（cgPrecheckHooks。4-1 の見直しの F4）
+var cgHookListVars = map[string]bool{"cgLoginHooks": true, "cgPrecheckHooks": true}
+
 // coveredHooksIn は、テストのファイルが本当に差しこみ口として使う名前だけを集める（再レビュー 3 回目の指摘 2・G25：ファイルの中のどこかの
 // 文字の値と比べると、JSON のキーなど別の所の同じ字で偽の合格になったため）。読むのは次の 3 つだけ：
 //   - 表の行（[]cgSpot{…}・[]spot{…}）の 2 つ目の値（文字の値か、同じパッケージの文字の定数）
 //   - op == "…" の比べ（呼ぶ人が途中で消えるテストの関数〔cgHookFuncPrefixes〕の中の、差しこみ口の関数の中の書き方）
-//   - 変数 cgLoginHooks の値
+//   - 変数 cgLoginHooks・cgPrecheckHooks の値（cgHookListVars。テストが表の代わりに名前の並びを回すもの）
 func coveredHooksIn(t *testing.T, files []string) map[string]bool {
 	t.Helper()
 	read := func(f string) string {
@@ -307,7 +311,7 @@ func cgHooksFromSources(srcs map[string]string, constSrcs []string) (map[string]
 				}
 			case *ast.ValueSpec:
 				for i, nm := range v.Names {
-					if nm.Name != "cgLoginHooks" || i >= len(v.Values) {
+					if !cgHookListVars[nm.Name] || i >= len(v.Values) {
 						continue
 					}
 					if cl, ok := v.Values[i].(*ast.CompositeLit); ok {
@@ -335,12 +339,13 @@ func TestCallerGone_HookReaderBadExamples(t *testing.T) {
 	// 良い例：表の行（文字・定数）・呼ぶ人が途中で消えるテストの差しこみ口の中の op ==（文字・定数）・cgLoginHooks（文字・定数）は数える
 	good, p := read(`var rows = []cgSpot{{"名", "aaa", 1}, {"名", hookC, 1}}
 var cgLoginHooks = []string{"lg", hookL}
+var cgPrecheckHooks = []string{"pre"}
 func TestCallerGone_X(a *App) { a.beforeTxHook = func(op string) { if op == "bbb" || op == hookD {} } }
 func TestFollow_FL11_X(a *App) { a.beforeTxHook = func(op string) { if op == "eee" {} } }`)
-	if len(p) != 0 || len(good) != 7 {
+	if len(p) != 0 || len(good) != 8 {
 		t.Errorf("良い例：%v・%v", good, p)
 	}
-	for _, w := range []string{"aaa", "cee", "bbb", "dee", "eee", "lg", "lc"} {
+	for _, w := range []string{"aaa", "cee", "bbb", "dee", "eee", "lg", "lc", "pre"} {
 		if !good[w] {
 			t.Errorf("良い例：%q を数えない（%v）", w, good)
 		}
@@ -356,6 +361,7 @@ func TestFollow_FL11_X(a *App) { a.beforeTxHook = func(op string) { if op == "ee
 		"名前のちがう手伝いの関数の差しこみ口は数えない": {`func helperX(a *App) { a.beforeTxHook = func(op string) { if op == "helper" {} } }`, "helper", ""},
 		"関数の外の差しこみ口は数えない":         {`var h = func(a *App) { a.beforeTxHook = func(op string) { if op == "outer" {} } }`, "outer", ""},
 		"型の名前がちがう表は数えない":          {`var rows = []other{{"名", "zzz", 1}}`, "zzz", ""},
+		"一覧にない名前の変数の並びは数えない":      {`var otherHooks = []string{"nnn"}`, "nnn", ""},
 		"キー付きの行は読めない形で止まる":        {`var rows = []cgSpot{{name: "名", hook: "kkk"}}`, "kkk", "キー付き"},
 		"行が複合リテラルでないと止まる":         {`var rows = []cgSpot{mk()}`, "", "読めない形"},
 		"名前が文字でも定数でもないと止まる":       {`var rows = []cgSpot{{"名", f(), 1}}`, "", "文字の値でも文字の定数でもない"},
@@ -375,9 +381,10 @@ func TestCallerGone_EveryHookIsCovered(t *testing.T) {
 	if len(unreadable) > 0 {
 		t.Fatalf("runBeforeTxHook の引数を読めない形がある（文字の値か k.op・k.op + \"…\" にする）：%v", unreadable)
 	}
-	// 数はちょうど（差しこみ口を足し引きしたら、ここも直す。今は 21 か所の呼び出しから 25 の名前：k.op の形の 2 か所が 3 つずつに広がる）
-	if len(hooks) != 25 {
-		t.Errorf("差しこみ口の名前が %d 個（期待 25）：%v", len(hooks), cgSortedNames(hooks))
+	// 数はちょうど（差しこみ口を足し引きしたら、ここも直す。今は 23 か所の呼び出しから 27 の名前：k.op の形の 2 か所が 3 つずつに広がる。
+	// 4-1 の見直しの F4 で、前確認の前の edit-precheck・photo-precheck を足した）
+	if len(hooks) != 27 {
+		t.Errorf("差しこみ口の名前が %d 個（期待 27）：%v", len(hooks), cgSortedNames(hooks))
 	}
 	covered := coveredHooksIn(t, cgCoverageFiles)
 	if p := cgCoverageProblems(hooks, covered, cgNotApplicable); len(p) > 0 {

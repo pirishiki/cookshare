@@ -111,9 +111,13 @@ func (a *App) handlePhotoRoute(w http.ResponseWriter, r *http.Request, id int64)
 	if !ok {
 		return
 	}
+	a.runBeforeTxHook("photo-precheck") // テスト用の差しこみ口（本番では何もしない）
 	owner, found, err := recipeOwner(a.store.db, id)
+	if err == nil && (!found || owner != user.ID) {
+		err = checkCaller(a.store.db, user.ID) // 呼ぶ人が消えた（自分のレシピも消えた）なら、404・403 でなく 401（F4・G7）
+	}
 	if err != nil {
-		serverError(w, "レシピの持ち主の確認に失敗", err)
+		serverError(w, "レシピの持ち主の確認に失敗", err) // errCallerGone なら serverError が 401 にする
 		return
 	}
 	if !found {

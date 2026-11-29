@@ -20,14 +20,15 @@ import (
 
 // dsInterleave は、次に読むレシピの本体のあとに一度だけ act を別の流れで動かし、終わるか接続待ちに入るまで待つ。
 // 戻り値は act が終わるのを待つ関数（後片づけ。漏れた流れを残さない）
-func dsInterleave(t *testing.T, e *testEnv, act func()) (waitAct func()) {
+// hook は、差しこみ口の変数（いまは recipeReadHook だけ）。
+func dsInterleave(t *testing.T, e *testEnv, hook *func(), act func()) (waitAct func()) {
 	t.Helper()
 	// 1 回だけ。sync.Once は使わない（間に入った編集も loadRecipeFrom を通って差しこみ口を呼ぶので、
 	// 1 回目が終わるまで 2 回目を待たせる sync.Once だと、編集が止まる）。2 回目以降は何もせず戻る
 	var fired atomic.Bool
 	done := make(chan struct{})
 	started := make(chan struct{})
-	recipeReadHook = func() {
+	*hook = func() {
 		if !fired.CompareAndSwap(false, true) {
 			return
 		}
@@ -50,7 +51,7 @@ func dsInterleave(t *testing.T, e *testEnv, act func()) (waitAct func()) {
 			t.Errorf("間に入る要求が、終わりも接続待ちもしない")
 		}()
 	}
-	t.Cleanup(func() { recipeReadHook = nil })
+	t.Cleanup(func() { *hook = nil })
 	return func() {
 		t.Helper()
 		select {
@@ -110,7 +111,7 @@ func TestDetailSnapshot_EditBetweenReads(t *testing.T) {
 			s := e.signup(t, 1)
 			key := nextKey()
 			id := asInt(dig(okMap(t, e.postRecipe(s.access, validRecipe(), key), 201), "recipe", "id"))
-			wait := dsInterleave(t, e, func() {
+			wait := dsInterleave(t, e, &recipeReadHook, func() {
 				assertStatusNoT(e.call("PUT", fmt.Sprintf("/api/recipes/%d", id), dsEditBody(), s.access), 200)
 			})
 			rec := rd.read(e, s, id, key)
@@ -122,7 +123,7 @@ func TestDetailSnapshot_EditBetweenReads(t *testing.T) {
 			s := e.signup(t, 1)
 			key := nextKey()
 			id := asInt(dig(okMap(t, e.postRecipe(s.access, validRecipe(), key), 201), "recipe", "id"))
-			wait := dsInterleave(t, e, func() {
+			wait := dsInterleave(t, e, &recipeReadHook, func() {
 				assertStatusNoT(e.call("DELETE", fmt.Sprintf("/api/recipes/%d", id), nil, s.access), 204)
 			})
 			rec := rd.read(e, s, id, key)

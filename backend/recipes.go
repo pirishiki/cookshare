@@ -718,9 +718,13 @@ func (a *App) updateRecipe(w http.ResponseWriter, r *http.Request) {
 	}
 	// 持ち主の確認は、本文を読む前に、トランザクションの外で行う（読むのが遅い相手に、接続を持たせたままにしない）。
 	// このあと消されても、トランザクションの中でもう一度確かめるので、まちがって書くことはない
+	a.runBeforeTxHook("edit-precheck") // テスト用の差しこみ口（本番では何もしない）
 	owner, found, err := recipeOwner(a.store.db, id)
+	if err == nil && (!found || owner != user.ID) {
+		err = checkCaller(a.store.db, user.ID) // 呼ぶ人が消えた（自分のレシピも消えた）なら、404・403 でなく 401（F4・G7）
+	}
 	if err != nil {
-		serverError(w, "レシピの持ち主の確認に失敗", err)
+		serverError(w, "レシピの持ち主の確認に失敗", err) // errCallerGone なら serverError が 401 にする
 		return
 	}
 	if !found {

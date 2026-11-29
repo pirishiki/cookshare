@@ -282,3 +282,73 @@ func TestCallerGone_PhotoIs401(t *testing.T) {
 		t.Errorf("作者が消えたのに置き場に %d 個残る（今置いた物を消していない）", len(objs))
 	}
 }
+
+// 前確認（トランザクションの外の持ち主の確認）の前に呼ぶ人が消えた（4-1 全体の見直しのサーバーの F4）。
+// 札の確認のあと、前確認の前に作者が（手で）消されると、その人のレシピも CASCADE で消えて「ない（404）」に見えていた。
+// 他人のレシピなら「他人の（403）」に見えていた。どちらも 401 にそろえる（G7）。
+// 道：レシピの編集（edit-precheck）・写真を付ける・消す（photo-precheck）。
+// cgPrecheckHooks は、前確認の差しこみ口（網羅の検査 caller_gone_coverage_test.go が、この名前の変数の文字を読む）
+var cgPrecheckHooks = []string{"edit-precheck", "photo-precheck"}
+
+func TestCallerGone_PrecheckIs401(t *testing.T) {
+	type road struct {
+		name, hook string
+		okStatus   int
+		// send は、who の札で、recipe へ要求を出す
+		send func(e *phEnv, who session, recipe int64) *httptest.ResponseRecorder
+	}
+	editBody := func() map[string]any { b := validRecipe(); b["version"] = 1; return b }
+	roads := []road{
+		{"レシピの編集", cgPrecheckHooks[0], 200, func(e *phEnv, who session, recipe int64) *httptest.ResponseRecorder {
+			return e.call("PUT", fmt.Sprintf("/api/recipes/%d", recipe), editBody(), who.access)
+		}},
+		{"写真を付ける", cgPrecheckHooks[1], 201, func(e *phEnv, who session, recipe int64) *httptest.ResponseRecorder {
+			return e.putImg(who.access, recipe, nextKey(), phJPEG(40, 30))
+		}},
+		{"写真を消す", cgPrecheckHooks[1], 204, func(e *phEnv, who session, recipe int64) *httptest.ResponseRecorder {
+			return e.del(who.access, recipe)
+		}},
+	}
+	for _, rd := range roads {
+		// 自分のレシピ（消えると CASCADE で 404 に見えた）と、他人のレシピ（403 に見えた）
+		for _, own := range []bool{true, false} {
+			whose := "自分のレシピ"
+			if !own {
+				whose = "他人のレシピ"
+			}
+			t.Run(rd.name+"："+whose, func(t *testing.T) {
+				// caller は消える人、recipe は own なら caller の、ちがえば o のレシピ
+				setup := func(e *phEnv) (caller session, recipe int64) {
+					if own {
+						return e.o, e.r
+					}
+					return e.x, e.r
+				}
+				// 対：消さなければ、自分のレシピは成功・他人のレシピは 403
+				ok := newPhEnv(t)
+				caller, recipe := setup(ok)
+				want := rd.okStatus
+				if !own {
+					want = 403
+				}
+				if rec := rd.send(ok, caller, recipe); rec.Code != want {
+					t.Fatalf("（前提の確かめ）消さないときの状態 = %d、期待 %d（%s）", rec.Code, want, rec.Body.String())
+				}
+				e := newPhEnv(t)
+				caller, recipe = setup(e)
+				var fired atomic.Bool
+				e.app.beforeTxHook = func(op string) {
+					if op == rd.hook && fired.CompareAndSwap(false, true) {
+						e.exec(t, "DELETE FROM users WHERE id = ?", caller.id)
+					}
+				}
+				rec := rd.send(e, caller, recipe)
+				e.app.beforeTxHook = nil
+				if !fired.Load() {
+					t.Fatalf("%s が runBeforeTxHook(%q) を呼んでいない", rd.name, rd.hook)
+				}
+				assertErr(t, rec, 401, "unauthorized")
+			})
+		}
+	}
+}
