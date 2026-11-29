@@ -196,6 +196,7 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 | [docs/api-design-stage3.md](docs/api-design-stage3.md) | API・データ設計：第 3 段階（作ってみた・コツ・なるほど・リベンジ版・マイ記録・お気に入り・コメント・フォロー・写真の方針）。表・API・数え方（そのつど数える）・上限（書き足す速さ・持てる数）・削除したとき・戻したとき。第 3 段階の決まりの本体 |
 | [docs/scenarios-stage3.md](docs/scenarios-stage3.md) | 場面の一覧：第 3 段階（CK・TP・RC・RV・MR・FV・CM・FL・GL）。状態の組み合わせ表（記録の欄・付ける外す）・なるほど／コツの削除の全マスの表（2.2 節）・手順×自動処理の表 |
 | [docs/screen-design-social.md](docs/screen-design-social.md) | 画面設計：お気に入り・コメント（3-4）とユーザー・フォロー（3-6）。全マス表の軸・3-4 の画面の文言の表・おすすめで決めた分 S1〜S37（3-4 の場面は screen-design-stage3.md の SC114〜SC123） |
+| [docs/change-ledger.md](docs/change-ledger.md) | 変わったものの台帳（4-1 の C-F3・F4）：送っている間に移った画面の読み込みが古い中身で届くのを防ぐ決まりの本体。鍵・変える道ごとの鍵・映す画面ごとの鍵・合図の出し方と受け方・機械の検査・おすすめで決めた分 LG1〜LG8 |
 | [docs/photo-design.md](docs/photo-design.md) | 写真（第 3 段階 3-5）の設計：道・保存の順番と孤児の掃除・画面・S3／CloudFront の Terraform・全マス表の軸・おすすめで決めた分（P の番号） |
 | [docs/screen-design-stage3.md](docs/screen-design-stage3.md) | 画面設計：第 3 段階（詳細に置くもの・作ってみたの動き・マイ記録・ユーザーとフォロー・色と印〔リベンジ＝青紫〕・作ってみたの預かりと送り直し・画面の場面 SC1〜SC127） |
 | [docs/scenarios-arrange.md](docs/scenarios-arrange.md) | 場面の一覧：アレンジ・差分・家系図（第 2 段階）。投稿・詳細・差分・家系図・親の編集と削除・移行・画面、投稿の状態の組み合わせ表 |
