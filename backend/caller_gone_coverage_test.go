@@ -136,7 +136,7 @@ var cgTableTypes = map[string]bool{"cgSpot": true, "spot": true}
 // coveredHooksIn は、テストのファイルが本当に差しこみ口として使う名前だけを集める（再レビュー 3 回目の指摘 2・G25：ファイルの中のどこかの
 // 文字の値と比べると、JSON のキーなど別の所の同じ字で偽の合格になったため）。読むのは次の 3 つだけ：
 //   - 表の行（[]cgSpot{…}・[]spot{…}）の 2 つ目の値（文字の値か、同じパッケージの文字の定数）
-//   - op == "…" の比べ（差しこみ口の関数の中の書き方）
+//   - op == "…" の比べ（呼ぶ人が途中で消えるテストの関数〔cgHookFuncPrefixes〕の中の、差しこみ口の関数の中の書き方）
 //   - 変数 cgLoginHooks の値
 func coveredHooksIn(t *testing.T, files []string) map[string]bool {
 	t.Helper()
@@ -164,8 +164,21 @@ func coveredHooksIn(t *testing.T, files []string) map[string]bool {
 	return out
 }
 
+// cgHookFuncPrefixes は、呼ぶ人が途中で消えるテストの関数の名前の始まり（この関数の中の差しこみ口の op == だけを数える）
+var cgHookFuncPrefixes = []string{"TestCallerGone_", "TestFollow_FL11_"}
+
+func cgIsCallerGoneTest(name string) bool {
+	for _, p := range cgHookFuncPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // cgHooksFromSources は coveredHooksIn の本体（ソースの文字を受ける純粋な関数。悪い例の表で止まることを確かめる＝再レビュー 4 回目の指摘 4・G28）。
-// op == "…" は、テストの差しこみ口（X.beforeTxHook = func(op string) {…}）の関数の中だけを読む（それ以外の op == は数えない＝指摘 3）
+// op == "…" は、呼ぶ人が途中で消えるテストの関数の中の、差しこみ口（X.beforeTxHook = func(op string) {…}）の関数の中だけを読む
+// （それ以外の op == は数えない＝再レビュー 4 回目の指摘 3・5 回目の指摘 2）
 func cgHooksFromSources(srcs map[string]string, constSrcs []string) (map[string]bool, []string) {
 	fset := token.NewFileSet()
 	var problems []string
@@ -237,6 +250,33 @@ func cgHooksFromSources(srcs map[string]string, constSrcs []string) (map[string]
 			return true
 		})
 	}
+	// 差しこみ口の op == は、呼ぶ人が途中で消えるテストの関数（cgHookFuncPrefixes で始まる名前）の中だけを読む。
+	// 同じファイルの同時処理のテスト（FL1・FL12・FL13・FL17）も同じ差しこみ口を使うが、そちらは呼ぶ人を消さないので、数えると偽の合格になる（再レビュー 5 回目の指摘 2）
+	for _, af := range parsed {
+		for _, d := range af.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Body == nil || !cgIsCallerGoneTest(fd.Name.Name) {
+				continue
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				v, ok := n.(*ast.AssignStmt)
+				if !ok {
+					return true
+				}
+				// X.beforeTxHook = func(op string) {…}
+				for i, l := range v.Lhs {
+					sel, ok := l.(*ast.SelectorExpr)
+					if !ok || sel.Sel.Name != "beforeTxHook" || i >= len(v.Rhs) {
+						continue
+					}
+					if fn, ok := v.Rhs[i].(*ast.FuncLit); ok {
+						opCompares(fn)
+					}
+				}
+				return true
+			})
+		}
+	}
 	for _, af := range parsed {
 		ast.Inspect(af, func(n ast.Node) bool {
 			switch v := n.(type) {
@@ -265,17 +305,6 @@ func cgHooksFromSources(srcs map[string]string, constSrcs []string) (map[string]
 						problems = append(problems, fset.Position(cl.Elts[1].Pos()).String()+"："+elt.Name+" の表の行の差しこみ口の名前が、文字の値でも文字の定数でもない")
 					}
 				}
-			case *ast.AssignStmt:
-				// X.beforeTxHook = func(op string) {…}
-				for i, l := range v.Lhs {
-					sel, ok := l.(*ast.SelectorExpr)
-					if !ok || sel.Sel.Name != "beforeTxHook" || i >= len(v.Rhs) {
-						continue
-					}
-					if fn, ok := v.Rhs[i].(*ast.FuncLit); ok {
-						opCompares(fn)
-					}
-				}
 			case *ast.ValueSpec:
 				for i, nm := range v.Names {
 					if nm.Name != "cgLoginHooks" || i >= len(v.Values) {
@@ -300,14 +329,21 @@ func cgHooksFromSources(srcs map[string]string, constSrcs []string) (map[string]
 func TestCallerGone_HookReaderBadExamples(t *testing.T) {
 	const head = "package main\n"
 	read := func(src string) (map[string]bool, []string) {
-		return cgHooksFromSources(map[string]string{"x_test.go": head + src}, []string{head + "const hookC = \"cee\"\n"})
+		// 定数は、本物と同じく、表とは別に渡すソース（すべてのテストのファイル）から読む
+		return cgHooksFromSources(map[string]string{"x_test.go": head + src}, []string{head + "const hookC = \"cee\"\nconst hookD = \"dee\"\nconst hookL = \"lc\"\n"})
 	}
-	// 良い例：表の行（文字・定数）・差しこみ口の中の op ==・cgLoginHooks は数える
+	// 良い例：表の行（文字・定数）・呼ぶ人が途中で消えるテストの差しこみ口の中の op ==（文字・定数）・cgLoginHooks（文字・定数）は数える
 	good, p := read(`var rows = []cgSpot{{"名", "aaa", 1}, {"名", hookC, 1}}
-var cgLoginHooks = []string{"lg"}
-func f(a *App) { a.beforeTxHook = func(op string) { if op == "bbb" {} } }`)
-	if len(p) != 0 || !good["aaa"] || !good["cee"] || !good["bbb"] || !good["lg"] || len(good) != 4 {
+var cgLoginHooks = []string{"lg", hookL}
+func TestCallerGone_X(a *App) { a.beforeTxHook = func(op string) { if op == "bbb" || op == hookD {} } }
+func TestFollow_FL11_X(a *App) { a.beforeTxHook = func(op string) { if op == "eee" {} } }`)
+	if len(p) != 0 || len(good) != 7 {
 		t.Errorf("良い例：%v・%v", good, p)
+	}
+	for _, w := range []string{"aaa", "cee", "bbb", "dee", "eee", "lg", "lc"} {
+		if !good[w] {
+			t.Errorf("良い例：%q を数えない（%v）", w, good)
+		}
 	}
 	for name, c := range map[string]struct {
 		src         string
@@ -315,7 +351,9 @@ func f(a *App) { a.beforeTxHook = func(op string) { if op == "bbb" {} } }`)
 		wantProblem string
 	}{
 		"JSON のキーの同じ字は数えない":    {`var m = map[string]any{"tip": "x"}`, "tip", ""},
-		"差しこみ口の外の op == は数えない": {`func g(op string) bool { return op == "comment" }`, "comment", ""},
+		"差しこみ口の外の op == は数えない": {`func TestCallerGone_G(op string) bool { return op == "comment" }`, "comment", ""},
+		"同時処理のテストの差しこみ口は数えない":  {`func TestFollow_FL1_X(a *App) { a.beforeTxHook = func(op string) { if op == "follow" {} } }`, "follow", ""},
+		"関数の外の差しこみ口は数えない":      {`var h = func(a *App) { a.beforeTxHook = func(op string) { if op == "outer" {} } }`, "outer", ""},
 		"型の名前がちがう表は数えない":       {`var rows = []other{{"名", "zzz", 1}}`, "zzz", ""},
 		"キー付きの行は読めない形で止まる":     {`var rows = []cgSpot{{name: "名", hook: "kkk"}}`, "kkk", "キー付き"},
 		"行が複合リテラルでないと止まる":      {`var rows = []cgSpot{mk()}`, "", "読めない形"},

@@ -64,11 +64,12 @@ function focusTarget(kind: 'head' | 'more'): HTMLElement | null {
   return heading.value
 }
 /**
- * 押した操作を動かし、終わったら印の行き先を決める。控えは操作ごとに持つ（コツ・コメント・マイ記録の一覧と同じ）。
- * 読んでいる間の押下（押せない間。aria-disabled でもクリックは届く）は、控えを取る前に戻る（進行中の操作の控えに触らない＝G26）
+ * 押した操作を動かし、終わったら印の行き先を決める。控えは操作ごとに持つ（コツ・コメント・マイ記録の一覧と同じ＝G26）。
+ * 押せない間（読んでいる間。aria-disabled でもクリックは届く）は何もしない。各操作も自分で早く戻るが、
+ * ここで先に戻るのは保険（空の操作の控えで、進行中の操作の印の行き先を上書きしないため）
  */
 async function act(kind: 'head' | 'more', run: () => unknown) {
-  if (busy.value) return
+  if (busy.value) return // 保険：押せない間は控えも取らない
   const ticket = takeFocusTicket()
   const gen = opGen
   await run()
