@@ -15,6 +15,8 @@ import { emptyForm, formFromRecipe, fromPlain, plainForm, readDraftForm } from '
 import type { RecipeDetail } from '../recipeForm'
 import { CANNOT_EDIT, DELETED_WHILE_EDITING, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
 import type { FormBanner } from '../saveError'
+import { emitChange, write } from '../changeLedger'
+import { famFromDetail, roadKeys, type Fam } from '../changeKeys'
 import { parseRecipeId } from '../recipeId'
 import { useLeaveGuard } from '../leaveGuard'
 import RecipeFields from '../components/RecipeFields.vue'
@@ -61,6 +63,8 @@ let version = 0
 let baseline = ''
 // 入力の持ち主（ログインの期限切れで預けるとき、この人の id を一緒に預ける）
 let ownerId: number | null = null
+/** 読んだレシピの家族の位置（台帳の鍵：家系図の題を古くしない。docs/change-ledger.md の 3 節 editRecipe）。読めなければ自分だけの家族 */
+let loadedFam: Fam | null = null
 /**
  * 結果が分からない失敗のあと、いまの入力を編集の預かり（cs.pendingEdit。レシピごとに 1 つ。U13）に預けているときの「預けた時刻」。
  * null なら預けていない。何度失敗しても最初に預けた時刻のまま保つ。
@@ -323,6 +327,7 @@ async function load() {
       return
     }
     recipeId = r.id
+    loadedFam = famFromDetail(r)
     version = r.version
     ownerId = me.id
     let values = formFromRecipe(r)
@@ -530,7 +535,7 @@ async function markDeleted() {
 
 /** 保存が済んだあとの動き（成功の返事のときも、409 で先に保存された内容が自分の送った内容と同じだったときも同じ） */
 async function afterSaved(id: number, title: string, same: () => boolean, sentForm: RecipeForm) {
-  cs.notifyList() // 編集は子の数を変えないので、番号なし
+  // 一覧・詳細への合図は、台帳（write）が出す（docs/change-ledger.md の 3 節 editRecipe）
   if (same()) {
     // 保存できた：このレシピの預かりは空にする（次に編集画面を開いたとき、前の入力が戻らない）
     dropPendingEdit(id)
@@ -597,8 +602,12 @@ async function save(fromPanel = false) {
     wrote: false,
   }
   inFlight = flight
+  // 台帳の道（送った時点の家族の位置で決める。送っている間に別のレシピを開き直しても、送ったレシピの鍵で合図する）
+  const road = { road: 'editRecipe', recipe: loadedFam ?? { id, parent: null, root: id } } as const
   try {
-    const res = await cs.session.call<{ recipe: RecipeDetail }>('PUT', `/api/recipes/${id}`, { auth: true, body: { ...body, version: sentVersion } })
+    // 台帳を通して送る：成功・404・結果が分からないとき、一覧と詳細（このレシピ・子から見たアレンジ元）・家系図・マイ記録に合図が出る。
+    // この画面は読み手ではないので、当てる読み手はない（成功なら詳細へ移り、移った詳細の GET は合図より新しい）
+    const res = await write<{ recipe: RecipeDetail }>(cs, road, 'PUT', `/api/recipes/${id}`, { auth: true, body: { ...body, version: sentVersion } })
     // 2xx でも、返事が「このレシピ」でない（途中の機械が別の JSON を返した、など）：保存できたか分からない失敗として扱う
     // （「保存しました」と言って、実は届いていなかった、にしない）
     if (res.data?.recipe?.id !== id) throw new NetworkError('サーバーの返事を読めませんでした')
@@ -607,16 +616,18 @@ async function save(fromPanel = false) {
     // 409 でも、先に保存された内容が自分の送った内容と同じなら成功（返事だけが消えて送り直したとき、自分の保存で version が進んでいる）
     const theirs409 = e instanceof ApiError && e.status === 409 ? (e.body?.recipe as RecipeDetail | undefined) : undefined
     if (theirs409 && theirs409.id === id && sameRecipe(body, theirs409)) {
+      // write から見ると 409（変わっていない）だが、前の送信で保存されていた：成功と同じ合図を出す（emitChange を呼んでよい所。
+      // src/change-ledger-static.test.ts の EMIT_ALLOWED）。前の送信の合図より後に、ほかの画面が古い中身を読んでいることがあるため
+      emitChange(cs, roadKeys(road), 'changed')
       await afterSaved(id, body.title, same, sentForm)
       return
     }
     // 確かな失敗・札切れ：送っている間に隠れて書いた預かりを、送る前の状態に戻す（この送信はサーバーに記録されていない。2.4 節）
     if (!isUncertain(e)) undoSendingStash()
     if (!same()) {
-      // 送っている間に別の画面へ移った：通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い分け、
-      // いまの一覧も読み直させる（済んでいたなら、直したタイトルが一覧に出る）
+      // 送っている間に別の画面へ移った：通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い分ける。
+      // 一覧・詳細の読み直しは台帳が頼む（済んでいたなら、直したタイトルが出る。時間切れなら 5 秒・15 秒にも）
       if (isUncertain(e)) {
-        cs.rereadListAfter(e)
         // 入力も預ける（開き直すと戻る。U13）。この画面の値（別のレシピに変わっていることがある）は使わず、送った時点の控えで書く。
         // ただし、このレシピの預かりがもうあれば書きかえない（新しく開いた画面がそれを戻して直していたら、古い中身で上書きしない）
         if (sentOwner !== null && cs.pendingEdit.get(id) === null) {
@@ -662,8 +673,7 @@ async function save(fromPanel = false) {
       await router.replace(`/recipes/${id}`)
     } else if (e instanceof ApiError && e.status === 404) {
       // 先に削除されていた：入力は画面に残す（「見つかりませんでした」のページに切りかえない）。預かりは空にする（U13）
-      dropPendingEdit(id)
-      cs.notifyList()
+      dropPendingEdit(id) // 一覧への合図は台帳が出す（404 も「変わった」）
       conflict.value = null
       deleted.value = true
       banner.value = { kind: 'error', lines: [DELETED_WHILE_EDITING] }
@@ -692,9 +702,8 @@ async function save(fromPanel = false) {
         unsureBody = body
         heldSentBody = body
         writePendingEdit(id, sentVersion)
-        // 画面にいたままでも、一覧に読み直しを頼む（離れたときと同じ。詳細の削除とそろえる）。時間切れなら 5 秒・15 秒あとにも確かめる
-        // （このあと 15 秒以内に一覧へ移ると、サーバーがあとで済ませた直しが一覧に出る。LS53）。編集は子の数を変えないので番号なし
-        cs.rereadListAfter(e)
+        // 画面にいたままでも、一覧・詳細の読み直しは台帳が頼む（離れたときと同じ。時間切れなら 5 秒・15 秒あとにも。
+        // このあと 15 秒以内に一覧へ移ると、サーバーがあとで済ませた直しが一覧に出る。LS53）
       }
       const r = describeFailure(e, 'edit')
       errors.value = r.errors

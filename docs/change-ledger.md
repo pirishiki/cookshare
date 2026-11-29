@@ -66,8 +66,7 @@
 | MineTabPanel（タブ） | `mine:{そのタブ}` |
 | UserView（人 U） | `user:{U}` |
 | FollowListView（人 U） | `user:{U}` |
-| EditView（X） | `recipe:{X}`（書きかけがあれば読み直さない。LG7） |
-| NewView の親の読み込み（P） | `recipe:{P}`（書きかけがあれば読み直さない。LG7） |
+| EditView・NewView の親の読み込み | 読み手にしない（LG7。古い中身のまま送っても 409 で止まり、食いちがいの画面で両方を見せる） |
 | ListView | 合図は今の listVersion・listCheck・photoSignal のまま（7 節） |
 
 ## 5. 合図の出し方と受け方
@@ -110,7 +109,6 @@
 | ReceivedSection | 読み直す | — |
 | DiffView・FamilyView・UserView・FollowListView | 読み直す（読み進めた分があれば、今の「先頭から読み直す」と同じ） | — |
 | MineTabPanel | 今の mineChanged の合図と同じ（先頭から読み直す） | 送っている最中の外す・戻す |
-| EditView・NewView の親 | 書きかけがなければ読み直す | 書きかけがあれば何もしない（保存は今までどおり 409 で止まる） |
 
 ## 7. 今ある仕組みとの関係（LG1・LG5・LG6）
 
@@ -132,7 +130,7 @@
 - 出来事：読み込みを始める・読み込みの返事・変える道の返事・5 秒の出し直し・15 秒の出し直し・離れる・静かな読み直しの返事（並びは orderMatrix で全部）
 - 結果：変える道（成功・404・結果が分からない・確かな失敗・札切れ）・読み込み（読めた・404・失敗）・静かな読み直し（読めた・404・失敗・送った順が古い）
 - 状況：合図の鍵が自分の鍵と重なる／読めた中身で初めて重なる（親・元）／重ならない／押し出された・自分で結果を当てた画面
-- 対象：DetailView・TipsSection・DiffView・FamilyView・MineTabPanel・UserView・EditView（書きかけの有無）
+- 対象：DetailView・TipsSection・DiffView・FamilyView・MineTabPanel・UserView・FollowListView（EditView・NewView の親は読み手にしない＝LG7）
 
 ## 10. おすすめで決めた分（PR のときに A/B で確かめる）
 
@@ -142,7 +140,7 @@
 - LG4：結果が分からないときの出し直しは 5 秒・15 秒（今の rereadListAfter と同じ。B 案：もっと長く）
 - LG5：一覧の受け方は変えず、台帳から notifyList・rereadListAfter に渡す（B 案：一覧も useChangeReread に）
 - LG6：コメントの欄は台帳の合図を受けず、今の commentInflight.ts のまま（送るのは write を通し、鍵は出さない。B 案：合図で読み直す形に移して commentInflight をやめる）
-- LG7：編集・アレンジの下書きは、書きかけがあれば読み直さない（409 で止まる。B 案：書きかけがあっても「新しい内容があります」の一言を出す）
+- LG7：編集の画面・アレンジの下書き（親の読み込み）は台帳の読み手にしない（古い中身のまま送っても 409 で止まり、食いちがいの画面で両方を見せる。読み込みが預かり・下書きの戻しと一体で、「読み込んでいます」を出さずに読み直せないため。B 案：書きかけがなければ読み込みからやり直す）
 - LG8：自分で結果を当てた画面は合図を受けない（B 案：受けて読み直す）
 
 ## 11. 付録：調べものの表（2026-11-30。Sonnet の担当が読んだコードから。直す前）

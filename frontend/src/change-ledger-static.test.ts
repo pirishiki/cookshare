@@ -113,11 +113,14 @@ const NOT_YET: Record<string, number> = {
   'components/PhotoSection.vue': 5,
   'mineToggle.ts': 1,
   'views/DetailView.vue': 5,
-  'views/EditView.vue': 5,
   'views/NewView.vue': 4,
 }
 // まだ本体で使っていない道の名前（移したら消す。最後は空）
-const NOT_YET_ROADS: string[] = ROADS.filter((r) => !['postCook', 'putTip', 'deleteTip', 'toggleThanks'].includes(r))
+const NOT_YET_ROADS: string[] = ROADS.filter((r) => !['postCook', 'putTip', 'deleteTip', 'toggleThanks', 'editRecipe'].includes(r))
+// write の外で emitChange を呼んでよい所（ファイル → [数, 理由]）。docs/change-ledger.md の 5.1 節
+const EMIT_ALLOWED: Record<string, [number, string]> = {
+  'views/EditView.vue': [1, '409 で「先に保存された内容が自分の送った内容と同じ」＝前の送信が保存されていた。write から見ると変わっていないので、成功と同じ合図を出す'],
+}
 // 台帳の外で呼んでよい所（ファイル → 理由）。session.ts は通信の部品そのもの、createCookShare.ts は notifyList・rereadListAfter の本体
 const ALLOWED_FILES: Record<string, string> = {
   'session.ts': '通信の部品そのもの（ログイン・取り直しの POST）',
@@ -134,11 +137,18 @@ describe('実物：変える道は台帳を通る', () => {
   })
   it('台帳を通らない所は、移す前の一覧とちょうど同じ（許した所を除く）', () => {
     const counts: Record<string, number> = {}
+    const emits: Record<string, number> = {}
     for (const { f, problems } of results) {
       if (ALLOWED_FILES[f] !== undefined) continue
-      if (problems.length > 0) counts[f] = problems.length
+      // emitChange は、許した所でちょうどの数だけ数えから外す（ほかの問題は外さない）
+      const e = problems.filter((p) => p.what === 'emitChange を直接呼んでいる').length
+      if (e > 0) emits[f] = e
+      const rest = problems.length - (EMIT_ALLOWED[f] !== undefined ? e : 0)
+      if (rest > 0) counts[f] = rest
     }
     expect(counts).toEqual(NOT_YET)
+    expect(emits, 'emitChange を呼ぶ所と数は、許した一覧とちょうど同じ').toEqual(Object.fromEntries(Object.entries(EMIT_ALLOWED).map(([f, [n]]) => [f, n])))
+    for (const [f, [, why]] of Object.entries(EMIT_ALLOWED)) expect(why.length, `${f} の理由`).toBeGreaterThan(10)
   })
   it('道の名前は、どれも本体で使う（移す前の道は、移したら NOT_YET_ROADS から消す）', () => {
     const used = new Set(results.flatMap((r) => r.roads))

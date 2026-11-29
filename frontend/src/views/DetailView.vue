@@ -24,7 +24,7 @@ import { createPhotoRetry } from '../photoRetry'
 import { freshSignalIds } from '../listSignal'
 import { createMineToggle, refreshable, toggleStamp, type MineToggle as MineToggleState } from '../mineToggle'
 import { useChangeReread } from '../changeLedger'
-import { screenKeys, type Fam } from '../changeKeys'
+import { famFromDetail, screenKeys, type Fam } from '../changeKeys'
 import { KIND_REVENGE_MARK, kindOf } from '../tipText'
 import { COOK_REASONS } from '../cookStore'
 import { DETAIL_MINE_UNSURE, REASON_NAMES, lastLine } from '../cookText'
@@ -268,12 +268,9 @@ function applyDetail(data: DetailReply, readAs: number | null, loadedAt: number,
 }
 
 // ---- 変わったものの台帳（docs/change-ledger.md の 5.2 節・6 節） ----
-/** 詳細のレシピの家族の位置（台帳の鍵にだけ使う。読めない番号は「ない」） */
+/** 詳細のレシピの家族の位置（台帳の鍵にだけ使う。読み方は編集・アレンジの投稿と同じ changeKeys.ts の famFromDetail） */
 function famOf(r: Recipe): Fam {
-  const a = validArrange(r.arrange)
-  const parent = a?.parentRecipeId ?? null
-  const root = typeof a?.rootRecipeId === 'number' && Number.isSafeInteger(a.rootRecipeId) && a.rootRecipeId >= 1 ? a.rootRecipeId : (parent ?? r.id)
-  return { id: r.id, parent, root }
+  return famFromDetail(r) ?? { id: r.id, parent: null, root: r.id }
 }
 /**
  * 静かな読み直し 1 回（5.2 節）。帯・「読み込んでいます」を出さず、印を動かさない。確認の枠・帯・送っている最中の部品・書きかけは触らない。

@@ -2,7 +2,7 @@
 // 鍵の作り（changeKeys.ts）を見ずに、「その画面が映しているものが、その道で変わるか」を下の shows・changes に書き、
 // 鍵が重なるかと全部の組み合わせで突き合わせる。重なるのに変わらない（余分な読み直し）も、変わるのに重ならない（古いまま）も落ちる。
 import { describe, expect, it } from 'vitest'
-import { ROADS, SCREENS, roadKeys, screenKeys, type Fam, type RoadCtx, type ScreenCtx } from './changeKeys'
+import { ROADS, SCREENS, famFromDetail, roadKeys, screenKeys, type Fam, type RoadCtx, type ScreenCtx } from './changeKeys'
 
 // 家族：1＝元・2＝1 の子・3＝2 の子（孫。元は 1）・9＝関係ないレシピ（自分が元）
 const FAM: Record<number, Fam> = {
@@ -45,9 +45,6 @@ function shows(s: ScreenCtx): Thing[] {
     case 'user':
     case 'followList':
       return [`follow:${s.id}`]
-    case 'edit':
-    case 'newParent':
-      return [`content:${s.id}`, `deleted:${s.id}`]
   }
 }
 // ---------------------------------------------------------------- 道が変えるもの（設計書の 3 節の「道」の意味から。一覧・写真は台帳の外の橋なので見ない）
@@ -109,7 +106,7 @@ function allScreens(): ScreenCtx[] {
   const out: ScreenCtx[] = []
   for (const id of RECIPES) {
     const f = FAM[id]
-    out.push({ screen: 'detail', recipe: f }, { screen: 'tips', id }, { screen: 'received', id }, { screen: 'edit', id }, { screen: 'newParent', id })
+    out.push({ screen: 'detail', recipe: f }, { screen: 'tips', id }, { screen: 'received', id })
     if (f.parent !== null) out.push({ screen: 'diff', id, parent: f.parent })
     if (f.parent === null) out.push({ screen: 'family', root: id })
   }
@@ -120,6 +117,19 @@ function allScreens(): ScreenCtx[] {
 const roads = allRoads()
 const screens = allScreens()
 
+describe('famFromDetail：詳細の返事から家族の位置を読む（壊れた値でも読める形にする）', () => {
+  it.each([
+    ['元のレシピ', { id: 5, arrange: { parentRecipeId: null, rootRecipeId: 5 } }, { id: 5, parent: null, root: 5 }],
+    ['子', { id: 7, arrange: { parentRecipeId: 5, rootRecipeId: 5 } }, { id: 7, parent: 5, root: 5 }],
+    ['孫', { id: 9, arrange: { parentRecipeId: 7, rootRecipeId: 5 } }, { id: 9, parent: 7, root: 5 }],
+    ['arrange なし（第 1 段階の形）', { id: 5 }, { id: 5, parent: null, root: 5 }],
+    ['元の番号が読めない子：親を元にする', { id: 7, arrange: { parentRecipeId: 5, rootRecipeId: 'x' } }, { id: 7, parent: 5, root: 5 }],
+    ['親の番号が壊れている', { id: 7, arrange: { parentRecipeId: 0, rootRecipeId: 5 } }, { id: 7, parent: null, root: 5 }],
+    ['arrange が配列・文字', { id: 7, arrange: 'x' }, { id: 7, parent: null, root: 7 }],
+  ])('%s', (_n, raw, want) => expect(famFromDetail(raw)).toEqual(want))
+  it.each([null, 'x', {}, { id: 0 }, { id: 1.5 }, { id: '5' }])('id が読めなければ null：%j', (raw) => expect(famFromDetail(raw)).toBeNull())
+})
+
 describe('道 × 画面の全マス（3 節・4 節）', () => {
   it('道と画面の名前は、全部この表で使う（足した名前が表から漏れない）', () => {
     expect(new Set(roads.map((r) => r.road))).toEqual(new Set(ROADS))
@@ -127,8 +137,8 @@ describe('道 × 画面の全マス（3 節・4 節）', () => {
   })
   it('マスの数（ちょうど）', () => {
     // 道：レシピ 4 × (編集 1・削除 1・投稿 2・番号の道 11・タブの道 10)＝100、親のない投稿 2、フォロー 1 → 103
-    // 画面：レシピ 4 × 5＝20、差分 2（子と孫）、家系図 2（元の 1 と 9）、タブ 5、人 2 × 2＝4 → 33
-    expect({ roads: roads.length, screens: screens.length }).toEqual({ roads: 103, screens: 33 })
+    // 画面：レシピ 4 × 3＝12、差分 2（子と孫）、家系図 2（元の 1 と 9）、タブ 5、人 2 × 2＝4 → 25（編集・アレンジの下書きは読み手にしない＝LG7）
+    expect({ roads: roads.length, screens: screens.length }).toEqual({ roads: 103, screens: 25 })
   })
   const cells = roads.flatMap((r) => screens.map((s) => [r, s] as const))
   it.each(cells.map(([r, s]) => [`${JSON.stringify(r)} → ${JSON.stringify(s)}`, r, s] as const))('%s', (_n, r, s) => {

@@ -40,15 +40,32 @@ export const ROADS: readonly RoadName[] = [
   'deleteComment',
 ]
 
+/**
+ * 詳細の返事のレシピ（GET /api/recipes/{id} の recipe）から、家族の位置を読む（詳細・編集・アレンジの投稿で同じ）。
+ * id が読めなければ null。arrange がない・壊れた値なら、親なし・元は自分（第 1 段階までの形）。元の番号が読めなければ、親（なければ自分）
+ */
+export function famFromDetail(recipe: unknown): Fam | null {
+  if (!recipe || typeof recipe !== 'object') return null
+  const r = recipe as { id?: unknown; arrange?: unknown }
+  if (!isId(r.id)) return null
+  const a = r.arrange && typeof r.arrange === 'object' ? (r.arrange as { parentRecipeId?: unknown; rootRecipeId?: unknown }) : null
+  const parent = a && isId(a.parentRecipeId) ? a.parentRecipeId : null
+  const root = a && isId(a.rootRecipeId) ? a.rootRecipeId : (parent ?? r.id)
+  return { id: r.id, parent, root }
+}
+const isId = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 1
+
+// 編集の画面・アレンジの下書き（親の読み込み）は読み手にしない（docs/change-ledger.md の LG7：古い中身のまま送っても 409 で止まり、
+// 食いちがいの画面で両方を見せる。読み込みが預かり・下書きの戻しと一体で、静かに読み直せないため）
 export type ScreenCtx =
   | { screen: 'detail'; recipe: Fam }
-  | { screen: 'tips' | 'received' | 'edit' | 'newParent'; id: number }
+  | { screen: 'tips' | 'received'; id: number }
   | { screen: 'diff'; id: number; parent: number | null }
   | { screen: 'family'; root: number }
   | { screen: 'mine'; tab: LedgerTab }
   | { screen: 'user' | 'followList'; id: number }
 export type ScreenName = ScreenCtx['screen']
-export const SCREENS: readonly ScreenName[] = ['detail', 'tips', 'received', 'edit', 'newParent', 'diff', 'family', 'mine', 'user', 'followList']
+export const SCREENS: readonly ScreenName[] = ['detail', 'tips', 'received', 'diff', 'family', 'mine', 'user', 'followList']
 
 /** 一覧への橋の鍵（changeLedger の write が notifyList・rereadListAfter・photoSignal に渡す。7 節） */
 export const LIST_KEY = 'list'
@@ -125,9 +142,6 @@ export function screenKeys(s: ScreenCtx): string[] {
       return [`tips:${s.id}`]
     case 'received':
       return [`cooks:${s.id}`]
-    case 'edit':
-    case 'newParent':
-      return [`recipe:${s.id}`]
     case 'diff':
       return [`recipe:${s.id}`, ...(s.parent !== null ? [`recipe:${s.parent}`] : [])]
     case 'family':
