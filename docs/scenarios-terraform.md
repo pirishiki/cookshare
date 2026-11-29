@@ -97,7 +97,7 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 | U10 | user_data の場所 | 最初の `aws` より前に `export AWS_DEFAULT_REGION=ap-southeast-2`（PR⑩ レビュー #10） |
 | U11 | サーバー（と戻し）が起動を諦めた | `cookshare.service` と `cookshare-restore.service` に `OnFailure=cookshare-alert@%n.service`。知らせの unit（root・oneshot）が、日時で始まる `server failed: <unit>` の行を `restore.log` に書き、書けないときは journal（`logger`）にも出す。印があるのに DB がないときは、起動の前の確かめ（`cookshare-write-env`）が失敗にする（下の組み合わせ表。PR⑩ レビュー #1・ユーザー決定） |
 | U12 | heredoc の区切り | user_data の heredoc は `<<'WORD'`（引用つき。unit・script の中の `$…` が user_data を流すときに展開されない。PR⑩ レビュー #13）。中の script は `scripts/test/tftpl-shellcheck.sh` で ShellCheck にかける（再レビュー #6） |
-| U13 | 死活の見張り | `cookshare-health.timer`（1 分ごと）→ `cookshare-health.service`（root・oneshot・印があるときだけ）→ `curl --max-time 10` で `/api/healthz`。3 回続けて返らなければ、日時で始まる `server failed: health check` を `restore.log` に（書けなければ `logger`）。下の見張りの状態表のとおり（PR⑩ 再レビュー #1 B・ユーザー決定） |
+| U13 | 死活の見張り | `cookshare-health.timer`（1 分ごと）→ `cookshare-health.service`（root・oneshot・印があるときだけ）→ `curl --max-time 10` で `/api/healthz`。3 回続けて返らなければ（自動で動く設定のまま `inactive`・`deactivating` は 30 回）、日時で始まる `server failed: health check` を `restore.log` に（書けなければ `logger`）。下の見張りの状態表のとおり（PR⑩ 再レビュー #1 B・ユーザー決定） |
 | U14 | 諦める条件の前提 | `StartLimitIntervalSec=10min`・`StartLimitBurst=5` は `[Unit]` に置く。1 周期（起動の前の確かめ 最大 25 秒＋`RestartSec=5s`＋落ちるまで）が 120 秒未満なら、10 分の間に 5 回で必ず諦めて failed（`OnFailure`）。120 秒以上動いてから落ちるのを繰り返すときは諦めない（その間は見張りが見る。healthz が返る時間があると 3 回続かないこともある＝下の表の最後の行）（再レビュー #1 A・#3） |
 
 **サーバーの起動の組み合わせ表**（印 × DB × 戻しの成否 × サーバーの成否。PR⑩ レビュー #1）
@@ -115,8 +115,8 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 
 | サーバーの状態 | healthz | 動き | 知らせ |
 | --- | --- | --- | --- |
-| `inactive`（人が `systemctl stop` で止めた・起動の順番待ち＝戻しの途中・印がなく起動しなかった・`reset-failed` のあと） | 見ない | 数えた回数を 0 に戻す。notified は残す | なし（人の作業中。戻しの失敗は M2 で知らせ済み） |
-| `deactivating`（止めている途中） | 見ない | 同上 | なし |
+| `inactive`・`deactivating` で、自動で動かない設定（`systemctl is-enabled` が `enabled` 以外＝人が `disable --now` で止めた） | 見ない | 数えた回数を 0 に戻す。notified は残す | なし（人の作業中） |
+| `inactive`・`deactivating` で、自動で動く設定のまま（`enabled`。5.2 の一時的な `stop`・起動の順番待ち＝戻しの途中〔最長 17 分〕・戻しの一時的な失敗のあと `restart cookshare-restore` だけで動き出さなかった・5.2 で `start` を忘れた・`reset-failed` のあと） | 見ない（返らない扱い） | 回数 +1 | **30 回目**（30 分）で notified がなければ `server failed: health check`、notified を置く（2026-11-29、4-1 全体の見直しのインフラの M1。前は `inactive` を全部「人が止めた」と見なしたので、止まったまま 502 でもメールが 0 通だった。30 分は、5.2 の止める時間と戻しの時間切れ 17 分より長くした。確かめは `scripts/test/test_health.sh` の H1〜H6） |
 | `active` | 返る（10 秒以内に 2xx） | 回数を 0・notified を消す | なし |
 | `active` | 返らない（DB が詰まって 503・応答なし） | 回数 +1 | 3 回目で notified がなければ `server failed: health check`、notified を置く |
 | `activating`（再起動待ち・起動の前の確かめ） | 見ない（返らない扱い） | 回数 +1 | 同上（諦める前の再起動の繰り返しも、3 分続けば知らせる） |
@@ -124,7 +124,7 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 | 4 回目以降、まだ返らない | ― | 回数 +1（上限 1000） | 書かない（notified があるので毎分鳴らない） |
 | 2 分動いて落ちる、をくり返す（諦めない周期） | 動いている間は返る | 返るたびに 0 に戻る | **知らせが出ないことがある**（アプリのログの再起動の行で見る。1-5 で見る） |
 
-「止めた」と「落ちた」の区別は `inactive` かどうかで決めた（手順の側で timer を止める案はとらない）。手順でサーバーを止めると（`stop` でも `disable --now` でも）`inactive` になり、見張りの timer を止める手順を足さなくても鳴らない。止め忘れた timer が手作業のあとに残る心配もない。落ちたときは `Restart=on-failure` で `activating` か、諦めて `failed` になり、`inactive` にはならない。終了コード 0 で自分から止まった場合（だれかが TERM を送った）は `inactive` になり見張らない：人の操作と同じ扱いにした。
+「止めた」と「落ちた」の区別は、`inactive` かどうかと、**自動で動く設定（`is-enabled`）かどうか**で決めた（手順の側で timer を止める案はとらない。2026-11-29 に `is-enabled` を足した＝4-1 全体の見直しのインフラの M1。決めたのはおすすめの A で、PR のときに A/B で確かめる）。人が止める手順は `disable --now`（自動で動かない）なので、見張りの timer を止める手順を足さなくても鳴らない。止め忘れた timer が手作業のあとに残る心配もない。5.2 だけは一時的な `stop`（`enabled` のまま）なので、30 分より長く止めていると知らせが出る（手順の中で知らせが出ても、作業中の人には害がない）。落ちたときは `Restart=on-failure` で `activating` か、諦めて `failed` になる。戻しが一時的に失敗したあと `restart cookshare-restore` だけ打つと、サーバーは `Requires` の失敗で `inactive`（`enabled` のまま）に残る：前はこれを人の操作と見なして黙っていた（M1）。終了コード 0 で自分から止まった場合（だれかが TERM を送った）も、`enabled` のままなら 30 分で知らせる。
 
 印がないときに `ConditionPathExists` のまま（黙って起動しない）にしたのは、印がない理由が「戻しの失敗（もう知らせてある）」か「人の手作業」の 2 つだけだから。DB がないのは、どちらでもない異常なので、失敗にして知らせる。`AssertPathExists` は使わない：起動の求めが失敗になるだけで、unit は failed にならず `OnFailure` が動かない（と読める）ため、確かめを `ExecStartPre` に入れた。
 
@@ -164,10 +164,10 @@ user_data は文字列なので、`test` では「書いてあるべき文」が
 | 手順 | 重なる自動処理 | どうなるか（設計での答え） |
 | --- | --- | --- |
 | app の apply で EC2 を作り直す | 古い EC2 の backup timer | 新しい EC2 が先にできる（`create_before_destroy` が VPC オリジン経由で広がる）。古い EC2 の backup は、札（scenarios-restore.md の 9 節）で上げない |
-| 5.1 の片づけ（`disable --now cookshare` → 1 回取る → destroy） | 見張りの timer（1 分ごと） | サーバーは `inactive` なので見張らない（鳴らない）。数えた回数は 0 に戻る |
-| 5.2 の新しい版（stop → 1 回取る → プログラムを取る → start） | 見張りの timer | 止めている間は `inactive` で見張らない。start のあと新しい版が落ち続けたら `activating` か `failed` になり、3 分で知らせる（または `OnFailure`）。`start` が「回数の上限」で断られたら `systemctl reset-failed cookshare` |
+| 5.1 の片づけ（`disable --now cookshare` → 1 回取る → destroy） | 見張りの timer（1 分ごと） | サーバーは `inactive` で自動で動かない設定なので見張らない（鳴らない）。数えた回数は 0 に戻る |
+| 5.2 の新しい版（stop → 1 回取る → プログラムを取る → start） | 見張りの timer | 止めている間は `inactive`（`enabled` のまま）で数えるが、30 分より短ければ知らせない（`start` を忘れて 30 分たつと知らせる。M1）。start のあと新しい版が落ち続けたら `activating` か `failed` になり、3 分で知らせる（または `OnFailure`）。`start` が「回数の上限」で断られたら `systemctl reset-failed cookshare` |
 | 4.4 の手作業（サーバーと backup の timer を `disable --now` → 退避 → 印を消す → restore） | 見張りの timer | 印を消した間は見張りの service が動かない（`ConditionPathExists`）。サーバーも `inactive`。restore の失敗は M2 |
-| 起動の直後（戻しの途中） | 見張りの timer | 印がない（最初の起動）か、サーバーが戻しの終わりを待って `inactive`。見張らない |
+| 起動の直後（戻しの途中） | 見張りの timer | 印がない（最初の起動）なら見張りの service が動かない。印がある（2 回目からの起動）ときは、サーバーが戻しの終わりを待って `inactive`（`enabled` のまま）で数えるが、戻しの時間切れ 17 分は 30 分より短いので知らせない |
 | app の destroy（5.1） | backup timer | 止める→1 回取る→destroy の順は手作業。Terraform は timer を止めない（文書に書いてある） |
 | 5.3.2 の「やめて元に戻す」のあとの、新しい EC2 の再起動 | 起動のたびの戻し | 5.3.2 で `cookshare-restore` も切るので動かない（印がないまま動くと、札と鍵を取る） |
 | 5.3.1 の引き継ぎ（apply が途中で止まり、古い EC2 が動いている。分け方は infrastructure.md の 5.3 の 3b の表） | backup timer・掃除・見張り・起動のたびの戻し・古い版の自動削除・アラーム | 表は infrastructure.md の 5.3.1 の「自動で動くもの」 |

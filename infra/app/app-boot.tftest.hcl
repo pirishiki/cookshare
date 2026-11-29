@@ -507,12 +507,13 @@ run "U13_health_watch" {
   assert {
     # curl の打ち切りは 10 秒：healthz は本物の要求に待たされると最長 8 秒（backend/web.go の healthzTimeout）待つので、それより長くする
     # （短いと、混んでいるだけで偽の失敗を数える。PR⑧ の healthz の偽の 503 と同じ形）
-    condition     = alltrue([for p in ["curl -fsS --max-time 10 -o /dev/null http://127[.]0[.]0[.]1:8080/api/healthz", "systemctl is-active cookshare[.]service", "inactive[|]deactivating[)]", "/run/cookshare-health", "-ge 3", "date -u [+]%Y-%m-%dT%H:%M:%SZ[)] server failed: health check", "/var/log/cookshare/restore[.]log", "logger ", "notified"] : can(regex(p, try(regex("(?s)/usr/local/sbin/cookshare-health[^\n]*<<-?[ \t]*['\"]?[A-Z_]+['\"]?\n(.*?)\n[ \t]*[A-Z_]+\n", aws_instance.app.user_data)[0], "")))])
-    error_message = "見張りの script が、curl（10 秒で打ち切り）で healthz を見る・inactive/deactivating は見ない・/run の下で数える・3 回で日時始まりの server failed: health check を restore.log に書く（書けなければ logger）・notified で 2 回目を書かない、の形になっていない"
+    # 動き（回数・enabled/disabled の分け方）は scripts/test/test_health.sh の H1〜H6 が本物の script を動かして確かめる。ここは形だけ
+    condition     = alltrue([for p in ["curl -fsS --max-time 10 -o /dev/null http://127[.]0[.]0[.]1:8080/api/healthz", "systemctl is-active cookshare[.]service", "inactive[|]deactivating[)]", "systemctl is-enabled cookshare[.]service", "threshold=3 ", "threshold=30 ", "[$][{]COOKSHARE_HEALTH_DIR:-/run/cookshare-health[}]", "date -u [+]%Y-%m-%dT%H:%M:%SZ[)] server failed: health check", "[$][{]COOKSHARE_HEALTH_LOG:-/var/log/cookshare/restore[.]log[}]", "logger ", "notified"] : can(regex(p, try(regex("(?s)/usr/local/sbin/cookshare-health[^\n]*<<-?[ \t]*['\"]?[A-Z_]+['\"]?\n(.*?)\n[ \t]*[A-Z_]+\n", aws_instance.app.user_data)[0], "")))])
+    error_message = "見張りの script が、curl（10 秒で打ち切り）で healthz を見る・inactive/deactivating は enabled か（is-enabled）で分ける・動いているのに返らないは 3 回／enabled のまま止まっているは 30 回・/run の下で数える・日時始まりの server failed: health check を restore.log に書く（書けなければ logger）・notified で 2 回目を書かない、の形になっていない"
   }
 
   assert {
-    condition     = can(regex("(?s)if \\[ \"[$]n\" -ge 3 \\] && \\[ ! -e \"[$]notified\" \\]; then", try(regex("(?s)/usr/local/sbin/cookshare-health[^\n]*<<-?[ \t]*['\"]?[A-Z_]+['\"]?\n(.*?)\n[ \t]*[A-Z_]+\n", aws_instance.app.user_data)[0], "")))
-    error_message = "見張りの script が「3 回以上で、まだ知らせていないときだけ書く」形になっていない（毎分鳴り続ける）"
+    condition     = can(regex("(?s)if \\[ \"[$]n\" -ge \"[$]threshold\" \\] && \\[ ! -e \"[$]notified\" \\]; then", try(regex("(?s)/usr/local/sbin/cookshare-health[^\n]*<<-?[ \t]*['\"]?[A-Z_]+['\"]?\n(.*?)\n[ \t]*[A-Z_]+\n", aws_instance.app.user_data)[0], "")))
+    error_message = "見張りの script が「決めた回数以上で、まだ知らせていないときだけ書く」形になっていない（毎分鳴り続ける）"
   }
 }

@@ -152,21 +152,26 @@ ExecStart=/usr/local/sbin/cookshare-alert %i
 UNIT
 
 # 死活の見張り：1 分ごとに /api/healthz を見る。3 回続けて返らなければ server failed: health check を書く（root。restore.log に書くため）。
-# 人が止めた（inactive・deactivating。docs/infrastructure.md の手順で止めると inactive になる）ときは見ない。
-# active で返らない・activating（再起動待ち・起動の前の確かめ）・failed は数える。知らせたら（notified）、返るまで 2 回目を書かない
+# 決まりは docs/scenarios-terraform.md の見張りの状態の表（人が止めた＝disabled は見ない・enabled のまま止まりは 30 回）
 cat > /usr/local/sbin/cookshare-health <<'SCRIPT'
 #!/bin/bash
 set -uo pipefail
-dir=/run/cookshare-health
+# 置き場と書き先は、テスト（scripts/test/test_health.sh）だけが差しかえる
+dir=$${COOKSHARE_HEALTH_DIR:-/run/cookshare-health}
+log=$${COOKSHARE_HEALTH_LOG:-/var/log/cookshare/restore.log}
 fails=$dir/fails
 notified=$dir/notified
 mkdir -p "$dir"
 state=$(systemctl is-active cookshare.service 2>/dev/null)
+threshold=3 # 知らせるまでの回数（1 回＝1 分）
 case $state in
   inactive|deactivating)
-    # 人が止めた・起動の順番待ち（戻しの途中）：見ない。数えた回数は 0 に戻す（動かし直したあと、最初から数える）
-    rm -f -- "$fails"
-    exit 0
+    # 人が止めた（disable --now）：見ない。数えた回数は 0 に戻す
+    if [ "$(systemctl is-enabled cookshare.service 2>/dev/null)" != enabled ]; then
+      rm -f -- "$fails"
+      exit 0
+    fi
+    threshold=30 # enabled のまま止まっている（戻しの失敗のあと・start 忘れ）
     ;;
 esac
 # curl の打ち切りは 10 秒（healthz は混んでいると最長 8 秒待つ。backend/web.go の healthzTimeout）
@@ -183,10 +188,10 @@ if [ "$n" -lt 1000 ]; then
   n=$((n + 1))
 fi
 printf '%s\n' "$n" > "$fails"
-if [ "$n" -ge 3 ] && [ ! -e "$notified" ]; then
+if [ "$n" -ge "$threshold" ] && [ ! -e "$notified" ]; then
   line="$(date -u +%Y-%m-%dT%H:%M:%SZ) server failed: health check（cookshare.service は $state。/api/healthz が $n 回続けて返りません。docs/infrastructure.md の 5.4）"
   printf '%s\n' "$line"
-  if ! { printf '%s\n' "$line" >> /var/log/cookshare/restore.log; } 2>/dev/null; then
+  if ! { printf '%s\n' "$line" >> "$log"; } 2>/dev/null; then
     logger -t cookshare-health -- "$line" || true
   fi
   : > "$notified"

@@ -133,7 +133,7 @@ resource "aws_sns_topic_subscription" "email" {
 # バックアップが 3 時間 1 件も成功しなかったら鳴る。データなし（script が動かない・ログが届かない）も「ない」と扱う
 resource "aws_cloudwatch_metric_alarm" "backup_missing" {
   alarm_name          = "cookshare-backup-missing"
-  alarm_description   = "CookShare: backup ok が 3 時間 1 件もない（バックアップが止まっている）"
+  alarm_description   = "CookShare: backup ok が 3 時間 1 件もない（バックアップが止まっている）。setup.log の最後が setup: ok でなければ、最初の起動の準備が途中で止まった（再起動で user_data は流れ直さない）＝docs/infrastructure.md の 5.4。そうでなければ backup.log を見る"
   namespace           = local.metric_namespace
   metric_name         = "BackupOk"
   statistic           = "Sum"

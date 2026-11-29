@@ -153,7 +153,7 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 | `cookshare-backup` の「印がある」の条件は timer ではなく service に付ける | timer に付けると、起動の時点で印がまだない（戻しの途中）とき、その起動の間ずっと timer が動かない |
 | `cookshare-restore` は `RemainAfterExit=yes` | サーバーの再起動（`Restart=on-failure`）のたびに戻しを動かさない。4.4 の `systemctl restart cookshare-restore` は、そのまま動く |
 | サーバーは `RestartSec=5s`・**10 分に 5 回で諦める**（`[Unit]` に `StartLimitIntervalSec=10min`・`StartLimitBurst=5`）。起動の前の SSM の取得は 20 秒で打ち切る | 既定（0.1 秒・10 秒に 5 回）だと、すぐ諦めて止まる。逆に無限に繰り返すと、ログが増え続け知らせも出ない。**諦めるのは、1 周期（起動の前の確かめ 最大 25 秒＋5 秒＋落ちるまで）が 120 秒未満のときだけ**（10 分の窓に 5 回入る）。今の最長は、すぐ落ちる場合で約 30 秒×5＝約 2 分半で諦める。120 秒以上動いてから落ちるのを繰り返すときは諦めない（その間は見張りが見る。それでも知らせが出ないことがある。PR⑩ 再レビュー #1 A。前は「10 回で諦める」と書いていたが、SSM の時間切れ 60 秒だと 1 周期が 120 秒をこえ、諦めないことがあった） |
-| 死活の見張り `cookshare-health`（1 分ごと・root・印があるときだけ）。`curl --max-time 10` で `/api/healthz`、3 回続けて返らなければ `server failed: health check`。`inactive`（人が止めた）は見ない。知らせたら返るまで 2 回目を書かない。`OnFailure` で知らせたときも同じ印（`/run/cookshare-health/notified`）を置く | サーバーが動いたまま返事をしない・諦めずに落ち続ける、を知らせる道がなかった（PR⑩ 再レビュー #1 B・ユーザー決定）。打ち切りは healthz の待ちの上限 8 秒より長く（短いと混んでいるだけで数える）。「止めた」と「落ちた」は `inactive` かで分ける（手順の `stop` でも `disable --now` でもサーバーは `inactive` になるので、見張りの timer を止める手順は足さない。scenarios-terraform.md の見張りの状態表） |
+| 死活の見張り `cookshare-health`（1 分ごと・root・印があるときだけ）。`curl --max-time 10` で `/api/healthz`、3 回続けて返らなければ `server failed: health check`。`inactive` で自動で動かない設定（人が `disable --now` で止めた）は見ない。`inactive` でも自動で動く設定（`enabled`）のままなら、30 回（30 分）続いたら書く（2026-11-29。4-1 の見直しの M1）。知らせたら返るまで 2 回目を書かない。`OnFailure` で知らせたときも同じ印（`/run/cookshare-health/notified`）を置く | サーバーが動いたまま返事をしない・諦めずに落ち続ける、を知らせる道がなかった（PR⑩ 再レビュー #1 B・ユーザー決定）。打ち切りは healthz の待ちの上限 8 秒より長く（短いと混んでいるだけで数える）。「止めた」と「落ちた」は `inactive` かと `is-enabled` で分ける（人が止める手順は `disable --now` なので、見張りの timer を止める手順は足さない。scenarios-terraform.md の見張りの状態表） |
 | 知らせの script は、戻しの unit の Result が `exit-code`（restore.sh が自分で `restore failed` を書いた）なら書かない | 1 つの失敗で 2 通にしない（PR⑩ 再レビュー #2）。時間切れ・シグナルなどのときは書く |
 | CloudWatch エージェントは root で動かす（`run_as_user` を書く） | ログのファイルは root（restore・setup）とサーバーのユーザー（backup）が作る。読めないと失敗の行が黙って届かない |
 | 門番の「VPC オリジン専用の門番の ID を引く」は `depends_on` で VPC オリジンのあとにする（1 回の `apply`） | 5.4 の「2 段階」を、`apply` 1 回で同じ順番にする |
@@ -328,7 +328,7 @@ DB の行が残っていると、掃除が 1 時間ごとに数え続けて `pho
 | 5.3.1 | 6 | 新しい EC2 | `systemctl restart cookshare-restore` / `systemctl enable --now cookshare cookshare-backup.timer` / `systemctl enable cookshare-restore` | 稼働・自動 | 稼働・自動 | — |
 | 5.3.2 | 1 | 新しい EC2 | `systemctl disable --now cookshare cookshare-backup.timer cookshare-restore` | 停止・自動なし | 停止・自動なし | 戻さない：CloudFront は古い EC2 を向いていて、こちらは使わない |
 | 5.3.2 | 3 | 古い EC2 | `systemctl enable --now cookshare cookshare-backup.timer` | 稼働・自動 | 稼働・自動 | — |
-| 5.4 | 段落 | その EC2 | `systemctl reset-failed cookshare` / `systemctl start cookshare` | 稼働・自動 | 稼働・自動 | — |
+| 5.4 | 段落 | その EC2 | `systemctl reset-failed cookshare` / `systemctl start cookshare` / `systemctl restart cookshare-restore` / `systemctl reset-failed cookshare` / `systemctl start cookshare` | 稼働・自動 | 稼働・自動 | — |
 
 ### 5.1 片づけ（destroy）
 
@@ -343,7 +343,7 @@ DB の行が残っていると、掃除が 1 時間ごとに数え続けて `pho
 ### 5.2 新しい版を出す（アプリ側。EC2 は作り直さない）
 
 1. 手元で、Git Bash で `bash scripts/build-linux.sh`（PowerShell の `bash` は WSL の入口になるので使わない）（画面のビルド → `backend/web/` にコピー → `GOOS=linux GOARCH=arm64 go build -trimpath`。画面が入っていない実行ファイルは本番で起動しない）→ できた `backend/bin/cookshare-linux-arm64` を `aws s3 cp` で `programs/` へ。
-2. SSM の Run Command（または Session Manager）で、EC2 の上で：`systemctl stop cookshare`（時刻を控える）→ `cookshare-backup` が動いていれば inactive になるのを待つ → `systemctl start cookshare-backup`（**unit 経由**。バックアップの script は `flock` を待って取り、2 つ同時に動かない）→ S3 の最新の版の `snapshot-at` が、止めた時刻より新しいことを確かめる（5.1 の 2 と同じ）→ 新しいプログラムを取る → `systemctl reset-failed cookshare`（前の版が落ち続けて諦めていたとき、回数の上限で `start` が断られないように。failed でなければ何もしない）→ `systemctl start cookshare` → `/api/healthz` を確かめる。止めている間は、死活の見張り（`cookshare-health`）はサーバーが `inactive` なので鳴らない。
+2. SSM の Run Command（または Session Manager）で、EC2 の上で：`systemctl stop cookshare`（時刻を控える）→ `cookshare-backup` が動いていれば inactive になるのを待つ → `systemctl start cookshare-backup`（**unit 経由**。バックアップの script は `flock` を待って取り、2 つ同時に動かない）→ S3 の最新の版の `snapshot-at` が、止めた時刻より新しいことを確かめる（5.1 の 2 と同じ）→ 新しいプログラムを取る → `systemctl reset-failed cookshare`（前の版が落ち続けて諦めていたとき、回数の上限で `start` が断られないように。failed でなければ何もしない）→ `systemctl start cookshare` → `/api/healthz` を確かめる。止めている間は、死活の見張り（`cookshare-health`）は、サーバーが `inactive`（`enabled` のまま）なので数えるが、30 分より短ければ鳴らない（`start` を忘れて 30 分たつと `server failed: health check` が鳴る）。
 3. 画面だけの変更も、画面を実行ファイルに埋め込むので、同じ手順で出す。
 4. **【PR⑪・動いている EC2 に script を置くとき】印がある EC2 では restore は何もしないので、「動かす EC2 の札」（`/cookshare/active-instance`）は書かれない。** PR⑪ より前に作った EC2 に新しい `backup.sh` を置いたり、札を手で消したりしたときは、その EC2 の ID を手で書いてから backup を動かす（書かないと backup は「札がない」で止まり、5.1・5.2・5.3 の、止めたあとの 1 回のバックアップも失敗する。`backup ok` が 3 時間ないアラームも鳴る）：`aws ssm put-parameter --name /cookshare/active-instance --type String --overwrite --value i-…`（自分のサインインで。ID は EC2 の画面か `terraform output instance_id`）。**ほかの EC2 が動いているときに書かない**（その EC2 の backup が止まる）。**【PR⑩】**`scripts/restore.sh`・`backup.sh` を変えたときも、`programs/restore.sh`・`programs/backup.sh` に置き、EC2 の上で取り直す（置き先は `/usr/local/sbin/cookshare-restore`（root・0700）と `/usr/local/bin/cookshare-backup`（0755））。EC2 が script を取るのは最初の起動だけなので、置いただけでは変わらない。
 5. **【PR⑩ レビュー #7】**`infra/app/user_data.sh.tftpl`（unit・logrotate・エージェントの設定）や `persist_bucket_name`・`persist_photo_bucket_name` を変えたときは、`apply` しても EC2 は変わらない（`ignore_changes`）。**5.3 で作り直す**（script だけなら 4）。
@@ -386,7 +386,7 @@ DB の行が残っていると、掃除が 1 時間ごとに数え続けて `pho
 | 新しい EC2 の 1 時間ごとのバックアップ | 2 で止めて自動起動も切る。6 で戻して動かす。5.3.2 では切ったままにする |
 | 古い EC2 の 1 時間ごとのバックアップ | 3 のあとは上がる（同じデータで、害はない。手の実行と重なると鍵の順番待ち）。4 で止める。6 のあとは札がちがうので上がらない |
 | 写真の掃除（サーバーの中） | サーバーと一緒に止まる（再起動でも動き出さない）。6 で戻したあとの 24 時間は消さない。足りない写真があれば WARN を出し、アラームが鳴る |
-| 死活の見張り | 人が止めた（inactive）サーバーは見ない |
+| 死活の見張り | 人が `disable --now` で止めた（inactive・自動で動かない）サーバーは見ない |
 | 起動のたびの戻し | 再起動で動く。印があれば何もしない。**印がなければ、戻して札を自分の ID に書く**ので、5.3.2 では新しい EC2 の戻しを切る（6 で有効に戻す）。**6 の途中で再起動しない** |
 | 写真用 S3 の古い版の自動削除 | この手順に関係なく進む。3b の間に掃除が消した写真は、**消えた時刻から 7 日**で戻せなくなるので、7 の 4.7 はそれまでに行う |
 | アラーム | 3b の間は `backup failed`。4〜8 が長引くと `backup-missing`（3 時間）。6 が失敗すると `restore failed`。途中で再起動しても `server failed` は鳴らない（2・4 で自動起動を切ったので、サーバーは inactive のままで、見張りは見ない）。写真が足りなければ `photo missing` |
@@ -410,9 +410,11 @@ DB の行が残っていると、掃除が 1 時間ごとに数え続けて `pho
 
 **【PR⑩ レビュー #6】2 回目からの `apply` の前に、必ず `terraform plan` で `aws_instance.app must be replaced`（EC2 の作り直し）がないか確かめる。** あれば、先に 5.3 の 1（止めて自動起動も切る → unit で 1 回取る → `snapshot-at` を確かめる）をしてから `apply` する（しないと、最後のバックアップから最大 1 時間ぶん戻らない）。
 
-**【PR⑩ レビュー #2】最初の起動の準備が止まったとき**（`restore failed: setup: …` のアラーム。`setup.log` に理由）：原因を直す（プログラムを `programs/` に置く・権限を直す など）→ `terraform apply -replace=aws_instance.app` で EC2 を作り直す。準備が止まった EC2 では戻しもサーバーも動いていないので、失うデータはない（作り直す前に、念のため `cookshare-backup` が一度も `backup ok` を出していないことをアラームで確かめる）。Session Manager で user_data（`/var/lib/cloud/instance/scripts/part-001`）を流し直す方法は、何度流しても同じ結果になるかを本物の EC2 で確かめていないので、手順にしない。
+**【PR⑩ レビュー #2】最初の起動の準備が止まったとき**（`restore failed: setup: …` のアラーム。`setup.log` に理由。**準備の途中で EC2 が再起動した〔AWS の保守・人の stop/start〕ときは、この行が出ず、3 時間後の `backup-missing` だけが鳴る**：`setup.log` の最後が `setup: ok` でなければ、準備が止まった扱いで、下の作り直しをする。cloud-init は user_data を流し直さないので、待っても直らない。2026-11-29、4-1 全体の見直しのインフラの R7）：原因を直す（プログラムを `programs/` に置く・権限を直す など）→ `terraform apply -replace=aws_instance.app` で EC2 を作り直す。準備が止まった EC2 では戻しもサーバーも動いていないので、失うデータはない（作り直す前に、念のため `cookshare-backup` が一度も `backup ok` を出していないことをアラームで確かめる）。Session Manager で user_data（`/var/lib/cloud/instance/scripts/part-001`）を流し直す方法は、何度流しても同じ結果になるかを本物の EC2 で確かめていないので、手順にしない。
 
 **サーバーか戻しが起動を諦めたとき・見張りが healthz を 3 回続けて取れなかったとき**（`server failed` のアラーム。`server failed: health check` は見張り）：Session Manager で `journalctl -u cookshare -u cookshare-restore -u cookshare-health` と `app.log`・`restore.log` を見る。DB がない（印だけある）なら 4.4（5 の `reset-failed cookshare` を忘れない）、実行ファイルの置きまちがいなら 5.2 の 1・2、SSM が読めないなら IAM を直してから `systemctl reset-failed cookshare && systemctl start cookshare`。
+
+**戻しが止まったとき（準備〔setup〕以外）**（`restore failed` のアラーム。2026-11-29、4-1 全体の見直しのインフラの R1）：Session Manager で `restore.log` の理由を見る。**版が壊れている・消された**（中身の確かめで止まった）なら 4.4。**一時的な失敗**（S3・SSM・IMDS の通信・権限。直した、または待てば通る）なら、`systemctl restart cookshare-restore` で戻しをやり直し、終わって印（`/var/lib/cookshare/.restore-done`）ができたら、`systemctl reset-failed cookshare && systemctl start cookshare` でサーバーを動かし、`/api/healthz` を確かめる。**戻しをやり直すだけでは、サーバーは動き出さない**（前の起動で戻しが失敗したので、サーバーは `Requires` の失敗で止まったまま）。`start` を忘れると、死活の見張りが 30 分で `server failed: health check` を出す（M1）。EC2 を再起動しても同じ（起動のたびに戻し → サーバーの順に動く）。
 
 ## 6. 費用（シドニーの公式価格。要件定義書 8.0 の続き）
 
