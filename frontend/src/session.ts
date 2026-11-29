@@ -268,8 +268,17 @@ export function createSession(deps: SessionDeps) {
    * ログインの送信そのものは login と同じなので、ログインのロックの回数の数え方は変わらない
    */
   async function loginIfNone(email: string, password: string): Promise<User | null> {
+    return loginIf(email, password, () => !state.user)
+  }
+
+  /**
+   * ログインを送り、返事が戻った時点で use() が真のときだけ、その札でログインする（ログイン画面：docs/screen-design.md の 6 節
+   * 「ログインを送っている間に画面を離れたとき」）。偽なら、いまの人を切りかえず、受け取った札はサーバーでも使えなくして null を返す
+   * （7 日間使える札を残さない）。use() は返事のあとに呼ぶ（待っている間に変わった画面・人を見るため）
+   */
+  async function loginIf(email: string, password: string, use: () => boolean): Promise<User | null> {
     const { data } = await call<{ accessToken: string; refreshToken: string; user: User }>('POST', '/api/auth/login', { body: { email, password } })
-    if (state.user) {
+    if (!use()) {
       raw('POST', '/api/auth/logout', { refreshToken: data.refreshToken }, {}, data.accessToken).catch(() => {
         // 伝えられなくても、7 日で使えなくなる
       })
@@ -344,5 +353,5 @@ export function createSession(deps: SessionDeps) {
   let started: Promise<void> | null = null
   const whenReady = () => (started ??= restore())
 
-  return { state, call, login, loginIfNone, register, whenReady, verify, logout }
+  return { state, call, login, loginIf, loginIfNone, register, whenReady, verify, logout }
 }

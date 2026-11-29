@@ -202,7 +202,7 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 | [docs/checklist-before-writing.md](docs/checklist-before-writing.md) | 書く前のチェックリスト：作業の種類（A 文書・B サーバー・C 画面・D インフラ・運用）ごとの短い版。書く前に、その種類の節を読む。レビュー・テストを頼む担当にもそのまま渡す |
 | [docs/checklist-details.md](docs/checklist-details.md) | チェックリストの詳しい版（引く用）：過去の指摘の形と、確かめる問い。短い版（書く前に読む）の各項目から引く |
 | [docs/frontend-test-contract.md](docs/frontend-test-contract.md) | 画面のテストの約束：実装の入口（createCookShare）・偽のサーバーと道具の置き方・jsdom で確かめられないこと |
-| [docs/screen-design.md](docs/screen-design.md) | 画面設計書（第 1 段階）：画面の一覧・URL、パソコンとスマホ（360px）の図、並べかえ・409・登録後のログインなど、ユーザーと合わせて決めた動き。場面は F12〜F40 |
+| [docs/screen-design.md](docs/screen-design.md) | 画面設計書（第 1 段階）：画面の一覧・URL、パソコンとスマホ（360px）の図、並べかえ・409・登録後のログインなど、ユーザーと合わせて決めた動き。場面は F12〜F41 |
 | [docs/recipe-design.md](docs/recipe-design.md) | レシピの設計：材料の比べ方・アレンジの持ち方（親の写し）・派生で直せる範囲 |
 | [docs/infrastructure.md](docs/infrastructure.md) | インフラ設計書：EC2 + SQLite + CloudFront（VPC オリジン）の構成、決めたこと、費用、片づけの手順、1 回目のデプロイの結果 |
 

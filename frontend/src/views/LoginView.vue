@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { onBeforeUnmount, reactive, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError } from '../session'
 import { MSG, trimEdges } from '../validate'
-import { finishLogin } from '../afterLogin'
+import { finishLogin, settleDraftsAfterLogin } from '../afterLogin'
 import TextField from '../components/TextField.vue'
 import PasswordField from '../components/PasswordField.vue'
 
@@ -22,6 +22,35 @@ const banner = ref('')
 
 const registerTo = () => (typeof route.query.redirect === 'string' ? { path: '/register', query: { redirect: route.query.redirect } } : '/register')
 
+/** 送っている間に離れて、成功の返事が届いた（押したときからログインの状態が変わっていない）：ログインは使い、離れた先は移さない */
+const LEFT_DONE = 'ログインしました'
+/** 送っている間に離れ、その間に別の人がログイン・ログアウトした：切りかえない（docs/screen-design.md の 6 節） */
+const NOT_USED = 'ログインの返事が届く前にログインの状態が変わったため、このログインは使いませんでした。必要なら、もう一度ログインしてください'
+
+// 送っている間に別の画面へ移ったか（移っていたら、帯ではなく、いまの画面の上の知らせで結果を伝える。RegisterView と同じ形）
+let alive = true
+onBeforeUnmount(() => {
+  alive = false
+})
+
+/** 失敗の理由を、欄の下（fields）と帯（banner）に分ける。離れたあとは、両方を 1 つの一言にまとめて出す */
+function failureOf(e: unknown): { fields: { email?: string; password?: string }; banner: string } {
+  if (e instanceof ApiError) {
+    // 欄に対応する理由は欄の下に。対応する欄がないものは、赤の帯にまとめる
+    const fields: { email?: string; password?: string } = {}
+    const rest: string[] = []
+    for (const [k, v] of Object.entries(e.fields)) {
+      if (k === 'email' || k === 'password') fields[k] = v
+      else rest.push(v)
+    }
+    // メールかパスワードのまちがい（どちらかは言わない）：パスワード欄の下にそのまま出す（画面設計書 2.4 節）
+    if (e.code === 'bad_credentials') return { fields: { ...fields, password: e.detail }, banner: '' }
+    return { fields, banner: rest.length ? rest.join(' ') : Object.keys(e.fields).length ? '' : e.detail || 'ログインできませんでした' }
+  }
+  if (e instanceof NetworkError) return { fields: {}, banner: 'サーバーに届きませんでした。通信を確かめて、もう一度お試しください' }
+  return { fields: {}, banner: 'ログインできませんでした。もう一度お試しください' }
+}
+
 async function submit() {
   if (sending.value) return // 2 回押し
   shown.value = false // 送るときは隠した形に戻す
@@ -32,28 +61,35 @@ async function submit() {
   if (password.value === '') errors.password = MSG.passwordEmpty
   if (errors.email || errors.password) return
   sending.value = true
+  // 押したときのログインの状態（人と、明示のログアウトの通し番号）。返事のときに、離れていたら、これと比べる
+  const startUser = cs.session.state.user?.id ?? null
+  const startLogout = cs.session.state.logoutSeq
+  const unchanged = () => (cs.session.state.user?.id ?? null) === startUser && cs.session.state.logoutSeq === startLogout
   try {
-    const user = await cs.session.login(mail, password.value)
-    await finishLogin(cs, user.id)
+    // まだこの画面なら、押した人の意思どおりにログインする（ログイン中の人が押したときも、今までどおり切りかえる）。
+    // 離れていたら、押したときから状態が変わっていないときだけ使う（待っている間にログインした別の人を、黙って切りかえない）
+    const user = await cs.session.loginIf(mail, password.value, () => alive || unchanged())
+    if (!user) {
+      cs.flash.show(NOT_USED, 'notice')
+      return
+    }
+    if (alive) {
+      await finishLogin(cs, user.id)
+      return
+    }
+    // 離れた先の画面を移さず、知らせも消さない。預かりの片づけ（別の人の預かりを捨てる）だけして、ログインしたことを伝える
+    settleDraftsAfterLogin(cs, user.id)
+    cs.flash.show(LEFT_DONE, 'done')
   } catch (e) {
     password.value = ''
-    if (e instanceof ApiError) {
-      // 欄に対応する理由は欄の下に。対応する欄がないものは、赤の帯にまとめる
-      const rest: string[] = []
-      for (const [k, v] of Object.entries(e.fields)) {
-        if (k === 'email' || k === 'password') errors[k] = v
-        else rest.push(v)
-      }
-      if (e.code === 'bad_credentials') {
-        // メールかパスワードのまちがい（どちらかは言わない）：パスワード欄の下にそのまま出す（画面設計書 2.4 節）
-        errors.password = e.detail
-      } else {
-        banner.value = rest.length ? rest.join(' ') : Object.keys(e.fields).length ? '' : e.detail || 'ログインできませんでした'
-      }
-    } else if (e instanceof NetworkError) {
-      banner.value = 'サーバーに届きませんでした。通信を確かめて、もう一度お試しください'
+    const f = failureOf(e)
+    if (alive) {
+      errors.email = f.fields.email
+      errors.password = f.fields.password
+      banner.value = f.banner
     } else {
-      banner.value = 'ログインできませんでした。もう一度お試しください'
+      // 送っている間に離れた：いまの画面の上に出す（何も出ずに終わらせない）
+      cs.flash.show([f.fields.email, f.fields.password, f.banner].filter((s) => s).join(' '), 'error')
     }
   } finally {
     sending.value = false
