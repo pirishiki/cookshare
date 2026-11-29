@@ -236,9 +236,8 @@ func (a *App) healthz(w http.ResponseWriter, r *http.Request) {
 		// 何も書かずに戻る（ERROR のログも 503 も出さない。acquireSlot の切断と同じ扱い）。
 		// 時間切れ（DeadlineExceeded）はここに入らず、下で 503 になる
 		if errors.Is(r.Context().Err(), context.Canceled) {
-			// 何も書かずに戻ると、アクセスログは 200・INFO になる。DB が詰まっている間に、監視（curl -m など）が
-			// 先に切ったことがログのどこにも出ないと見落とすので、WARN を 1 行だけ残す（ERROR ではない）
-			reqLogger(w).Warn("healthz：待っている間に相手が切断しました", "err", err)
+			// 監視（curl -m など）が先に切ったことは、アクセスログが WARN・status 0・client_gone:true の 1 行で残す
+			// （withAccessLog の X13。ここで別の WARN を出すと、1 つの出来事が 2 行になる）
 			return
 		}
 		// 理由（DB のエラー文）は返事に出さず、ログにだけ残す

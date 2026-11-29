@@ -257,11 +257,16 @@ func withAccessLogRoute(logger *slog.Logger, next http.HandlerFunc, route func(s
 				}
 			}
 			status := lw.status
+			// 相手が先に切断して、handler が何も書かずに戻った（鍵の待ち・healthz の待ちで諦めた）。
+			// net/http は 200 を書くことになるが、相手はもういないので、何も送っていない＝0 と記録する。
+			// 200・INFO のままだと、保存していないのに成功に見える（X13。4-1 の見直しのサーバーの F1）。
+			// ここで呼ぶ defer は ServeHTTP から戻る前なので、r.Context() が終わっているのは相手の切断のときだけ
+			clientGone := !lw.wrote && !panicked && !aborted && r.Context().Err() != nil
 			if !lw.wrote {
 				// 何も書き出さずに終わったら、net/http は 200 を返す。panic で切るときは 500 扱い
 				status = http.StatusOK
-				if aborted {
-					// わざと切ったときは、相手に何も送っていない（200 と書くと事実とちがう）ので 0
+				if aborted || clientGone {
+					// わざと切った・相手が切断したときは、相手に何も送っていない（200 と書くと事実とちがう）ので 0
 					status = 0
 				}
 				if panicked {
@@ -271,8 +276,8 @@ func withAccessLogRoute(logger *slog.Logger, next http.HandlerFunc, route func(s
 			level := slog.LevelInfo
 			if status >= 500 || panicked {
 				level = slog.LevelError
-			} else if aborted {
-				// わざとの中断は ERROR ではなく WARN（panic ではないが、普通の完了でもない）
+			} else if aborted || clientGone {
+				// わざとの中断・相手の切断は ERROR ではなく WARN（panic ではないが、普通の完了でもない）
 				level = slog.LevelWarn
 			}
 			attrs := []slog.Attr{
@@ -290,6 +295,9 @@ func withAccessLogRoute(logger *slog.Logger, next http.HandlerFunc, route func(s
 			}
 			if aborted {
 				attrs = append(attrs, slog.Bool("aborted", true))
+			}
+			if clientGone {
+				attrs = append(attrs, slog.Bool("client_gone", true))
 			}
 			st.logger.LogAttrs(context.Background(), level, accessLogMsg, attrs...)
 			if abort {

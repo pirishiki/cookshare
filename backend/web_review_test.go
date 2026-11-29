@@ -176,25 +176,9 @@ func TestWebR4_HealthzClientDisconnect(t *testing.T) {
 	if rec.Code >= 500 {
 		t.Errorf("切断されたのに状態番号 %d を書いている", rec.Code)
 	}
-	// 何も書かずに戻ると、アクセスログは 200・INFO になる。DB が詰まっている間に監視が先に切ったことが
-	// ログのどこにも出ないと見落とすので、WARN を 1 行だけ残す（レビュー再指摘 3）
-	warns := 0
-	for _, m := range lgLines(t, buf) {
-		if m["level"] == "WARN" {
-			if msg, _ := m["msg"].(string); strings.Contains(msg, "healthz") && strings.Contains(msg, "切断") {
-				warns++
-				if _, ok := m["err"]; !ok {
-					t.Errorf("切断の WARN に err がない: %v", m)
-				}
-				if _, ok := m["request_id"]; !ok {
-					t.Errorf("切断の WARN に request_id がない: %v", m)
-				}
-			}
-		}
-	}
-	if warns != 1 {
-		t.Errorf("切断の WARN（healthz・切断を含む）はちょうど 1 行のはず: %d 行", warns)
-	}
+	// DB が詰まっている間に監視が先に切ったことは、アクセスログの WARN・status 0・client_gone:true の
+	// 1 行だけで残す（レビュー再指摘 3 の決まりを、4-1 の見直しの F1 で withAccessLog の X13 にまとめた）
+	cgAssertGone(t, buf)
 }
 
 // ---------------------------------------------------------------------------
