@@ -58,7 +58,14 @@ func TestPhotoImpl_EnvChoosesStore(t *testing.T) {
 			t.Setenv(envPhotoRegion, c.region)
 			ps, err := photoStoreFromEnv()
 			got := "nil"
-			switch s := ps.(type) {
+			// 本物の置き場は、どれもエラーの文からキーを伏せる包みに入れて返す（B-F6。中身を取り出して種類を見る）
+			inner := ps
+			if r, ok := ps.(*keyRedactingStore); ok {
+				inner = r.inner
+			} else if ps != nil {
+				t.Errorf("置き場がキーを伏せる包みに入っていない: %T", ps)
+			}
+			switch s := inner.(type) {
 			case *dirPhotoStore:
 				got = "dir"
 				if s.root != c.dir {

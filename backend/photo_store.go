@@ -68,7 +68,7 @@ func photoStoreFromEnv() (PhotoStore, error) {
 	case dir != "" && (bucket != "" || region != ""):
 		return nil, fmt.Errorf("%s と %s・%s は、どちらか一方だけ設定してください", envPhotoDir, envPhotoBucket, envPhotoRegion)
 	case dir != "":
-		return &dirPhotoStore{root: dir}, nil
+		return redactPhotoStore(&dirPhotoStore{root: dir}), nil
 	case bucket == "" && region == "":
 		return nil, nil
 	case bucket == "" || region == "":
@@ -79,7 +79,62 @@ func photoStoreFromEnv() (PhotoStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("S3 の設定を読めません: %w", err)
 	}
-	return &s3PhotoStore{client: s3.NewFromConfig(cfg), bucket: bucket}, nil
+	return redactPhotoStore(&s3PhotoStore{client: s3.NewFromConfig(cfg), bucket: bucket}), nil
+}
+
+// ---------------------------------------------------------------------------
+// エラーの文からキーを伏せる包み（4-1 の見直しの B-F6）
+// ---------------------------------------------------------------------------
+
+// 決まりの本体は docs/photo-design.md の 4 節「置き場のエラーとキー」。
+// キーは写真の URL そのもの（知っていれば、消した・替えた写真も掃除までは読める）なので、ログに出さない。
+// フォルダ版の os のエラーはパスに、S3 版の通信のエラーは URL に、キーが入る。ログを書く所ごとに伏せると書き忘れるので、
+// 本物の置き場を作る入口（photoStoreFromEnv）で包み、どの道のエラーも、ここを通ってから呼び出し元に返る
+
+// photoKeyRedacted は、伏せたキーの代わりに置く字
+const photoKeyRedacted = "<写真のキー>"
+
+// photoKeyHexRe は、キーのランダムな部分（16 進 32 桁）。ここだけ伏せる（「photos/」と拡張子は残し、どの種類の失敗かは読める）
+var photoKeyHexRe = regexp.MustCompile(`[0-9a-f]{32}`)
+
+// redactedPhotoErr は、文からキーを伏せたエラー。元のエラーは Unwrap でたどれる
+// （掃除は errors.Is(err, context.Canceled) で打ち切りを見分ける。JSON のログは Error() の文だけを書く）
+type redactedPhotoErr struct {
+	msg string
+	err error
+}
+
+func (e *redactedPhotoErr) Error() string { return e.msg }
+func (e *redactedPhotoErr) Unwrap() error { return e.err }
+
+// redactPhotoErr は、err の文にキーがあれば伏せる。nil は nil のまま返す（中身が nil の *redactedPhotoErr を error にすると、err != nil になる）
+func redactPhotoErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if !photoKeyHexRe.MatchString(msg) {
+		return err
+	}
+	return &redactedPhotoErr{msg: photoKeyHexRe.ReplaceAllString(msg, photoKeyRedacted), err: err}
+}
+
+// keyRedactingStore は、置き場のエラーの文から写真のキーを伏せる包み（一覧の中身のキーは伏せない＝掃除が DB と突き合わせる）
+type keyRedactingStore struct{ inner PhotoStore }
+
+func redactPhotoStore(p PhotoStore) PhotoStore { return &keyRedactingStore{inner: p} }
+
+func (s *keyRedactingStore) Put(ctx context.Context, key string, data []byte, contentType string) error {
+	return redactPhotoErr(s.inner.Put(ctx, key, data, contentType))
+}
+
+func (s *keyRedactingStore) Delete(ctx context.Context, key string) error {
+	return redactPhotoErr(s.inner.Delete(ctx, key))
+}
+
+func (s *keyRedactingStore) List(ctx context.Context) ([]photoObject, error) {
+	objs, err := s.inner.List(ctx)
+	return objs, redactPhotoErr(err)
 }
 
 // checkPhotoKey は、置き場に渡すキーが、このアプリの作る形かを確かめる（フォルダの外を指すキーを置き場に渡さない）
