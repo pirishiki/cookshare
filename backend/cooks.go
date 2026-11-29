@@ -739,10 +739,7 @@ func (a *App) replaceTip(userID, cookID int64, tip string, fields map[string]str
 //     本人の myLast が、理由の知らせなしに消える（札は 15 分で切れる）。画面は 401 で札を取り直して 1 回やり直す
 //   - 札の確認中の DB の失敗：500
 func (a *App) detailViewer(w http.ResponseWriter, r *http.Request) (int64, bool) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		return 0, true
-	}
-	user, ok, err := a.authenticate(r)
+	viewer, ok, err := a.viewerOf(r)
 	if err != nil {
 		serverError(w, "札の確認に失敗", err)
 		return 0, false
@@ -751,21 +748,38 @@ func (a *App) detailViewer(w http.ResponseWriter, r *http.Request) (int64, bool)
 		writeError(w, http.StatusUnauthorized, "unauthorized", textRelogin, nil)
 		return 0, false
 	}
+	return viewer, true
+}
+
+// viewerOf は、detailViewer の中身で、返事を書かない形（返事の順番を呼び出し元が決める詳細の道が使う）。
+// 札なしは (0, true, nil)。札が正しくなければ (0, false, nil)。確認の失敗は err
+func (a *App) viewerOf(r *http.Request) (int64, bool, error) {
+	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+		return 0, true, nil
+	}
+	user, ok, err := a.authenticate(r)
+	if err != nil {
+		return 0, false, err
+	}
+	if !ok {
+		return 0, false, nil
+	}
 	setLogUser(r, user.ID)
-	return user.ID, true
+	return user.ID, true, nil
 }
 
 // cookDetailExtras は、詳細の返事の最上段に足す欄：cookers（全員）・failReasons（作者本人だけ。理由ごとの人の数）・
-// myLast（ログイン中の本人の直近の記録。note も含む）。人の名前・ほかの人の一言は返さない
-func (a *App) cookDetailExtras(recipe recipeJSON, viewer int64) (map[string]any, error) {
+// myLast（ログイン中の本人の直近の記録。note も含む）。人の名前・ほかの人の一言は返さない。
+// q は、レシピの本体と同じ読み取りのトランザクション（loadDetail。中身の時点をそろえる）
+func cookDetailExtras(q queryer, recipe recipeJSON, viewer int64) (map[string]any, error) {
 	extras := map[string]any{}
-	cookers, err := countCookers(a.store.db, recipe.ID)
+	cookers, err := countCookers(q, recipe.ID)
 	if err != nil {
 		return nil, err
 	}
 	extras["cookers"] = cookers
 	// お気に入りの数（3-4。そのつど数える。ログインなしでも付ける）
-	favorites, err := countFavorites(a.store.db, recipe.ID)
+	favorites, err := countFavorites(q, recipe.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -774,7 +788,7 @@ func (a *App) cookDetailExtras(recipe recipeJSON, viewer int64) (map[string]any,
 		return extras, nil
 	}
 	if viewer == recipe.Author.ID {
-		fr, err := failReasonCounts(a.store.db, recipe.ID)
+		fr, err := failReasonCounts(q, recipe.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -783,7 +797,7 @@ func (a *App) cookDetailExtras(recipe recipeJSON, viewer int64) (map[string]any,
 	// 自分が作りたい・定番にしているか（3-3。ログイン中だけ。ほかの人が付けたかは返さない。5 節「定番・作りたいの決まり」）
 	for _, m := range []struct{ key, table string }{{"myWant", "wants"}, {"myStaple", "staples"}, {"favoritedByMe", "favorites"}} {
 		var one int
-		err := a.store.db.QueryRow("SELECT 1 FROM "+m.table+" WHERE user_id = ? AND recipe_id = ?", viewer, recipe.ID).Scan(&one)
+		err := q.QueryRow("SELECT 1 FROM "+m.table+" WHERE user_id = ? AND recipe_id = ?", viewer, recipe.ID).Scan(&one)
 		switch {
 		case err == nil:
 			extras[m.key] = true
@@ -794,9 +808,9 @@ func (a *App) cookDetailExtras(recipe recipeJSON, viewer int64) (map[string]any,
 		}
 	}
 	var id int64
-	err = a.store.db.QueryRow("SELECT id FROM cooks WHERE user_id = ? AND recipe_id = ? ORDER BY id DESC LIMIT 1", viewer, recipe.ID).Scan(&id)
+	err = q.QueryRow("SELECT id FROM cooks WHERE user_id = ? AND recipe_id = ? ORDER BY id DESC LIMIT 1", viewer, recipe.ID).Scan(&id)
 	if err == nil {
-		if c, found, err := loadCook(a.store.db, id, viewer, true); err != nil {
+		if c, found, err := loadCook(q, id, viewer, true); err != nil {
 			return nil, err
 		} else if found {
 			extras["myLast"] = c

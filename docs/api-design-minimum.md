@@ -70,6 +70,8 @@
 
 **レシピの詳細（`recipe`）**：`{"id", "title", "description", "ingredients": [{"name", "amount"}], "steps": [文字], "cookingMinutes", "servings", "author": {"id", "username", "displayName"}, "createdAt", "updatedAt", "version"}`。`ingredients`・`steps` は**入れた順**。`version` は整数（作ったとき 1、編集が成功するたびに +1）。`updatedAt` は作ったとき `createdAt` と同じ、編集のたびに「いま」になる。
 
+- **詳細は 1 つの読み取りで読む**（2026-11-29。4-1 全体の見直しのサーバーの F2。この決まりの本体はここだけ）：レシピ 1 件の中身（本体・材料・手順・`arrange`・写真）と、詳細の最上段の欄（作ってみた・お気に入りの数・自分が付けたか）は、**1 つの読み取りのトランザクション**で読む。別々に読むと、間に編集・削除が入り、版の混ざった中身（題は古く材料は新しい・材料 0 件の 200）を返す（アレンジの写し `parentCopy` に入ると、どの版とも合わない差分の元になる）。当てはまる道：`GET /api/recipes/{id}`・番号札の送り直しの 200（投稿・アレンジ）。保存の返事（投稿の 201・編集の 200・409）はもとから保存と同じトランザクションで読む。札の確認は DB を読むので、トランザクションの前に済ませる（返事の順番は変えない：ない＝404 が、札のまちがい＝401 より先）。確かめは `backend/detail_snapshot_test.go`。
+
 **一覧の 1 件**：`{"id", "title", "authorDisplayName", "ingredientCount", "createdAt", "updatedAt", "childCount", "isArrangement", "kind", "photo", "favorites"}`（`photo`＝写真。決まりは photo-design.md の 3 節。`favorites`＝お気に入りの数。第 3 段階 3-4 で足した。決まりは api-design-stage3.md の 6 節「お気に入り・コメント（3-4）」。`childCount`＝直接の子の数・`isArrangement`＝アレンジ版か。2-7 で足した。api-design-arrange.md 9 節。`kind`＝アレンジ・リベンジ版の種類。第 3 段階 3-2 の PR ②で足した。決まりは api-design-stage3.md の 3 節「arrange.kind（詳細）と枝の kind（家系図）」の箇条）。手順の全文・`version` は入れない。1 回に **20 件**まで。**続きがなければ `nextBefore` は `null`**（最後のページがちょうど 20 件のときも `null`。サーバーは 21 件読んで、21 件目があるかで決める）。続きは `?before=<nextBefore>`。
 
 - **`sort=created`（既定）**：新しい順（`id` の大きい順）。`nextBefore` は、その回の最後の `id`（数字）。`before` も数字（今までどおり。数字でない・0 以下は 400）。

@@ -1183,34 +1183,79 @@ func (a *App) getRecipe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
 		return
 	}
-	recipe, found, err := a.loadRecipe(id)
+	// 見ている人（作ってみたの欄に使う）は、読み取りのトランザクションの前に確かめる（札の確認も DB を読むので、
+	// 接続 1 本の tx の中では呼べない）。返事はまだ書かず、返事の順番（ない＝404 が札のまちがいより先）は今までどおり
+	viewer, vok, verr := a.viewerOf(r)
+	d, err := a.loadDetail(id, viewer, vok && verr == nil)
 	if err != nil {
-		serverError(w, "レシピの読み出しに失敗", err)
+		if d.extrasFailed {
+			serverError(w, "作ってみたの読み出しに失敗", err)
+		} else {
+			serverError(w, "レシピの読み出しに失敗", err)
+		}
 		return
 	}
-	if !found {
+	if !d.found {
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
 		return
 	}
-	logBrokenArrange(w, recipe)
-	// 作ってみたの欄（cookers・failReasons・myLast）。見ている人は札から読む（札がなくても読める）
-	viewer, ok := a.detailViewer(w, r)
-	if !ok {
+	logBrokenArrange(w, d.recipe)
+	if verr != nil {
+		serverError(w, "札の確認に失敗", verr)
 		return
 	}
-	extras, err := a.cookDetailExtras(recipe, viewer)
-	if err != nil {
-		serverError(w, "作ってみたの読み出しに失敗", err)
+	if !vok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", textRelogin, nil)
 		return
 	}
-	extras["recipe"] = recipe
-	writeJSON(w, http.StatusOK, extras)
+	d.extras["recipe"] = d.recipe
+	writeJSON(w, http.StatusOK, d.extras)
 }
 
-// loadRecipe は、レシピ 1 件を読む（トランザクションの外で使う）
-func (a *App) loadRecipe(id int64) (recipeJSON, bool, error) {
-	return loadRecipeFrom(a.store.db, id)
+// recipeDetail は、詳細の返事の中身（loadDetail が 1 つの読み取りで読んだもの）
+type recipeDetail struct {
+	recipe       recipeJSON
+	extras       map[string]any // 作ってみた・お気に入りなどの欄（withExtras が false なら nil）
+	found        bool
+	extrasFailed bool // err が欄の読み出しの失敗か（ログの文を分ける）
 }
+
+// loadDetail は、レシピ 1 件と、詳細の欄（cookDetailExtras）を、1 つの読み取りのトランザクションで読む。
+// 別々に読むと、間の編集・削除で、版の混ざった中身（題は古く材料は新しい・材料 0 件の 200）を返す
+// （4-1 の見直しのサーバーの F2。家系図・差分の loadDiff・loadFamily と同じ形）。
+// 返事もログも書かない（接続を持つ関数。抜けてから呼び出し元が書く）
+func (a *App) loadDetail(id, viewer int64, withExtras bool) (recipeDetail, error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return recipeDetail{}, err
+	}
+	defer tx.Rollback() // 読むだけなので、いつも Rollback で終える
+	recipe, found, err := loadRecipeFrom(tx, id)
+	if err != nil || !found {
+		return recipeDetail{found: found}, err
+	}
+	d := recipeDetail{recipe: recipe, found: true}
+	if withExtras {
+		if d.extras, err = cookDetailExtras(tx, recipe, viewer); err != nil {
+			return recipeDetail{found: true, extrasFailed: true}, err
+		}
+	}
+	return d, nil
+}
+
+// loadRecipe は、レシピ 1 件を、1 つの読み取りのトランザクションで読む（トランザクションの外で使う。
+// 本体・材料・手順・arrange を別々に読むと、間の編集・削除で中身が混ざる。4-1 の見直しの F2）
+func (a *App) loadRecipe(id int64) (recipeJSON, bool, error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return recipeJSON{}, false, err
+	}
+	defer tx.Rollback() // 読むだけなので、いつも Rollback で終える
+	return loadRecipeFrom(tx, id)
+}
+
+// recipeReadHook は、テスト用の差しこみ口（本番では nil）。loadRecipeFrom が本体の行を読んだ直後に呼ぶ
+var recipeReadHook func()
 
 // loadRecipeFrom は、レシピ 1 件を、材料・手順（入れた順）・アレンジの情報（arrange）といっしょに q から読む。
 // 問い合わせは 4 回で、件数に関係しない（子の数・家族の数は、1 回の問い合わせの中で数える）。
@@ -1238,6 +1283,9 @@ func loadRecipeFrom(q queryer, id int64) (recipeJSON, bool, error) {
 		return recipeJSON{}, false, err
 	}
 	row.id = rc.ID
+	if recipeReadHook != nil {
+		recipeReadHook() // テスト用：本体を読んだ直後（間に別の要求を入れる。detail_snapshot_test.go）
+	}
 	rc.Photo = ph.json()
 	if minutes.Valid {
 		v := int(minutes.Int64)
