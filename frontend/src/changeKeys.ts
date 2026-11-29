@@ -59,13 +59,14 @@ const isId = (x: unknown): x is number => typeof x === 'number' && Number.isSafe
 // 食いちがいの画面で両方を見せる。読み込みが預かり・下書きの戻しと一体で、静かに読み直せないため）
 export type ScreenCtx =
   | { screen: 'detail'; recipe: Fam }
-  | { screen: 'tips' | 'received'; id: number }
+  | { screen: 'tips'; id: number }
   | { screen: 'diff'; id: number; parent: number | null }
   | { screen: 'family'; root: number }
   | { screen: 'mine'; tab: LedgerTab }
   | { screen: 'user' | 'followList'; id: number }
 export type ScreenName = ScreenCtx['screen']
-export const SCREENS: readonly ScreenName[] = ['detail', 'tips', 'received', 'diff', 'family', 'mine', 'user', 'followList']
+// 届いたこと（ReceivedSection）は読み手にしない：ほかの人の good の記録だけを出す（api-design-stage3.md の 4 節）ので、このタブの道では変わらない
+export const SCREENS: readonly ScreenName[] = ['detail', 'tips', 'diff', 'family', 'mine', 'user', 'followList']
 
 /** 一覧への橋の鍵（changeLedger の write が notifyList・rereadListAfter・photoSignal に渡す。7 節） */
 export const LIST_KEY = 'list'
@@ -146,8 +147,6 @@ export function screenKeys(s: ScreenCtx): string[] {
     }
     case 'tips':
       return [`tips:${s.id}`]
-    case 'received':
-      return [`cooks:${s.id}`]
     case 'diff':
       return [`recipe:${s.id}`, ...(s.parent !== null ? [`recipe:${s.parent}`] : [])]
     case 'family':

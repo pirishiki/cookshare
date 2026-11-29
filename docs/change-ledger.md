@@ -23,7 +23,7 @@
 | `kidcount:{id}` | そのレシピの詳細に出る子の数（`childCount`） |
 | `famcount:{root}` | 元のレシピの詳細に出る「家系図（N 件）」「N 人がアレンジしました」（`familySize`・`familyAuthorCount`） |
 | `family:{root}` | 家系図の画面の中身：枝・題・変更の 1 行 |
-| `cooks:{id}` | そのレシピの作ってみた：作った人数・前回の一言・メモ・定番・届いたこと |
+| `cooks:{id}` | そのレシピの作ってみた：作った人数・前回の一言・メモ・定番 |
 | `tips:{id}` | そのレシピのみんなのコツ・なるほどの数 |
 | `mine:{tab}` | マイ記録・お気に入りのタブ（`revenge`・`staples`・`wants`・`stories`・`favorites`）の行。人は鍵に入れない（LG3） |
 | `mystate:{id}` | そのレシピの、自分の作りたい・♡・定番と ♡ の数 |
@@ -61,7 +61,7 @@
 | --- | --- |
 | DetailView（レシピ X。親 P） | `recipe:{X}`・`kidcount:{X}`・`cooks:{X}`・`mystate:{X}`。子なら＋`recipe:{P}`、元のレシピなら＋`famcount:{X}` |
 | TipsSection（X） | `tips:{X}` |
-| ReceivedSection（X） | `cooks:{X}` |
+| ReceivedSection（届いたこと） | 読み手にしない（ほかの人の good の記録だけを出す＝api-design-stage3.md の 4 節。このタブの道では変わらない） |
 | DiffView（子 X・親 P） | `recipe:{X}`・`recipe:{P}` |
 | FamilyView（家族の元 R） | `family:{R}` |
 | MineTabPanel（タブ） | `mine:{そのタブ}` |
@@ -107,7 +107,6 @@
 | --- | --- | --- |
 | DetailView | 詳細の中身（タイトル・材料・手順・アレンジ・作った人数・前回の一言・メモ・♡ の数）。作りたい・♡・定番の部品は、送っていなければ新しい中身で作り直す | 削除の確認の枠と件数の行・帯・写真（photoSignal の台帳のまま）・送っている最中の部品・CookSection／TipsSection／CommentsSection の書きかけ |
 | TipsSection | 先頭から読み直す（前の詳細経由の `reload` の合図はやめた。読み込み中でも、先頭からの読み込みが前の返事を追い越して捨てる） | 送っている最中のなるほど・消す。「読み込めませんでした」「レシピがない」の欄は読み直さない（札切れのあとに読み直しを繰り返さない） |
-| ReceivedSection | 読み直す | — |
 | DiffView・FamilyView・UserView・FollowListView | 読み直す（読み進めた分があれば、今の「先頭から読み直す」と同じ） | — |
 | MineTabPanel | 先頭から読み直す（前の mineChanged の合図と同じ。読み込み中でも、先頭からの読み込みが前の返事を捨てる） | 送っている最中の外す・戻す。まだ見せていないタブ・「読み込めませんでした」の一覧・ログアウトしている間は読み直さない（ログアウトの窓でログイン画面へ動かさない） |
 
@@ -123,7 +122,7 @@
 ## 8. 機械の検査
 
 - **変える道は台帳を通る**：`frontend/src/change-ledger-static.test.ts` が、`sourceAst.ts` で本体の .ts・.vue を読み、`session.call` の第 1 引数が文字 `'GET'` でない呼び出しを止める（許すのは changeLedger.ts の `write` の中と session.ts だけ）。`write` の道の名前は changeKeys.ts の名前で、どの名前も 1 回以上使う。`emitChange` を呼ぶ所は、同じテストの一覧（ファイルと理由）と突き合わせる。
-- **道 × 画面の表**：`frontend/src/change-ledger-matrix.test.ts` が、道 103 通り × 画面 33 通り（レシピは元・子・孫・関係ないレシピ、人は自分・ほかの人）の全マスで、鍵が重なるかを、鍵の作りを見ずに書いた「画面が映すもの・道が変えるもの」と突き合わせる（重なるのに変わらない＝余分な読み直しも、変わるのに重ならない＝古いままも落ちる）。11 節「付録：調べものの表」の ✕ だったマスの代表も、重なることを確かめる。
+- **道 × 画面の表**：`frontend/src/change-ledger-matrix.test.ts` が、道 103 通り × 画面 21 通り（レシピは元・子・孫・関係ないレシピ、人は自分・ほかの人）の全マスで、鍵が重なるかを、鍵の作りを見ずに書いた「画面が映すもの・道が変えるもの」と突き合わせる（重なるのに変わらない＝余分な読み直しも、変わるのに重ならない＝古いままも落ちる）。11 節「付録：調べものの表」の ✕ だったマスの代表も、重なることを確かめる。
 - **出し方・受け方**：`frontend/src/changeLedger.test.ts` が、出来事の並び（読み込みを始める・読み込みの返事・変える道の返事・5 秒・15 秒・離れる・読み直しの返事）を `testing/orderMatrix.ts` の `permutations` で全部作り、返事の結果 × 鍵の重なり方 × 画面の状態で、読み直しの回数と最後に出る中身を確かめる。
 
 ## 9. 全マスの表の軸（changeLedger.test.ts）

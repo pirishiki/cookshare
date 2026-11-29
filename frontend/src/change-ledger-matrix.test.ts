@@ -34,8 +34,6 @@ function shows(s: ScreenCtx): Thing[] {
     }
     case 'tips':
       return [`tips:${s.id}`]
-    case 'received':
-      return [`cooks:${s.id}`]
     case 'diff':
       return [`content:${s.id}`, `deleted:${s.id}`, ...(s.parent !== null ? [`content:${s.parent}`, `deleted:${s.parent}`] : [])]
     case 'family':
@@ -109,7 +107,7 @@ function allScreens(): ScreenCtx[] {
   const out: ScreenCtx[] = []
   for (const id of RECIPES) {
     const f = FAM[id]
-    out.push({ screen: 'detail', recipe: f }, { screen: 'tips', id }, { screen: 'received', id })
+    out.push({ screen: 'detail', recipe: f }, { screen: 'tips', id })
     if (f.parent !== null) out.push({ screen: 'diff', id, parent: f.parent })
     if (f.parent === null) out.push({ screen: 'family', root: id })
   }
@@ -140,8 +138,9 @@ describe('道 × 画面の全マス（3 節・4 節）', () => {
   })
   it('マスの数（ちょうど）', () => {
     // 道：レシピ 4 × (編集 1・削除 1・投稿 2・番号の道 11・タブの道 10)＝100、親のない投稿 2、フォロー 1 → 103
-    // 画面：レシピ 4 × 3＝12、差分 2（子と孫）、家系図 2（元の 1 と 9）、タブ 5、人 2 × 2＝4 → 25（編集・アレンジの下書きは読み手にしない＝LG7）
-    expect({ roads: roads.length, screens: screens.length }).toEqual({ roads: 103, screens: 25 })
+    // 画面：レシピ 4 × 2＝8、差分 2（子と孫）、家系図 2（元の 1 と 9）、タブ 5、人 2 × 2＝4 → 21
+    // （編集・アレンジの下書きは読み手にしない＝LG7。届いたことは、ほかの人の記録だけで、このタブの道では変わらないので読み手にしない）
+    expect({ roads: roads.length, screens: screens.length }).toEqual({ roads: 103, screens: 21 })
   })
   const cells = roads.flatMap((r) => screens.map((s) => [r, s] as const))
   it.each(cells.map(([r, s]) => [`${JSON.stringify(r)} → ${JSON.stringify(s)}`, r, s] as const))('%s', (_n, r, s) => {
