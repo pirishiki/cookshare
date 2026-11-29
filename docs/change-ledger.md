@@ -50,7 +50,7 @@
 | `postCook` | CookSection の作ってみた（POST） | `cooks:{id}`・`mine:revenge`・`mine:stories` |
 | `putTip`・`deleteTip` | CookSection のコツ（PUT）・TipsSection のコツを消す（DELETE） | `tips:{id}` |
 | `toggleThanks` | TipsSection のなるほど（PUT・DELETE） | `tips:{id}` |
-| `postComment`・`deleteComment` | CommentsSection（POST・DELETE） | なし（今の commentInflight.ts のまま。LG6） |
+| `postComment`・`deleteComment` | CommentsSection（POST・DELETE） | なし（`write` は通すが合図は出ない。コメントの欄は今の commentInflight.ts のまま。LG6） |
 
 ## 4. 映す画面ごとの鍵
 
@@ -118,13 +118,13 @@
 - **写真**：`photo:{id}` は、台帳が `cs.photoSignal` に渡す（結果が分からないときの 5 秒・15 秒の出し直しも、今の rereadListAfter の photoIds と同じ）。詳細・一覧の写真の受け方（photo-design.md の 5.4 節「「写真が変わった」の合図と、写真だけの読み直し」）は変えない。
 - **削除（gone）**：今の `announceGone` は残す（「見つかりませんでした」にする合図で、「変わったかもしれない」とは別）。
 - **押した状態**：mineToggle.ts の inflights・judgeToggleStart（作り直した部品が、送っている最中は押せない・終わった結果に合わせる）は残す。台帳は、それが拾わない「ほかの画面の中身」を拾う。
-- **コメント**：commentInflight.ts のまま（戻った画面が送っている最中を引き継ぐ。台帳は通さない）。
+- **コメント**：欄は commentInflight.ts のまま（戻った画面が送っている最中を引き継ぐ）。送るのは `write` を通すが、鍵がないので合図は出ない（8 節の見張りを例外なしにするため）。
 - **マイ記録**：mineChanged.ts の `announceMineChanged` は、台帳の `mine:{tab}` に置きかえる（MineTabPanel の受け方は同じ）。
 
 ## 8. 機械の検査
 
 - **変える道は台帳を通る**：`frontend/src/change-ledger-static.test.ts` が、`sourceAst.ts` で本体の .ts・.vue を読み、`session.call` の第 1 引数が文字 `'GET'` でない呼び出しを止める（許すのは changeLedger.ts の `write` の中と session.ts だけ）。`write` の道の名前は changeKeys.ts の名前で、どの名前も 1 回以上使う。`emitChange` を呼ぶ所は、同じテストの一覧（ファイルと理由）と突き合わせる。
-- **道 × 画面の表**：`frontend/src/change-ledger-matrix.test.ts` が、道 95 通り × 画面 33 通り（レシピは元・子・孫・関係ないレシピ、人は自分・ほかの人）の全マスで、鍵が重なるかを、鍵の作りを見ずに書いた「画面が映すもの・道が変えるもの」と突き合わせる（重なるのに変わらない＝余分な読み直しも、変わるのに重ならない＝古いままも落ちる）。11 節「付録：調べものの表」の ✕ だったマスの代表も、重なることを確かめる。
+- **道 × 画面の表**：`frontend/src/change-ledger-matrix.test.ts` が、道 103 通り × 画面 33 通り（レシピは元・子・孫・関係ないレシピ、人は自分・ほかの人）の全マスで、鍵が重なるかを、鍵の作りを見ずに書いた「画面が映すもの・道が変えるもの」と突き合わせる（重なるのに変わらない＝余分な読み直しも、変わるのに重ならない＝古いままも落ちる）。11 節「付録：調べものの表」の ✕ だったマスの代表も、重なることを確かめる。
 - **出し方・受け方**：`frontend/src/changeLedger.test.ts` が、出来事の並び（読み込みを始める・読み込みの返事・変える道の返事・5 秒・15 秒・離れる・読み直しの返事）を `testing/orderMatrix.ts` の `permutations` で全部作り、返事の結果 × 鍵の重なり方 × 画面の状態で、読み直しの回数と最後に出る中身を確かめる。
 
 ## 9. 全マスの表の軸（changeLedger.test.ts）
@@ -141,7 +141,7 @@
 - LG3：`mine:{tab}` に人を入れない（ログインが切りかわったあとの余分な読み直しは 1 回だけで、ずれない。B 案：人を入れる）
 - LG4：結果が分からないときの出し直しは 5 秒・15 秒（今の rereadListAfter と同じ。B 案：もっと長く）
 - LG5：一覧の受け方は変えず、台帳から notifyList・rereadListAfter に渡す（B 案：一覧も useChangeReread に）
-- LG6：コメントは台帳を通さない（B 案：通して commentInflight をやめる）
+- LG6：コメントの欄は台帳の合図を受けず、今の commentInflight.ts のまま（送るのは write を通し、鍵は出さない。B 案：合図で読み直す形に移して commentInflight をやめる）
 - LG7：編集・アレンジの下書きは、書きかけがあれば読み直さない（409 で止まる。B 案：書きかけがあっても「新しい内容があります」の一言を出す）
 - LG8：自分で結果を当てた画面は合図を受けない（B 案：受けて読み直す）
 

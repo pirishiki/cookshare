@@ -85,6 +85,9 @@ function changes(r: RoadCtx): Thing[] {
     case 'deleteTip':
     case 'toggleThanks':
       return [`tips:${r.id}`]
+    case 'postComment':
+    case 'deleteComment':
+      return [] // コメントの欄は台帳の外（commentInflight.ts。LG6）。ここの画面はどれもコメントを映さない
   }
 }
 
@@ -95,7 +98,7 @@ function allRoads(): RoadCtx[] {
     const recipe = FAM[id]
     out.push({ road: 'editRecipe', recipe }, { road: 'deleteRecipe', recipe })
     for (const revenge of [false, true]) out.push({ road: 'postRecipe', parent: recipe, revenge })
-    for (const road of ['putPhoto', 'deletePhoto', 'toggleWant', 'toggleFavorite', 'toggleStaple', 'postCook', 'putTip', 'deleteTip', 'toggleThanks'] as const) out.push({ road, id })
+    for (const road of ['putPhoto', 'deletePhoto', 'toggleWant', 'toggleFavorite', 'toggleStaple', 'postCook', 'putTip', 'deleteTip', 'toggleThanks', 'postComment', 'deleteComment'] as const) out.push({ road, id })
     for (const tab of MINE_TABS) for (const road of ['mineRemove', 'mineRestore'] as const) out.push({ road, tab: tab as Tab, id })
   }
   for (const revenge of [false, true]) out.push({ road: 'postRecipe', parent: null, revenge })
@@ -123,9 +126,9 @@ describe('道 × 画面の全マス（3 節・4 節）', () => {
     expect(new Set(screens.map((s) => s.screen))).toEqual(new Set(SCREENS))
   })
   it('マスの数（ちょうど）', () => {
-    // 道：レシピ 4 × (編集 1・削除 1・投稿 2・番号の道 9・タブの道 10)＝92、親のない投稿 2、フォロー 1 → 95
+    // 道：レシピ 4 × (編集 1・削除 1・投稿 2・番号の道 11・タブの道 10)＝100、親のない投稿 2、フォロー 1 → 103
     // 画面：レシピ 4 × 5＝20、差分 2（子と孫）、家系図 2（元の 1 と 9）、タブ 5、人 2 × 2＝4 → 33
-    expect({ roads: roads.length, screens: screens.length }).toEqual({ roads: 95, screens: 33 })
+    expect({ roads: roads.length, screens: screens.length }).toEqual({ roads: 103, screens: 33 })
   })
   const cells = roads.flatMap((r) => screens.map((s) => [r, s] as const))
   it.each(cells.map(([r, s]) => [`${JSON.stringify(r)} → ${JSON.stringify(s)}`, r, s] as const))('%s', (_n, r, s) => {

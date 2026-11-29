@@ -1,0 +1,149 @@
+// 変える道は台帳を通る（決まりの本体は docs/change-ledger.md の 8 節「機械の検査」）。
+// 本体の .ts・.vue を testing/sourceAst.ts の構文解析で読み、次を止める：
+//   1. cs.session.call を、第 1 引数が文字の 'GET' でない形で呼ぶ（変える道は changeLedger.ts の write を通す）
+//   2. session.call を、呼ばずに値として取り出す（別名にして呼ぶと 1 をすり抜けるため）
+//   3. notifyList・rereadListAfter・emitChange を、台帳の外で直接呼ぶ（一覧と写真への橋は write が渡す。呼んでよい所は一覧と理由つき）
+//   4. 道の名前（changeKeys.ts の ROADS）のうち、本体のどこでも `road: '名前'` として使っていないもの
+// 名前のない書き方（cs['session']['call'] のような、キーを文字で書く形の別名）は見ない。限界は sourceAst.ts の冒頭と同じく人が見る
+import ts from 'typescript'
+import { describe, expect, it } from 'vitest'
+import { readdirSync, readFileSync } from 'node:fs'
+import { parse, walk } from './testing/sourceAst'
+import { ROADS } from './changeKeys'
+
+type Problem = { file: string; line: number; what: string }
+
+/** 1 つのファイルの問題と、`road: '名前'` で使った道の名前。純粋な関数（下の悪い例で止まることを確かめる） */
+export function ledgerProblems(src: string, file: string): { problems: Problem[]; roads: string[] } {
+  const sf = parse(src, file)
+  const problems: Problem[] = []
+  const roads: string[] = []
+  const lineOf = (n: ts.Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1
+  const inLedger = file === 'changeLedger.ts'
+  walk(sf, (n) => {
+    // session.call の取り出し（呼び出しの頭でない所）
+    if (ts.isPropertyAccessExpression(n) && n.name.text === 'call' && isSession(n.expression)) {
+      const p = n.parent
+      const isCallee = ts.isCallExpression(p) && p.expression === n
+      if (!isCallee) {
+        if (!inLedger) problems.push({ file, line: lineOf(n), what: 'session.call を呼ばずに取り出している' })
+        return
+      }
+      const first = p.arguments[0]
+      const isGet = first !== undefined && ts.isStringLiteralLike(first) && first.text === 'GET'
+      if (!isGet && !inLedger) problems.push({ file, line: lineOf(n), what: `session.call を GET 以外（${first ? first.getText(sf) : '引数なし'}）で直接呼んでいる` })
+    }
+    // 台帳の外の notifyList・rereadListAfter・emitChange の呼び出し
+    if (ts.isCallExpression(n) && !inLedger) {
+      const name = calleeName(n.expression)
+      if (name === 'notifyList' || name === 'rereadListAfter' || name === 'emitChange') problems.push({ file, line: lineOf(n), what: `${name} を直接呼んでいる` })
+    }
+    // road: '名前'
+    if (ts.isPropertyAssignment(n) && nameOf(n.name) === 'road' && ts.isStringLiteralLike(n.initializer)) roads.push(n.initializer.text)
+  })
+  return { problems, roads }
+}
+/** session（cs.session・o.cs.session・session など、最後の名前が session のもの） */
+function isSession(e: ts.Expression): boolean {
+  if (ts.isIdentifier(e)) return e.text === 'session'
+  if (ts.isPropertyAccessExpression(e)) return e.name.text === 'session'
+  return false
+}
+function calleeName(e: ts.Expression): string | null {
+  if (ts.isIdentifier(e)) return e.text
+  if (ts.isPropertyAccessExpression(e)) return e.name.text
+  return null
+}
+function nameOf(n: ts.PropertyName): string | null {
+  return ts.isIdentifier(n) || ts.isStringLiteralLike(n) ? n.text : null
+}
+
+// ---------------------------------------------------------------- 悪い例で止まる
+describe('ledgerProblems の部品（悪い例で止まる・良い例は通る）', () => {
+  const whats = (src: string, file = 'x.ts') => ledgerProblems(src, file).problems.map((p) => p.what)
+  it.each([
+    ['PUT を直接', "await cs.session.call('PUT', '/api/x', { auth: true })", 'session.call を GET 以外'],
+    ['式で決めるメソッド', "await cs.session.call(putting ? 'PUT' : 'DELETE', p)", 'session.call を GET 以外'],
+    ['定数のメソッド', 'await cs.session.call(REMOVE_METHOD, p)', 'session.call を GET 以外'],
+    ['o.cs.session の形', "await o.cs.session.call('POST', p)", 'session.call を GET 以外'],
+    ['別名に取り出す', 'const call = cs.session.call; await call("POST", p)', 'session.call を呼ばずに取り出している'],
+    ['bind で取り出す', "const c = cs.session.call.bind(cs.session); await c('POST', p)", 'session.call を呼ばずに取り出している'],
+    ['一覧の合図を直接', 'cs.notifyList([1])', 'notifyList を直接呼んでいる'],
+    ['遅れた読み直しを直接', 'cs.rereadListAfter(e)', 'rereadListAfter を直接呼んでいる'],
+    ['台帳の合図を直接', "emitChange(cs, ['x'], 'changed')", 'emitChange を直接呼んでいる'],
+  ])('%s', (_n, src, want) => {
+    expect(whats(src).join('／')).toContain(want)
+  })
+  it('良い例：GET の直接・write・台帳の中の呼び出しは通る', () => {
+    expect(whats("await cs.session.call('GET', '/api/x')")).toEqual([])
+    expect(whats("await cs.session.call(`GET`, '/api/x')")).toEqual([])
+    expect(whats("await write(cs, { road: 'putTip', id: 1 }, 'PUT', p)")).toEqual([])
+    expect(whats("await cs.session.call(method, path); emitChange(cs, keys, 'changed'); cs.notifyList(kids)", 'changeLedger.ts')).toEqual([])
+  })
+  it('.vue の <script> の中も読む', () => {
+    const vue = "<template><p>x</p></template>\n<script setup lang=\"ts\">\nawait cs.session.call('DELETE', p)\n</script>\n"
+    expect(ledgerProblems(vue, 'X.vue').problems).toEqual([{ file: 'X.vue', line: 3, what: "session.call を GET 以外（'DELETE'）で直接呼んでいる" }])
+  })
+  it('道の名前を拾う', () => {
+    expect(ledgerProblems("write(cs, { road: 'putTip', id }, 'PUT', p); const r = { 'road': 'postCook', id }", 'x.ts').roads).toEqual(['putTip', 'postCook'])
+  })
+})
+
+// ---------------------------------------------------------------- 実物
+/** 本体のファイル（*.test.ts・testing/・型の宣言を除く .ts と .vue。下の階層も） */
+function sourceFiles(): string[] {
+  const all: string[] = []
+  const visit = (rel: string) => {
+    for (const d of readdirSync(rel === '' ? __dirname : `${__dirname}/${rel}`, { withFileTypes: true })) {
+      const p = rel === '' ? d.name : `${rel}/${d.name}`
+      if (d.isDirectory()) visit(p)
+      else all.push(p)
+    }
+  }
+  visit('')
+  return all
+    .filter((f) => (f.endsWith('.ts') || f.endsWith('.vue')) && !f.endsWith('.test.ts') && !f.endsWith('.d.ts') && !f.startsWith('testing/'))
+    .sort()
+}
+// 移す前の一覧（手順 5 で道を台帳へ移すたびに消し、最後は空にする。docs/change-ledger.md の 3 節の「送る所」）。
+// 行の番号は書かない（行が増えるとずれる）。ファイルごとの数で縛る
+const NOT_YET: Record<string, number> = {
+  'components/CommentsSection.vue': 2,
+  'components/CookSection.vue': 2,
+  'components/MineTabPanel.vue': 2,
+  'components/PhotoSection.vue': 5,
+  'components/TipsSection.vue': 2,
+  'mineToggle.ts': 1,
+  'views/DetailView.vue': 5,
+  'views/EditView.vue': 5,
+  'views/NewView.vue': 4,
+}
+// まだ本体で使っていない道の名前（移したら消す。最後は空）
+const NOT_YET_ROADS: string[] = [...ROADS]
+// 台帳の外で呼んでよい所（ファイル → 理由）。session.ts は通信の部品そのもの、createCookShare.ts は notifyList・rereadListAfter の本体
+const ALLOWED_FILES: Record<string, string> = {
+  'session.ts': '通信の部品そのもの（ログイン・取り直しの POST）',
+  'createCookShare.ts': 'notifyList・rereadListAfter の本体（中で自分を呼ぶ）',
+}
+
+describe('実物：変える道は台帳を通る', () => {
+  const files = sourceFiles()
+  const results = files.map((f) => ({ f, ...ledgerProblems(readFileSync(`${__dirname}/${f}`, 'utf8'), f.split('/').pop()!) }))
+  it('読んだファイルの数（読み出しが壊れて 0 件で緑にならない）', () => {
+    expect(files.length).toBeGreaterThanOrEqual(60)
+    expect(files).toContain('views/DetailView.vue')
+    expect(files).toContain('changeLedger.ts')
+  })
+  it('台帳を通らない所は、移す前の一覧とちょうど同じ（許した所を除く）', () => {
+    const counts: Record<string, number> = {}
+    for (const { f, problems } of results) {
+      if (ALLOWED_FILES[f] !== undefined) continue
+      if (problems.length > 0) counts[f] = problems.length
+    }
+    expect(counts).toEqual(NOT_YET)
+  })
+  it('道の名前は、どれも本体で使う（移す前の道は、移したら NOT_YET_ROADS から消す）', () => {
+    const used = new Set(results.flatMap((r) => r.roads))
+    expect(ROADS.filter((r) => !used.has(r))).toEqual(NOT_YET_ROADS)
+  })
+})

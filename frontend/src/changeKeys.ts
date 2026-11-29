@@ -18,6 +18,7 @@ export type RoadCtx =
   | { road: 'mineRemove' | 'mineRestore'; tab: LedgerTab; id: number }
   | { road: 'postCook'; id: number }
   | { road: 'putTip' | 'deleteTip' | 'toggleThanks'; id: number }
+  | { road: 'postComment' | 'deleteComment'; id: number }
 export type RoadName = RoadCtx['road']
 export const ROADS: readonly RoadName[] = [
   'editRecipe',
@@ -35,6 +36,8 @@ export const ROADS: readonly RoadName[] = [
   'putTip',
   'deleteTip',
   'toggleThanks',
+  'postComment',
+  'deleteComment',
 ]
 
 export type ScreenCtx =
@@ -101,6 +104,10 @@ export function roadKeys(r: RoadCtx): string[] {
     case 'deleteTip':
     case 'toggleThanks':
       return [`tips:${r.id}`]
+    case 'postComment':
+    case 'deleteComment':
+      // コメントは commentInflight.ts のまま（戻った画面が送っている最中を引き継ぐ。LG6）。write は通すが鍵は出さない
+      return []
   }
 }
 
