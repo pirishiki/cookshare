@@ -416,13 +416,17 @@ func summarizeChanges(rows []diffRowJSON) ([]familyChangeJSON, int) {
 // 読む（どれも 1 回の問い合わせ。件数で回数が増えない）
 // ---------------------------------------------------------------------------
 
+// familyMembersSQL は、readFamilyMembers の問い合わせ。
+// 速さと限界は docs/requirements.md の 6 節「全部を読む問い合わせ」。計画（表を全部なめない）は big_queries_test.go が確かめる
+const familyMembersSQL = `SELECT r.id, r.parent_recipe_id, r.root_recipe_id, r.generation, r.title, r.created_at, u.id, u.display_name,
+		       EXISTS (SELECT 1 FROM revenge_links l WHERE l.recipe_id = r.id)
+		  FROM recipes r JOIN users u ON u.id = r.user_id
+		 WHERE r.id = ?1 OR r.root_recipe_id = ?1 OR (r.root_recipe_id IS NULL AND r.parent_recipe_id = ?1)`
+
 // readFamilyMembers は、元 rootID の家族の実在のレシピを全部読む（作者の表示名・revenge_links の行があるかつき）。
 // revenge_links は同じ問い合わせの中で主キーで引く（問い合わせの回数を家族の件数で増やさない。FM11）
 func readFamilyMembers(tx *sql.Tx, rootID int64) ([]familyMember, error) {
-	rows, err := tx.Query(`SELECT r.id, r.parent_recipe_id, r.root_recipe_id, r.generation, r.title, r.created_at, u.id, u.display_name,
-		       EXISTS (SELECT 1 FROM revenge_links l WHERE l.recipe_id = r.id)
-		  FROM recipes r JOIN users u ON u.id = r.user_id
-		 WHERE r.id = ?1 OR r.root_recipe_id = ?1 OR (r.root_recipe_id IS NULL AND r.parent_recipe_id = ?1)`, rootID)
+	rows, err := tx.Query(familyMembersSQL, rootID)
 	if err != nil {
 		return nil, err
 	}

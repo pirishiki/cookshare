@@ -821,13 +821,17 @@ func cookDetailExtras(q queryer, recipe recipeJSON, viewer int64) (map[string]an
 	return extras, nil
 }
 
+// failReasonsSQL は、failReasonCounts の問い合わせ（レシピの失敗の記録を全部読む。索引 cooks_recipe_result で引き、表を全部はなめない。
+// 速さと限界は docs/requirements.md の 6 節「全部を読む問い合わせ」。計画は big_queries_test.go が確かめる）
+const failReasonsSQL = "SELECT DISTINCT user_id, reasons FROM cooks WHERE recipe_id = ? AND result = 'fail' AND reasons <> ''"
+
 // failReasonCounts は、fail の記録で、その理由を選んだ人の数（同じ人は 1 人）。4 つのキーを必ず返す
 func failReasonCounts(q queryer, recipeID int64) (map[string]int64, error) {
 	out := map[string]int64{}
 	for _, c := range cookReasonCodes {
 		out[c] = 0
 	}
-	rows, err := q.Query("SELECT DISTINCT user_id, reasons FROM cooks WHERE recipe_id = ? AND result = 'fail' AND reasons <> ''", recipeID)
+	rows, err := q.Query(failReasonsSQL, recipeID)
 	if err != nil {
 		return nil, err
 	}

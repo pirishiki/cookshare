@@ -596,11 +596,16 @@ func (a *App) savePhotoRow(userID, recipeID int64, key, objKey string, c cleanPh
 	return photoSaveResult{photo: photo, replaced: replaced, oldKey: oldKey}, nil
 }
 
+// photoTotalSQL は、写真の合計の大きさ（写真の表の行を全部足す。保存した数を足し引きしない＝チェックリストの B1。
+// 速さと限界は docs/requirements.md の 6 節「全部を読む問い合わせ」。計画は big_queries_test.go が確かめる）
+const photoTotalSQL = "SELECT COALESCE(SUM(bytes), 0) FROM photos"
+
 // checkPhotoLimits は、写真の上限を「全体の合計の大きさ → 1 人の枚数 → 1 時間の回数」の順に確かめる
 // （待っても人の力で直らないものを先に言う。8 節の「L1 → 持てる数 → 速さ」と同じ考え方）。
 //   - 合計は、替えるなら古い写真の分を引いた「保存したあとの合計」で数え、2 GiB ちょうどまでは通す（P11・P15）
 //   - 枚数は、新しく付けるときだけ（替えるのは枚数が増えない）
 //   - 回数は、保存できた分（write_log の photo）。替えるのも 1 回
+
 func checkPhotoLimits(q queryer, userID, recipeID, newBytes int64, now time.Time) (*limitHit, error) {
 	var oldBytes sql.NullInt64
 	err := q.QueryRow("SELECT bytes FROM photos WHERE recipe_id = ?", recipeID).Scan(&oldBytes)
@@ -609,7 +614,7 @@ func checkPhotoLimits(q queryer, userID, recipeID, newBytes int64, now time.Time
 	}
 	hasOld := err == nil
 	var total int64
-	if err := q.QueryRow("SELECT COALESCE(SUM(bytes), 0) FROM photos").Scan(&total); err != nil {
+	if err := q.QueryRow(photoTotalSQL).Scan(&total); err != nil {
 		return nil, err
 	}
 	after := total - oldBytes.Int64 + newBytes
