@@ -6,6 +6,7 @@ import type { createSession } from './session'
 import type { Flash } from './flash'
 import type { DraftStore, PendingEditStore, PendingPostStore } from './draft'
 import type { ListSignal } from './listSignal'
+import type { ChangeSignal } from './changeLedger'
 import type { CookStore } from './cookStore'
 import type { CommentStore } from './commentStore'
 import type { PreparePhoto } from './photoPrepare'
@@ -51,6 +52,13 @@ export type CookShare = {
   listCheck: ListSignal
   /** 「このレシピの写真が変わったかもしれない」の合図（photo-design.md の 5.4）。開いている詳細は写真だけを読み直し、一覧はそのカードの写真を直す */
   photoSignal: ListSignal
+  /**
+   * 変わったものの台帳の合図（docs/change-ledger.md）。積むのは changeLedger.ts の emitChange だけ（write が呼ぶ）。
+   * 読む画面は useChangeReread で受ける
+   */
+  changes: ChangeSignal
+  /** ms あとに fn を呼ぶ。アプリを外したら呼ばない（台帳の 5 秒・15 秒の出し直し） */
+  later: (ms: number, fn: () => void) => void
   /** 一覧が古くなったと知らせる（listVersion）。ids は子の数が変わったかもしれないレシピの番号（アレンジの投稿は親、削除は消したレシピの親。なければ空） */
   notifyList: (ids?: readonly number[]) => void
   /**

@@ -25,13 +25,13 @@ import { classifyOrders, permutations, before, at, type OrderRule } from './test
 describe('outcomeOf：返事を「変わった・分からない・変わっていない」に分ける（5.1 節の表）', () => {
   const rows: [string, unknown, 'changed' | 'unsure' | 'none'][] = [
     ['成功（2xx）', undefined, 'changed'],
-    ['404', new ApiError(404, 'not_found', ''), 'changed'],
-    ['400', new ApiError(400, 'invalid', ''), 'none'],
-    ['403', new ApiError(403, 'forbidden', ''), 'none'],
-    ['409', new ApiError(409, 'conflict', ''), 'none'],
-    ['429', new ApiError(429, 'limit', '上限です'), 'none'],
-    ['500', new ApiError(500, 'internal', ''), 'unsure'],
-    ['503', new ApiError(503, 'unavailable', ''), 'unsure'],
+    ['404', new ApiError(404, 'not_found', '', {}, null), 'changed'],
+    ['400', new ApiError(400, 'invalid', '', {}, null), 'none'],
+    ['403', new ApiError(403, 'forbidden', '', {}, null), 'none'],
+    ['409', new ApiError(409, 'conflict', '', {}, null), 'none'],
+    ['429', new ApiError(429, 'limit', '上限です', {}, null), 'none'],
+    ['500', new ApiError(500, 'internal', '', {}, null), 'unsure'],
+    ['503', new ApiError(503, 'unavailable', '', {}, null), 'unsure'],
     ['通信切れ・時間切れ・読めない返事', new NetworkError(), 'unsure'],
     ['札を確かめられない', new RefreshUnavailableError(), 'unsure'],
     ['札切れ', new SessionExpiredError(), 'none'],
@@ -46,10 +46,10 @@ describe('outcomeOf：返事を「変わった・分からない・変わって�
 describe('合図の積み方', () => {
   it('積んだ合図を、前に見た所から増えた分だけ返す', () => {
     const s = emptyChanges()
-    raiseChange(s, { keys: ['recipe:1'], skip: null })
+    raiseChange(s, { keys: ['recipe:1'], owner: null })
     const seen = s.total
-    raiseChange(s, { keys: ['recipe:2', 'list'], skip: null })
-    raiseChange(s, { keys: ['tips:3'], skip: null })
+    raiseChange(s, { keys: ['recipe:2', 'list'], owner: null })
+    raiseChange(s, { keys: ['tips:3'], owner: null })
     expect(s.n).toBe(3)
     const f = freshChanges(s, seen)
     expect(f.lost).toBe(false)
@@ -58,10 +58,10 @@ describe('合図の積み方', () => {
   })
   it(`最大 ${CHANGE_KEEP} 件。超えて押し出されたら lost（ちょうど ${CHANGE_KEEP} 件なら lost でない）`, () => {
     const s = emptyChanges()
-    for (let i = 0; i < CHANGE_KEEP; i++) raiseChange(s, { keys: [`recipe:${i + 1}`], skip: null })
+    for (let i = 0; i < CHANGE_KEEP; i++) raiseChange(s, { keys: [`recipe:${i + 1}`], owner: null })
     expect(freshChanges(s, 0).lost).toBe(false)
     expect(freshChanges(s, 0).items).toHaveLength(CHANGE_KEEP)
-    raiseChange(s, { keys: ['recipe:999'], skip: null })
+    raiseChange(s, { keys: ['recipe:999'], owner: null })
     const f = freshChanges(s, 0)
     expect(f.lost).toBe(true)
     expect(f.items).toHaveLength(CHANGE_KEEP)
@@ -69,7 +69,7 @@ describe('合図の積み方', () => {
   })
   it('鍵のない合図は積まない（数も進めない）', () => {
     const s = emptyChanges()
-    raiseChange(s, { keys: [], skip: null })
+    raiseChange(s, { keys: [], owner: null })
     expect(s).toEqual(emptyChanges())
   })
 })
@@ -81,7 +81,7 @@ describe('合図の積み方', () => {
 //   leave＝読み手が離れる
 // 静かな読み直しは、決めたその時にサーバーを読み、すぐ返事が届くものとする（読み直しの返事の届く順は 4 で別に確かめる）
 type Outcome = 'changed' | 'unsure' | 'none'
-type Hit = 'known' | 'afterLoad' | 'none' | 'skip'
+type Hit = 'known' | 'afterLoad' | 'none' | 'owner'
 type Load = 'ok' | 'fail'
 type Cell = { order: string[]; outcome: Outcome; hit: Hit; load: Load }
 
@@ -108,7 +108,7 @@ const cands: Cell[] = []
 for (const outcome of ['changed', 'unsure', 'none'] as const)
   for (const wsrv of outcome === 'changed' ? [true] : outcome === 'none' ? [false] : [true, false])
     for (const leave of [false, true])
-      for (const hit of ['known', 'afterLoad', 'none', 'skip'] as const)
+      for (const hit of ['known', 'afterLoad', 'none', 'owner'] as const)
         for (const load of ['ok', 'fail'] as const)
           for (const order of permutations(eventsOf(outcome, wsrv, leave))) cands.push({ order, outcome, hit, load })
 const { kept, problems } = classifyOrders(cands, rules)
@@ -128,8 +128,8 @@ function run(c: Cell): { shown: number | null; rereads: number } {
     return k
   }
   const item: ChangeItem = {
-    keys: c.hit === 'known' || c.hit === 'skip' ? ['recipe:7'] : c.hit === 'afterLoad' ? ['recipe:3'] : ['recipe:99'],
-    skip: c.hit === 'skip' ? me : null,
+    keys: c.hit === 'known' || c.hit === 'owner' ? ['recipe:7'] : c.hit === 'afterLoad' ? ['recipe:3'] : ['recipe:99'],
+    owner: c.hit === 'owner' ? me : null,
   }
   const reread = () => {
     rereads++
@@ -219,7 +219,7 @@ describe('読み手の決まりの端', () => {
     const r = newReader()
     readerStart(r)
     readerOnLoaded(r, true, mine)
-    expect(readerOnChange(r, [{ keys: ['recipe:99'], skip: null }], true, mine, {})).toBe('reread')
+    expect(readerOnChange(r, [{ keys: ['recipe:99'], owner: null }], true, mine, {})).toBe('reread')
   })
   it('読み込み中に押し出された合図は、読めたあとに読み直す', () => {
     const r = newReader()
@@ -230,7 +230,7 @@ describe('読み手の決まりの端', () => {
   it('読み込みを始め直したら、ためた鍵は捨てる', () => {
     const r = newReader()
     readerStart(r)
-    readerOnChange(r, [{ keys: ['recipe:7'], skip: null }], false, mine, {})
+    readerOnChange(r, [{ keys: ['recipe:7'], owner: null }], false, mine, {})
     readerStart(r)
     expect(readerOnLoaded(r, true, mine)).toBe(false)
   })
@@ -238,19 +238,19 @@ describe('読み手の決まりの端', () => {
     const r = newReader()
     readerStart(r)
     readerOnLoaded(r, false, mine)
-    expect(readerOnChange(r, [{ keys: ['recipe:7'], skip: null }], false, mine, {})).toBe('ignore')
+    expect(readerOnChange(r, [{ keys: ['recipe:7'], owner: null }], false, mine, {})).toBe('ignore')
     readerLeave(r)
-    expect(readerOnChange(r, [{ keys: ['recipe:7'], skip: null }], true, mine, {})).toBe('ignore')
+    expect(readerOnChange(r, [{ keys: ['recipe:7'], owner: null }], true, mine, {})).toBe('ignore')
   })
   it('自分で結果を当てた合図は受けないが、同じ回のほかの合図で重なれば読み直す', () => {
     const r = newReader()
     const me = {}
     readerStart(r)
     readerOnLoaded(r, true, mine)
-    expect(readerOnChange(r, [{ keys: ['recipe:7'], skip: me }], false, mine, me)).toBe('ignore')
-    expect(readerOnChange(r, [{ keys: ['recipe:7'], skip: me }, { keys: ['recipe:7'], skip: null }], false, mine, me)).toBe('reread')
+    expect(readerOnChange(r, [{ keys: ['recipe:7'], owner: me }], false, mine, me)).toBe('ignore')
+    expect(readerOnChange(r, [{ keys: ['recipe:7'], owner: me }, { keys: ['recipe:7'], owner: null }], false, mine, me)).toBe('reread')
     // ほかの読み手が当てた合図は受ける
-    expect(readerOnChange(r, [{ keys: ['recipe:7'], skip: {} }], false, mine, me)).toBe('reread')
+    expect(readerOnChange(r, [{ keys: ['recipe:7'], owner: {} }], false, mine, me)).toBe('reread')
   })
 })
 

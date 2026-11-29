@@ -27,6 +27,7 @@ import FollowListView from './views/FollowListView.vue'
 import { parseRecipeId } from './recipeId'
 import { isTimeout } from './saveError'
 import { emptySignal, raiseSignal } from './listSignal'
+import { emptyChanges } from './changeLedger'
 import { createCookStore } from './cookStore'
 import { createCommentStore } from './commentStore'
 import { loggedOutSince } from './tipsLoadGuard'
@@ -197,6 +198,16 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     listVersion,
     listCheck,
     photoSignal: reactive(emptySignal()),
+    changes: reactive(emptyChanges()),
+    later(ms, fn) {
+      if (unmounted) return
+      // 一覧の遅れた確かめと同じタイマーの集まりに置く（アプリを外したら、まとめて止める）
+      const t = setTimeout(() => {
+        rereadTimers.delete(t)
+        if (!unmounted) fn()
+      }, ms)
+      rereadTimers.add(t)
+    },
     gone: reactive({ ids: [] as number[], n: 0 }),
     notifyList(ids = []) {
       raiseSignal(listVersion, ids)

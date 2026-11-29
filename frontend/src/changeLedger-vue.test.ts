@@ -1,0 +1,227 @@
+// 変わったものの台帳の Vue へのつなぎ（決まりの本体は docs/change-ledger.md の 5 節・7 節）。
+// emitChange（合図・一覧と写真への橋・5 秒と 15 秒の出し直し）・write（返事の結果で合図）・useChangeReread（読み手の部品）。
+// 純粋な決まりの全マスは changeLedger.test.ts。ここは、つなぎが決まりの部品を正しく呼ぶかを、出口ごとに確かめる
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, nextTick, reactive } from 'vue'
+import { mount } from '@vue/test-utils'
+import { COOKSHARE, type CookShare } from './context'
+import { emptySignal } from './listSignal'
+import { ApiError, NetworkError, SessionExpiredError } from './session'
+import { CHANGE_LATER_MS, emitChange, emptyChanges, freshChanges, useChangeReread, write } from './changeLedger'
+import { PHOTO_RETRY_WAITS_MS } from './photoRetry'
+
+function fakeCs() {
+  const timers: { ms: number; fn: () => void }[] = []
+  const cs = {
+    changes: reactive(emptyChanges()),
+    photoSignal: reactive(emptySignal()),
+    notifyList: vi.fn(),
+    rereadListAfter: vi.fn(),
+    later: (ms: number, fn: () => void) => void timers.push({ ms, fn }),
+    session: { call: vi.fn() },
+  }
+  return { cs: cs as unknown as CookShare & typeof cs, timers }
+}
+const keysOf = (cs: CookShare) => freshChanges(cs.changes, 0).items.map((i) => i.keys)
+
+describe('emitChange：合図と橋', () => {
+  it('成功：台帳の鍵だけを積み、一覧は notifyList（子の数の番号つき）、写真は photoSignal。あとの出し直しはない', () => {
+    const { cs, timers } = fakeCs()
+    emitChange(cs, ['recipe:1', 'list', 'listkids:2', 'photo:3'], 'changed')
+    expect(keysOf(cs)).toEqual([['recipe:1']])
+    expect(cs.notifyList).toHaveBeenCalledTimes(1)
+    expect(cs.notifyList).toHaveBeenCalledWith([2])
+    expect(cs.photoSignal.ids).toEqual([3])
+    expect(cs.rereadListAfter).not.toHaveBeenCalled()
+    expect(timers).toEqual([])
+  })
+  it('結果が分からない：すぐ 1 回・一覧と写真は rereadListAfter・5 秒と 15 秒に台帳の合図を出し直す', () => {
+    const { cs, timers } = fakeCs()
+    const e = new NetworkError()
+    const owner = {}
+    emitChange(cs, ['recipe:1', 'list', 'listkids:2', 'photo:3'], 'unsure', e, owner)
+    expect(cs.changes.n).toBe(1)
+    expect(cs.rereadListAfter).toHaveBeenCalledTimes(1)
+    expect(cs.rereadListAfter).toHaveBeenCalledWith(e, [2], [3])
+    expect(cs.notifyList).not.toHaveBeenCalled()
+    expect(cs.photoSignal.ids).toEqual([3]) // 写真はすぐにも（5 秒・15 秒は rereadListAfter が出す）
+    expect(timers.map((t) => t.ms)).toEqual([...CHANGE_LATER_MS])
+    expect(CHANGE_LATER_MS).toEqual([5_000, 15_000])
+    for (const t of timers) t.fn()
+    expect(cs.changes.n).toBe(3)
+    expect(freshChanges(cs.changes, 0).items.map((i) => [i.keys, i.owner === owner])).toEqual([
+      [['recipe:1'], true],
+      [['recipe:1'], true],
+      [['recipe:1'], true],
+    ])
+  })
+  it('結果が分からない・一覧も写真もない道：rereadListAfter を呼ばない（一覧を余分に読み直さない）', () => {
+    const { cs, timers } = fakeCs()
+    emitChange(cs, ['tips:4'], 'unsure', new NetworkError())
+    expect(cs.rereadListAfter).not.toHaveBeenCalled()
+    expect(timers).toHaveLength(2)
+  })
+  it('一覧だけの道（成功）：台帳には積まず、notifyList だけ', () => {
+    const { cs } = fakeCs()
+    emitChange(cs, ['list'], 'changed')
+    expect(cs.changes.n).toBe(0)
+    expect(cs.notifyList).toHaveBeenCalledWith([])
+  })
+  it('変わっていない：何もしない', () => {
+    const { cs, timers } = fakeCs()
+    emitChange(cs, ['recipe:1', 'list', 'photo:3'], 'none')
+    expect(cs.changes.n).toBe(0)
+    expect(cs.notifyList).not.toHaveBeenCalled()
+    expect(cs.rereadListAfter).not.toHaveBeenCalled()
+    expect(cs.photoSignal.n).toBe(0)
+    expect(timers).toEqual([])
+  })
+})
+
+describe('write：返事の結果で合図を出し、返事・エラーはそのまま返す', () => {
+  const road = { road: 'putTip', id: 4 } as const
+  it('成功：返事を返し、すぐ 1 回（当てた読み手の札つき）', async () => {
+    const { cs } = fakeCs()
+    const res = { status: 204, data: null }
+    cs.session.call.mockResolvedValue(res)
+    const me = {}
+    await expect(write(cs, road, 'PUT', '/api/cooks/9/tip', { auth: true, body: { body: 'x' } }, () => me)).resolves.toBe(res)
+    expect(cs.session.call).toHaveBeenCalledWith('PUT', '/api/cooks/9/tip', { auth: true, body: { body: 'x' } })
+    expect(freshChanges(cs.changes, 0).items).toEqual([{ keys: ['tips:4'], owner: me }])
+  })
+  it.each([
+    ['404', new ApiError(404, 'not_found', '', {}, null), 1, 0],
+    ['400', new ApiError(400, 'invalid', '', {}, null), 0, 0],
+    ['札切れ', new SessionExpiredError(), 0, 0],
+    ['通信切れ', new NetworkError(), 1, 2],
+  ] as const)('%s：エラーをそのまま投げ、合図は %i 回・あとの出し直し %i 回', async (_n, e, now, later) => {
+    const { cs, timers } = fakeCs()
+    cs.session.call.mockRejectedValue(e)
+    await expect(write(cs, road, 'DELETE', '/api/cooks/9/tip', { auth: true })).rejects.toBe(e)
+    expect(cs.changes.n).toBe(now)
+    expect(timers).toHaveLength(later)
+  })
+  it('当てた読み手は、返事が届いた時点で決める（送ったときではない）', async () => {
+    const { cs } = fakeCs()
+    let resolve!: (v: unknown) => void
+    cs.session.call.mockReturnValue(new Promise((r) => (resolve = r)))
+    let alive = true
+    const me = {}
+    const p = write(cs, road, 'PUT', '/x', {}, () => (alive ? me : null))
+    alive = false // 送っている間に離れた
+    resolve({ status: 204, data: null })
+    await p
+    expect(freshChanges(cs.changes, 0).items[0].owner).toBeNull()
+  })
+})
+
+describe('useChangeReread：読み手の部品', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  function setup(result: () => Promise<'done' | 'failed'> = async () => 'done') {
+    const { cs } = fakeCs()
+    const calls: number[] = []
+    let api!: ReturnType<typeof useChangeReread>
+    const keys = ['recipe:7']
+    const C = defineComponent({
+      setup() {
+        api = useChangeReread({
+          cs,
+          keys: () => keys,
+          reread: async (seq) => {
+            calls.push(seq)
+            return result()
+          },
+        })
+        return () => h('div')
+      },
+    })
+    const w = mount(C, { global: { provide: { [COOKSHARE as symbol]: cs } } })
+    return { cs, calls, api: () => api, w, keys }
+  }
+  const emit = async (cs: CookShare, keys: string[], owner: object | null = null) => {
+    emitChange(cs, keys, 'changed', undefined, owner)
+    await nextTick()
+  }
+
+  it('表示中に重なる合図：1 回読み直す。重ならない合図：読み直さない', async () => {
+    const { cs, calls, api } = setup()
+    api().started()
+    api().loaded(true)
+    await emit(cs, ['recipe:8'])
+    expect(calls).toEqual([])
+    await emit(cs, ['recipe:7'])
+    expect(calls).toHaveLength(1)
+    expect(api().accept(calls[0])).toBe(true)
+  })
+  it('読み込み中に重なる合図：読めたあとに 1 回（2 回来ても 1 回）。読み込めなければ読み直さない', async () => {
+    const a = setup()
+    a.api().started()
+    await emit(a.cs, ['recipe:7'])
+    await emit(a.cs, ['recipe:7'])
+    expect(a.calls).toEqual([])
+    a.api().loaded(true)
+    expect(a.calls).toHaveLength(1)
+    const b = setup()
+    b.api().started()
+    await emit(b.cs, ['recipe:7'])
+    b.api().loaded(false)
+    expect(b.calls).toEqual([])
+  })
+  it('自分で当てた合図（token）は受けない', async () => {
+    const { cs, calls, api } = setup()
+    api().started()
+    api().loaded(true)
+    await emit(cs, ['recipe:7'], api().token)
+    expect(calls).toEqual([])
+  })
+  it(`読み直しの失敗：${PHOTO_RETRY_WAITS_MS[0]} ms あと・そのまた ${PHOTO_RETRY_WAITS_MS[1]} ms あとにやり直し、それでも失敗ならやめる（合わせて 3 回）`, async () => {
+    const { cs, calls, api } = setup(async () => 'failed')
+    api().started()
+    api().loaded(true)
+    await emit(cs, ['recipe:7'])
+    expect(calls).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(PHOTO_RETRY_WAITS_MS[0] - 1)
+    expect(calls).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(calls).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(PHOTO_RETRY_WAITS_MS[1])
+    expect(calls).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(calls).toHaveLength(3)
+  })
+  it('やり直しを待っている間に、読み込みを始め直した・離れた：やり直さない。前に送った読み直しの返事は使わない', async () => {
+    const a = setup(async () => 'failed')
+    a.api().started()
+    a.api().loaded(true)
+    await emit(a.cs, ['recipe:7'])
+    await vi.advanceTimersByTimeAsync(0) // 1 回目の失敗の返事を届け、やり直しの待ちを置かせる
+    const first = a.calls[0]
+    a.api().started()
+    expect(a.api().accept(first)).toBe(false)
+    a.api().loaded(true) // 始め直した読み込みが読めて、表示中に戻った（それでも前のやり直しは動かない）
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(a.calls).toHaveLength(1)
+    const b = setup(async () => 'failed')
+    b.api().started()
+    b.api().loaded(true)
+    await emit(b.cs, ['recipe:7'])
+    await vi.advanceTimersByTimeAsync(0) // やり直しの待ちを置かせてから離れる
+    b.w.unmount()
+    await vi.advanceTimersByTimeAsync(60_000)
+    await emit(b.cs, ['recipe:7'])
+    expect(b.calls).toHaveLength(1)
+  })
+  it('新しい合図で読み直したら、前のやり直しの待ちはやめる（重ねない）', async () => {
+    let n = 0
+    const { cs, calls, api } = setup(async () => (++n === 1 ? 'failed' : 'done'))
+    api().started()
+    api().loaded(true)
+    await emit(cs, ['recipe:7'])
+    await emit(cs, ['recipe:7'])
+    expect(calls).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(calls).toHaveLength(2)
+  })
+})

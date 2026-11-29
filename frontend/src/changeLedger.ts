@@ -2,8 +2,13 @@
 // 送っている間に移った画面の読み込みが、サーバーで変更より先に読まれると、変更の成功のあとに古い中身で届く。
 // そこで、変える道は返事のあとに「何が変わったか（鍵）」の合図を出し、読む画面は自分の鍵と重なる合図で静かに読み直す。
 // このファイルの上半分は純粋な部品（全マスは src/changeLedger.test.ts）。
-import { ApiError, SessionExpiredError } from './session'
+import { markRaw, onBeforeUnmount, watch } from 'vue'
+import { ApiError, SessionExpiredError, type CallOptions } from './session'
 import { isUncertain } from './saveError'
+import type { CookShare } from './context'
+import { raiseSignal } from './listSignal'
+import { PHOTO_RETRY_WAITS_MS } from './photoRetry'
+import { LIST_KEY, LIST_KIDS_PREFIX, PHOTO_PREFIX, roadKeys, type RoadCtx } from './changeKeys'
 
 // ---------------------------------------------------------------- 返事の分け方（5.1 節の表）
 export type ChangeOutcome = 'changed' | 'unsure' | 'none'
@@ -22,8 +27,8 @@ export function outcomeOf(r: { ok: true } | { ok: false; error: unknown }): Chan
 }
 
 // ---------------------------------------------------------------- 合図の積み方
-/** 合図 1 回分。skip＝その合図を自分の表示に当てた読み手の札（その読み手は受けない。離れていれば null） */
-export type ChangeItem = { keys: readonly string[]; skip: object | null }
+/** 合図 1 回分。owner＝その合図を自分の表示に当てた読み手の札（その読み手は受けない。離れていれば null） */
+export type ChangeItem = { keys: readonly string[]; owner: object | null }
 /** 合図。n＝回数、items＝積んだ合図（新しいものが後ろ・最大 CHANGE_KEEP）、total＝これまでに積んだ数（減らない） */
 export type ChangeSignal = { n: number; items: ChangeItem[]; total: number }
 export const CHANGE_KEEP = 200
@@ -34,7 +39,8 @@ export function emptyChanges(): ChangeSignal {
 /** 合図を 1 回積む。鍵のない合図は積まない（読み手に何も起こさないので、回数も進めない） */
 export function raiseChange(sig: ChangeSignal, item: ChangeItem): void {
   if (item.keys.length === 0) return
-  sig.items.push({ keys: [...item.keys], skip: item.skip })
+  // 札は markRaw で積む（合図の置き場は reactive なので、そのままだと読み出すとき代理に包まれ、読み手の札と === で比べられない）
+  sig.items.push({ keys: [...item.keys], owner: item.owner === null ? null : markRaw(item.owner) })
   sig.total++
   if (sig.items.length > CHANGE_KEEP) sig.items.splice(0, sig.items.length - CHANGE_KEEP)
   sig.n++
@@ -95,7 +101,7 @@ export function readerOnLoaded(r: Reader, ok: boolean, mine: () => readonly stri
  * - それ以外（まだ開いていない・読み込めない・離れた）：'ignore'
  */
 export function readerOnChange(r: Reader, items: readonly ChangeItem[], lost: boolean, mine: () => readonly string[], me: object): 'reread' | 'hold' | 'ignore' {
-  const mineItems = items.filter((i) => i.skip !== me)
+  const mineItems = items.filter((i) => i.owner !== me)
   if (r.phase === 'loading') {
     for (const i of mineItems) for (const k of i.keys) r.held.add(k)
     if (lost) r.heldLost = true
@@ -128,5 +134,119 @@ export function createRereadGate() {
       floor = sent
       used = sent
     },
+  }
+}
+
+// ================================================================ ここから Vue へのつなぎ（全部の出口は src/changeLedger-vue.test.ts）
+
+/** 結果が分からないときに台帳の合図を出し直す時刻（返事のあとから。rereadListAfter の 5 秒・15 秒と同じ。LG4） */
+export const CHANGE_LATER_MS = [5_000, 15_000] as const
+
+/** 鍵から、一覧への橋の番号（listkids:）・写真の番号（photo:）を取り出す。読めない番号は捨てる */
+function numbersOf(keys: readonly string[], prefix: string): number[] {
+  return keys.filter((k) => k.startsWith(prefix)).map((k) => Number(k.slice(prefix.length))).filter((n) => Number.isSafeInteger(n) && n >= 1)
+}
+
+/**
+ * 合図を出す（5.1 節の表。7 節の橋）。outcome が none なら何もしない。
+ * 台帳には、一覧・写真の橋の鍵を除いた鍵を積む。一覧（list・listkids）は、成功なら notifyList、分からないなら rereadListAfter に渡す。
+ * 写真（photo）は、成功でも分からないでも、すぐ photoSignal に出す（分からないときの 5 秒・15 秒は rereadListAfter が出す）。
+ * 分からないときは、台帳の合図も 5 秒・15 秒あとに出し直す（アプリを外したら出さない＝cs.later）。
+ * write の外で呼んでよいのは、src/change-ledger-static.test.ts の一覧に載せた所だけ
+ */
+export function emitChange(cs: CookShare, keys: readonly string[], outcome: ChangeOutcome, e?: unknown, owner: object | null = null): void {
+  if (outcome === 'none') return
+  const kids = numbersOf(keys, LIST_KIDS_PREFIX)
+  const photos = numbersOf(keys, PHOTO_PREFIX)
+  const listy = keys.includes(LIST_KEY) || kids.length > 0
+  const ledgerKeys = keys.filter((k) => k !== LIST_KEY && !k.startsWith(LIST_KIDS_PREFIX) && !k.startsWith(PHOTO_PREFIX))
+  raiseChange(cs.changes, { keys: ledgerKeys, owner })
+  if (photos.length > 0) raiseSignal(cs.photoSignal, photos)
+  if (outcome === 'changed') {
+    if (listy) cs.notifyList(kids)
+    return
+  }
+  if (listy || photos.length > 0) cs.rereadListAfter(e, kids, photos)
+  if (ledgerKeys.length === 0) return
+  for (const ms of CHANGE_LATER_MS) cs.later(ms, () => raiseChange(cs.changes, { keys: ledgerKeys, owner }))
+}
+
+/**
+ * 変える道を送る（cs.session.call を直接呼ばない。src/change-ledger-static.test.ts が止める）。
+ * 返事の結果で合図を出し（outcomeOf）、返事・エラーはそのまま返す（画面の扱いは今までどおり呼ぶ側）。
+ * appliedBy：返事が届いた時点で、その結果を自分の表示に当てる読み手の札（useChangeReread の token）を返す。離れていれば null
+ */
+export async function write<T = unknown>(
+  cs: CookShare,
+  road: RoadCtx,
+  method: 'PUT' | 'POST' | 'DELETE',
+  path: string,
+  opts: CallOptions = {},
+  appliedBy?: () => object | null,
+): Promise<{ status: number; data: T }> {
+  const keys = roadKeys(road)
+  let res: { status: number; data: T }
+  try {
+    res = await cs.session.call<T>(method, path, opts)
+  } catch (e) {
+    emitChange(cs, keys, outcomeOf({ ok: false, error: e }), e, appliedBy?.() ?? null)
+    throw e
+  }
+  emitChange(cs, keys, 'changed', undefined, appliedBy?.() ?? null)
+  return res
+}
+
+/**
+ * 読む画面の部品（5.2 節）。keys は、いま分かっている自分の鍵（読めた中身から決める。changeKeys.ts の screenKeys）。
+ * reread は静かな読み直し 1 回：返事を使う前に accept(seq) を確かめ、もう一度やる意味があるときだけ 'failed' を返す
+ * （読めた・離れた・削除されていた は 'done'）。画面は、読み込みを始めるとき started()、返事が来たら loaded(読めたか) を呼ぶ。
+ * 失敗した読み直しは、PHOTO_RETRY_WAITS_MS（5 秒・そのまた 10 秒）でやり直す。新しい読み直し・始め直し・離れたら、待ちはやめる
+ */
+export function useChangeReread(o: { cs: CookShare; keys: () => readonly string[]; reread: (seq: number) => Promise<'done' | 'failed'> }) {
+  const r = newReader()
+  const token = {}
+  const gate = createRereadGate()
+  let seen = o.cs.changes.total
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let chain = 0 // 読み直しの続き物の番号（新しい読み直し・始め直しで進める。古い続き物はやり直さない）
+  const stopWait = () => {
+    clearTimeout(timer)
+    timer = undefined
+  }
+  async function attempt(myChain: number, failures: number) {
+    const result = await o.reread(gate.send())
+    if (r.phase !== 'ready' || myChain !== chain || result !== 'failed' || failures >= PHOTO_RETRY_WAITS_MS.length) return
+    timer = setTimeout(() => void attempt(myChain, failures + 1), PHOTO_RETRY_WAITS_MS[failures])
+  }
+  function rereadNow() {
+    stopWait()
+    void attempt(++chain, 0)
+  }
+  watch(
+    () => o.cs.changes.n,
+    () => {
+      const { items, lost } = freshChanges(o.cs.changes, seen)
+      seen = o.cs.changes.total
+      if (readerOnChange(r, items, lost, o.keys, token) === 'reread') rereadNow()
+    },
+  )
+  onBeforeUnmount(() => {
+    readerLeave(r)
+    chain++
+    stopWait()
+  })
+  return {
+    /** この読み手の札（write の appliedBy に渡すと、その合図を受けない） */
+    token,
+    started() {
+      readerStart(r)
+      gate.reset()
+      chain++
+      stopWait()
+    },
+    loaded(ok: boolean) {
+      if (readerOnLoaded(r, ok, o.keys)) rereadNow()
+    },
+    accept: (seq: number) => gate.accept(seq),
   }
 }
