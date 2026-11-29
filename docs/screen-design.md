@@ -80,7 +80,7 @@
   - **送っている間に隠れた・閉じるとき**：送った札・送った中身（アレンジは送った時点の親の欄も）で、届いたかもしれない預かりとして書く（投稿は `sent: true`、編集は `sentBody` に送った中身。`savedAt` は、前に送って結果が分からなかった札ならその時刻のまま、そうでなければ送った時刻）。開き直すと同じ札で送り直せる（保存済みなら 2 件にならない）。返事の後始末：成功＝外す／結果が分からない＝そのまま／**確かな失敗・札切れ＝送る前の状態に戻す**（送る前に預かりがなかったら外す、送っていない預かりだったら送っていないに戻す、前から送ったことのある預かりならそのまま）。
   - 人：別の人がログインしているときは書かない（開いた人の預かりに、別の人の画面から触らない）。ログアウトしただけ（「このまま書く」で残った画面）なら、開いた人の預かりとして書く。
   - 離れる確認の文言は、上の決まりのとおり預かりがあれば「入力は預かってあります」（送っていない預かりも同じ）。「移る」で離れても預かりは残り、次に開くと一言つきで戻る（編集は「預かりを捨てる」で捨てられる）。sessionStorage に書けなかったときは、上の ⑥ のとおり「入力を預かれませんでした。この画面を閉じると消えます」（`pagehide` のあとは画面がないので出せない）。
-  - 場面は [scenarios-uncertain-failure.md](scenarios-uncertain-failure.md) の U18〜U20。全マスの表は `frontend/src/post-hidden-matrix.test.ts`（投稿）と `frontend/src/edit-hidden-matrix.test.ts`（編集）。
+  - 場面は [scenarios-uncertain-failure.md](scenarios-uncertain-failure.md) の U18〜U20。全マスの表は `frontend/src/post-hidden-matrix.test.ts`（投稿・送っていないとき）・`frontend/src/post-hidden-sending-matrix.test.ts`（投稿・送っている間）と `frontend/src/edit-hidden-matrix.test.ts`（編集）。
 
 ## 3. 一覧
 

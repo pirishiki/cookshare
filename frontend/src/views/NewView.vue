@@ -320,14 +320,51 @@ function noteSent(k: string) {
  * 送っている間は、その送信の後始末に任せる
  */
 function stashOnHide() {
-  if (ownerId === null || phase.value !== 'ready' || sending.value) return
+  if (ownerId === null || phase.value !== 'ready') return
   const now = cs.session.state.user?.id ?? null
   if (now !== null && now !== ownerId) return
+  if (sending.value) {
+    stashWhileSending()
+    return
+  }
   if (heldSince === null) {
     if (formFingerprint(plainForm(form)) === baseline) return
     heldSent = false
   }
   writePending(key)
+}
+
+/**
+ * 送っている間の控え（送った札・送った中身・送った時点の画面の欄・送る前の預かり）。送るたびに作り、返事の後始末のあとで外す。
+ * pre：送る直前の、この札の預かり（なければ null）。確かな失敗・札切れのとき、これに戻す
+ */
+let inFlight: { key: string; form: RecipeForm; fields: ArrangeFields; at: number; pre: PendingPost | null; since: number | null; sent: boolean; wrote: boolean } | null = null
+/**
+ * 送っている間に隠れた・閉じる：送った札・送った中身で、届いたかもしれない預かりを書く（2.4 節「送っている間に隠れた・閉じるとき」）。
+ * 開き直すと同じ札で送り直せる。期限は、前に送って結果が分からなかった札ならその時刻のまま、そうでなければ送った時刻
+ */
+function stashWhileSending() {
+  const f = inFlight
+  if (!f || ownerId === null) return
+  const since = f.pre && f.pre.sent !== false ? f.pre.savedAt : f.at
+  const { stored } = cs.pendingPost.upsert({ userId: ownerId, idempotencyKey: f.key, savedAt: since, form: f.form, ...f.fields })
+  f.wrote = true
+  if (f.key === key) {
+    heldSince = since
+    heldSent = true
+  }
+  if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
+}
+/** 送っている間に書いた預かりを、送る前の状態に戻す（確かな失敗・札切れ：この送信はサーバーに記録されていない） */
+function undoSendingStash() {
+  const f = inFlight
+  if (!f || !f.wrote) return
+  if (f.pre) cs.pendingPost.upsert(f.pre)
+  else cs.pendingPost.remove(f.key)
+  if (f.key === key) {
+    heldSince = f.since
+    heldSent = f.sent
+  }
 }
 /**
  * 送っている間に離れた画面の後始末で、その札の預かりを外すとき：預かりの中身が、この画面が送った中身のままのときだけ外す。
@@ -774,6 +811,9 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
   const sentKey = key
   // 送った時点の入力（送っている間は入力欄を押せないので、画面の入力と同じ。離れたあとの後始末で比べるのに使う）
   const sentForm = plainForm(form)
+  // 送っている間に隠れた・閉じるときのための控え（2.4 節）。送る前の預かりも控え、確かな失敗・札切れのときはそれに戻す
+  const flight = { key: sentKey, form: sentForm, fields: sentFields, at: cs.now(), pre: cs.pendingPost.find(sentKey), since: heldSince, sent: heldSent, wrote: false }
+  inFlight = flight
   // アレンジは、親の番号・読んだ version・写しを、いつも一緒に送る（親が生きていても。写しは入力欄の写しではない）
   // リベンジ版は、親の欄と一緒に revengeOf（失敗の記録の番号）も送る
   const sendBody = sentParent ? { ...body, ...bodyParentFields(sentParent), ...(sentRevenge !== null ? { revengeOf: sentRevenge } : {}) } : body
@@ -847,6 +887,8 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
   } catch (e) {
     // 結果が分からない：この札はサーバーに届いたかもしれない。送っていない書きかけの預かりなら、送ったものにする（期限は送った時刻から。2.4 節）
     if (isUncertain(e)) noteSent(sentKey)
+    // 確かな失敗・札切れ：送っている間に隠れて書いた預かりを、送る前の状態に戻す（この送信はサーバーに記録されていない。2.4 節）
+    else undoSendingStash()
     if (!alive) {
       // 送っている間に別の画面へ移った（「移る」を選んだ）。結果だけは黙らずに伝える。
       // 通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い、いまの一覧も読み直させる
@@ -915,6 +957,7 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
     }
   } finally {
     if (alive) sending.value = false
+    if (inFlight === flight) inFlight = null
   }
 }
 
