@@ -8,6 +8,7 @@ import { isPeopleGet, type FakeApi, type FakeUser } from './testing/fakeApi'
 import { followWorld, peopleUrl, userUrl } from './testing/followScenes'
 import { USER_GONE, PEOPLE_LOAD_FAIL } from './followText'
 import { MINE_MORE, MINE_MORE_FAIL, MINE_RETRY, MINE_RELOAD } from './mineText'
+import { classify, crossProduct, type Cell, type Row } from './testing/matrixRows'
 
 vi.setConfig({ testTimeout: 30000 })
 afterEach(() => {
@@ -29,14 +30,17 @@ type Res = (typeof RESULTS)[number]
 type Sit = (typeof SITUATIONS)[number]
 const isHead = (e: Ev) => e === 'E1' || e === 'E2'
 
-/** ありえない組み合わせ（理由つき。黙って除かない） */
-const IMPOSSIBLE: Record<string, string> = {}
-for (const e of ['E1', 'E2'] as const) {
-  for (const s of SITUATIONS) {
-    IMPOSSIBLE[`${e}×R3×${s}`] = '先頭からの読み込みは前の行を捨てて置き換えるので、「重なりだけ（足した行 0）」は起きない（重なりは続きの返事だけ）'
-    IMPOSSIBLE[`${e}×R3n×${s}`] = '同上（先頭からの読み込みに重なりはない）'
-  }
-}
+/** 表の行（testing/matrixRows.ts の classify で、全部のマスがちょうど 1 行に入るかを見る）。ありえない行は、種類つきの理由で書く（黙って除かない） */
+const ROWS: Row[] = [
+  { name: '先頭からの読み込み', m: { 出来事: ['E1', 'E2'], 結果: ['R1', 'R2', 'R4', 'R5'] } },
+  { name: '続きの読み込み', m: { 出来事: ['E3', 'E4'] } },
+  {
+    name: '先頭からの読み込みの重なり',
+    m: { 出来事: ['E1', 'E2'], 結果: ['R3', 'R3n'] },
+    impossible: '定義上ない：先頭からの読み込みは前の行を捨てて置き換えるので、「重なりだけ（足した行 0）」という返事の意味が成り立たない（重なりは続きの返事にだけある）',
+  },
+]
+const table = classify(crossProduct({ 出来事: EVENTS, 結果: RESULTS, 状況: SITUATIONS }), ROWS, { timed: [], untimed: ['出来事', '結果', '状況'] })
 
 /** 印の行き先（設計書の箇条 1〜7 を、そのまま写したもの。コードからは写さない） */
 type Target = 'stay' | 'gone' | 'loadRetry' | 'bandRetry' | 'heading' | 'firstAdded' | 'more'
@@ -50,8 +54,8 @@ function expected(e: Ev, r: Res, s: Sit): Target {
   return 'heading' // 7
 }
 
-const ALL = EVENTS.flatMap((e) => RESULTS.flatMap((r) => SITUATIONS.map((s) => ({ e, r, s, key: `${e}×${r}×${s}` }))))
-const CELLS = ALL.filter((c) => !(c.key in IMPOSSIBLE))
+const toCase = (c: Cell) => ({ e: c.出来事 as Ev, r: c.結果 as Res, s: c.状況 as Sit, key: `${c.出来事}×${c.結果}×${c.状況}` })
+const CELLS = ROWS.filter((r) => r.impossible === undefined).flatMap((r) => table.byRow.get(r.name)!.map(toCase))
 
 // ---------------------------------------------------------------- 場面の部品
 function seedPeople(api: FakeApi, t: FakeUser, n: number): FakeUser[] {
@@ -109,14 +113,12 @@ function describeFocus(ctx: Ctx, people: FakeUser[]): Target | string {
 
 // ---------------------------------------------------------------- 表そのものの確かめ
 describe('SC126：印の行き先の全マスの表', () => {
-  it('ありえない組み合わせは、全部の組み合わせの中にあり、理由が書いてある。残りのマスの数はちょうど', () => {
-    const keys = new Set(ALL.map((c) => c.key))
-    for (const [k, why] of Object.entries(IMPOSSIBLE)) {
-      expect(keys.has(k), `${k} は軸の組み合わせにない`).toBe(true)
-      expect(why.length, `${k} に理由がない`).toBeGreaterThan(0)
-    }
+  it('全部のマスが、ちょうど 1 つの行に入る（入らない・2 つに入る・使わない行がない）。試すマスの数はちょうど', () => {
+    expect(table.unmatched, '行に入らないマス').toEqual([])
+    expect(table.multi, '2 つの行に入るマス').toEqual([])
+    expect(table.unusedRows, '使わない行').toEqual([])
     // 4 × 6 × 2 = 48 から、先頭の読み込み 2 つ × 重なり 2 つ × 状況 2 つ = 8 を除く
-    expect(ALL).toHaveLength(48)
+    expect(table.byRow.get('先頭からの読み込みの重なり')).toHaveLength(8)
     expect(CELLS).toHaveLength(40)
   })
   it('期待の関数は、行き先の 7 種類（とそのまま）を全部使う（使わない枝が残っていない）', () => {

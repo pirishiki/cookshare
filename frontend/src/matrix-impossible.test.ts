@@ -430,6 +430,7 @@ describe('実物：画面のテストのファイル全部の、ありえない�
       'comments-matrix.test.ts': 12,
       'cooks-matrix.test.ts': 12,
       'favorite-toggle-matrix.test.ts': 4,
+      'follow-list-focus-matrix.test.ts': 1, // 3-6：人の一覧の印の行き先の全マスの表のありえない行（先頭からの読み込みに重なりはない）
       'follow-count-matrix.test.ts': 6, // 3-6：数の読み直しの出来事の並びの順番の決まり（押すのは離れる前・R1 が 404 のあとは押せない・返事は押したあと・R2 の 3 つ）
       'follow-toggle-matrix.test.ts': 4, // 3-6：フォローの全マスの表のありえない行（ログイン・外すの 429・400×自分自身でない相手 2 つ）
       'mine-dismiss-matrix.test.ts': 7,
