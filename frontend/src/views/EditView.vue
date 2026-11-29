@@ -8,6 +8,7 @@ import { useCookShare } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { inLogoutWindow } from '../tipsLoadGuard'
 import { DRAFT_MISMATCH, DRAFT_UNREADABLE, PENDING_NOT_STORED, PENDING_RESTORED } from '../draft'
+import type { PendingEdit } from '../draft'
 import { checkRecipe, formFingerprint, sameRecipe } from '../validate'
 import type { RecipeBody, RecipeForm } from '../validate'
 import { emptyForm, formFromRecipe, fromPlain, plainForm, readDraftForm } from '../recipeForm'
@@ -163,7 +164,80 @@ onBeforeUnmount(() => {
   // （投稿画面へ移るとき・札が切れてログイン画面へ移るときは、預かりを残す）
   const dest = router.currentRoute.value.path
   if (reposting.value && dest !== '/recipes/new' && dest !== '/login') cs.draft.clear()
+  window.removeEventListener('pagehide', stashOnHide)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
+
+// ---------------------------------------------------------------- タブが隠れたとき・閉じるときの預かり（screen-design.md の 2.4 節「タブが隠れたとき・閉じるときの書きかけの預かり」）
+// 再読み込み・タブを閉じるときは pagehide、スマホで OS がタブを殺すときは pagehide が来ないことがあるので、隠れた時点でも書く（投稿画面と同じ）
+/** いまの入力が、読んだ内容のままか（離れる確認の基準と同じ。預かりから戻した画面でも、読んだ内容と比べる） */
+const asLoaded = () => loadedValues !== null && formFingerprint(plainForm(form)) === formFingerprint(loadedValues)
+/** いまの預かりが、まだ送っていない書きかけか（送った中身も、U3 の引き継ぎの印もない） */
+const heldUnsent = () => heldSince !== null && heldSentBody === null && !heldAlreadySaved
+/** 送っている間の控え（送ったレシピ・version・中身・送る前の預かり）。確かな失敗・札切れのとき、送る前の預かりに戻す */
+let inFlight: {
+  id: number
+  version: number
+  form: RecipeForm
+  body: RecipeBody
+  at: number
+  pre: unknown
+  since: number | null
+  sentBody: RecipeBody | null
+  heldVer: number
+  wrote: boolean
+} | null = null
+function stashOnHide() {
+  if (ownerId === null || phase.value !== 'ready' || deleted.value) return
+  const now = cs.session.state.user?.id ?? null
+  if (now !== null && now !== ownerId) return // 別の人がログインしている：開いた人の預かりに触らない
+  if (sending.value) {
+    stashWhileSending()
+    return
+  }
+  // 預けていなければ、入力があるときだけ書く（送った中身は付けない＝送っていない書きかけ）
+  if (heldSince === null && asLoaded()) return
+  writePendingEdit(recipeId, heldSince === null ? version : heldVersion)
+}
+/** 送っている間に隠れた・閉じる：送った中身つき（届いたかもしれない）で書く。期限はないので、時刻は前の預かりのまま・なければ送った時刻 */
+function stashWhileSending() {
+  const f = inFlight
+  if (!f || ownerId === null) return
+  if (f.id === recipeId) {
+    heldSince = f.since ?? f.at
+    heldVersion = f.version
+    heldSentBody = f.body
+  }
+  const stored = cs.pendingEdit.save({
+    userId: ownerId,
+    recipeId: f.id,
+    version: f.version,
+    savedAt: f.since ?? f.at,
+    form: f.form,
+    sentBody: f.body,
+    ...(heldAlreadySaved ? { alreadySaved: true } : {}),
+  })
+  f.wrote = true
+  if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
+}
+/** 送っている間に書いた預かりを、送る前に戻す（確かな失敗・札切れ：この送信はサーバーに記録されていない） */
+function undoSendingStash() {
+  const f = inFlight
+  if (!f || !f.wrote) return
+  // 送る前の預かりは、置き場にあったままの形で戻す（形を整えて書き直さない）
+  if (f.pre && typeof f.pre === 'object') cs.pendingEdit.save(f.pre as PendingEdit)
+  else cs.pendingEdit.remove(f.id)
+  if (f.id === recipeId) {
+    heldSince = f.since
+    heldSentBody = f.sentBody
+    heldVersion = f.heldVer
+  }
+}
+const onVisibilityChange = () => {
+  if (document.visibilityState === 'hidden') stashOnHide()
+}
+window.addEventListener('pagehide', stashOnHide)
+document.addEventListener('visibilitychange', onVisibilityChange)
 
 // 印（フォーカス）が行き場を失わないように使う（focus.ts）
 const formEl = ref<HTMLFormElement | null>(null)
@@ -408,7 +482,13 @@ watch(
 watch(
   form,
   () => {
-    if (heldSince !== null && !sending.value && phase.value === 'ready' && !deleted.value) writePendingEdit(recipeId, heldVersion)
+    if (heldSince === null || sending.value || phase.value !== 'ready' || deleted.value) return
+    // 送っていない書きかけの預かりのまま、読んだ内容に戻した：中身のない預かりを残さない（2.4 節。送った中身のある預かりは残す）
+    if (heldUnsent() && asLoaded()) {
+      dropPendingEdit(recipeId)
+      return
+    }
+    writePendingEdit(recipeId, heldVersion)
   },
   { deep: true },
 )
@@ -503,6 +583,20 @@ async function save(fromPanel = false) {
   const seq0 = cs.session.state.logoutSeq // 送った時点の明示のログアウトの通し番号（ログアウトを押したあとの窓の札切れを、本物の札切れと見分ける）
   const sentHeldSince = heldSince
   const sentAlreadySaved = heldAlreadySaved
+  // 送っている間に隠れた・閉じるときのための控え（2.4 節）。送る前の預かりも控え、確かな失敗・札切れのときはそれに戻す
+  const flight = {
+    id,
+    version: sentVersion,
+    form: sentForm,
+    body, // 送った中身（結果が分からない失敗の預かりの sentBody と同じ形）
+    at: cs.now(),
+    pre: cs.pendingEdit.get(id),
+    since: heldSince,
+    sentBody: heldSentBody,
+    heldVer: heldVersion,
+    wrote: false,
+  }
+  inFlight = flight
   try {
     const res = await cs.session.call<{ recipe: RecipeDetail }>('PUT', `/api/recipes/${id}`, { auth: true, body: { ...body, version: sentVersion } })
     // 2xx でも、返事が「このレシピ」でない（途中の機械が別の JSON を返した、など）：保存できたか分からない失敗として扱う
@@ -516,6 +610,8 @@ async function save(fromPanel = false) {
       await afterSaved(id, body.title, same, sentForm)
       return
     }
+    // 確かな失敗・札切れ：送っている間に隠れて書いた預かりを、送る前の状態に戻す（この送信はサーバーに記録されていない。2.4 節）
+    if (!isUncertain(e)) undoSendingStash()
     if (!same()) {
       // 送っている間に別の画面へ移った：通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い分け、
       // いまの一覧も読み直させる（済んでいたなら、直したタイトルが一覧に出る）
@@ -605,6 +701,7 @@ async function save(fromPanel = false) {
       banner.value = r.banner
     }
   } finally {
+    if (inFlight === flight) inFlight = null
     if (same()) {
       sending.value = false
       // 送っている間に削除の合図が来ていた：返事がどうでも、「削除されました」の状態にする（もう 1 回むだに押させない）
