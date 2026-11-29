@@ -53,11 +53,6 @@ const props = defineProps<{
    */
   readerToken: object | null
 }>()
-/**
- * コツを送った PUT が 204 になった合図（3-2：SC90。詳細がみんなのコツを先頭から読み直す）。成功を知らせる 1 本だけで、
- * 預かり・送信の作り（cookPlan.ts・cookExec.ts の決まり）には触れない。結果が分からない・失敗では出さない
- */
-const emit = defineEmits<{ tipSent: [] }>()
 
 const cs = useCookShare()
 let alive = true
@@ -642,12 +637,12 @@ async function sendTip() {
   // 送る直前に、その記録のコツの文を預ける（送っている間に閉じても文が残る＝A。成功したら外れる）
   runTip(planTip({ kind: 'beforeSend', cookId: sent.cookId }, tipNow()), userId, 'none') // 書けなくても、ここでは伝えない（記録と同じ）
   try {
-    await cs.session.call('PUT', `/api/cooks/${sent.cookId}/tip`, { auth: true, body: { body: c.value } })
+    // 台帳を通して送る（docs/change-ledger.md の 3 節 putTip）。当てる読み手はない：この画面のみんなのコツの欄も、離れて戻った欄も、
+    // 合図で先頭から読み直す（3-2 の SC90。前は成功のときだけ詳細経由で tipSent を出していた。結果が分からないときも読み直すようになった）
+    await write(cs, { road: 'putTip', id: rid }, 'PUT', `/api/cooks/${sent.cookId}/tip`, { auth: true, body: { body: c.value } })
     // 成功：預かりのコツを外す（送った文と、いまの欄の文のどちらか。ページが隠れたあと直して送った場合も、古い文を残さない。レビュー指摘 6b）。
     // 送っている間に直して離れた：直した文は、まだ送っていない書きかけとして預ける（戻ると開き直す。レビュー指摘 5）
     settle('ok', 'now')
-    // 3-2（SC90）：この画面にいて、同じ人のままなら、みんなのコツを読み直させる（離れた・人が変わったときは、読み直す欄がもうない）
-    if (alive && sameUser()) emit('tipSent')
     if (heldTip === sent.cookId && tipText.value === sent.body) heldTip = null
     if (panel.value?.cookId === sent.cookId) sentTipBody = sent.body
     if (!same()) {

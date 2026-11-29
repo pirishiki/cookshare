@@ -109,17 +109,15 @@ function sourceFiles(): string[] {
 // 行の番号は書かない（行が増えるとずれる）。ファイルごとの数で縛る
 const NOT_YET: Record<string, number> = {
   'components/CommentsSection.vue': 2,
-  'components/CookSection.vue': 1,
   'components/MineTabPanel.vue': 2,
   'components/PhotoSection.vue': 5,
-  'components/TipsSection.vue': 2,
   'mineToggle.ts': 1,
   'views/DetailView.vue': 5,
   'views/EditView.vue': 5,
   'views/NewView.vue': 4,
 }
 // まだ本体で使っていない道の名前（移したら消す。最後は空）
-const NOT_YET_ROADS: string[] = ROADS.filter((r) => !['postCook'].includes(r))
+const NOT_YET_ROADS: string[] = ROADS.filter((r) => !['postCook', 'putTip', 'deleteTip', 'toggleThanks'].includes(r))
 // 台帳の外で呼んでよい所（ファイル → 理由）。session.ts は通信の部品そのもの、createCookShare.ts は notifyList・rereadListAfter の本体
 const ALLOWED_FILES: Record<string, string> = {
   'session.ts': '通信の部品そのもの（ログイン・取り直しの POST）',

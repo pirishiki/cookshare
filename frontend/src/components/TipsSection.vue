@@ -10,6 +10,7 @@ import { useCookShare } from '../context'
 import { ApiError, SessionExpiredError } from '../session'
 import { focusAfter, takeFocusTicket, type FocusTicket } from '../focus'
 import { judgeExpiry, judgeReply, takeLoadTicket, type LoadNow, type LoadTicket } from '../tipsLoadGuard'
+import { useChangeReread, write } from '../changeLedger'
 import UserText from './UserText.vue'
 import { RouterLink } from 'vue-router'
 import {
@@ -37,8 +38,6 @@ import {
 
 const props = defineProps<{
   recipe: { id: number; title: string }
-  /** 先頭から読み直させる合図（増えたら読み直す）。「作ってみた」の成功の画面からコツを送って 204 になったとき（SC90） */
-  reload: number
 }>()
 
 const cs = useCookShare()
@@ -240,13 +239,21 @@ watch(me, (id) => {
   if (headLoading.value) return
   void loadHead()
 })
-// コツを送ったあと（SC90）：先頭から読み直す（自分の行が出る・置きかえなら文が変わる）
-watch(
-  () => props.reload,
-  () => {
-    if (alive) void loadHead()
+// 変わったものの台帳の読み手（docs/change-ledger.md の 6 節）。コツを送った（SC90）・なるほど・消すを、ほかの画面・前の画面で送って
+// サーバーの中身が変わった（かもしれない）とき、先頭から読み直す（自分の行が出る・置きかえなら文が変わる）。
+// 先頭からの読み込み（loadHead）は、前の読み込みの返事を追い越して捨てるので、読み込み中に合図が来ても、すぐ読み直してよい（読み手はいつも表示中）。
+// ただし「読み込めませんでした」「レシピがない」の欄は、合図で読み直さない（5.2 節の表：読み込めない画面は「もう一度読む」で読み直す。
+// 札切れのあとに読み直しを繰り返さない＝2026-11-23 のユーザー決定 A とも同じ）
+const reader = useChangeReread({
+  cs,
+  keys: () => [`tips:${rid}`],
+  reread: async () => {
+    if (alive && phase.value !== 'error' && phase.value !== 'recipeGone') void loadHead()
+    return 'done'
   },
-)
+})
+reader.started()
+reader.loaded(true)
 
 const retryBtn = () => sectionEl.value?.querySelector<HTMLElement>('[data-retry]') ?? null
 function retryHead() {
@@ -362,7 +369,10 @@ async function toggleThanks(row: Row) {
   thanksSending.set(tipId, mark)
   const loadTicket = takeLoadTicket('action', loadNow())
   try {
-    await cs.session.call(putting ? 'PUT' : 'DELETE', `/api/tips/${tipId}/thanks`, { auth: true })
+    // 台帳を通して送る（docs/change-ledger.md の 3 節 toggleThanks）。返事をいまの一覧に当てるとき（judgeReply が use）は、この欄はその合図を受けない
+    await write(cs, { road: 'toggleThanks', id: rid }, putting ? 'PUT' : 'DELETE', `/api/tips/${tipId}/thanks`, { auth: true }, () =>
+      judgeReply(loadTicket, loadNow()) === 'use' ? reader.token : null,
+    )
     // 成功（204）：いまの一覧の同じ番号の行で確定する（読み直していても当てる。必須 1）。nextThanksCount は、読み直しの時点で
     // すでに付いていた・外れていた行の数を変えないので、読み直しが返事の前でもあとでも数がずれない。
     // 離れた・人が変わったあとは何もしない（離れた画面に一言も出さない。2026-11-22 に A で決定）
@@ -498,7 +508,10 @@ async function removeTip(row: Row) {
   }
   const loadTicket = takeLoadTicket('action', loadNow())
   try {
-    await cs.session.call('DELETE', `/api/cooks/${cookId}/tip`, { auth: true })
+    // 台帳を通して送る（3 節 deleteTip）。返事をいまの一覧に当てるときは、この欄はその合図を受けない
+    await write(cs, { road: 'deleteTip', id: rid }, 'DELETE', `/api/cooks/${cookId}/tip`, { auth: true }, () =>
+      judgeReply(loadTicket, loadNow()) === 'use' ? reader.token : null,
+    )
     if (judgeReply(loadTicket, loadNow()) !== 'use') return // 離れた・人が変わった：いまの画面に混ぜない（離れた画面にも成功の一言は出さない）
     await drop(TIP_DELETED, 'done')
   } catch (e) {

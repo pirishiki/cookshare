@@ -141,14 +141,18 @@ describe('SC89・SC90：成功の画面のコツ欄とみんなのコツ', () =>
     expect(tipsReads(w.api, w.r1)).toHaveLength(2)
   })
 
-  it('SC90：結果が分からないときは読み直さない。対：押し直して 204 になれば、読み直す', async () => {
+  // 2026-11-30：台帳へ移して決まりを変えた（docs/change-ledger.md の 5 節。前は「分からないときは読み直さない」）。
+  // 分からない返事でもサーバーは保存していることがあるので、すぐ 1 回読み直す（5 秒・15 秒の出し直しは changeLedger-vue.test.ts で確かめる）
+  it('SC90：結果が分からないときも 1 回読み直し、保存されていれば自分の行が出る。対：押し直して 204 になれば、また読み直す', async () => {
     const { w, ctx } = await recorded()
     w.api.clearCalls()
     w.api.lostReply(isTipPut)
     await send(ctx, TIP)
-    expect(tipsReads(w.api, w.r1), '分からないときは、読み直さない').toHaveLength(0)
+    expect(tipsReads(w.api, w.r1), '分からないときも、すぐ 1 回読み直す').toHaveLength(1)
+    const mineId = w.api.tipIdOf(w.api.cooks[w.api.cooks.length - 1])!
+    expect(rowText(ctx, mineId), '返事は消えたが保存されていたコツが出る').toContain(TIP)
     await ctx.press(CK.TIP_SEND)
-    expect(tipsReads(w.api, w.r1), '204 になったら、読み直す').toHaveLength(1)
+    expect(tipsReads(w.api, w.r1), '204 になったら、また読み直す').toHaveLength(2)
   })
 
   it('SC89：消したあと、成功の画面のコツ欄の文字は残る。もう一度送ると新しいコツとして付く（なるほどは戻らない）', async () => {

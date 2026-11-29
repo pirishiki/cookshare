@@ -587,8 +587,6 @@ function validArrange(a: unknown): Arrange | null {
 const arrange = computed(() => validArrange(recipe.value?.arrange))
 /** リベンジ版の印（3-2）：詳細は kind がちょうど "revenge" のときだけ「🔁 リベンジ版」（"arrange" の詳細には今までどおり印を足さない。2.1 節「リベンジの印」） */
 const isRevenge = computed(() => kindOf(arrange.value?.kind) === 'revenge')
-/** みんなのコツを先頭から読み直させる合図（「作ってみた」の成功の画面からコツを送って 204 になったとき。SC90） */
-const tipsReload = ref(0)
 /** 子（親がいるレシピ）か。親が削除済みでも子 */
 const isChild = computed(() => arrange.value?.parentRecipeId != null)
 /** 親が削除済み（または、タイトルが分からない）なら、リンクなしの「削除されたレシピ」 */
@@ -715,10 +713,10 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
       :my-staple="cookExtras.myStaple === true"
       :loaded-at="cookExtras.loadedAt"
       :reader-token="reader.token"
-      @tip-sent="tipsReload++"
     />
     <!-- みんなのコツ（3-2）：「作ってみた」の下。レシピごとに作り直す（別のレシピの返事を混ぜない） -->
-    <TipsSection :key="recipe.id" :recipe="recipe" :reload="tipsReload" />
+    <!-- コツを送った・なるほど・消すのあとの読み直しは、台帳の合図で欄が自分でする（docs/change-ledger.md の 6 節） -->
+    <TipsSection :key="recipe.id" :recipe="recipe" />
     <!-- コメント（3-4）：「みんなのコツ」の下。レシピごとに作り直す（別のレシピの返事を混ぜない） -->
     <CommentsSection :key="recipe.id" :recipe="recipe" />
     <!-- 届いたこと（作者本人だけ。見出し「作ってくれた人」。0 件・作者でない人・ログインなしには出さない） -->
