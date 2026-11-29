@@ -173,6 +173,18 @@ describe('SC126：押した操作が終わったときの印の行き先（全�
 
 // ---------------------------------------------------------------- 表の外の出来事（E6 押せない間の押下。ほかの 2 つの形は follow-list.test.ts の SC126）
 describe('SC126：返事を待つ間の、ほかの出来事', () => {
+  it('S1 の別の形：別の場所を押したのが mousedown だけ（pointerdown のない古い押し方）でも、印を奪わない（focus.ts は両方を数える。再レビュー 8 回目の小さい 2）', async () => {
+    const { ctx, people, gate, button } = await arrange('E3')
+    button.focus()
+    click(button)
+    await settle(4)
+    expect(gate.pending, '前提').toBe(1)
+    ctx.container.querySelector('h1')!.parentElement!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    button.blur()
+    reply(gate, 'E3', 'R1', people)
+    await settle(12)
+    expect(describeFocus(ctx, people, null)).toBe('stay')
+  })
   it('E6：「先頭から読み直す」の最中に「もっと見る」を押した（キーボード。押せない間）：何もせず、読み直しが終わると印は見出しへ（G26）', async () => {
     const { ctx, people, gate, button } = await arrange('E2')
     button.focus()
