@@ -14,7 +14,13 @@
 //  (7) 手順の途中の段へ、ほかの節から入らない（合流すると、表の「両方が稼働・自動から始める」が崩れる）。
 //      例外は「古い EC2 をインスタンスごと止めてから 5.3 の 2 から」で、その行にそう書く
 //  (8) 起動のたびの戻し（cookshare-restore）：5.3.2 の新しい EC2 は切る。5.3.1 の新しい EC2 を動かすときは有効に戻す
-// 見られないもの（人が見る）：理由が正しいか・「戻す」を使ってよい条件・太字で名指ししていない段をどの EC2 で打つか・
+//  (9) ほかの手順の節の段（「X の N」「X の N・M」「X の N〜M」。範囲は 1 段ずつに広げる）を指していて、その段に systemctl の命令が
+//      あれば、同じ行に「借りる：理由」（借りても状態が崩れない理由）か「参照だけ：理由」（命令を打たない説明）が要る。
+//      「X の N の『…』」（段の中の名前のついた部分）と「5.3 の 2 から」の道は印なしでよい（2026-11-29、4-1 の見直しの R6）
+//  (10) EC2 ごと動かす命令（aws ec2 start-instances・reboot-instances）は状態を計算できないので書かない。止める命令（stop-instances）は、
+//      「インスタンスごと止めてから 5.3 の 2 から」の道の行だけ（R6）
+// 見られないもの（人が見る）：理由が正しいか（「借りる：」の理由もふくむ。借りた先の状態を、借りた側へ計算で引き継ぐことはしない。
+// 計算すると、使わない EC2 をわざと止めたままにする正しい借り方〔4.7.1 の 1〕も止めてしまうため）・「戻す」を使ってよい条件・太字で名指ししていない段をどの EC2 で打つか・
 // systemctl を書かずに「止める」と書いた所・手順でない節の、番号のない行に足した手順
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -71,6 +77,7 @@ function parse(text) {
   const steps = new Map()
   const rows = []
   const stepHosts = new Map() // 本文が太字で名指しした EC2（「節 の 段」ごと）
+  const borrows = [] // ほかの手順の節の段を指す所（4-1 の見直しの R6。借りた段に命令があれば、ここで計算できない）
   let section = ''
   let step = '段落'
   let carried = ''
@@ -109,6 +116,33 @@ function parse(text) {
       if (/5\.3 の 2 から/.test(line) && !line.includes('インスタンスごと止め')) {
         problems.push(`${i + 1} 行目：5.3 の 2 から始めてよいのは、古い EC2 をインスタンスごと止めたときだけです（同じ行にそう書く）`)
       }
+      // 「X の N」「X の N・M」「X の N〜M」：ほかの手順の節の段を指す所を、1 段ずつに広げて控える（命令があるかは、全部読んだあとで見る）
+      for (const m of line.matchAll(/(\d\.\d(?:\.\d)?) の (\d+b?(?:[・〜]\d+b?)*)/g)) {
+        if (m[1] === section || !PROCEDURES.includes(m[1])) continue
+        const nos = []
+        for (const part of m[2].split('・')) {
+          const range = /^(\d+)〜(\d+)$/.exec(part)
+          if (range) for (let n = Number(range[1]); n <= Number(range[2]); n++) nos.push(String(n))
+          else nos.push(part)
+        }
+        const after = line.slice(m.index + m[0].length)
+        borrows.push({
+          line: i + 1,
+          from: `${section} の ${step}`,
+          keys: nos.map((n) => `${m[1]} の ${n}`),
+          text: m[0],
+          // 借りてよい形：上の「5.3 の 2 から」の道・段の中の名前のついた部分を指す（「X の N の『…』」）・同じ行に理由つきの印がある
+          exempt: /^ から/.test(after) && m[0] === '5.3 の 2' || /^ ?の「/.test(after) || reason(line, '借りる') || reason(line, '参照だけ'),
+        })
+      }
+      // EC2 ごと止める・動かす命令（4-1 の見直しの R6）：動かすと、自動で動く設定の unit が全部動き出すので、状態を計算できない。
+      // 許すのは「インスタンスごと止めてから 5.3 の 2 から」の 1 つの道（その EC2 は作り直しで消す）だけ
+      if (/\baws ec2 (start|reboot)-instances\b/.test(line)) {
+        problems.push(`${i + 1} 行目：EC2 ごと動かす命令は、unit の状態を計算できません（止めた unit も、自動で動く設定なら動き出す）。systemctl で書く`)
+      }
+      if (/\baws ec2 stop-instances\b/.test(line) && !(line.includes('インスタンスごと止め') && /2 へ|5\.3 の 2 から/.test(line))) {
+        problems.push(`${i + 1} 行目：EC2 ごと止める命令を使ってよいのは、古い EC2 をインスタンスごと止めて 5.3 の 2 から作り直すときだけです（同じ行にそう書く）`)
+      }
     }
     const found = commandsIn(line)
     if (NOT_PROCEDURES.includes(section)) {
@@ -145,6 +179,14 @@ function parse(text) {
     const named = /\*\*(新しい EC2|古い EC2)\*\* で/.exec(line)?.[1]
     if (named && changing.length) stepHosts.set(key, named)
   })
+  // 借りた段に状態を変える命令があれば止める（命令のない段＝確かめ・読むだけの段は、借りてもここの状態は変わらない）
+  for (const b of borrows) {
+    if (b.exempt) continue
+    const withCommands = b.keys.filter((k) => (steps.get(k) ?? []).length > 0)
+    if (withCommands.length) {
+      problems.push(`${b.line} 行目（${b.from}）：ほかの手順の段「${b.text}」を借りています。${withCommands.join('・')} には systemctl の命令があるので、ここでは状態を計算できません（その命令を、この節の段として書く。借りても状態が崩れないなら、同じ行に「借りる：理由」、説明で触れるだけなら「参照だけ：理由」を書く）`)
+    }
+  }
   return { problems, steps, rows, stepHosts }
 }
 
