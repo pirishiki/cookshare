@@ -46,7 +46,7 @@ function input(c: Cell): RestoreNow {
         : {
             key: 'k1',
             result: c.cook === 'good' ? 'good' : 'fail',
-            reasons: c.cook === 'failWritten' ? ['焦げた'] : [],
+            reasons: c.cook === 'failWritten' ? ['heat'] : [],
             note: c.cook === 'failWritten' ? '強火すぎた' : '',
             sent: true,
             expired: c.expired,
@@ -75,7 +75,7 @@ describe('planRestore の全マスの表', () => {
     expect(p.cook, '記録の扱い').toEqual(handles ? { kind: c.expired ? 'expire' : 'adopt', key: 'k1' } : null)
     // 😅 だけフォームを開いて戻す（期限切れでも、書いたものは戻す）
     const isFail = c.cook === 'failEmpty' || c.cook === 'failWritten'
-    expect(p.form, 'フォーム').toEqual(handles && isFail ? { reasons: c.cook === 'failWritten' ? ['焦げた'] : [], note: c.cook === 'failWritten' ? '強火すぎた' : '' } : null)
+    expect(p.form, 'フォーム').toEqual(handles && isFail ? { reasons: c.cook === 'failWritten' ? ['heat'] : [], note: c.cook === 'failWritten' ? '強火すぎた' : '' } : null)
     // 期限切れの札は使わない：入力を直しても預かりに書く札にしない
     expect(p.holdKey, '札を持つ').toBe(handles && isFail && !c.expired)
     // 中身のないコツは、どの記録の分でも外す

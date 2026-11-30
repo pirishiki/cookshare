@@ -91,6 +91,26 @@ describe('1: 送っている間に離れ、返事が 200 で中身がちがっ�
   })
 })
 
+describe('1b: 結果が分からない預かりがあるまま押し直し、送っている間に離れて成功した（2026-11-30、4-1 の C-F6b）', () => {
+  it('成功した札の預かりは外す：開き直しても投稿済みの入力が「戻しました」で戻らない（6 日後に新しい札で送り直して 2 件にしない）', async () => {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx) // 1 回目は届かない（預かりに残る）
+    expect(ctx.sessionStorage.holds('卵焼き'), '前提：預かりに残った').toBe(true)
+    const gate = api.hold(isPost)
+    await ctx.press('投稿する')
+    expect(await goTo(ctx, '/')).toBe(KEPT_CONFIRM)
+    gate.release()
+    await settle(8)
+    expect(api.recipes, '前提：保存できた').toHaveLength(1)
+    expect(ctx.has('を投稿しました'), '前提：離れた画面に結果の一言').toBe(true)
+    expect(ctx.sessionStorage.holds('卵焼き'), '成功した札の預かりは外す').toBe(false)
+    await goTo(ctx, '/recipes/new')
+    expect(ctx.has(RESTORED), '投稿済みの入力を戻さない').toBe(false)
+    expect(ctx.field('タイトル').value).toBe('')
+  })
+})
+
 // ------------------------------------------------------------------ 2
 describe('2: 送っている間に離れた古い画面の失敗が、新しく開いた画面で直した預かりを上書きしない', () => {
   it('2: 編集。古い画面の失敗のあとも、新しい画面で直した入力が預かりに残る', async () => {
