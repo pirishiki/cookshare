@@ -93,8 +93,10 @@ export function roadKeys(r: RoadCtx): string[] {
     }
     case 'deleteRecipe': {
       const f = r.recipe
-      // recipe:{id} は、そのレシピを映す画面と、子から見た「アレンジ元：削除されたレシピ」
-      const k = [`recipe:${f.id}`, `famcount:${f.root}`, `family:${f.root}`, mineKey('staples'), mineKey('wants'), mineKey('favorites'), LIST_KEY]
+      // recipe:{id} は、そのレシピを映す画面と、子から見た「アレンジ元：削除されたレシピ」。
+      // マイ記録・お気に入りは 5 つのタブ全部：作りたい・定番・お気に入りは行が消え、リベンジ待ち・物語は「削除されたレシピ」の表示に変わる
+      // （サーバーの一覧が LEFT JOIN で消えたレシピを残すため。backend/mine.go・revenge.go。2026-11-30、再レビュー 1 回目の M1）
+      const k = [`recipe:${f.id}`, `famcount:${f.root}`, `family:${f.root}`, ...ALL_TABS.map(mineKey), LIST_KEY]
       if (f.parent !== null) k.push(`kidcount:${f.parent}`, `${LIST_KIDS_PREFIX}${f.parent}`)
       return k
     }

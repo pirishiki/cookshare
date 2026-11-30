@@ -6,7 +6,7 @@
 // 対：関係ないレシピの詳細は読み直さない。子 C の詳細は、消した親の「アレンジ元：削除されたレシピ」のために読み直す
 import { describe, expect, it } from 'vitest'
 import { mountAt, settle } from './testing/harness'
-import { createFakeApi, isDetailGet, type FakeRequest } from './testing/fakeApi'
+import { createFakeApi, isDetailGet, isRevengeGet, type FakeRequest } from './testing/fakeApi'
 import { WRITE_OUTCOMES, controlledWrite, lateReply, signalsBy, type WriteOutcome } from './testing/ledgerScenes'
 
 type Target = 'parent' | 'root' | 'other' | 'child'
@@ -67,5 +67,38 @@ describe('孫を削除して送っている間に、親・元の詳細へ移る'
   })
   it('子（消したレシピがアレンジ元）の詳細は読み直す（「アレンジ元：削除されたレシピ」）', async () => {
     expect((await run('child', 'ready', 'ok')).rereads).toBe(1)
+  })
+})
+
+// 2026-11-30、再レビュー 1 回目の M1：リベンジ待ちは、消えたレシピを「削除されたレシピ」として出し続ける（サーバーの LEFT JOIN）ので、
+// 削除を送っている間に移ったリベンジ待ちのタブも、合図で読み直す。軸：届く順 2 × 結果 4 ＝ 8 マス
+describe('失敗の記録があるレシピを削除して送っている間に、リベンジ待ちのタブへ移る', () => {
+  const rev = (['loading', 'ready'] as const).flatMap((order) => WRITE_OUTCOMES.map((outcome) => ({ order, outcome })))
+  it.each(rev.map((c) => [`${c.order}・${c.outcome}`, c] as const))('%s', async (_n, c) => {
+    const w = world()
+    w.api.seedCook({ user: w.me, recipe: w.g, result: 'fail' })
+    const ctx = await mountAt(`/recipes/${w.g.id}`, { api: w.api, user: w.me })
+    await settle(6)
+    const del = controlledWrite(w.api, w.isDeleteG)
+    await ctx.press('削除する')
+    await ctx.press('削除する')
+    await settle(4)
+    const isHead = (r: FakeRequest) => isRevengeGet(r) && r.query.before === undefined
+    const get = lateReply(w.api, isHead)
+    await ctx.router.push('/me?tab=revenge')
+    await settle(6)
+    expect(get.arrived, '前提：リベンジ待ちの GET はサーバーに読まれ、返事が止まっている').toBe(true)
+    const before = w.api.callsTo(isHead).length
+    if (c.order === 'loading') {
+      del.finish(c.outcome)
+      await settle(6)
+      get.deliver()
+    } else {
+      get.deliver()
+      await settle(6)
+      del.finish(c.outcome)
+    }
+    await settle(12)
+    expect(w.api.callsTo(isHead).length - before, '合図が出たときだけ 1 回、先頭から読み直す').toBe(signalsBy(c.outcome) ? 1 : 0)
   })
 })

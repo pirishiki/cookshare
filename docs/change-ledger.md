@@ -43,7 +43,7 @@
 | --- | --- | --- |
 | `editRecipe` | EditView の保存（PUT） | `recipe:{id}`・`family:{元}`（子の数・家系図の件数は変わらないので `famcount` は出さない）・`mine:revenge`・`mine:staples`・`mine:wants`・`mine:stories`・`mine:favorites`・`list` |
 | `postRecipe` | NewView の投稿（POST） | `list`。アレンジなら＋`kidcount:{親}`・`famcount:{親の元}`・`family:{親の元}`・`listkids:{親}`。リベンジ版なら＋`mine:revenge`・`mine:stories` |
-| `deleteRecipe` | DetailView の削除（DELETE） | `recipe:{id}`（子から見た親の削除済みもこの鍵）・`famcount:{元}`・`family:{元}`・`mine:staples`・`mine:wants`・`mine:favorites`・`list`。子なら＋`kidcount:{親}`・`listkids:{親}` |
+| `deleteRecipe` | DetailView の削除（DELETE） | `recipe:{id}`（子から見た親の削除済みもこの鍵）・`famcount:{元}`・`family:{元}`・`mine:` の 5 つのタブ全部（作りたい・定番・お気に入りは行が消え、リベンジ待ち・物語は LEFT JOIN で「削除されたレシピ」の表示に変わる）・`list`。子なら＋`kidcount:{親}`・`listkids:{親}` |
 | `putPhoto`・`deletePhoto` | PhotoSection（PUT・DELETE） | `photo:{id}`・`list` |
 | `toggleWant`・`toggleFavorite`・`toggleStaple` | mineToggle.ts の押す（PUT・DELETE） | `mine:wants`・`mine:favorites`・`mine:staples` のその種類の 1 つ。♡ は＋`list`（一覧のカードの数）。詳細の押した状態（`mystate`）は出さない（同じレシピの詳細は mineToggle.ts の inflights が直す。出すと 404 の帯の代わりに「見つかりませんでした」になる） |
 | `toggleFollow` | mineToggle.ts の押す（フォロー） | `user:{自分}`・`people:{相手}`・`people:{自分}`。相手のユーザーの画面の数と押した状態は出さない（mineToggle.ts のボタンの部品が直す。出すと数の読み直しが 1 本ふえる） |

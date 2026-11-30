@@ -57,7 +57,9 @@ function changes(r: RoadCtx): Thing[] {
       return [`kids:${r.parent.id}`, `famcount:${r.parent.root}`, `famtree:${r.parent.root}`, ...(r.revenge ? ['tab:revenge', 'tab:stories'] : [])]
     case 'deleteRecipe': {
       const f = r.recipe
-      const t = [`deleted:${f.id}`, `famcount:${f.root}`, `famtree:${f.root}`, 'tab:staples', 'tab:wants', 'tab:favorites']
+      // タブはサーバーの一覧の作りから（2026-11-30、再レビュー 1 回目の M1）：作りたい・定番・お気に入りは JOIN recipes（backend/mine.go の 253 行）で
+      // 行が消える。リベンジ待ち（mine.go の LEFT JOIN）・物語（backend/revenge.go の LEFT JOIN）は「削除されたレシピ」の表示に変わる＝5 つとも変わる
+      const t = [`deleted:${f.id}`, `famcount:${f.root}`, `famtree:${f.root}`, ...MINE_TABS.map((x) => `tab:${x}`)]
       if (f.parent !== null) t.push(`kids:${f.parent}`)
       return t
     }
