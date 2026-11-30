@@ -15,6 +15,7 @@ export const TARGETS = [
   { doc: 'docs/screen-design-social.md', pfx: 'S' },
   { doc: 'docs/photo-design.md', pfx: 'P' },
   { doc: 'docs/screen-design-stage3.md', pfx: 'G' }, // 3-3 ②-2 のおすすめで決めた分（いまは範囲の書き方がない。足したときに止める）
+  { doc: 'docs/change-ledger.md', pfx: 'LG' }, // 4-1 の C-F3・F4 の変わったものの台帳（2026-11-30、再レビュー 1 回目の M3：README の範囲が古いまま漏れた）
 ]
 
 // コードの枠（```）の中は例なので読まない
