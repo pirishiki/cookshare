@@ -5,7 +5,7 @@
 // 将来の注意：cookStore.put は、書きかえるときにスロットの記録の札を確かめない（key:'current'・'new' の put は、いまの札で上書きする）。
 // 今は、送っている間は isSending が書きかけの預け（stash の current）を止めるので実害はない。送っている間に別の札で書く計画を足すときは、札を確かめる
 
-import type { CookReason } from './cookStore'
+import type { CookReason, PendingCookSend } from './cookStore'
 
 /** いまの 😅 のフォーム（open＝開いている、writing＝理由か、前後の空白・見えない字を除いたメモがある） */
 export type FormNow = { open: boolean; writing: boolean; reasons: CookReason[]; note: string }
@@ -230,4 +230,74 @@ export function planTip(ev: TipEvent, tip: TipNow): TipPlan {
       return TIP_NONE
     }
   }
+}
+
+// ---------------------------------------------------------------- 開いたときの戻し（2026-11-30、4-1 の C-F6a：前は CookSection.restore が預かりを直接書いていた）
+
+/**
+ * 開いたとき（と、別の画面が「開き直させる」を出したとき）に戻す預かりの、いまの状態。
+ * userOk：戻してよい人か（ログイン中で、詳細を読んだ人と同じ。札なしで読んだ詳細なら、いまの人）。
+ * cook：記録の預かり（expired＝6 日を過ぎた・時計が戻った）。formOpen：😅 のフォームをもう開いている。cookSending：この人 × レシピの記録を送っている。
+ * tips：記録ごとのコツの預かり（clean＝前後の空白・見えない字を除いた文が空でないか。sending＝そのコツを送っている）。
+ * current：いまの記録の番号（記録を送っている・札なしで読んだ詳細などで分からなければ null）。panelCookId：いま成功の画面に開いている記録（なければ null）
+ */
+export type RestoreNow = {
+  userOk: boolean
+  cook: (PendingCookSend & { expired: boolean }) | null
+  formOpen: boolean
+  cookSending: boolean
+  tips: { cookId: number; body: string; clean: boolean; sending: boolean }[]
+  current: number | null
+  panelCookId: number | null
+}
+/**
+ * 戻しの計画。cook：expire＝期限切れ（記録の預かりを空にして札を捨て、「保存されたか分かりません」の一言）／adopt＝札をこの画面で使う。
+ * form：😅 のフォームを開いて戻す理由とメモ（記録が 😅 のときだけ）。holdKey：戻した札を、入力を直したら預かりも直す札にする。
+ * dropTips：外すコツ（中身のないもの＝前の版で残ったもの）。others：いまの記録でない記録のコツ（文を添えた一言を出してから外す）。
+ * openTip：成功の画面を開き直して戻すいまの記録のコツ。restored：「前に書いていた内容を戻しました」を出す（書いたものを戻したときだけ）
+ */
+export type RestorePlan = {
+  cook: null | { kind: 'expire' | 'adopt'; key: string }
+  form: null | { reasons: CookReason[]; note: string }
+  holdKey: boolean
+  dropTips: number[]
+  others: { cookId: number; body: string }[]
+  openTip: null | { cookId: number; body: string }
+  restored: boolean
+}
+const RESTORE_NONE: RestorePlan = { cook: null, form: null, holdKey: false, dropTips: [], others: [], openTip: null, restored: false }
+
+export function planRestore(s: RestoreNow): RestorePlan {
+  // 詳細を読んだ人とちがう人・ログアウト中には戻さない
+  if (!s.userOk) return RESTORE_NONE
+  const out: RestorePlan = { ...RESTORE_NONE, dropTips: [], others: [] }
+  let wrote = false
+  // 送っている最中の預かり（送る直前に預けたもの）は戻さない：その返事の後始末が、外す・書き直す・開き直させる（A）。フォームが開いていれば、いまの入力を優先
+  if (s.cook && !s.formOpen && !s.cookSending) {
+    const c = s.cook
+    out.cook = { kind: c.expired ? 'expire' : 'adopt', key: c.key }
+    if (c.result === 'fail') {
+      out.form = { reasons: [...c.reasons], note: c.note }
+      // 期限切れの札は使わないので、入力を直しても預かりに書く札はない（書いたものはフォームに戻す）
+      out.holdKey = !c.expired
+      // 「戻しました」は、書いたものがあるときだけ（何も書いていない 😅 は、札だけを戻す）
+      wrote = c.note !== '' || c.reasons.length > 0
+    }
+  }
+  // コツ（記録ごと）：中身のないもの（前の版で残ったもの）は、どの記録の分も開かずに外す（中身のない成功の画面と「戻しました」を出さない。再レビュー指摘 5）
+  out.dropTips = s.tips.filter((t) => !t.clean).map((t) => t.cookId)
+  const filled = s.tips.filter((t) => t.clean)
+  // いまの記録が分かったときだけ：いまの記録でない記録のコツは開く道がないので、文を添えた一言を出してから外す（黙って使われないまま残さない＝α の残りの A）。
+  // 送っている最中のコツ・画面に開いている記録のコツは外さない。いまの記録が分からないときは、開かず・言わず・外さない
+  if (s.current !== null) {
+    out.others = filled.filter((t) => t.cookId !== s.current && t.cookId !== s.panelCookId && !t.sending).map((t) => ({ cookId: t.cookId, body: t.body }))
+    const mine = filled.find((t) => t.cookId === s.current)
+    // 成功の画面を開き直すのは、いまの記録のコツだけ（α の A）。成功の画面がもう開いている・そのコツを送っているときは開かない
+    if (mine && s.panelCookId === null && !mine.sending) {
+      out.openTip = { cookId: mine.cookId, body: mine.body }
+      wrote = true
+    }
+  }
+  out.restored = wrote
+  return out
 }

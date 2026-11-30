@@ -9,7 +9,7 @@ import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { isLimitError, isUncertain } from '../saveError'
 import { checkCookText, cleanText } from '../validate'
 import { COOK_REASONS, type CookReason } from '../cookStore'
-import { planCook, planTip, type CookPlan, type FormNow, type TipNow, type TipPlan } from '../cookPlan'
+import { planCook, planRestore, planTip, type CookPlan, type FormNow, type TipNow, type TipPlan } from '../cookPlan'
 import { applyCookPlan } from '../cookExec'
 import { DRAFT_UNREADABLE, PENDING_NOT_STORED, PENDING_RESTORED } from '../draft'
 import { focusAfter, takeFocusTicket } from '../focus'
@@ -279,64 +279,47 @@ function stashUnsent(fromUnmount: boolean) {
  */
 function restore() {
   const u = me()
+  // どう戻すかは planRestore（cookPlan.ts）が決める。ここは、いまの状態を渡して、計画を預かりと画面に当てはめるだけ
+  // （預かりを書く所を 1 つにする＝チェックリスト C5。2026-11-30、4-1 の C-F6a：前はここで預かりを直接書いていた）
   // 詳細を読んだ人とちがう人には戻さない。札なしで読み直した詳細（viewerId が null）では、いまログインしている人の預かりを戻す（再レビュー指摘 2）
-  if (u === null || (props.viewerId !== null && u !== props.viewerId)) return
-  const e = cs.cooks.get(u, rid)
-  let wrote = false
-  // 送っている最中の預かり（送る直前に預けたもの）は戻さない：その返事の後始末が、外す・書き直す・開き直させる（A）
-  if (e?.cook && !formOpen.value && !cs.cooks.isSending(u, rid)) {
-    const c = e.cook
-    if (cs.cooks.expired(e, cs.now())) {
-      // 6 日を過ぎた・時計が戻った：札は使わない（書いたものは戻す）。前の記録が保存されたかを伝える
-      cs.cooks.put(u, rid, { cook: null }, cs.now())
-      cs.cooks.dropKey(u, rid, c.key)
-      cs.flash.show(COOK_PENDING_EXPIRED, 'notice')
-      if (c.result === 'fail') {
-        formOpen.value = true
-        reasons.value = [...c.reasons]
-        memo.value = c.note
-        wrote = c.note !== '' || c.reasons.length > 0
-      }
-    } else {
-      cs.cooks.adoptKey(u, rid, c.key)
-      if (c.result === 'fail') {
-        formOpen.value = true
-        reasons.value = [...c.reasons]
-        memo.value = c.note
-        heldKey = c.key
-        // 「戻しました」は、書いたものがあるときだけ（何も書いていない 😅 は、札だけを戻す）
-        wrote = c.note !== '' || c.reasons.length > 0
-      }
-    }
+  const userOk = u !== null && (props.viewerId === null || u === props.viewerId)
+  const e = u !== null ? cs.cooks.get(u, rid) : null
+  // 記録を送っている間は、いまの記録が決まらない（成功すれば新しい記録になる）：コツは開かず・言わず・外さない。返事のあと、send の finally が開き直させる（再レビュー指摘 5）
+  const cookSending = u !== null && cs.cooks.isSending(u, rid)
+  const p = planRestore({
+    userOk,
+    cook: e?.cook ? { ...e.cook, expired: cs.cooks.expired(e, cs.now()) } : null,
+    formOpen: formOpen.value,
+    cookSending,
+    tips: Object.entries(e?.tips ?? {}).map(([k, body]) => ({ cookId: Number(k), body, clean: cleanText(body) !== '', sending: cs.cooks.isTipSending(Number(k)) })),
+    current: u === null || cookSending ? null : currentCook(u),
+    panelCookId: panel.value?.cookId ?? null,
+  })
+  if (u === null || !userOk) return
+  if (p.cook?.kind === 'expire') {
+    // 6 日を過ぎた・時計が戻った：札は使わない（書いたものは戻す）。前の記録が保存されたかを伝える
+    cs.cooks.put(u, rid, { cook: null }, cs.now())
+    cs.cooks.dropKey(u, rid, p.cook.key)
+    cs.flash.show(COOK_PENDING_EXPIRED, 'notice')
+  } else if (p.cook?.kind === 'adopt') cs.cooks.adoptKey(u, rid, p.cook.key)
+  if (p.form) {
+    formOpen.value = true
+    reasons.value = [...p.form.reasons]
+    memo.value = p.form.note
   }
-  // コツ（記録ごと）：中身のないもの（前の版で残ったもの）は、どの記録の分も開かずに外す（中身のない成功の画面と「戻しました」を出さない。再レビュー指摘 5）
-  for (const [k, body] of Object.entries(e?.tips ?? {})) if (cleanText(body) === '') cs.cooks.dropPendingTip(u, rid, Number(k), cs.now())
-  // 成功の画面を開き直すのは、いまの記録のコツだけ（α の A）。ほかの記録のコツは、上で一言にして外した。
-  // 送っている最中のコツは戻さない（その返事の後始末が外す・書き直す・開き直させる）
-  // 記録を送っている間は、いまの記録が決まらない（成功すれば新しい記録になる）：コツは開かず・言わず・外さない。
-  // 返事のあと、send の finally が開き直させる（再レビュー指摘 5）
-  const now = cs.cooks.isSending(u, rid) ? null : currentCook(u)
-  // いまの記録が分かったときだけ：いまの記録でない記録のコツは開く道がないので、文を添えた一言を出してから預かりから外す
-  // （黙って使われないまま残さない。2026-11-21 にユーザーが決定＝α の残りの A）。送っている最中のコツ・画面に開いている記録のコツは外さない。
-  // 一言は 1 つにまとめ、上限で押し出さない（keep。外したあとは、文がこの一言にしか残らない。再レビュー指摘 1）。
-  // いまの記録が分からない（札なしで読んだ詳細）ときは、開かず・言わず・外さない（記録が分かったときに開く）
-  if (now !== null) {
-    const others = Object.entries(cs.cooks.get(u, rid)?.tips ?? {})
-      .map(([k, body]) => ({ cookId: Number(k), body }))
-      .filter((t) => t.cookId !== now && t.cookId !== panel.value?.cookId && !cs.cooks.isTipSending(t.cookId))
-    if (others.length > 0) {
-      cs.flash.show(tipsOtherRecords(others), 'notice', { keep: true })
-      for (const t of others) cs.cooks.dropPendingTip(u, rid, t.cookId, cs.now())
-    }
+  if (p.holdKey && p.cook) heldKey = p.cook.key
+  for (const id of p.dropTips) cs.cooks.dropPendingTip(u, rid, id, cs.now())
+  // ほかの記録のコツ：一言は 1 つにまとめ、上限で押し出さない（keep。外したあとは、文がこの一言にしか残らない。再レビュー指摘 1）
+  if (p.others.length > 0) {
+    cs.flash.show(tipsOtherRecords(p.others), 'notice', { keep: true })
+    for (const t of p.others) cs.cooks.dropPendingTip(u, rid, t.cookId, cs.now())
   }
-  const body = now !== null ? e?.tips?.[now] : undefined
-  if (now !== null && body !== undefined && cleanText(body) !== '' && !panel.value && !cs.cooks.isTipSending(now)) {
-    panel.value = { kind: 'good', cookId: now, firstTime: false, prev: null, cookers: null, restored: true }
-    tipText.value = body
-    heldTip = now
-    wrote = true
+  if (p.openTip) {
+    panel.value = { kind: 'good', cookId: p.openTip.cookId, firstTime: false, prev: null, cookers: null, restored: true }
+    tipText.value = p.openTip.body
+    heldTip = p.openTip.cookId
   }
-  if (wrote) cs.flash.show(PENDING_RESTORED, 'notice')
+  if (p.restored) cs.flash.show(PENDING_RESTORED, 'notice')
   if (cs.cooks.takeBroken()) cs.flash.show(DRAFT_UNREADABLE, 'notice')
 }
 restore()
