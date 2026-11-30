@@ -199,7 +199,7 @@ onBeforeUnmount(() => {
 // 読み込み中に合図が来ても読み直してよい（読み手はいつも表示中）。「読み込めませんでした」「見つかりません」の画面は読み直さない（5.2 節）
 // 共通の部品（changeLedger.ts の useListReread）：印の控えを取って静かに読み、失敗なら 5 秒・10 秒でやり直す（M2・再レビュー 2 回目）。
 // 読み終えたら、行が消えて印が失われたときだけ見出しへ移す（focusAfter。押した操作の act と同じ行き先の決め方）
-useListReread({
+const reader = useListReread({
   cs,
   keys: () => (target.value === null ? [] : screenKeys({ screen: 'followList', id: target.value })),
   canReread: () => alive && phase.value !== 'error' && phase.value !== 'notfound',
@@ -213,6 +213,8 @@ useListReread({
     return r
   },
 })
+// :id・種類が替わった：前の人の一覧のやり直しの待ちをやめる（新しい一覧は上の watch が読む。再レビュー 3 回目の R-9）
+watch([idParam, () => props.kind], () => reader.restart())
 
 const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOLLOWING_TITLE))
 </script>

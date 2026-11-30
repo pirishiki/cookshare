@@ -23,9 +23,12 @@ const ledgerSelectors = [
       "Identifier[name='session']:not(MemberExpression > Identifier.object):not(MemberExpression > Identifier.property):not(ObjectPattern > Property > Identifier.key):not(ObjectPattern > Property > Identifier.value):not(TSPropertySignature > Identifier.key)",
     message: LEDGER_MSG,
   },
-  // 2. 後ろに続けてよい名前は、いま本体が使うものだけ
-  { selector: `MemberExpression[object.property.name='session']:not([property.name=${SESSION_OK}])`, message: LEDGER_MSG },
-  { selector: `MemberExpression[object.name='session']:not([property.name=${SESSION_OK}])`, message: LEDGER_MSG },
+  // 2. 後ろに続けてよい名前は、いま本体が使うものだけ。添え字（session[x]・session['call']）は、中身が何でも止める
+  //    （添え字の変数の名前が許す名前と同じだと、名前の比べをすり抜ける：const state = 'call'; cs.session[state]('PUT')。再レビュー 3 回目の R-3）
+  { selector: `MemberExpression[computed=false][object.property.name='session']:not([property.name=${SESSION_OK}])`, message: LEDGER_MSG },
+  { selector: `MemberExpression[computed=false][object.name='session']:not([property.name=${SESSION_OK}])`, message: LEDGER_MSG },
+  { selector: "MemberExpression[computed=true][object.property.name='session']", message: LEDGER_MSG },
+  { selector: "MemberExpression[computed=true][object.name='session']", message: LEDGER_MSG },
   // 3. call は呼ぶ形だけで、メソッドは文字の 'GET' だけ（テンプレートの GET も止める＝構文解析の見張りと同じ）
   ...['object.property.name', 'object.name'].flatMap((obj) => [
     { selector: `CallExpression[callee.property.name='call'][callee.${obj}='session']:not([arguments.0.value='GET'])`, message: LEDGER_MSG },

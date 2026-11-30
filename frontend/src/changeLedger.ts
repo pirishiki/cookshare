@@ -266,6 +266,10 @@ export function useChangeReread(o: { cs: CookShare; keys: () => readonly string[
  * - canReread が偽（読み込めない画面・まだ見せていないタブ・ログアウト中など）なら読み直さない
  * - 読み直すたびに、欄（scope）の中の印の控えを取って reload に渡す（行が消えて印が失われたときだけ、画面が決めた行き先へ移す＝focus.ts の focusAfter）
  * - reload は静かに読む 1 回（失敗したら表示を触らず 'failed'。追い越されたあとの読み直し直しの結果も、捨てずにそのまま返す）。'failed' なら 5 秒・10 秒でやり直す
+ * - 見ている対象が替わった（人の一覧の :id・種類、コツの欄の人）ときは restart() を呼ぶ：前の対象のやり直しの待ちをやめる
+ *   （呼ばないと、前の対象の 5 秒・10 秒のやり直しが、新しい対象を余分に 1 回読む。再レビュー 3 回目の R-9）
+ * - 追い越しの判定は、画面の loadHead の世代（新しい読み込みが古い返事を捨てる）が持つので、useChangeReread の accept（読み直しの番号の札）は使わない
+ *   （再レビュー 3 回目の R-10。reload は番号を受けない）
  */
 export function useListReread(o: { cs: CookShare; keys: () => readonly string[]; canReread: () => boolean; scope: () => Element | null; reload: (ticket: FocusTicket) => Promise<'done' | 'failed'> }) {
   const reader = useChangeReread({
@@ -273,7 +277,10 @@ export function useListReread(o: { cs: CookShare; keys: () => readonly string[];
     keys: o.keys,
     reread: async () => (o.canReread() ? o.reload(takeFocusTicket(o.scope())) : 'done'),
   })
-  reader.started()
-  reader.loaded(true)
-  return reader
+  const restart = () => {
+    reader.started()
+    reader.loaded(true)
+  }
+  restart()
+  return { token: reader.token, restart }
 }

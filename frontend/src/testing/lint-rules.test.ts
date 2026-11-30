@@ -209,6 +209,10 @@ describe('本体の lint：変える道は台帳（write）を通る', () => {
     ['決めていない名前を読む', 'void cs.session.refresh'],
     ['取り出した session を引数に', 'const { session } = useCookShare()\nhelper(session)'],
     ['テンプレートの GET', 'void cs.session.call(`GET`, "/api/x")'],
+    // 2026-11-30、再レビュー 3 回目の R-3：添え字の変数の名前が許す名前と同じだと、名前の比べをすり抜けた
+    ['添え字に、許す名前と同じ名前の変数', "const state = 'call'\nvoid cs.session[state]('PUT', '/api/x')"],
+    ['添え字に文字', "void cs.session['call']('PUT', '/api/x')"],
+    ['取り出した session に添え字', "const { session } = useCookShare()\nconst call = 'call'\nvoid session[call]('PUT', '/api/x')"],
   ])('%s：.ts でも .vue でも止まる', async (_n, code) => {
     expect(await ruleIdsOf(code, 'src/__fixture__.ts'), '.ts').toContain('no-restricted-syntax')
     expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain('no-restricted-syntax')

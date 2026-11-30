@@ -5,7 +5,7 @@
 // 返事が来たときの確かめ（C2）：まだこの画面か（alive）・同じ人か・同じ一覧か（listGen）・要求のあとに成功が確定したか（successSeq）。
 // この 4 つの確かめは src/tipsLoadGuard.ts の judgeReply だけが決める（2026-11-23 にユーザーが B で決定）。ここは理由ごとの動きだけを書く。
 // 部品は詳細の recipe.id ごとに作り直される（DetailView の :key）ので、別のレシピへ移る（A→B→A）と古い部品は外れ、alive が偽になる。
-import { computed, nextTick, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
+import { nextTick, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
 import { useCookShare } from '../context'
 import { ApiError, SessionExpiredError } from '../session'
 import { focusAfter, takeFocusTicket, type FocusTicket } from '../focus'
@@ -93,22 +93,27 @@ const rows = ref<Row[]>([])
 const nextBefore = ref<string | null>(null)
 const moreLoading = ref(false)
 const moreFailed = ref(false)
-/** 欄の中の失敗の帯（role="alert"）の文。なるほど・消すの失敗だけ。次の操作を始めたら消す */
-const alertRaw = ref('')
+/** 欄の中の失敗の帯（role="alert"）。なるほど・消すの失敗だけ。次の操作を始めたら消す */
+const alertText = ref('')
 /** 一言を出した行のコツの番号（null＝行に結びつかない一言） */
-const alertTip = ref<number | null>(null)
+let alertTip: number | null = null
+/** 読めた一覧（phase が ready）に、一言を出した行がない（読めていない間は、行の有無が分からないので「ない」としない） */
+const alertRowMissing = () => alertTip !== null && phase.value === 'ready' && !rows.value.some((r) => r.id === alertTip)
 /**
- * 見せる一言：結びついた行が一覧にある間だけ出す（マイ記録の一言が行の中にあって、行がなければ見えないのと同じ形）。
- * 行がないのに「付けられたか分かりません（もう一度押せます）」が見えると、言葉が事実と食いちがう。読み直しが返事より先でもあとでも、
- * 行が消えた所の扱いがそろう（消す所を 1 つずつ書かない。2026-11-30、再レビュー 2 回目の推奨 2）
+ * 一言を出す・消す。行に結びつく一言は、読めた一覧にその行がなければ出さない。行がないと分かった一言は、その場で捨てる
+ * （隠すだけにすると、「もっと見る」で行が戻ったときに古い一言が生き返る。2026-11-30、再レビュー 3 回目の R-1）。
+ * 行がないのに「付けられたか分かりません（もう一度押せます）」と出すと、言葉が事実と食いちがう（再レビュー 2 回目の推奨 2）。
+ * 捨てる所は 2 つだけ：一言を出すとき（読み直しが返事より先）と、先頭から読めたとき（読み直しが返事よりあと）
  */
-// 一覧が読めていない（読み込み中・読み込めませんでした）ときは、行の有無が分からないので隠さない（設計書の 2.1 節の表：読み直しが失敗しても一言は残す）
-const alertText = computed(() =>
-  alertTip.value !== null && phase.value === 'ready' && !rows.value.some((r) => r.id === alertTip.value) ? '' : alertRaw.value,
-)
 const setAlert = (text: string, tipId: number | null) => {
-  alertRaw.value = text
-  alertTip.value = text === '' ? null : tipId
+  alertText.value = text
+  alertTip = text === '' ? null : tipId
+  if (alertRowMissing()) dropMissingAlert()
+}
+function dropMissingAlert() {
+  if (!alertRowMissing()) return
+  alertText.value = ''
+  alertTip = null
 }
 
 const sectionEl = ref<HTMLElement | null>(null)
@@ -211,6 +216,7 @@ async function loadHead(opts: { ticket?: FocusTicket; focusTo?: () => HTMLElemen
       rows.value = page.items
       nextBefore.value = page.nextBefore
       phase.value = 'ready'
+      dropMissingAlert() // 読めた一覧に、一言を出した行がない
     } else if (v === 'redo') after = 'redo'
     // userChanged：前の人の mine・thankedByMe を出さない（下の finally が読み直す）。left・superseded：何もしない
   } catch (e) {
@@ -264,6 +270,8 @@ watch(me, (id) => {
   moreLoading.value = false
   moreFailed.value = false
   phase.value = 'loading'
+  setAlert('', null) // 前の人の帯の一言を、いまの人に見せない（再レビュー 3 回目の R-2。2.1 節「前の人のものは出さない」）
+  reader.restart() // 前の人の一覧のやり直しの待ちをやめる（いまの人の一覧は、下で先頭から読む。R-9）
   if (headLoading.value) return
   void loadHead()
 })

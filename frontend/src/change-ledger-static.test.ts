@@ -45,15 +45,31 @@ export function ledgerProblems(src: string, file: string): { problems: Problem[]
       // 手動の合図で送る write（7 つ目の引数）。合図を出し忘れても止まらないので、許した所だけ
       if (name === 'write' && n.arguments.length >= 7) problems.push({ file, line: lineOf(n), what: 'write を手動の合図で呼んでいる' })
       // write の道の名前・メソッド・パスの頭を集める（道と送り先の突き合わせ。2026-11-30、再レビュー 1 回目の R5）
-      if (name === 'write' && n.arguments.length >= 4) writes.push({ file, line: lineOf(n), road: roadOf(n.arguments[1]), method: methodOf(n.arguments[2]), path: pathHead(n.arguments[3]) })
+      if (name === 'write' && n.arguments.length >= 4) writes.push({ file, line: lineOf(n), road: roadOf(n.arguments[1], sf), method: methodOf(n.arguments[2]), path: pathHead(n.arguments[3]) })
     }
     // road: '名前'
     if (ts.isPropertyAssignment(n) && nameOf(n.name) === 'road' && ts.isStringLiteralLike(n.initializer)) roads.push(n.initializer.text)
   })
   return { problems, roads, writes }
 }
-/** 道の名前：{ road: '名前', … } の文字。変数のとき（MineTabPanel の sendChange のような包み）は、同じファイルの `road: '…'` から決めないので null */
-function roadOf(e: ts.Expression): string | null {
+/**
+ * 道の名前：{ road: '名前', … } の文字。変数のときは、同じファイルにその名前の const が 1 つだけあり、中身が { road: '名前', … }（as const も可）なら
+ * そこから決める（DetailView・EditView の形。道の名前を取りちがえても形の突き合わせで落ちる。2026-11-30、再レビュー 3 回目の R-8）。
+ * 包みの引数（MineTabPanel の sendChange のような、呼ぶ所ごとに変わる道）は決めないので null
+ */
+function roadOf(e: ts.Expression, sf: ts.SourceFile): string | null {
+  while (ts.isAsExpression(e) || ts.isParenthesizedExpression(e)) e = e.expression
+  if (ts.isIdentifier(e)) {
+    const name = e.text
+    const decls: ts.VariableDeclaration[] = []
+    walk(sf, (m) => {
+      if (ts.isVariableDeclaration(m) && ts.isIdentifier(m.name) && m.name.text === name) decls.push(m)
+    })
+    const d = decls[0]
+    const isConst = d && ts.isVariableDeclarationList(d.parent) && (d.parent.flags & ts.NodeFlags.Const) !== 0
+    if (decls.length !== 1 || !isConst || !d.initializer) return null
+    return roadOf(d.initializer, sf)
+  }
   if (!ts.isObjectLiteralExpression(e)) return null
   for (const p of e.properties) if (ts.isPropertyAssignment(p) && nameOf(p.name) === 'road' && ts.isStringLiteralLike(p.initializer)) return p.initializer.text
   return null
@@ -166,6 +182,14 @@ describe('ledgerProblems の部品（悪い例で止まる・良い例は通る�
     const dyn = (src: string) => ledgerProblems(src, 'd.ts').writes.flatMap((w) => routeProblems(w, { 'd.ts': [1, '例'] }))
     expect(dyn("write(cs, road, 'DELETE', `/api/recipes/${id}`)")).toEqual([])
     expect(dyn("write(cs, road, 'PUT', '/api/別の道')").join('／')).toContain('どの道の形にも合わない')
+    // 道を const の変数に入れてから送る形（DetailView・EditView）：変数の中身から道を決め、ちょうどの形と突き合わせる（再レビュー 3 回目の R-8）
+    expect(one("const road = { road: 'deleteRecipe', recipe } as const\nwrite(cs, road, 'DELETE', `/api/recipes/${id}`)")).toEqual([])
+    expect(one("const road = { road: 'editRecipe', recipe } as const\nwrite(cs, road, 'DELETE', `/api/recipes/${id}`)").join('／'), '道の取りちがえ').toContain('メソッド')
+    expect(one("let road = { road: 'deleteRecipe', recipe }\nwrite(cs, road, 'DELETE', `/api/recipes/${id}`)").join('／'), 'let は決めない').toContain('文字で決まらない')
+    expect(
+      one("const road = { road: 'deleteRecipe', recipe }\nfunction f() { const road = { road: 'editRecipe', recipe } }\nwrite(cs, road, 'DELETE', `/api/recipes/${id}`)").join('／'),
+      '同じ名前の const が 2 つなら決めない',
+    ).toContain('文字で決まらない')
   })
   it('道の名前を拾う', () => {
     expect(ledgerProblems("write(cs, { road: 'putTip', id }, 'PUT', p); const r = { 'road': 'postCook', id }", 'x.ts').roads).toEqual(['putTip', 'postCook'])
@@ -211,9 +235,8 @@ const MANUAL_ALLOWED: Record<string, [number, string]> = {
 const WRITE_DYNAMIC: Record<string, [number, string]> = {
   'mineToggle.ts': [1, '作りたい・♡・定番・フォローを 1 つの部品で送る（道は roadOf、パスは toggleRoads、メソッドは付ける・外すで決まる）'],
   'components/MineTabPanel.vue': [1, '外す・戻すを sendChange で包む（道は呼ぶ所の road、パスは changePath、メソッドはタブで決まる）'],
-  'views/DetailView.vue': [1, '削除の道を road の変数に入れてから送る（同じ道で emitChange も出すため。メソッドとパスは文字なので形は確かめる）'],
-  'views/EditView.vue': [1, '編集の道を road の変数に入れてから送る（409 のときの emitChange も同じ道で出すため。メソッドとパスは文字なので形は確かめる）'],
 }
+// DetailView・EditView は、道を const の変数に入れてから送るが、roadOf が変数の中身から道を決めるので、ここには入れない（ちょうどの形と突き合わせる）
 // 台帳の外で呼んでよい所（ファイル → 理由）。session.ts は通信の部品そのもの、createCookShare.ts は notifyList・rereadListAfter の本体
 const ALLOWED_FILES: Record<string, string> = {
   'session.ts': '通信の部品そのもの（ログイン・取り直しの POST）',
