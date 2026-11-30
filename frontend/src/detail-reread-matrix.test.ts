@@ -13,7 +13,8 @@ import { isDisabled, mountAt, settle } from './testing/harness'
 import { isCookPost, isDetailGet, isFavoriteChange, isMineChange } from './testing/fakeApi'
 import { needFavBtn } from './testing/favoriteScenes'
 import { CK, byTestId, countText, failForm, seedCookers, urlOf, world } from './testing/cooksScenes'
-import { UNSURE_WORD, isMinePressed, needMineBtn } from './testing/mineScenes'
+import { UNSURE_WORD, csOf, isMinePressed, needMineBtn } from './testing/mineScenes'
+import { emitChange } from './changeLedger'
 
 type Order = 'loading' | 'ready'
 type Outcome = 'ok' | 'lost' | 'down' | 'bad'
@@ -27,6 +28,49 @@ for (const order of ['loading', 'ready'] as const)
 
 const MEMO = '火が強すぎた'
 const BEFORE = 2 // 戻った詳細の GET の作った人の数（作ってみたより先に読んだ）
+
+// 2026-11-30、再レビュー 1 回目の R2：静かな読み直しで札を確かめられない（取り直しが 500）とき、その人向けの欄（前回の一言）を一言なしで消さない。
+// 対：札切れ（取り直しもだめ＝ログアウトの状態）なら、札なしで読み直して反映する（その人向けの欄は出さない）
+describe('静かな読み直しで札を確かめられない・札切れ', () => {
+  it.each([
+    ['取り直しが 500（ログインのまま）：前回の一言は残る', 'unavailable', true],
+    ['札切れ（取り直しもだめ）：札なしで読み直し、前回の一言は出さない', 'expired', false],
+  ] as const)('%s', async (_n, how, kept) => {
+    const { api, me, r1 } = world()
+    api.seedCook({ user: me, recipe: r1, result: 'fail', reasons: ['taste'] })
+    const ctx = await mountAt(urlOf(r1), { api, user: me })
+    await settle(6)
+    expect(byTestId(ctx, 'cook-last'), '前提：前回の一言が出ている').not.toBeNull()
+    api.expireAccessTokens()
+    if (how === 'unavailable') api.replyError((r) => r.path === '/api/auth/refresh', 500, 'server_error', '調子が悪いようです', undefined, { times: 1 })
+    else api.revokeAllSessions()
+    emitChange(csOf(ctx), [`recipe:${r1.id}`], 'changed')
+    await settle(12)
+    expect(byTestId(ctx, 'cook-last') !== null, '前回の一言').toBe(kept)
+    expect(ctx.has('読み込めませんでした')).toBe(false)
+  })
+})
+
+// 2026-11-30、再レビュー 1 回目の S3：静かな読み直しで分かった子の数は、確認の枠が閉じていれば、次に開いたときの「開いた時点の数」になる
+describe('静かな読み直しの子の数と、削除の確認の枠', () => {
+  it('一度開いて閉じた（0 件と分かった）あと、読み直しで子の数が 2 → 開き直したときの読み直しが通信切れでも「2 件のアレンジが残ります」', async () => {
+    const { api, owner, r1 } = world()
+    api.setArrange(r1.id, { childCount: 0 })
+    const ctx = await mountAt(urlOf(r1), { api, user: owner })
+    await settle(6)
+    await ctx.press('削除する') // 開くと読み直して 0 件と分かる（覚えた数）
+    await settle(6)
+    await ctx.press('やめる')
+    await settle(4)
+    api.setArrange(r1.id, { childCount: 2 }) // 別の所で 2 件アレンジされた
+    emitChange(csOf(ctx), [`kidcount:${r1.id}`], 'changed')
+    await settle(10)
+    api.networkDown(isDetailGet(r1.id)) // 枠を開いたときの読み直しは届かない
+    await ctx.press('削除する')
+    await settle(6)
+    expect(ctx.has('2 件のアレンジが残ります'), '静かな読み直しで分かった数').toBe(true)
+  })
+})
 
 describe('対：同じ画面のまま作ってみたが成功した', () => {
   it('詳細は読み直さない（作ってみたの欄が返事の数を自分で出す。5.1 節「自分で結果を当てた画面は受けない」）', async () => {

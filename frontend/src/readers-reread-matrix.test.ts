@@ -8,6 +8,8 @@ import { mountAt, settle, type Ctx } from './testing/harness'
 import { createFakeApi, diffBody, famNode, familyBody, isFollowChange, isPeopleGet, isUserGet, type FakeApi, type FakeRequest, type Matcher } from './testing/fakeApi'
 import { followWorld, needFollowBtn, peopleUrl, userUrl } from './testing/followScenes'
 import { WRITE_OUTCOMES, controlledWrite, lateReply, signalsBy, type WriteOutcome } from './testing/ledgerScenes'
+import { csOf } from './testing/mineScenes'
+import { emitChange } from './changeLedger'
 
 type Screen = 'diff' | 'family' | 'user' | 'people'
 type Order = 'loading' | 'ready'
@@ -44,6 +46,26 @@ async function start(screen: Screen): Promise<{ api: FakeApi; ctx: Ctx; write: R
     ? { api, ctx, write, to: `/recipes/${y.id}/diff`, get: (r: FakeRequest) => r.method === 'GET' && r.path === `/api/recipes/${y.id}/diff` }
     : { api, ctx, write, to: `/recipes/${x.id}/family`, get: (r: FakeRequest) => r.method === 'GET' && r.path === `/api/recipes/${x.id}/family` }
 }
+
+// 2026-11-30、再レビュー 1 回目の R6：ユーザーの画面で、ログアウトのあとの読み直しが失敗しても画面を残す道（G15）では、
+// 台帳の読み手も表示中のまま（このあとの合図を受ける）。前は読み手が「読み込めない」になり、合図を受けなかった
+describe('ユーザーの画面：画面を残す失敗（G15）のあとも、合図を受ける', () => {
+  it('ログアウト → 読み直しが 500 → 合図で静かに 1 回読み直す', async () => {
+    const w = followWorld()
+    const ctx = await mountAt(userUrl(w.t), { api: w.api, user: w.me })
+    await settle(6)
+    w.api.replyError(isUserGet(w.t.id), 500, 'internal', 'x')
+    await ctx.openMenu()
+    await ctx.press('ログアウト')
+    await settle(8)
+    expect(ctx.pathname(), '前提：同じ画面のまま').toBe(userUrl(w.t))
+    expect(ctx.has('このユーザーは見つかりません'), '前提：画面は残っている').toBe(false)
+    const before = w.api.callsTo(isUserGet(w.t.id)).length
+    emitChange(csOf(ctx), [`user:${w.t.id}`], 'changed')
+    await settle(10)
+    expect(w.api.callsTo(isUserGet(w.t.id)).length - before).toBe(1)
+  })
+})
 
 describe('差分・家系図・ユーザー・人の一覧：送っている間に移った画面が、合図で読み直す', () => {
   it('マスは 4 × 2 × 4 ＝ 32（ちょうど）', () => expect(cells).toHaveLength(32))

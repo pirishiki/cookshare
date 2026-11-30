@@ -173,7 +173,11 @@ let latestHead = 0
 /**
  * 先頭から読む（開いたとき・「もう一度読む」・人が変わった・コツを送った・403 のあと・読み直し直し）。focusTo は、読み終えたあとの印の行き先（C3）
  */
-async function loadHead(opts: { ticket?: FocusTicket; focusTo?: () => HTMLElement | null } = {}) {
+async function loadHead(opts: { ticket?: FocusTicket; focusTo?: () => HTMLElement | null; quiet?: boolean } = {}): Promise<'done' | 'failed'> {
+  // quiet：台帳の合図による静かな読み直し（docs/change-ledger.md の 5.2 節。2026-11-30、再レビュー 1 回目の M2・ユーザー決定 A）。
+  // 読めなかったとき（500・通信切れ・読めない返事）は、出している一覧を消さず「読み込めませんでした」にもせず、'failed' を返して 5 秒・10 秒でやり直させる。
+  // 札切れ・レシピがない（404）は静かでも今までどおり
+  let result: 'done' | 'failed' = 'done'
   const gen = ++listGen
   const myHead = ++latestHead
   listUser = me()
@@ -201,10 +205,15 @@ async function loadHead(opts: { ticket?: FocusTicket; focusTo?: () => HTMLElemen
     const v = judgeReply(ticket, loadNow(), { expired })
     if (v === 'use') {
       if (expired) after = 'expired'
-      rows.value = []
-      nextBefore.value = null
-      // 一覧の 404 は、レシピがない・消えた（コツの欄だけ置きかえる）。ほかは読めない・通信切れ・時間切れ
-      phase.value = e instanceof ApiError && e.status === 404 ? 'recipeGone' : 'error'
+      const gone = e instanceof ApiError && e.status === 404
+      if (opts.quiet && !expired && !gone && phase.value === 'ready') {
+        result = 'failed' // 静かな読み直しの失敗：いまの一覧のまま（やり直しは台帳の読み手がする）
+      } else {
+        rows.value = []
+        nextBefore.value = null
+        // 一覧の 404 は、レシピがない・消えた（コツの欄だけ置きかえる）。ほかは読めない・通信切れ・時間切れ
+        phase.value = gone ? 'recipeGone' : 'error'
+      }
     } else if (v === 'redo') after = 'redo' // 失敗の返事も、成功のあとに届いたものは使わない（行を消さず、読み直し直す）
   } finally {
     // 読んでいる間の印は、いちばん新しい先頭からの読み込みの終わりに必ず戻す（任意 2：欄の置きかえで世代が進んでも、戻し忘れない）
@@ -216,12 +225,13 @@ async function loadHead(opts: { ticket?: FocusTicket; focusTo?: () => HTMLElemen
       else if (after === 'redo') void loadHead(opts)
     }
   }
-  if (!alive || gen !== listGen) return
+  if (!alive || gen !== listGen) return result
   await nextTick()
   if (opts.ticket) {
     const target = opts.focusTo?.() ?? (phase.value === 'error' ? retryBtn() : phase.value === 'recipeGone' ? goneBox.value : headingEl.value)
     focusAfter(opts.ticket, target)
   }
+  return result
 }
 void loadHead()
 
@@ -248,8 +258,9 @@ const reader = useChangeReread({
   cs,
   keys: () => [`tips:${rid}`],
   reread: async () => {
-    if (alive && phase.value !== 'error' && phase.value !== 'recipeGone') void loadHead()
-    return 'done'
+    if (!alive || phase.value === 'error' || phase.value === 'recipeGone') return 'done'
+    // 静かに読む：失敗しても一覧を消さず、5 秒・10 秒でやり直す（M2）
+    return loadHead({ quiet: true })
   },
 })
 reader.started()

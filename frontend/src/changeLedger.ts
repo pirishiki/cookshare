@@ -168,7 +168,8 @@ export function emitChange(cs: CookShare, keys: readonly string[], outcome: Chan
   }
   if (listy || photos.length > 0) cs.rereadListAfter(e, kids, photos)
   if (ledgerKeys.length === 0) return
-  for (const ms of CHANGE_LATER_MS) cs.later(ms, () => raiseChange(cs.changes, { keys: ledgerKeys, owner }))
+  // 出し直しには当てた読み手を付けない：送った画面も、あとでサーバーが済ませた中身を読み直す（再レビュー 1 回目の R1）
+  for (const ms of CHANGE_LATER_MS) cs.later(ms, () => raiseChange(cs.changes, { keys: ledgerKeys, owner: null }))
 }
 
 /**
@@ -192,6 +193,9 @@ export async function write<T = unknown>(
   try {
     res = await cs.session.call<T>(method, path, opts)
   } catch (e) {
+    // 結果が分からないときも、すぐの合図には当てた読み手を付ける（送った画面は「分かりません」の一言と行をそのまま出す＝SC102）。
+    // 5 秒・15 秒の出し直しには付けない（emitChange）：あとでサーバーが済ませていれば、送った画面も少しあとに正しい中身になる
+    // （2026-11-30、再レビュー 1 回目の R1・ユーザー決定 A）
     if (manual === undefined) emitChange(cs, keys, outcomeOf({ ok: false, error: e }), e, appliedBy?.() ?? null)
     throw e
   }

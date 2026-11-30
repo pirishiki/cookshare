@@ -176,6 +176,49 @@ function walk(dir: string): string[] {
   return out
 }
 
+// 本体の「変える道は台帳を通る」の lint（2026-11-30、C-F3・F4 の再レビュー 1 回目の R3・ユーザー決定 A。決まりの本体は docs/change-ledger.md の 8 節）。
+// 構文解析の見張り（src/change-ledger-static.test.ts）がすり抜けた形（別名・分割代入・展開・fetch）を、参照そのもので止める
+describe('本体の lint：変える道は台帳（write）を通る', () => {
+  const vue = (s: string) => `<script setup lang="ts">\n${s}\n</script>\n<template><p>x</p></template>\n`
+  it.each([
+    ['session を別名に入れる', 'const s = cs.session\nvoid s'],
+    ['session.call の分割代入', 'const { call } = cs.session\nvoid call'],
+    ['session を代入', 'let s: unknown\ns = cs.session'],
+    ['session.call を呼ばずに取り出す', 'const c = cs.session.call\nvoid c'],
+    ['session.call を bind で取り出す', 'const c = cs.session.call.bind(cs.session)\nvoid c'],
+    ['session.call を GET 以外で呼ぶ', "void cs.session.call('PUT', '/api/x')"],
+    ['session.call のメソッドを式で決める', "const m = 'POST'\nvoid cs.session.call(m, '/api/x')"],
+    ['fetch を直接', "void fetch('/api/x', { method: 'POST' })"],
+    ['window.fetch', "void window.fetch('/api/x')"],
+    ['sendBeacon', "navigator.sendBeacon('/api/x', 'a')"],
+    ['XMLHttpRequest', 'const x = new XMLHttpRequest()\nvoid x'],
+    ['write を展開で呼ぶ', 'const a: never[] = []\nvoid write(...a)'],
+    ['同じ名前で取り出した session.call を GET 以外で', "const { session } = useCookShare()\nvoid session.call('DELETE', '/api/x')"],
+    ['同じ名前で取り出した session.call を取り出す', 'const { session } = useCookShare()\nconst c = session.call\nvoid c'],
+    ['別の名前で取り出す（{ session: s }）', 'const { session: s } = useCookShare()\nvoid s'],
+    ['session から call を分割代入', 'const { session } = useCookShare()\nconst { call } = session\nvoid call'],
+  ])('%s：.ts でも .vue でも止まる', async (_n, code) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts'), '.ts').toContain('no-restricted-syntax')
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain('no-restricted-syntax')
+  })
+  it.each([
+    ['GET を直接', "void cs.session.call('GET', '/api/x')"],
+    ['session の状態を読む', 'const u = cs.session.state.user\nvoid u'],
+    ['ログインの取り直しを待つ', 'void cs.session.whenReady()'],
+    ['write で送る', "void write(cs, { road: 'putTip', id: 1 }, 'PUT', '/api/x')"],
+    ['同じ名前で取り出してログアウト・状態（AppHeader の形）', "const { session, flash } = useCookShare()\nvoid session.logout()\nvoid session.state.user\nvoid flash\nvoid session.call('GET', '/api/x')"],
+  ])('良い例：%s は止まらない', async (_n, code) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts')).toEqual([])
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue')).toEqual([])
+  })
+  it('通信の部品・台帳・組み立ての所（session.ts・changeLedger.ts・createCookShare.ts・main.ts）は止めない', async () => {
+    for (const f of ['src/session.ts', 'src/changeLedger.ts', 'src/createCookShare.ts', 'src/main.ts']) {
+      // 対象外のファイルは、規則の名前のない「対象外」の知らせだけが出る（変える道の規則は出ない）
+      expect(await ruleIdsOf("void fetch('/x')\nvoid cs.session.call('PUT', '/x')", f), f).not.toContain('no-restricted-syntax')
+    }
+  })
+})
+
 describe('eslint-disable は、理由つき・決まった件数だけ', () => {
   describe('拾う形（悪い例は拾う・良い例は許す）', () => {
     const badLines = [

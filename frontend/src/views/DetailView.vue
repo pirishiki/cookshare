@@ -267,6 +267,12 @@ function applyDetail(data: DetailReply, readAs: number | null, loadedAt: number,
     })
   }
   recipe.value = { ...data.recipe, photo: photos.latest(data.recipe.id, data.recipe.photo ?? null) as Recipe['photo'] }
+  // 静かな読み直しで子の数が分かった：削除の確認の枠が閉じていれば、次に開いたときの「開いた時点の数」にする（開いている枠の数は、
+  // 枠を開いたときの読み直しのまま＝件数の行を増減させない。2026-11-30、再レビュー 1 回目の S3）
+  if (quiet && !confirming.value) {
+    const n = validArrange(data.recipe.arrange)?.childCount
+    if (typeof n === 'number') knownChildCount.value = n
+  }
 }
 
 // ---- 変わったものの台帳（docs/change-ledger.md の 5.2 節・6 節） ----
@@ -291,7 +297,11 @@ async function quietReload(seq: number): Promise<'done' | 'failed'> {
     try {
       data = (await cs.session.call<DetailReply>('GET', `/api/recipes/${rid}`, { auth: true })).data
     } catch (e) {
-      if (!(e instanceof SessionExpiredError) && !(e instanceof RefreshUnavailableError)) throw e
+      // 札を確かめられない（取り直しの通信切れ・500。人はログインのまま）：札なしで読むと、その人向けの欄（押した状態・前回の一言・
+      // 失敗の理由のまとめ）が一言なしで消えるので、今の表示を保ってやり直す（2026-11-30、再レビュー 1 回目の R2）。
+      // 札切れ（もうログインしていない）は、札なしで読んで反映する（その人向けの欄は出さない）
+      if (e instanceof RefreshUnavailableError) return 'failed'
+      if (!(e instanceof SessionExpiredError)) throw e
       readAs = null
       data = (await cs.session.call<DetailReply>('GET', `/api/recipes/${rid}`)).data
     }
@@ -484,6 +494,7 @@ async function remove() {
   // （一覧が 2 つの合図をまとめて受け、読み進めた分から消えた行を外すため。前の notifyList と同じ順。2026-11-30、一覧のテスト 43 件で分かった）。
   // この画面がまだあるなら、この画面は合図を受けない（このあと一覧へ移る）。emitChange を呼んでよい所（src/change-ledger-static.test.ts）
   const owner = () => (same() ? reader.token : null)
+  // 5 秒・15 秒の出し直しには当てた読み手が付かない（emitChange の決まり。write と同じ＝再レビュー 1 回目の R1）
   const signal = (outcome: 'changed' | 'unsure', e?: unknown) => emitChange(cs, roadKeys(road), outcome, e, owner())
   try {
     // 台帳を通して送る（合図は上の signal で出す＝manual）

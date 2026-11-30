@@ -1,9 +1,35 @@
-// テストの品質を守る lint（仕組み 3）。アプリ本体のコードの書き方は見ない（テストだけ）。
+// テストの品質を守る lint（仕組み 3）。アプリ本体のコードの書き方は、変える道が台帳を通るかの 1 つ（ledgerSelectors）だけを見る。
 // 決まりの本体は docs/test-quality-lint.md。ここには規則の設定だけを書く。
 // 作りの方針：「呼び方」を 1 つずつ止めると、別の書き方で回避される（レビューで 10 通り以上すり抜けた）。
 // そこで、呼び方でなく「参照そのもの」（setTimeout という名前・skip という名前の取り出し）を止める。
 import tseslint from 'typescript-eslint'
 import vitest from 'eslint-plugin-vitest'
+import vueParser from 'vue-eslint-parser'
+
+// 本体の「変える道は台帳（changeLedger.ts の write）を通る」（2026-11-30、C-F3・F4 の再レビュー 1 回目の R3・ユーザー決定 A。決まりの本体は docs/change-ledger.md の 8 節）。
+// 構文解析の見張り（src/change-ledger-static.test.ts）がすり抜けた形を、参照そのもので止める：session を別名・分割代入・代入で取り出す・
+// session.call を呼ばずに取り出す（別名・bind）・GET 以外で呼ぶ・fetch・sendBeacon・XMLHttpRequest・write の展開。
+// 許すのは、通信の部品（session.ts）・台帳（changeLedger.ts）・組み立て（createCookShare.ts・main.ts）だけ（下の設定の ignores）。
+// 限界（止めない）：template の中の式・キーを文字で作る読み方（cs['session']）。人が見る（sourceAst.ts の冒頭と同じ考え）
+const LEDGER_MSG = '変える道は changeLedger.ts の write を通す（session を別名にしない・session.call を GET 以外で呼ばない・取り出さない。fetch・sendBeacon・XMLHttpRequest は使わない）。docs/change-ledger.md の 8 節'
+// session は、同じ名前のまま取り出す形（const { session } = useCookShare()。AppHeader のログアウト・状態の読み取り）だけ許す。
+// その代わり、名前だけの session.call(…) も、cs.session.call(…) と同じく止める
+const ledgerSelectors = [
+  ...['object.property.name', 'object.name'].flatMap((obj) => [
+    { selector: `CallExpression[callee.property.name='call'][callee.${obj}='session']:not([arguments.0.value='GET'])`, message: LEDGER_MSG },
+    { selector: `MemberExpression[property.name='call'][${obj}='session']:not(CallExpression > MemberExpression.callee)`, message: LEDGER_MSG },
+  ]),
+  // 別の名前に入れる：const s = cs.session・const { call } = cs.session・const { call } = session・{ session: s }・s = cs.session
+  { selector: "VariableDeclarator[init.property.name='session']:not([id.name='session'])", message: LEDGER_MSG },
+  { selector: "VariableDeclarator[init.name='session']", message: LEDGER_MSG },
+  { selector: "ObjectPattern > Property[key.name='session'][value.name!='session']", message: LEDGER_MSG },
+  { selector: "AssignmentExpression[right.property.name='session']", message: LEDGER_MSG },
+  { selector: "AssignmentExpression[right.name='session']", message: LEDGER_MSG },
+  { selector: "CallExpression[callee.name='fetch']", message: LEDGER_MSG },
+  { selector: "MemberExpression[property.name=/^(fetch|sendBeacon)$/]", message: LEDGER_MSG },
+  { selector: "Identifier[name='XMLHttpRequest']", message: LEDGER_MSG },
+  { selector: "CallExpression[callee.name='write'] > SpreadElement", message: LEDGER_MSG },
+]
 
 const TIMER_MSG = '時間まかせの待ちを書かない。待ちは合図（gate・deferred・vi.advanceTimersByTime など）で書く（docs/test-quality-lint.md）。偽の時計の上でだけ、理由つきの eslint-disable-next-line で許す。'
 const SKIP_MSG = '黙って飛ばす書き方（skip・skipIf・runIf・fails）を使わない。飛ばしたテストは「通った」ことにならないが緑になる（docs/test-quality-lint.md）。'
@@ -123,5 +149,12 @@ export default tseslint.config(
       ...qualityRules,
       'no-restricted-syntax': ['error', ...skipSelectors, ...sourceReadSelectors],
     },
+  },
+  {
+    // 本体（.ts・.vue）：変える道は台帳を通る（上の ledgerSelectors）。テストの規則はかけない
+    files: ['src/**/*.{ts,vue}'],
+    ignores: ['src/**/*.{test,spec}.{ts,tsx}', 'src/testing/**', 'src/**/*.d.ts', 'src/session.ts', 'src/changeLedger.ts', 'src/createCookShare.ts', 'src/main.ts'],
+    languageOptions: { parser: vueParser, parserOptions: { parser: tseslint.parser, extraFileExtensions: ['.vue'], sourceType: 'module' } },
+    rules: { 'no-restricted-syntax': ['error', ...ledgerSelectors] },
   },
 )

@@ -23,7 +23,7 @@
 | `kidcount:{id}` | そのレシピの詳細に出る子の数（`childCount`） |
 | `famcount:{root}` | 元のレシピの詳細に出る「家系図（N 件）」「N 人がアレンジしました」（`familySize`・`familyAuthorCount`） |
 | `family:{root}` | 家系図の画面の中身：枝・題・変更の 1 行 |
-| `cooks:{id}` | そのレシピの作ってみた：作った人数・前回の一言・メモ・定番 |
+| `cooks:{id}` | そのレシピの作ってみた：作った人数・前回の一言・メモ（定番の押した状態は、詳細で押せば mineToggle.ts の inflights、マイ記録で外せば `mystate:{id}`） |
 | `tips:{id}` | そのレシピのみんなのコツ・なるほどの数 |
 | `mine:{tab}` | マイ記録・お気に入りのタブ（`revenge`・`staples`・`wants`・`stories`・`favorites`）の行。人は鍵に入れない（LG3） |
 | `mystate:{id}` | そのレシピの、自分の作りたい・♡・定番と ♡ の数 |
@@ -83,7 +83,7 @@
 | 結果が分からない（`isUncertain`：通信切れ・時間切れ・5xx・読めない返事・札を確かめられない） | すぐ 1 回と、5 秒あと・15 秒あと（`rereadListAfter` と同じ時刻。サーバーがあとで終えることがある） |
 | 確かな失敗（404 以外の 4xx・札切れ） | 出さない（サーバーは変えていない） |
 
-**自分で結果を当てた画面は受けない**：送った部品がまだ同じ画面にいて、成功を自分の表示に当てたとき（前の mineChanged.ts の「shownHere」と同じ）、その画面の読み手は、その合図を受けない（その場で先頭から読み直すと、読み進めた分・枠が崩れるため）。`write` に「当てた読み手」を返す関数を渡し、返事のあとに呼ぶ（離れていれば null）。
+**自分で結果を当てた画面は受けない**：送った部品がまだ同じ画面にいて、返事を自分の表示に当てたとき（成功・404・結果が分からないの一言。前の mineChanged.ts の「shownHere」と同じ）、その画面の読み手は、その合図を受けない（その場で先頭から読み直すと、読み進めた分・枠が崩れるため）。`write` に「当てた読み手」を返す関数を渡し、返事のあとに呼ぶ（離れていれば null）。**結果が分からないときの出し直しには当てた読み手を付けない**：すぐの合図は当てた読み手つき（送った画面は「分かりません」の一言と行をそのまま出す＝screen-design-stage3.md の SC102）だが、5 秒・15 秒の出し直しは送った画面も受けて読み直す（あとでサーバーが済ませていれば、少しあとに正しい中身になる。2026-11-30、再レビュー 1 回目の R1・ユーザー決定 A）。
 
 2xx なのに返事が読めない（NewView の `saved` がない、など）は、`write` から見ると成功なので、合図は「すぐ 1 回」。画面は今までどおり「結果が分からない」の文言を出す。409 で「先に保存された内容が自分の送った内容と同じ」と分かったとき（EditView の afterSaved）は、`write` の外で `emitChange`（成功と同じ合図）を呼ぶ。`emitChange` を呼んでよい所は、機械の検査の一覧（8 節）に理由つきで載せた所だけ。
 
@@ -121,14 +121,17 @@
 
 ## 8. 機械の検査
 
-- **変える道は台帳を通る**：`frontend/src/change-ledger-static.test.ts` が、`sourceAst.ts` で本体の .ts・.vue を読み、`session.call` の第 1 引数が文字 `'GET'` でない呼び出しを止める（許すのは changeLedger.ts の `write` の中と session.ts だけ）。`write` の道の名前は changeKeys.ts の名前で、どの名前も 1 回以上使う。`emitChange` を呼ぶ所は、同じテストの一覧（ファイルと理由）と突き合わせる。
+- **変える道は台帳を通る（lint）**：`frontend/eslint.config.js` の `ledgerSelectors` が、本体の .ts・.vue で、session を別の名前に入れる・`session.call` を呼ばずに取り出す・GET 以外で呼ぶ・`fetch`・`sendBeacon`・`XMLHttpRequest`・`write` の展開を止める（許すのは session.ts・changeLedger.ts・createCookShare.ts・main.ts）。効いていることは `src/testing/lint-rules.test.ts` の悪い例・良い例。限界（止めない）：template の中の式・キーを文字で作る読み方（`cs['session']`）は人が見る（2026-11-30、再レビュー 1 回目の R3・ユーザー決定 A。構文解析の見張りが、別名・分割代入・展開・fetch ですり抜けたため）。
+- **変える道は台帳を通る（構文解析）**：`frontend/src/change-ledger-static.test.ts` が、`sourceAst.ts` で本体の .ts・.vue を読み、`session.call` の第 1 引数が文字 `'GET'` でない呼び出しを止める（許すのは changeLedger.ts の `write` の中と session.ts だけ）。`write` の道の名前は changeKeys.ts の名前で、どの名前も 1 回以上使う。`emitChange` を呼ぶ所は、同じテストの一覧（ファイルと理由）と突き合わせる。
 - **道 × 画面の表**：`frontend/src/change-ledger-matrix.test.ts` が、道 103 通り × 画面 21 通り（レシピは元・子・孫・関係ないレシピ、人は自分・ほかの人）の全マスで、鍵が重なるかを、鍵の作りを見ずに書いた「画面が映すもの・道が変えるもの」と突き合わせる（重なるのに変わらない＝余分な読み直しも、変わるのに重ならない＝古いままも落ちる）。11 節「付録：調べものの表」の ✕ だったマスの代表も、重なることを確かめる。
 - **出し方・受け方**：`frontend/src/changeLedger.test.ts` が、出来事の並び（読み込みを始める・読み込みの返事・変える道の返事・5 秒・15 秒・離れる・読み直しの返事）を `testing/orderMatrix.ts` の `permutations` で全部作り、返事の結果 × 鍵の重なり方 × 画面の状態で、読み直しの回数と最後に出る中身を確かめる。
 
-## 9. 全マスの表の軸（changeLedger.test.ts）
+## 9. 全マスの表の軸
 
-- 出来事：読み込みを始める・読み込みの返事・変える道の返事・5 秒の出し直し・15 秒の出し直し・離れる・静かな読み直しの返事（並びは orderMatrix で全部）
-- 結果：変える道（成功・404・結果が分からない・確かな失敗・札切れ）・読み込み（読めた・404・失敗）・静かな読み直し（読めた・404・失敗・送った順が古い）
+どの軸をどの表で流すか（2026-11-30、再レビュー 1 回目の R9：前は全部を changeLedger.test.ts の並びで流すと書いていたが、そうなっていなかった）：
+
+- 出来事：読み込みを始める・読み込みの返事・変える道の返事・5 秒の出し直し・15 秒の出し直し・離れる（並びは orderMatrix で全部＝`changeLedger.test.ts`）。静かな読み直しの返事の届く順（2 本の返事の前後 × 成否・始め直し）は、部品の表（同じファイルの `createRereadGate`・`changeLedger-vue.test.ts` の `useChangeReread`）
+- 結果：変える道（成功・返事だけ消えた・通信切れ・400＝各画面の `*-reread-matrix.test.ts`。404・札切れは返事の分け方の表＝`changeLedger.test.ts` の `outcomeOf`）・読み込み（読めた・404・失敗）・静かな読み直し（読めた・500・404＝`detail-reread-matrix.test.ts`、読めた・500・通信切れ＝`quiet-reread-failure.test.ts`）
 - 状況：合図の鍵が自分の鍵と重なる／読めた中身で初めて重なる（親・元）／重ならない／押し出された・自分で結果を当てた画面
 - 対象：DetailView・TipsSection・DiffView・FamilyView・MineTabPanel・UserView・FollowListView（EditView・NewView の親は読み手にしない＝LG7）
 

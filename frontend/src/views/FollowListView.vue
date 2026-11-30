@@ -105,26 +105,31 @@ async function fetchPage(kind: LoadKind, before: string | null) {
 }
 
 /** 先頭から読む（開いたとき・:id や種類が変わった・もう一度読む・先頭から読み直す） */
-async function loadHead(showLoading: boolean) {
+async function loadHead(showLoading: boolean, quiet = false): Promise<'done' | 'failed'> {
   listGen++
   moreState.value = 'idle'
   firstAdded = -1
   if (target.value === null) {
     phase.value = 'notfound'
-    return
+    return 'done'
   }
   if (showLoading) phase.value = 'loading'
   headLoading.value = true
   const r = await fetchPage('head', null)
-  if (r.verdict !== 'use') return // 離れた・追い越された（あとから始めた読み込みが結果を出す）
+  if (r.verdict !== 'use') return 'done' // 離れた・追い越された（あとから始めた読み込みが結果を出す）
   headLoading.value = false
   if (!r.ok) {
-    phase.value = r.error instanceof ApiError && r.error.status === 404 ? 'notfound' : 'error'
-    return
+    const gone = r.error instanceof ApiError && r.error.status === 404
+    // quiet：台帳の合図による静かな読み直し（docs/change-ledger.md の 5.2 節。2026-11-30、再レビュー 1 回目の M2・ユーザー決定 A）。
+    // 読めなかったとき（404 以外）は、出している一覧を消さず、'failed' を返して 5 秒・10 秒でやり直させる
+    if (quiet && !gone && phase.value === 'ready') return 'failed'
+    phase.value = gone ? 'notfound' : 'error'
+    return 'done'
   }
   people.value = dedupe(readPeople(r.data?.items))
   next.value = readNext(r.data?.nextBefore)
   phase.value = 'ready'
+  return 'done'
 }
 
 /** 同じ番号の行は 1 つにまとめる（読み進めている間に付け直された人は、前のページと重なることがある） */
@@ -158,7 +163,7 @@ async function loadMore() {
 /** 読んでいる間（先頭・続きのどちらでも）か。「先頭から読み直す」を押せなくする */
 const busy = computed(() => headLoading.value || moreState.value === 'loading')
 /** 読み込みの終わりを返す（押した操作の終わりを act が待って、印の行き先を決めるため） */
-function reloadFromTop(): Promise<void> | undefined {
+function reloadFromTop(): Promise<unknown> | undefined {
   if (busy.value) return // 読んでいる間は押せない（aria-disabled）
   return loadHead(false)
 }
@@ -182,8 +187,9 @@ const reader = useChangeReread({
   cs,
   keys: () => (target.value === null ? [] : screenKeys({ screen: 'followList', id: target.value })),
   reread: async () => {
-    if (alive && phase.value !== 'error' && phase.value !== 'notfound') void loadHead(false)
-    return 'done'
+    if (!alive || phase.value === 'error' || phase.value === 'notfound') return 'done'
+    // 静かに読む：失敗しても一覧を消さず、5 秒・10 秒でやり直す（M2）
+    return loadHead(false, true)
   },
 })
 reader.started()

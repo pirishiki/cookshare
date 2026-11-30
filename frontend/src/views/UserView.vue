@@ -160,7 +160,6 @@ async function load(keep = false) {
     if (me() !== null && me() !== viewerId) queueMicrotask(() => void load(true))
   } catch (e) {
     if (!alive || id !== loadId || wanted !== idParam.value) return
-    reader.loaded(false)
     const gone = e instanceof ApiError && e.status === 404
     if (keptToggle && toggle.value === keptToggle) {
       // ログアウトのあとの読み直しが失敗（G15）：画面は替えず、数は前のまま「数を更新できませんでした」（台帳の決まり。あとの成功で消える）。
@@ -168,8 +167,11 @@ async function load(keep = false) {
       readFor.value = null
       if (gone) goneLatched.value = true
       else keptToggle.failCount(countSeq)
+      // 画面は替えない（前の数のまま）ので、台帳の読み手も表示中のまま（このあとの合図を受ける。2026-11-30、再レビュー 1 回目の R6）
+      reader.loaded(true)
       return
     }
+    reader.loaded(false) // 画面を「読み込めませんでした」「見つかりません」に替える：合図は受けない（「もう一度読む」で読み直す）
     if (keep) {
       // 別の人に変わったあとの読み直しが失敗：前の人の状態を出さないよう、読み込みの失敗の画面にする（「もう一度読む」で直せる）
       phase.value = gone ? 'notfound' : 'error'

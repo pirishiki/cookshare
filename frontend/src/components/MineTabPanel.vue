@@ -315,7 +315,11 @@ const settleFocus = async (ticket: FocusTicket) => {
  * 先頭から読む（開いたとき・「もう一度読む」・「先頭から読み直す」・戻すのあと・読み直し直し）。
  * focusTicket は、読み終えたあとに印をパネルへ移すための控え（押したボタンが消えるとき）
  */
-async function loadHead(focusTicket?: FocusTicket) {
+async function loadHead(focusTicket?: FocusTicket, quiet = false): Promise<'done' | 'failed'> {
+  // quiet：台帳の合図による静かな読み直し（docs/change-ledger.md の 5.2 節。2026-11-30、再レビュー 1 回目の M2・ユーザー決定 A）。
+  // 読めなかったとき（500・通信切れ・読めない返事）は、出している一覧を消さず「読み込めませんでした」にもせず、'failed' を返して 5 秒・10 秒でやり直させる。
+  // 札切れは静かでも今までどおり（ログインが要る画面なので、ログイン画面へ）
+  let result: 'done' | 'failed' = 'done'
   const gen = ++listGen
   const myHead = ++latestHead
   listUser = me()
@@ -344,9 +348,13 @@ async function loadHead(focusTicket?: FocusTicket) {
     const v = judgeReply(ticket, loadNow(), { expired })
     if (v === 'use') {
       if (expired) after = 'expired'
-      rows.value = [] // 読めなかった一覧を、古いまま出し続けない（古い並びを新しいと誤解させない）
-      nextBefore.value = null
-      phase.value = 'error'
+      if (quiet && !expired && phase.value === 'ready') {
+        result = 'failed' // 静かな読み直しの失敗：いまの一覧のまま（やり直しは台帳の読み手がする）
+      } else {
+        rows.value = [] // 読めなかった一覧を、古いまま出し続けない（古い並びを新しいと誤解させない）
+        nextBefore.value = null
+        phase.value = 'error'
+      }
     } else if (v === 'redo') after = 'redo' // 失敗の返事も、成功のあとに届いたものは使わない（行を消さず、読み直し直す）
     else if (v === 'superseded') expiredWhileSuperseded(expired, ticket)
   } finally {
@@ -354,10 +362,11 @@ async function loadHead(focusTicket?: FocusTicket) {
     if (myHead === latestHead) headLoading.value = false
     if (alive && gen === listGen) {
       if (after === 'expired') void cs.goLogin() // 戻る先は、いまの /me?tab=…（goLogin が fullPath を使う）
-      else if (after === 'redo') void loadHead(focusTicket)
+      else if (after === 'redo') void loadHead(focusTicket, quiet)
     }
   }
   if (focusTicket && alive && gen === listGen) await settleFocus(focusTicket)
+  return result
 }
 
 /**
@@ -391,8 +400,9 @@ const reader = useChangeReread({
   reread: async () => {
     // ログアウトしただけなら読み直さない（ログインが要る画面なので、ヘッダーが一覧へ移す。読み直すと、ログアウトの窓で
     // 「もう一度ログインしてください」とログイン画面へ動いてしまう。前の合図は人ごとだったので、ログアウト中は出なかった）
-    if (alive && started.value && phase.value !== 'error' && me() !== null) void loadHead()
-    return 'done'
+    if (!alive || !started.value || phase.value === 'error' || me() === null) return 'done'
+    // 静かに読む：失敗しても一覧を消さず、5 秒・10 秒でやり直す（M2）。読み込み中なら、この読み込みが前の返事を捨てる
+    return loadHead(undefined, true)
   },
 })
 reader.started()

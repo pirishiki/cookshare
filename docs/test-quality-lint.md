@@ -25,6 +25,7 @@
 | 待つ道具の取り込み（`node:timers/promises` など。静的な `import` も動的な `import()` も） | `no-restricted-imports`・`no-restricted-syntax` | テストのファイルだけ |
 | ソースを読む見張り（`src/source-readers.test.ts`）が数えられない読み方：`fs` の名前空間・既定の import、`readFileSync` の別名、`fs/promises`、Vite の `?raw`・`?inline`・`?url` の取り込み、`import.meta.glob`、`require`（2026-11-28、再レビュー 5 回目の推奨 1。ファイルは `readFileSync` を名前のまま import して読む。ソースを読むなら `testing/sourceAst.ts` を通す） | `no-restricted-syntax` | テストのファイルと部品の両方 |
 | 使われていない disable コメント | `reportUnusedDisableDirectives` | 全部 |
+| 変える道が台帳（`write`）を通らない形：session を別の名前に入れる・`session.call` を呼ばずに取り出す・GET 以外で呼ぶ・`fetch`・`sendBeacon`・`XMLHttpRequest`・`write` の展開（2026-11-30、C-F3・F4 の再レビュー 1 回目の R3。決まりの本体は change-ledger.md の 8 節。この表は止める形の一覧だけ） | `no-restricted-syntax`（`ledgerSelectors`） | 本体の .ts・.vue（テスト・部品・session.ts・changeLedger.ts・createCookShare.ts・main.ts を除く。.vue は vue-eslint-parser で読む） |
 
 ## 許し方
 

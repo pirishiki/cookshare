@@ -49,10 +49,11 @@ describe('emitChange：合図と橋', () => {
     expect(CHANGE_LATER_MS).toEqual([5_000, 15_000])
     for (const t of timers) t.fn()
     expect(cs.changes.n).toBe(3)
-    expect(freshChanges(cs.changes, 0).items.map((i) => [i.keys, i.owner === owner])).toEqual([
-      [['recipe:1'], true],
-      [['recipe:1'], true],
-      [['recipe:1'], true],
+    // すぐの合図は当てた読み手つき、5 秒・15 秒の出し直しは当てた読み手なし（送った画面も読み直す。再レビュー 1 回目の R1）
+    expect(freshChanges(cs.changes, 0).items.map((i) => [i.keys, i.owner === owner, i.owner === null])).toEqual([
+      [['recipe:1'], true, false],
+      [['recipe:1'], false, true],
+      [['recipe:1'], false, true],
     ])
   })
   it('結果が分からない・一覧も写真もない道：rereadListAfter を呼ばない（一覧を余分に読み直さない）', () => {
@@ -116,6 +117,24 @@ describe('write：返事の結果で合図を出し、返事・エラーはそ�
     expect(cs.notifyList).not.toHaveBeenCalled()
     expect(cs.rereadListAfter).not.toHaveBeenCalled()
     expect(timers).toEqual([])
+  })
+  // 2026-11-30、再レビュー 1 回目の R1（ユーザー決定 A）：すぐの合図には当てた読み手を付ける（送った画面は「分かりません」の一言と行をそのまま＝SC102）。
+  // 結果が分からないときの 5 秒・15 秒の出し直しには付けない（送った画面も、あとでサーバーが済ませた中身を読み直す）
+  it.each([
+    ['成功', undefined, 0],
+    ['404', new ApiError(404, 'not_found', '', {}, null), 0],
+    ['通信切れ（分からない）', new NetworkError(), 2],
+    ['500（分からない）', new ApiError(500, 'internal', '', {}, null), 2],
+  ] as const)('%s：すぐの合図は当てた読み手つき・出し直しは %i 回で、どれも当てた読み手なし', async (_n, e, later) => {
+    const { cs, timers } = fakeCs()
+    if (e === undefined) cs.session.call.mockResolvedValue({ status: 204, data: null })
+    else cs.session.call.mockRejectedValue(e)
+    const me = {}
+    await write(cs, road, 'PUT', '/x', {}, () => me).catch(() => undefined)
+    expect(timers).toHaveLength(later)
+    for (const t of timers) t.fn()
+    const owners = freshChanges(cs.changes, 0).items.map((i) => i.owner)
+    expect(owners).toEqual([me, ...Array.from({ length: later }, () => null)])
   })
   it('当てた読み手は、返事が届いた時点で決める（送ったときではない）', async () => {
     const { cs } = fakeCs()
