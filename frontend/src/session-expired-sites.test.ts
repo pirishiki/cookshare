@@ -90,6 +90,8 @@ const ALLOW: Allow = {
     'session.ts': '札切れの例外を投げる側（取り直しの失敗）と、restore・verify（画面を動かさず、ログインの状態だけを決める）。受け皿ではない',
     'saveError.ts': '「結果が分からない失敗」の分類だけ（札切れは確かな失敗＝false）。画面を動かさない',
     'changeLedger.ts': '変わったものの台帳の返事の分け方（outcomeOf）だけ（札切れはサーバーが変えていない＝合図を出さない。docs/change-ledger.md の 5.1 節）。画面を動かさない。エラーは write がそのまま呼ぶ側へ投げ、受け皿は呼ぶ側',
+    'postPlan.ts': '投稿の失敗の返事の分け方（postFailureOf）だけ（札切れは expired。4-1 の C-F6 のレビューの R1 で NewView の catch から移した）。画面を動かさない。受け皿は NewView で、ログアウトを押したあとの窓は inLogoutWindow で見分ける',
+    'editPlan.ts': '保存の失敗の返事の分け方（editFailureOf）だけ（postPlan.ts と同じ。R1 で EditView の catch から移した）。受け皿は EditView で、inLogoutWindow で見分ける',
   },
   bNoAuth: {
     'views/DiffView.vue': '札を付けない読み取り（auth: true なし）なので、札切れは起きない。読めなかったときは読み込み失敗の画面にするだけ',
@@ -117,8 +119,9 @@ const EXPECTED_COUNTS: Record<string, number> = {
   'session.ts': 2,
   // 4-1 の C-F3：静かな読み直し（docs/change-ledger.md の 5.2 節）。札切れなら札なしで読み直し、一言も出さず・ログイン画面へも動かさない（受ける 4）
   'views/DetailView.vue': 4,
-  'views/EditView.vue': 1,
-  'views/NewView.vue': 1,
+  // 4-1 の C-F6 のレビューの R1：投稿・保存の失敗の分け方を、画面の catch から postPlan.ts・editPlan.ts へ移した（画面は 0。数は同じ）
+  'postPlan.ts': 1,
+  'editPlan.ts': 1,
   // 3-6：ユーザーの画面。札切れなら札なしで読み直し（受ける 1）、本物の札切れのときだけ一言（inLogoutWindow で判定。詳細の画面と同じ形。受ける 2）
   'views/UserView.vue': 2,
 }
@@ -147,18 +150,18 @@ describe('SessionExpiredError を受ける全部の所が、判定の部品を�
     expect(files.length).toBeGreaterThan(30)
     expect(files.some((f) => f.name === 'components/TipsSection.vue')).toBe(true)
   })
-  it('SessionExpiredError を書いたファイルは、ちょうど 14 個（許す一覧の 3 つ・判定の部品の定義 1 つ・受け皿 10 つ。3-6 で views/UserView.vue、4-1 で changeLedger.ts を足した）。新しい受け皿が増えたら、ここで気づく', () => {
+  it('SessionExpiredError を書いたファイルは、ちょうど 16 個（許す一覧の 5 つ・判定の部品の定義 1 つ・受け皿 10 つ。3-6 で views/UserView.vue、4-1 で changeLedger.ts・postPlan.ts・editPlan.ts を足した）。新しい受け皿が増えたら、ここで気づく', () => {
     const names = files.filter((f) => MENTIONS(f.text)).map((f) => f.name).sort()
     expect(names).toEqual(
-      ['changeLedger.ts', 'components/CommentsSection.vue', 'components/CookSection.vue', 'components/MineTabPanel.vue', 'components/PhotoSection.vue', 'components/TipsSection.vue', 'mineToggle.ts', 'saveError.ts', 'session.ts', 'tipsLoadGuard.ts', 'views/DetailView.vue', 'views/EditView.vue', 'views/NewView.vue', 'views/UserView.vue'].sort(),
+      ['changeLedger.ts', 'editPlan.ts', 'postPlan.ts', 'components/CommentsSection.vue', 'components/CookSection.vue', 'components/MineTabPanel.vue', 'components/PhotoSection.vue', 'components/TipsSection.vue', 'mineToggle.ts', 'saveError.ts', 'session.ts', 'tipsLoadGuard.ts', 'views/DetailView.vue', 'views/EditView.vue', 'views/NewView.vue', 'views/UserView.vue'].sort(),
     )
   })
-  it('ファイルごとの instanceof SessionExpiredError の数がちょうど（13 ファイル・合計 27）', () => {
+  it('ファイルごとの instanceof SessionExpiredError の数がちょうど（13 ファイル・合計 27。R1 で画面の 2 つを分け方の 2 つへ移した）', () => {
     expect(countExpiredReceivers(files)).toEqual(EXPECTED_COUNTS)
     expect(Object.values(EXPECTED_COUNTS).reduce((a, b) => a + b, 0)).toBe(27)
   })
-  it('許す一覧は、札なし 4・札つき 1・A 3（合計 8 行。4-1 で台帳の返事の分け方 changeLedger.ts を A に足した。3-6 で人の一覧 views/FollowListView.vue を札なしに足した。ユーザーの画面 views/UserView.vue は受け皿として inLogoutWindow を通すので、許す一覧には足さない）', () => {
-    expect([Object.keys(ALLOW.a).length, Object.keys(ALLOW.bNoAuth).length, Object.keys(ALLOW.bAuth).length]).toEqual([3, 4, 1])
+  it('許す一覧は、札なし 4・札つき 1・A 5（合計 10 行。4-1 で台帳の返事の分け方 changeLedger.ts を A に足し、C-F6 の R1 で投稿・保存の失敗の分け方 postPlan.ts・editPlan.ts を A に足した。3-6 で人の一覧 views/FollowListView.vue を札なしに足した。ユーザーの画面 views/UserView.vue は受け皿として inLogoutWindow を通すので、許す一覧には足さない）', () => {
+    expect([Object.keys(ALLOW.a).length, Object.keys(ALLOW.bNoAuth).length, Object.keys(ALLOW.bAuth).length]).toEqual([5, 4, 1])
   })
   it('違反なし（判定の部品・許す一覧・札切れの印・数・札の有無）', () => {
     expect(auditSessionExpiredSites(files, ALLOW, EXPECTED_COUNTS)).toEqual([])
