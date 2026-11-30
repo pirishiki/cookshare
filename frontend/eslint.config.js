@@ -12,19 +12,27 @@ import vueParser from 'vue-eslint-parser'
 // 許すのは、通信の部品（session.ts）・台帳（changeLedger.ts）・組み立て（createCookShare.ts・main.ts）だけ（下の設定の ignores）。
 // 限界（止めない）：template の中の式・キーを文字で作る読み方（cs['session']）。人が見る（sourceAst.ts の冒頭と同じ考え）
 const LEDGER_MSG = '変える道は changeLedger.ts の write を通す（session を別名にしない・session.call を GET 以外で呼ばない・取り出さない。fetch・sendBeacon・XMLHttpRequest は使わない）。docs/change-ledger.md の 8 節'
-// session は、同じ名前のまま取り出す形（const { session } = useCookShare()。AppHeader のログアウト・状態の読み取り）だけ許す。
-// その代わり、名前だけの session.call(…) も、cs.session.call(…) と同じく止める
+// 許す形の一覧で止める（2026-11-30、再レビュー 2 回目の推奨 4・ユーザー決定 A：1 回目は「止める形」を並べていて、as・非 null・三項・引数・
+// オブジェクトの値・return ですり抜けた）。session（cs.session と、同じ名前のまま取り出した session）は、すぐ後ろに次の名前が続く形だけ許す：
+const SESSION_OK = '/^(state|call|whenReady|logout|loginIf|loginIfNone|register)$/'
 const ledgerSelectors = [
+  // 1. 値として使わない（すぐ後ろに .名前 が続かない形は全部止める：別名・as・!・三項・引数・値・return・配列・代入）
+  { selector: "MemberExpression[property.name='session']:not(MemberExpression > MemberExpression.object)", message: LEDGER_MSG },
+  {
+    selector:
+      "Identifier[name='session']:not(MemberExpression > Identifier.object):not(MemberExpression > Identifier.property):not(ObjectPattern > Property > Identifier.key):not(ObjectPattern > Property > Identifier.value):not(TSPropertySignature > Identifier.key)",
+    message: LEDGER_MSG,
+  },
+  // 2. 後ろに続けてよい名前は、いま本体が使うものだけ
+  { selector: `MemberExpression[object.property.name='session']:not([property.name=${SESSION_OK}])`, message: LEDGER_MSG },
+  { selector: `MemberExpression[object.name='session']:not([property.name=${SESSION_OK}])`, message: LEDGER_MSG },
+  // 3. call は呼ぶ形だけで、メソッドは文字の 'GET' だけ（テンプレートの GET も止める＝構文解析の見張りと同じ）
   ...['object.property.name', 'object.name'].flatMap((obj) => [
     { selector: `CallExpression[callee.property.name='call'][callee.${obj}='session']:not([arguments.0.value='GET'])`, message: LEDGER_MSG },
     { selector: `MemberExpression[property.name='call'][${obj}='session']:not(CallExpression > MemberExpression.callee)`, message: LEDGER_MSG },
   ]),
-  // 別の名前に入れる：const s = cs.session・const { call } = cs.session・const { call } = session・{ session: s }・s = cs.session
-  { selector: "VariableDeclarator[init.property.name='session']:not([id.name='session'])", message: LEDGER_MSG },
-  { selector: "VariableDeclarator[init.name='session']", message: LEDGER_MSG },
+  // 4. 取り出すのは同じ名前のままだけ（{ session: s } は止める）
   { selector: "ObjectPattern > Property[key.name='session'][value.name!='session']", message: LEDGER_MSG },
-  { selector: "AssignmentExpression[right.property.name='session']", message: LEDGER_MSG },
-  { selector: "AssignmentExpression[right.name='session']", message: LEDGER_MSG },
   { selector: "CallExpression[callee.name='fetch']", message: LEDGER_MSG },
   { selector: "MemberExpression[property.name=/^(fetch|sendBeacon)$/]", message: LEDGER_MSG },
   { selector: "Identifier[name='XMLHttpRequest']", message: LEDGER_MSG },

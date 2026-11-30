@@ -9,6 +9,7 @@ import type { CookShare } from './context'
 import { raiseSignal } from './listSignal'
 import { PHOTO_RETRY_WAITS_MS } from './photoRetry'
 import { LIST_KEY, LIST_KIDS_PREFIX, PHOTO_PREFIX, roadKeys, type RoadCtx } from './changeKeys'
+import { takeFocusTicket, type FocusTicket } from './focus'
 
 // ---------------------------------------------------------------- 返事の分け方（5.1 節の表）
 export type ChangeOutcome = 'changed' | 'unsure' | 'none'
@@ -256,4 +257,23 @@ export function useChangeReread(o: { cs: CookShare; keys: () => readonly string[
     },
     accept: (seq: number) => gate.accept(seq),
   }
+}
+
+/**
+ * 先頭から読み直す一覧の画面（コツ・マイ記録・人の一覧）の静かな読み直しの共通の部品（docs/change-ledger.md の 5.2 節。
+ * 2026-11-30、再レビュー 2 回目：画面ごとに書き足していて、追い越しの結果を捨てる・印の控えを取らない、がばらついたため 1 つにした）。
+ * - 先頭からの読み込みが前の返事を追い越して捨てるので、読み手はいつも表示中（読み込み中に合図が来ても、すぐ読み直してよい）
+ * - canReread が偽（読み込めない画面・まだ見せていないタブ・ログアウト中など）なら読み直さない
+ * - 読み直すたびに、欄（scope）の中の印の控えを取って reload に渡す（行が消えて印が失われたときだけ、画面が決めた行き先へ移す＝focus.ts の focusAfter）
+ * - reload は静かに読む 1 回（失敗したら表示を触らず 'failed'。追い越されたあとの読み直し直しの結果も、捨てずにそのまま返す）。'failed' なら 5 秒・10 秒でやり直す
+ */
+export function useListReread(o: { cs: CookShare; keys: () => readonly string[]; canReread: () => boolean; scope: () => Element | null; reload: (ticket: FocusTicket) => Promise<'done' | 'failed'> }) {
+  const reader = useChangeReread({
+    cs: o.cs,
+    keys: o.keys,
+    reread: async () => (o.canReread() ? o.reload(takeFocusTicket(o.scope())) : 'done'),
+  })
+  reader.started()
+  reader.loaded(true)
+  return reader
 }

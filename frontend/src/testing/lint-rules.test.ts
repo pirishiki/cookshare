@@ -197,6 +197,18 @@ describe('本体の lint：変える道は台帳（write）を通る', () => {
     ['同じ名前で取り出した session.call を取り出す', 'const { session } = useCookShare()\nconst c = session.call\nvoid c'],
     ['別の名前で取り出す（{ session: s }）', 'const { session: s } = useCookShare()\nvoid s'],
     ['session から call を分割代入', 'const { session } = useCookShare()\nconst { call } = session\nvoid call'],
+    // 2026-11-30、再レビュー 2 回目の推奨 4（許す形の一覧にした）：前の「止める形」ではすり抜けた書き方
+    ['as で包む', 'const s = cs.session as unknown\nvoid s'],
+    ['非 null で包む', "void cs.session!.call('PUT', '/api/x')"],
+    ['三項', 'const s = ok ? cs.session : null\nvoid s'],
+    ['関数の引数', 'helper(cs.session)'],
+    ['オブジェクトの値', 'const o = { s: cs.session }\nvoid o'],
+    ['return', 'function f() { return cs.session }\nvoid f'],
+    ['配列', 'const a = [cs.session]\nvoid a'],
+    ['?. で GET 以外', "void cs.session?.call('PUT', '/api/x')"],
+    ['決めていない名前を読む', 'void cs.session.refresh'],
+    ['取り出した session を引数に', 'const { session } = useCookShare()\nhelper(session)'],
+    ['テンプレートの GET', 'void cs.session.call(`GET`, "/api/x")'],
   ])('%s：.ts でも .vue でも止まる', async (_n, code) => {
     expect(await ruleIdsOf(code, 'src/__fixture__.ts'), '.ts').toContain('no-restricted-syntax')
     expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain('no-restricted-syntax')
@@ -207,6 +219,9 @@ describe('本体の lint：変える道は台帳（write）を通る', () => {
     ['ログインの取り直しを待つ', 'void cs.session.whenReady()'],
     ['write で送る', "void write(cs, { road: 'putTip', id: 1 }, 'PUT', '/api/x')"],
     ['同じ名前で取り出してログアウト・状態（AppHeader の形）', "const { session, flash } = useCookShare()\nvoid session.logout()\nvoid session.state.user\nvoid flash\nvoid session.call('GET', '/api/x')"],
+    ['ログイン・登録（session の中で送る道）', "void cs.session.loginIf(a, b)\nvoid cs.session.loginIfNone(a)\nvoid cs.session.register(r)"],
+    ['?. で状態を読む', 'void cs.session?.state.user'],
+    ['型の中の名前（context.ts の形）', 'export type C = { session: ReturnType<typeof createSession> }'],
   ])('良い例：%s は止まらない', async (_n, code) => {
     expect(await ruleIdsOf(code, 'src/__fixture__.ts')).toEqual([])
     expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue')).toEqual([])

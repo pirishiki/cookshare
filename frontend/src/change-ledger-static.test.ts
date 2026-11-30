@@ -34,7 +34,8 @@ export function ledgerProblems(src: string, file: string): { problems: Problem[]
         return
       }
       const first = p.arguments[0]
-      const isGet = first !== undefined && ts.isStringLiteralLike(first) && first.text === 'GET'
+      // 文字の 'GET' だけ（テンプレートの `GET` は止める。lint と同じ）
+      const isGet = first !== undefined && ts.isStringLiteral(first) && first.text === 'GET'
       if (!isGet && !inLedger) problems.push({ file, line: lineOf(n), what: `session.call を GET 以外（${first ? first.getText(sf) : '引数なし'}）で直接呼んでいる` })
     }
     // 台帳の外の notifyList・rereadListAfter・emitChange の呼び出し
@@ -90,9 +91,16 @@ export const ROAD_ROUTES: Record<string, { methods: string; path: RegExp }> = {
   deleteComment: { methods: 'DELETE', path: /^\/api\/comments\/\*$/ },
 }
 /** write の呼び出しを、道の名前ごとの形と突き合わせる（道の名前・メソッド・パスが文字で決まらないものは、理由つきの一覧 WRITE_DYNAMIC で許す） */
-export function routeProblems(w: WriteCall, dynamic: Record<string, string>): string[] {
+export function routeProblems(w: WriteCall, dynamic: Record<string, [number, string]>): string[] {
   const at = `${w.file}:${w.line}`
-  if (w.road === null || w.method === null || w.path === null) return dynamic[w.file] ? [] : [`${at}：道の名前・メソッド・パスが文字で決まらない（理由つきの一覧 WRITE_DYNAMIC にもない）`]
+  if (w.road === null || w.method === null || w.path === null) {
+    if (!dynamic[w.file]) return [`${at}：道の名前・メソッド・パスが文字で決まらない（理由つきの一覧 WRITE_DYNAMIC にもない）`]
+    // 道の名前だけが変数でも、メソッドとパスが文字なら、どれかの道の形に合うことは確かめる（再レビュー 2 回目の推奨 5）
+    if (w.method !== null && w.path !== null && !Object.values(ROAD_ROUTES).some((r) => r.methods === w.method && r.path.test(w.path!))) {
+      return [`${at}：メソッド ${w.method}・パス ${w.path} が、どの道の形にも合わない`]
+    }
+    return []
+  }
   const r = ROAD_ROUTES[w.road]
   if (!r) return [`${at}：道 ${w.road} の送り先の形が ROAD_ROUTES にない`]
   const out: string[] = []
@@ -137,7 +145,8 @@ describe('ledgerProblems の部品（悪い例で止まる・良い例は通る�
   })
   it('良い例：GET の直接・write・台帳の中の呼び出しは通る', () => {
     expect(whats("await cs.session.call('GET', '/api/x')")).toEqual([])
-    expect(whats("await cs.session.call(`GET`, '/api/x')")).toEqual([])
+    // テンプレートの GET は止める（lint の ledgerSelectors と同じ。再レビュー 2 回目の推奨 4：前はこちらだけ許していて、対が食いちがっていた）
+    expect(whats("await cs.session.call(`GET`, '/api/x')").join('／')).toContain('session.call を GET 以外')
     expect(whats("await write(cs, { road: 'putTip', id: 1 }, 'PUT', p)")).toEqual([])
     expect(whats("await cs.session.call(method, path); emitChange(cs, keys, 'changed'); cs.notifyList(kids)", 'changeLedger.ts')).toEqual([])
   })
@@ -153,6 +162,10 @@ describe('ledgerProblems の部品（悪い例で止まる・良い例は通る�
     expect(one("write(cs, { road: 'putTip', id }, 'PUT', `/api/recipes/${c}/photo`)").join('／')).toContain('パス')
     expect(one("write(cs, { road: 'nope', id }, 'PUT', '/x')").join('／')).toContain('ROAD_ROUTES にない')
     expect(one("write(cs, road, 'PUT', '/x')").join('／')).toContain('文字で決まらない')
+    // 道の名前が変数でも、許した所のメソッドとパスが文字なら、どれかの道の形に合うことを確かめる
+    const dyn = (src: string) => ledgerProblems(src, 'd.ts').writes.flatMap((w) => routeProblems(w, { 'd.ts': [1, '例'] }))
+    expect(dyn("write(cs, road, 'DELETE', `/api/recipes/${id}`)")).toEqual([])
+    expect(dyn("write(cs, road, 'PUT', '/api/別の道')").join('／')).toContain('どの道の形にも合わない')
   })
   it('道の名前を拾う', () => {
     expect(ledgerProblems("write(cs, { road: 'putTip', id }, 'PUT', p); const r = { 'road': 'postCook', id }", 'x.ts').roads).toEqual(['putTip', 'postCook'])
@@ -194,11 +207,12 @@ const MANUAL_ALLOWED: Record<string, [number, string]> = {
   'components/PhotoSection.vue': [2, '写真を付ける・消す：合図は photo-design.md の 5.4 節の表で出す（EMIT_ALLOWED と同じ理由）'],
 }
 // 道の名前・メソッド・パスを、包みの関数で式から決める write（ファイル → 理由）。中の道は、それぞれのテストの全マスで確かめる
-const WRITE_DYNAMIC: Record<string, string> = {
-  'mineToggle.ts': '作りたい・♡・定番・フォローを 1 つの部品で送る（道は roadOf、パスは toggleRoads、メソッドは付ける・外すで決まる）',
-  'components/MineTabPanel.vue': '外す・戻すを sendChange で包む（道は呼ぶ所の road、パスは changePath、メソッドはタブで決まる）',
-  'views/DetailView.vue': '削除の道を road の変数に入れてから送る（同じ道で emitChange も出すため）',
-  'views/EditView.vue': '編集の道を road の変数に入れてから送る（409 のときの emitChange も同じ道で出すため）',
+// [文字で決まらない write の数（ちょうど）, 理由]。数で縛る：同じファイルにもう 1 つ別の道の write を足すと落ちる（再レビュー 2 回目の推奨 5）
+const WRITE_DYNAMIC: Record<string, [number, string]> = {
+  'mineToggle.ts': [1, '作りたい・♡・定番・フォローを 1 つの部品で送る（道は roadOf、パスは toggleRoads、メソッドは付ける・外すで決まる）'],
+  'components/MineTabPanel.vue': [1, '外す・戻すを sendChange で包む（道は呼ぶ所の road、パスは changePath、メソッドはタブで決まる）'],
+  'views/DetailView.vue': [1, '削除の道を road の変数に入れてから送る（同じ道で emitChange も出すため。メソッドとパスは文字なので形は確かめる）'],
+  'views/EditView.vue': [1, '編集の道を road の変数に入れてから送る（409 のときの emitChange も同じ道で出すため。メソッドとパスは文字なので形は確かめる）'],
 }
 // 台帳の外で呼んでよい所（ファイル → 理由）。session.ts は通信の部品そのもの、createCookShare.ts は notifyList・rereadListAfter の本体
 const ALLOWED_FILES: Record<string, string> = {
@@ -239,10 +253,10 @@ describe('実物：変える道は台帳を通る', () => {
     const writes = results.flatMap((r) => r.writes.map((w) => ({ ...w, file: r.f })))
     expect(writes.length, '読んだ write の数（0 件で緑にならない）').toBeGreaterThanOrEqual(10)
     expect(writes.flatMap((w) => routeProblems(w, WRITE_DYNAMIC))).toEqual([])
-    for (const [f, why] of Object.entries(WRITE_DYNAMIC)) {
-      expect(why.length, `${f} の理由`).toBeGreaterThan(10)
-      expect(writes.some((w) => w.file === f && (w.road === null || w.method === null || w.path === null)), `${f} に文字で決まらない write がある（古い行を残さない）`).toBe(true)
-    }
+    const dynamicCounts: Record<string, number> = {}
+    for (const w of writes) if (w.road === null || w.method === null || w.path === null) dynamicCounts[w.file] = (dynamicCounts[w.file] ?? 0) + 1
+    expect(dynamicCounts, '文字で決まらない write の数は、ファイルごとにちょうど').toEqual(Object.fromEntries(Object.entries(WRITE_DYNAMIC).map(([f, [n]]) => [f, n])))
+    for (const [f, [, why]] of Object.entries(WRITE_DYNAMIC)) expect(why.length, `${f} の理由`).toBeGreaterThan(10)
   })
   it('道の名前は、どれも本体で使う（移す前の道は、移したら NOT_YET_ROADS から消す）', () => {
     const used = new Set(results.flatMap((r) => r.roads))

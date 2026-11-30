@@ -12,7 +12,7 @@ import { judgeReply, takeLoadTicket, type LoadKind, type LoadNow } from '../tips
 import { MINE_MORE, MINE_MORE_FAIL, MINE_RELOAD, MINE_RETRY } from '../mineText'
 import { BACK_TO_USER, FOLLOWERS_TITLE, FOLLOWING_TITLE, PEOPLE_EMPTY, PEOPLE_LOAD_FAIL, USER_GONE } from '../followText'
 import UserText from '../components/UserText.vue'
-import { useChangeReread } from '../changeLedger'
+import { useListReread } from '../changeLedger'
 import { screenKeys } from '../changeKeys'
 
 const LOADING = '読み込み中…'
@@ -106,6 +106,7 @@ async function fetchPage(kind: LoadKind, before: string | null) {
 
 /** 先頭から読む（開いたとき・:id や種類が変わった・もう一度読む・先頭から読み直す） */
 async function loadHead(showLoading: boolean, quiet = false): Promise<'done' | 'failed'> {
+  const hadMore = moreState.value // 静かな読み直しが失敗したら、続きの状態（「続きを読めませんでした」）を元に戻す（再レビュー 2 回目の S-d）
   listGen++
   moreState.value = 'idle'
   firstAdded = -1
@@ -122,8 +123,21 @@ async function loadHead(showLoading: boolean, quiet = false): Promise<'done' | '
     const gone = r.error instanceof ApiError && r.error.status === 404
     // quiet：台帳の合図による静かな読み直し（docs/change-ledger.md の 5.2 節。2026-11-30、再レビュー 1 回目の M2・ユーザー決定 A）。
     // 読めなかったとき（404 以外）は、出している一覧を消さず、'failed' を返して 5 秒・10 秒でやり直させる
-    if (quiet && !gone && phase.value === 'ready') return 'failed'
+    if (quiet && !gone && phase.value === 'ready') {
+      if (hadMore === 'fail') moreState.value = 'fail'
+      return 'failed'
+    }
     phase.value = gone ? 'notfound' : 'error'
+    return 'done'
+  }
+  // 2xx でも一覧の形でない返事（items が配列でない）は、読めなかったのと同じ（よい一覧を黙って「まだいません」にしない。
+  // 2026-11-30、再レビュー 2 回目の推奨 3。マイ記録・コツの一覧は前から「読めない」で失敗にしている）
+  if (!Array.isArray(r.data?.items)) {
+    if (quiet && phase.value === 'ready') {
+      if (hadMore === 'fail') moreState.value = 'fail'
+      return 'failed'
+    }
+    phase.value = 'error'
     return 'done'
   }
   people.value = dedupe(readPeople(r.data?.items))
@@ -183,17 +197,22 @@ onBeforeUnmount(() => {
 // 変わったものの台帳の読み手（docs/change-ledger.md の 6 節。鍵はこの人）。この人のフォロワー・フォロー中が変わった（かもしれない）とき、
 // 先頭から読み直す（「先頭から読み直す」と同じ。読み進めた分は閉じる）。先頭からの読み込みは前の返事を追い越して捨てるので、
 // 読み込み中に合図が来ても読み直してよい（読み手はいつも表示中）。「読み込めませんでした」「見つかりません」の画面は読み直さない（5.2 節）
-const reader = useChangeReread({
+// 共通の部品（changeLedger.ts の useListReread）：印の控えを取って静かに読み、失敗なら 5 秒・10 秒でやり直す（M2・再レビュー 2 回目）。
+// 読み終えたら、行が消えて印が失われたときだけ見出しへ移す（focusAfter。押した操作の act と同じ行き先の決め方）
+useListReread({
   cs,
   keys: () => (target.value === null ? [] : screenKeys({ screen: 'followList', id: target.value })),
-  reread: async () => {
-    if (!alive || phase.value === 'error' || phase.value === 'notfound') return 'done'
-    // 静かに読む：失敗しても一覧を消さず、5 秒・10 秒でやり直す（M2）
-    return loadHead(false, true)
+  canReread: () => alive && phase.value !== 'error' && phase.value !== 'notfound',
+  scope: () => listEl.value?.parentElement ?? null,
+  reload: async (ticket) => {
+    const gen = opGen
+    const r = await loadHead(false, true)
+    if (gen !== opGen || !alive) return r
+    await nextTick()
+    focusAfter(ticket, focusTarget('head'))
+    return r
   },
 })
-reader.started()
-reader.loaded(true)
 
 const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOLLOWING_TITLE))
 </script>

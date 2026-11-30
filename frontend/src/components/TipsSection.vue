@@ -5,12 +5,12 @@
 // 返事が来たときの確かめ（C2）：まだこの画面か（alive）・同じ人か・同じ一覧か（listGen）・要求のあとに成功が確定したか（successSeq）。
 // この 4 つの確かめは src/tipsLoadGuard.ts の judgeReply だけが決める（2026-11-23 にユーザーが B で決定）。ここは理由ごとの動きだけを書く。
 // 部品は詳細の recipe.id ごとに作り直される（DetailView の :key）ので、別のレシピへ移る（A→B→A）と古い部品は外れ、alive が偽になる。
-import { nextTick, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
 import { useCookShare } from '../context'
 import { ApiError, SessionExpiredError } from '../session'
 import { focusAfter, takeFocusTicket, type FocusTicket } from '../focus'
 import { judgeExpiry, judgeReply, takeLoadTicket, type LoadNow, type LoadTicket } from '../tipsLoadGuard'
-import { useChangeReread, write } from '../changeLedger'
+import { useListReread, write } from '../changeLedger'
 import UserText from './UserText.vue'
 import { RouterLink } from 'vue-router'
 import {
@@ -93,8 +93,23 @@ const rows = ref<Row[]>([])
 const nextBefore = ref<string | null>(null)
 const moreLoading = ref(false)
 const moreFailed = ref(false)
-/** 欄の中の失敗の帯（role="alert"）。なるほど・消すの失敗だけ。次の操作を始めたら消す */
-const alertText = ref('')
+/** 欄の中の失敗の帯（role="alert"）の文。なるほど・消すの失敗だけ。次の操作を始めたら消す */
+const alertRaw = ref('')
+/** 一言を出した行のコツの番号（null＝行に結びつかない一言） */
+const alertTip = ref<number | null>(null)
+/**
+ * 見せる一言：結びついた行が一覧にある間だけ出す（マイ記録の一言が行の中にあって、行がなければ見えないのと同じ形）。
+ * 行がないのに「付けられたか分かりません（もう一度押せます）」が見えると、言葉が事実と食いちがう。読み直しが返事より先でもあとでも、
+ * 行が消えた所の扱いがそろう（消す所を 1 つずつ書かない。2026-11-30、再レビュー 2 回目の推奨 2）
+ */
+// 一覧が読めていない（読み込み中・読み込めませんでした）ときは、行の有無が分からないので隠さない（設計書の 2.1 節の表：読み直しが失敗しても一言は残す）
+const alertText = computed(() =>
+  alertTip.value !== null && phase.value === 'ready' && !rows.value.some((r) => r.id === alertTip.value) ? '' : alertRaw.value,
+)
+const setAlert = (text: string, tipId: number | null) => {
+  alertRaw.value = text
+  alertTip.value = text === '' ? null : tipId
+}
 
 const sectionEl = ref<HTMLElement | null>(null)
 const headingEl = ref<HTMLElement | null>(null)
@@ -178,6 +193,7 @@ async function loadHead(opts: { ticket?: FocusTicket; focusTo?: () => HTMLElemen
   // 読めなかったとき（500・通信切れ・読めない返事）は、出している一覧を消さず「読み込めませんでした」にもせず、'failed' を返して 5 秒・10 秒でやり直させる。
   // 札切れ・レシピがない（404）は静かでも今までどおり
   let result: 'done' | 'failed' = 'done'
+  const hadMoreFailed = moreFailed.value // 静かな読み直しが失敗したら、「続きを読めませんでした」の一言を元に戻す（黙って消さない。再レビュー 2 回目の S-d）
   const gen = ++listGen
   const myHead = ++latestHead
   listUser = me()
@@ -208,6 +224,7 @@ async function loadHead(opts: { ticket?: FocusTicket; focusTo?: () => HTMLElemen
       const gone = e instanceof ApiError && e.status === 404
       if (opts.quiet && !expired && !gone && phase.value === 'ready') {
         result = 'failed' // 静かな読み直しの失敗：いまの一覧のまま（やり直しは台帳の読み手がする）
+        moreFailed.value = hadMoreFailed
       } else {
         rows.value = []
         nextBefore.value = null
@@ -218,12 +235,13 @@ async function loadHead(opts: { ticket?: FocusTicket; focusTo?: () => HTMLElemen
   } finally {
     // 読んでいる間の印は、いちばん新しい先頭からの読み込みの終わりに必ず戻す（任意 2：欄の置きかえで世代が進んでも、戻し忘れない）
     if (myHead === latestHead) headLoading.value = false
-    if (alive && gen === listGen) {
-      if (after === 'expired') listUser = me()
-      // 人が変わった・読み直し直し：押した時点の印の控え（opts.ticket）も渡す（「もう一度読む」は読み込み中に消えるので、印を先頭へ落とさない。推奨 4）
-      else if (me() !== listUser) void loadHead(opts)
-      else if (after === 'redo') void loadHead(opts)
-    }
+  }
+  // 人が変わった・読み直し直し：もう一度読み、その結果をそのまま返す（捨てると、静かな読み直し直しの失敗でやり直しをしない。
+  // 2026-11-30、再レビュー 2 回目の必須 1。src/load-head-static.test.ts が、読み込みの中の `void loadHead(` を止める）。
+  // 押した時点の印の控え（opts.ticket）も渡す（「もう一度読む」は読み込み中に消えるので、印を先頭へ落とさない。推奨 4）
+  if (alive && gen === listGen) {
+    if (after === 'expired') listUser = me()
+    else if (me() !== listUser || after === 'redo') return loadHead(opts)
   }
   if (!alive || gen !== listGen) return result
   await nextTick()
@@ -254,17 +272,14 @@ watch(me, (id) => {
 // 先頭からの読み込み（loadHead）は、前の読み込みの返事を追い越して捨てるので、読み込み中に合図が来ても、すぐ読み直してよい（読み手はいつも表示中）。
 // ただし「読み込めませんでした」「レシピがない」の欄は、合図で読み直さない（5.2 節の表：読み込めない画面は「もう一度読む」で読み直す。
 // 札切れのあとに読み直しを繰り返さない＝2026-11-23 のユーザー決定 A とも同じ）
-const reader = useChangeReread({
+// 共通の部品（changeLedger.ts の useListReread）：印の控えを取って静かに読み、失敗なら 5 秒・10 秒でやり直す（M2・再レビュー 2 回目）
+const reader = useListReread({
   cs,
   keys: () => [`tips:${rid}`],
-  reread: async () => {
-    if (!alive || phase.value === 'error' || phase.value === 'recipeGone') return 'done'
-    // 静かに読む：失敗しても一覧を消さず、5 秒・10 秒でやり直す（M2）
-    return loadHead({ quiet: true })
-  },
+  canReread: () => alive && phase.value !== 'error' && phase.value !== 'recipeGone',
+  scope: () => sectionEl.value,
+  reload: (ticket) => loadHead({ quiet: true, ticket }),
 })
-reader.started()
-reader.loaded(true)
 
 const retryBtn = () => sectionEl.value?.querySelector<HTMLElement>('[data-retry]') ?? null
 function retryHead() {
@@ -375,7 +390,7 @@ async function toggleThanks(row: Row) {
   const putting = !row.thankedByMe
   const tipId = row.id
   const ticket = takeFocusTicket()
-  alertText.value = ''
+  setAlert('', null)
   const mark: Sending = { putting, userId }
   thanksSending.set(tipId, mark)
   const loadTicket = takeLoadTicket('action', loadNow())
@@ -448,7 +463,7 @@ async function thanksFailed(e: unknown, c: { putting: boolean; tipId: number; ti
         return
       }
       if (judgeReply(judgeTicket, loadNow()) === 'left') left('unsure')
-      else alertText.value = thanksUnsure(c.putting) // 同じ人が残る：判定できなかった＝なるほどの結果が分からない（押し直せる）
+      else setAlert(thanksUnsure(c.putting), c.tipId) // 同じ人が残る：判定できなかった＝なるほどの結果が分からない（押し直せる）
       return
     }
     const jv = judgeReply(judgeTicket, loadNow())
@@ -477,9 +492,9 @@ async function thanksFailed(e: unknown, c: { putting: boolean; tipId: number; ti
       await nextTick()
       focusAfter(c.ticket, rowEl(c.tipId))
     } else if (verdict === 'unknown') {
-      alertText.value = THANKS_CHECK_FAIL // 読み直しも失敗した
+      setAlert(THANKS_CHECK_FAIL, c.tipId) // 読み直しも失敗した
     } else {
-      alertText.value = thanksUnsure(c.putting) // 読み直したらコツがあった（404 と食いちがう）：分からないとして、押し直せるようにする
+      setAlert(thanksUnsure(c.putting), c.tipId) // 読み直したらコツがあった（404 と食いちがう）：分からないとして、押し直せるようにする
     }
     return
   }
@@ -488,7 +503,7 @@ async function thanksFailed(e: unknown, c: { putting: boolean; tipId: number; ti
     left('unsure')
     return
   }
-  alertText.value = thanksUnsure(c.putting)
+  setAlert(thanksUnsure(c.putting), c.tipId)
 }
 
 // ---------------------------------------------------------------- 自分のコツを消す（DELETE /api/cooks/{cookId}/tip。確認の質問はしない）
@@ -502,7 +517,7 @@ async function removeTip(row: Row) {
   const tipId = row.id
   const cookId = row.cookId
   const ticket = takeFocusTicket()
-  alertText.value = ''
+  setAlert('', null)
   const mark = { userId }
   deletingIds.set(tipId, mark)
   /**
@@ -547,7 +562,7 @@ async function removeTip(row: Row) {
       return
     }
     if (gone) await drop(TIP_ALREADY_GONE, 'notice')
-    else alertText.value = TIP_DELETE_UNSURE // 行を残す（もう一度押せる）
+    else setAlert(TIP_DELETE_UNSURE, tipId) // 行を残す（もう一度押せる）
   } finally {
     if (toRaw(deletingIds.get(tipId)) === mark) deletingIds.delete(tipId)
   }

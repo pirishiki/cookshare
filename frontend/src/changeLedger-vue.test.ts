@@ -7,7 +7,7 @@ import { mount } from '@vue/test-utils'
 import { COOKSHARE, type CookShare } from './context'
 import { emptySignal } from './listSignal'
 import { ApiError, NetworkError, SessionExpiredError } from './session'
-import { CHANGE_LATER_MS, emitChange, emptyChanges, freshChanges, useChangeReread, write } from './changeLedger'
+import { CHANGE_LATER_MS, emitChange, emptyChanges, freshChanges, useChangeReread, useListReread, write } from './changeLedger'
 import { PHOTO_RETRY_WAITS_MS } from './photoRetry'
 
 function fakeCs() {
@@ -147,6 +147,64 @@ describe('write：返事の結果で合図を出し、返事・エラーはそ�
     resolve({ status: 204, data: null })
     await p
     expect(freshChanges(cs.changes, 0).items[0].owner).toBeNull()
+  })
+})
+
+describe('useListReread：先頭から読み直す一覧の画面の共通の部品（再レビュー 2 回目）', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+  function setup(results: ('done' | 'failed')[], can = () => true) {
+    const { cs } = fakeCs()
+    const tickets: unknown[] = []
+    let api!: ReturnType<typeof useListReread>
+    const C = defineComponent({
+      setup() {
+        api = useListReread({
+          cs,
+          keys: () => ['mine:wants'],
+          canReread: can,
+          scope: () => null,
+          reload: async (ticket) => {
+            tickets.push(ticket)
+            return results.shift() ?? 'done'
+          },
+        })
+        return () => h('div')
+      },
+    })
+    mount(C, { global: { provide: { [COOKSHARE as symbol]: cs } } })
+    return { cs, tickets, api: () => api }
+  }
+  it('すぐ表示中：合図で 1 回 reload し、印の控え（had・seq）を渡す', async () => {
+    const { cs, tickets } = setup([])
+    emitChange(cs, ['mine:wants'], 'changed')
+    await nextTick()
+    expect(tickets).toHaveLength(1)
+    expect(tickets[0]).toEqual(expect.objectContaining({ had: expect.any(Boolean), seq: expect.any(Number) }))
+  })
+  it("reload が 'failed'（追い越されたあとの読み直し直しの失敗もふくむ）なら、5 秒・10 秒でやり直す", async () => {
+    const { cs, tickets } = setup(['failed', 'failed', 'done'])
+    emitChange(cs, ['mine:wants'], 'changed')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(tickets).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(PHOTO_RETRY_WAITS_MS[0])
+    expect(tickets).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(PHOTO_RETRY_WAITS_MS[1])
+    expect(tickets).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(tickets).toHaveLength(3)
+  })
+  it('canReread が偽（読み込めない・未表示・ログアウト中）なら reload しない', async () => {
+    const { cs, tickets } = setup([], () => false)
+    emitChange(cs, ['mine:wants'], 'changed')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(tickets).toEqual([])
+  })
+  it('鍵が重ならなければ reload しない', async () => {
+    const { cs, tickets } = setup([])
+    emitChange(cs, ['mine:stories'], 'changed')
+    await nextTick()
+    expect(tickets).toEqual([])
   })
 })
 

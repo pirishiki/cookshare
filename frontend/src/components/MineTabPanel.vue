@@ -12,7 +12,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useCookShare } from '../context'
-import { useChangeReread, write } from '../changeLedger'
+import { useListReread, write } from '../changeLedger'
 import { ApiError, SessionExpiredError } from '../session'
 import { isLimitError } from '../saveError'
 import { focusAfter, focusLost, focusQuietly, takeFocusTicket, type FocusTicket } from '../focus'
@@ -320,6 +320,7 @@ async function loadHead(focusTicket?: FocusTicket, quiet = false): Promise<'done
   // 読めなかったとき（500・通信切れ・読めない返事）は、出している一覧を消さず「読み込めませんでした」にもせず、'failed' を返して 5 秒・10 秒でやり直させる。
   // 札切れは静かでも今までどおり（ログインが要る画面なので、ログイン画面へ）
   let result: 'done' | 'failed' = 'done'
+  const hadMoreFailed = moreFailed.value // 静かな読み直しが失敗したら、「続きを読めませんでした」の一言を元に戻す（黙って消さない。再レビュー 2 回目の S-d）
   const gen = ++listGen
   const myHead = ++latestHead
   listUser = me()
@@ -350,6 +351,7 @@ async function loadHead(focusTicket?: FocusTicket, quiet = false): Promise<'done
       if (expired) after = 'expired'
       if (quiet && !expired && phase.value === 'ready') {
         result = 'failed' // 静かな読み直しの失敗：いまの一覧のまま（やり直しは台帳の読み手がする）
+        moreFailed.value = hadMoreFailed
       } else {
         rows.value = [] // 読めなかった一覧を、古いまま出し続けない（古い並びを新しいと誤解させない）
         nextBefore.value = null
@@ -360,10 +362,12 @@ async function loadHead(focusTicket?: FocusTicket, quiet = false): Promise<'done
   } finally {
     // 読んでいる間の印は、いちばん新しい先頭からの読み込みの終わりに必ず戻す（世代が人の変化で進んでも、戻し忘れない）
     if (myHead === latestHead) headLoading.value = false
-    if (alive && gen === listGen) {
-      if (after === 'expired') void cs.goLogin() // 戻る先は、いまの /me?tab=…（goLogin が fullPath を使う）
-      else if (after === 'redo') void loadHead(focusTicket, quiet)
-    }
+  }
+  if (alive && gen === listGen) {
+    if (after === 'expired') void cs.goLogin() // 戻る先は、いまの /me?tab=…（goLogin が fullPath を使う）
+    // 読み直し直し：もう一度読み、その結果をそのまま返す（捨てると、静かな読み直し直しの失敗でやり直しをしない。
+    // 2026-11-30、再レビュー 2 回目の必須 1。src/load-head-static.test.ts が、読み込みの中の `void loadHead(` を止める）
+    else if (after === 'redo') return loadHead(focusTicket, quiet)
   }
   if (focusTicket && alive && gen === listGen) await settleFocus(focusTicket)
   return result
@@ -394,19 +398,16 @@ watch(() => props.active, (a) => a && start(), { immediate: true })
  * 読み込み中に合図が来ても読み直す（loadHead が世代を進めるので、前の読み込みの返事は捨てられる＝読み手はいつも表示中）。
  * まだ見せていないタブは、見せたときに読むので何もしない。読み込めなかった一覧は「もう一度読み込む」で読み直す（5.2 節）
  */
-const reader = useChangeReread({
+// 共通の部品（changeLedger.ts の useListReread）：印の控えを取って静かに読み、失敗なら 5 秒・10 秒でやり直す（M2・再レビュー 2 回目）。
+// ログアウトしただけなら読み直さない（ログインが要る画面なので、ヘッダーが一覧へ移す。読み直すと、ログアウトの窓で
+// 「もう一度ログインしてください」とログイン画面へ動いてしまう。前の合図は人ごとだったので、ログアウト中は出なかった）
+const reader = useListReread({
   cs,
   keys: () => [`mine:${tab}`],
-  reread: async () => {
-    // ログアウトしただけなら読み直さない（ログインが要る画面なので、ヘッダーが一覧へ移す。読み直すと、ログアウトの窓で
-    // 「もう一度ログインしてください」とログイン画面へ動いてしまう。前の合図は人ごとだったので、ログアウト中は出なかった）
-    if (!alive || !started.value || phase.value === 'error' || me() === null) return 'done'
-    // 静かに読む：失敗しても一覧を消さず、5 秒・10 秒でやり直す（M2）。読み込み中なら、この読み込みが前の返事を捨てる
-    return loadHead(undefined, true)
-  },
+  canReread: () => alive && started.value && phase.value !== 'error' && me() !== null,
+  scope: () => rootEl.value,
+  reload: (ticket) => loadHead(ticket, true),
 })
-reader.started()
-reader.loaded(true)
 
 /**
  * 人が変わった（ログアウト・別の人のログイン）：前の人の行・一言・送っている印を、いまの人の画面に出さない。

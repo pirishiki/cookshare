@@ -449,9 +449,12 @@ async function assertCell(c: Cell) {
       }
       break
     case 'unsure':
-      expect(alertText(ctx)).toContain(thanksUnsure(putting))
-      if (goneAtReread) expect(tipRow(ctx, tip.tipId), '読み直した一覧に、消えていたコツの行はない').toBeNull()
-      else {
+      if (goneAtReread) {
+        expect(tipRow(ctx, tip.tipId), '読み直した一覧に、消えていたコツの行はない').toBeNull()
+        // 押し直す行がないので「もう一度押せます」を出さない（読み直しの前後どちらでも。screen-design-stage3.md の 2.1 節の表）
+        expect(alertText(ctx), '行のない一言を出さない').toBe('')
+      } else {
+        expect(alertText(ctx)).toContain(thanksUnsure(putting))
         expect(isPressed(ctx, tip.tipId), '押す前の状態に戻す').toBe(before.pressed)
         expect(thanksCountOf(ctx, tip.tipId), '押す前の数に戻す').toBe(before.count)
         expect(isDisabled(needThanksBtn(ctx, tip.tipId)), 'もう一度押せる').toBe(false)
