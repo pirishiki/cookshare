@@ -40,17 +40,22 @@ describe('表 1：返事の計画', () => {
   })
 })
 
-// 表 2（タブが隠れた・閉じる）：預ける人がいる 2 × 入力欄が出ている 2 × 別の人がログイン中 2 × 送っている 2 × もう預けている 2 × 入力が変えていない形 2 ＝ 64 マス
+// 表 2（タブが隠れた・閉じる）：預ける人がいる 2 × 入力欄が出ている 2 × 別の人がログイン中 2 × 送っている 2 × もう預けている 2 × 入力が変えていない形 2 ×
+//   札を別の画面が使い終えたか 3（まだ・同じ中身・直してある。2026-12-01、S3）＝ 192 マス
 const B = [true, false]
-const hideCells = B.flatMap((owned) => B.flatMap((ready) => B.flatMap((otherUser) => B.flatMap((sending) => B.flatMap((held) => B.map((unchanged) => ({ owned, ready, otherUser, sending, held, unchanged })))))))
+const USED = ['no', 'same', 'changed'] as const
+const hideCells = B.flatMap((owned) => B.flatMap((ready) => B.flatMap((otherUser) => B.flatMap((sending) => B.flatMap((held) => B.flatMap((unchanged) => USED.map((used) => ({ owned, ready, otherUser, sending, held, unchanged, used }))))))))
 describe('表 2：タブが隠れた・閉じるときの計画', () => {
-  it('マスは 2 の 6 乗 ＝ 64（ちょうど）', () => expect(hideCells).toHaveLength(64))
+  it('マスは 2 の 6 乗 × 3 ＝ 192（ちょうど）', () => expect(hideCells).toHaveLength(192))
   it.each(hideCells.map((c) => [JSON.stringify(c), c] as const))('%s', (_n, c) => {
     const p = planPostHide(c)
     // 触らない：預ける人がいない・入力欄が出ていない・別の人がログインしている（その人の画面に前の人の入力を預けない）
     if (!c.owned || !c.ready || c.otherUser) return expect(p).toBe('none')
     // 送っている間は、送った札・送った中身で預ける（いまの入力ではない）
     if (c.sending) return expect(p).toBe('whileSending')
+    // 札を別の画面が使い終えた：送った中身のままなら書き戻さない（投稿済みを「戻しました」で出さない）。直してあれば送ったものとして書く
+    if (c.used === 'same') return expect(p).toBe('none')
+    if (c.used === 'changed') return expect(p).toBe('write')
     // 預けていない：入力があるときだけ、送っていない書きかけとして預ける
     if (!c.held) return expect(p).toBe(c.unchanged ? 'none' : 'writeUnsent')
     // 預けている：いまの入力で書き直す（変えていない形に戻していても、隠れる時点の中身を残す）
@@ -58,14 +63,16 @@ describe('表 2：タブが隠れた・閉じるときの計画', () => {
   })
 })
 
-// 表 3（預けているあいだに入力を直した）：預けている 2 × 送っている 2 × 送ったことのある札 2 × 変えていない形 2 ＝ 16 マス
-const editCells = B.flatMap((held) => B.flatMap((sending) => B.flatMap((heldSent) => B.map((unchanged) => ({ held, sending, heldSent, unchanged })))))
+// 表 3（預けているあいだに入力を直した）：預けている 2 × 送っている 2 × 送ったことのある札 2 × 変えていない形 2 × 札を使い終えたか 3（S3）＝ 48 マス
+const editCells = B.flatMap((held) => B.flatMap((sending) => B.flatMap((heldSent) => B.flatMap((unchanged) => USED.map((used) => ({ held, sending, heldSent, unchanged, used }))))))
 describe('表 3：入力を直したときの計画', () => {
-  it('マスは 2 の 4 乗 ＝ 16（ちょうど）', () => expect(editCells).toHaveLength(16))
+  it('マスは 2 の 4 乗 × 3 ＝ 48（ちょうど）', () => expect(editCells).toHaveLength(48))
   it.each(editCells.map((c) => [JSON.stringify(c), c] as const))('%s', (_n, c) => {
     const p = planPostEdit(c)
     // 預けていない・送っている（返事の後始末に任せる）：何もしない
     if (!c.held || c.sending) return expect(p).toBe('none')
+    // 札を別の画面が使い終えた：送った中身のままなら書き戻さない・直してあれば書く（S3）
+    if (c.used !== 'no') return expect(p).toBe(c.used === 'same' ? 'none' : 'write')
     // 送っていない書きかけを、変えていない形に戻した：外す（送ったことのある預かりは、札を持つので残して書き直す）
     expect(p).toBe(!c.heldSent && c.unchanged ? 'drop' : 'write')
   })

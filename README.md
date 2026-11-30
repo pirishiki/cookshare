@@ -182,7 +182,7 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 | [docs/requirements.md](docs/requirements.md) | 要件定義書（目的・核になる機能・ボタン・守る決まり・後回し・技術の候補・未決） |
 | [docs/scenarios-minimum.md](docs/scenarios-minimum.md) | 場面の一覧：動く最小の形（登録・ログイン・レシピの投稿・一覧と詳細）と、画面の場面 F1〜F38。テストの観点（ユーザーと合わせて決めた）。テストの種類の表つき |
 | [docs/scenarios-logging.md](docs/scenarios-logging.md) | 場面の一覧：構造化ログ。アクセスログ・リクエスト id・ログに出してはいけないもの・書き出し後の panic・強制停止 |
-| [docs/scenarios-uncertain-failure.md](docs/scenarios-uncertain-failure.md) | 場面の一覧：結果が分からない失敗（通信切れ・時間切れ・5xx）のあとの扱い。入力と番号札の預かり・登録後の自動ログイン・編集の預かり・離れる確認・タブが隠れたとき・閉じるときの書きかけの預かり（U18〜U21） |
+| [docs/scenarios-uncertain-failure.md](docs/scenarios-uncertain-failure.md) | 場面の一覧：結果が分からない失敗（通信切れ・時間切れ・5xx）のあとの扱い。入力と番号札の預かり・登録後の自動ログイン・編集の預かり・離れる確認・タブが隠れたとき・閉じるときの書きかけの預かり（U18〜U22） |
 | [docs/scenarios-edit-delete.md](docs/scenarios-edit-delete.md) | 場面の一覧：レシピの編集・削除・並びかえ。同時編集（409）・削除済み・2 回押しなど。画面で確かめることも書く |
 | [docs/scenarios-web.md](docs/scenarios-web.md) | 場面の一覧：サーバーが画面のファイルを配る（`go:embed`・キャッシュ・履歴モード）、`/api/healthz`、ビルドと起動 |
 | [docs/scenarios-restore.md](docs/scenarios-restore.md) | 場面の一覧：バックアップを取る・戻す script。印・「ない」と「読めない」の区別・壊れた DB を上げない・途中で止まる・2 回動く・古い EC2 が S3 を上書きしない仕組み |

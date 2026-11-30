@@ -23,7 +23,7 @@ import { emptyForm, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
 import { DELETED_NOTICE, DIFFERENT_BLOCKED, DIFFERENT_LEFT, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
 import type { FormBanner } from '../saveError'
-import { planPostDraft, planPostEdit, planPostHide, planPostLogin, planPostLoginStayed, planPostParent, planPostPending, planPostReply, planPostSync, postFailureOf } from '../postPlan'
+import { planPostDraft, planPostEdit, planPostHide, planPostLogin, planPostLoginStayed, planPostParent, planPostPending, planPostReply, planPostSync, postFailureOf, type PostKeyUsed } from '../postPlan'
 import { useLeaveGuard } from '../leaveGuard'
 import { focusAfter, moveFocusToSubmit, takeFocusTicket } from '../focus'
 import type { FocusTicket } from '../focus'
@@ -339,6 +339,16 @@ function noteSent(k: string) {
  * 入力があるとき（変えていない形でない）か、もう預けているときだけ。別の人がログインしているときは触らない。
  * 送っている間は、その送信の後始末に任せる
  */
+/**
+ * この画面の札を、別の画面がもう使い終えたか（送っている間に離れた古い画面の 2xx。S3）。使い終えていれば、その札はサーバーに届いているので、
+ * 預けるなら送ったものとして書く（heldSent を真にする）
+ */
+function keyUsed(): PostKeyUsed {
+  const fp = cs.pendingPost.usedAs(key)
+  if (fp === null) return 'no'
+  heldSent = true
+  return fp === formFingerprint(plainForm(form)) ? 'same' : 'changed'
+}
 function stashOnHide() {
   // どうするかは planPostHide（postPlan.ts）が決める
   const now = cs.session.state.user?.id ?? null
@@ -349,6 +359,7 @@ function stashOnHide() {
     sending: sending.value,
     held: heldSince !== null,
     unchanged: formFingerprint(plainForm(form)) === baseline,
+    used: sending.value ? 'no' : keyUsed(),
   })
   if (plan === 'none') return
   if (plan === 'whileSending') return stashWhileSending()
@@ -440,7 +451,8 @@ watch(
   form,
   () => {
     // どうするかは planPostEdit（postPlan.ts）が決める（送っていない書きかけを変えていない形に戻したら外す。2.4 節）
-    const plan = planPostEdit({ held: heldSince !== null, sending: sending.value, heldSent, unchanged: formFingerprint(plainForm(form)) === baseline })
+    const used = heldSince !== null && !sending.value ? keyUsed() : 'no'
+    const plan = planPostEdit({ held: heldSince !== null, sending: sending.value, heldSent, unchanged: formFingerprint(plainForm(form)) === baseline, used })
     if (plan === 'drop') dropPending(key)
     else if (plan === 'write') writePending(key)
   },
@@ -880,6 +892,8 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
     const plan = planPostReply({ outcome: differs ? 'okDiffers' : 'ok', alive, canHandOff: differs && canHandOff(saved, sentForm), pendingExists: cs.pendingPost.has(sentKey), hiddenOnly: flight.wrote && flight.pre === null })
     // 2xx が届いた：この札はサーバーに届いている。送っていない書きかけの預かりなら、送ったものにする（2.4 節）
     if (plan.noteSent) noteSent(sentKey)
+    // 札を使い終えた：同じ札の預かりを戻して開いているほかの画面が、投稿済みの入力を書き戻さないように覚える（メモリだけ。S3）
+    cs.pendingPost.markUsed(sentKey, formFingerprint(sentForm))
     // 前の送信がすでに保存されていて、中身が送った入力とちがう（U3）：直した入力は、そのレシピの編集の預かりに引き継ぐ（黙って捨てない）
     if (plan.handOff) handOffAlreadySaved(saved, sentForm)
     // 中身がちがうのに引き継げない（そのレシピに前の編集の預かりがある）：編集の預かりは上書きせず、この入力は投稿の預かり（同じ番号札）に残す

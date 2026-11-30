@@ -141,6 +141,63 @@ describe('1c: 編集の預かりの後始末（2026-11-30、4-1 の C-F6c。変�
   })
 })
 
+describe('1f: 送っている間に離れ、新しく開いた投稿画面が同じ札の預かりを戻したあと、前の送信が成功した（2026-12-01、C-F6 のレビューの S3・ユーザー決定 A）', () => {
+  async function scene() {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx) // 1 回目は届かない（送ったことのある預かりに残る）
+    const gate = api.hold(isPost)
+    await ctx.press('投稿する')
+    expect(await goTo(ctx, '/')).toBe(KEPT_CONFIRM)
+    await goTo(ctx, '/recipes/new')
+    expect(ctx.has(RESTORED), '前提：新しい画面が同じ札の預かりを戻した').toBe(true)
+    gate.release() // 前の画面の送信が成功：その札の預かりを外す（新しい画面は入力を変えていない）
+    await settle(8)
+    expect(api.recipes, '前提：保存できた').toHaveLength(1)
+    expect(ctx.sessionStorage.holds('卵焼き'), '前提：成功した札の預かりは外した').toBe(false)
+    return { api, ctx }
+  }
+  it('新しい画面を隠しても、投稿済みの入力を預かりに書き戻さない（開き直して「戻しました」で出さない）', async () => {
+    const { ctx } = await scene()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle(2)
+    Reflect.deleteProperty(document, 'visibilityState')
+    expect(ctx.sessionStorage.holds('卵焼き'), '投稿済みの入力を書き戻さない').toBe(false)
+  })
+  it('新しい画面で入力を直したら、送ったことのある預かりとして書く（同じ札で送ると、保存済みと中身がちがう＝編集に引き継ぐ道になる）', async () => {
+    const { ctx } = await scene()
+    setValue(ctx.field('タイトル'), '卵焼き（あとで直した）')
+    await settle(2)
+    const list = JSON.parse(ctx.sessionStorage.getItem('cookshare.pendingPost') ?? '[]')
+    const p = list.find((e: any) => e?.form?.title === '卵焼き（あとで直した）')
+    expect(p, '直した入力は預かる（黙って消さない）').toBeTruthy()
+    expect(p.sent, '送ったことのある札として（送っていない書きかけにしない）').not.toBe(false)
+  })
+  it('新しい画面が戻したのが送っていない書きかけ（隠れて預けたもの）でも、札を使い終えたあとに直した入力は、送ったことのある札として書く', async () => {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle(2)
+    Reflect.deleteProperty(document, 'visibilityState')
+    const gate = api.hold(isPost)
+    await ctx.press('投稿する')
+    expect(await goTo(ctx, '/')).toBe(KEPT_CONFIRM)
+    await goTo(ctx, '/recipes/new')
+    expect(ctx.has(RESTORED), '前提：送っていない書きかけを戻した').toBe(true)
+    gate.release()
+    await settle(8)
+    expect(api.recipes, '前提：保存できた').toHaveLength(1)
+    setValue(ctx.field('タイトル'), '卵焼き（あとで直した）')
+    await settle(2)
+    const list = JSON.parse(ctx.sessionStorage.getItem('cookshare.pendingPost') ?? '[]')
+    const p = list.find((e: any) => e?.form?.title === '卵焼き（あとで直した）')
+    expect(p, '直した入力は預かる').toBeTruthy()
+    expect(p.sent, 'その札はサーバーに届いているので、送ったことのある札として（期限を当てる）').not.toBe(false)
+  })
+})
+
 describe('1e: 編集の ① の後始末（2026-12-01、C-F6 のレビューの推奨 R2。planEditLoginStayed・planEditRepost）', () => {
   it('札切れでログイン画面へ移ろうとして移れなかった：このとき預けた ① を外す（入力は画面に残っている）', async () => {
     const { api, ctx } = await openEdit()

@@ -204,6 +204,12 @@ export function createPendingPostStore(storage: Storage, slot: string = PENDING_
   const box = createSlot(storage, slot)
   // この画面で、読めない 1 件を見つけて捨てたか（全体が壊れていたときの印とは別に数える）
   let droppedUnreadable = false
+  /**
+   * 使い終えた番号札（2xx が届いた）→ 送った中身の指紋。この画面のメモリだけ（預かりではない）。
+   * 送っている間に離れ、新しく開いた投稿画面が同じ札の預かりを戻していたとき、その画面が投稿済みの入力を
+   * 「送っていない書きかけ」として書き戻さないために使う（2026-12-01、C-F6 のレビューの S3・ユーザー決定 A）
+   */
+  const used = new Map<string, string>()
 
   /** 一覧を読む。全体が壊れていたら捨てて空にし、印をつける。1 件ずつの形は、ここでは確かめない（並びと数を保つため） */
   function readAll(): unknown[] {
@@ -319,6 +325,12 @@ export function createPendingPostStore(storage: Storage, slot: string = PENDING_
       droppedUnreadable = false
       return b
     },
+    /** その札で 2xx が届いた（送った中身の指紋を覚える。メモリだけ） */
+    markUsed(key: string, fingerprint: string) {
+      used.set(key, fingerprint)
+    },
+    /** その札を使い終えていれば、送った中身の指紋。まだなら null */
+    usedAs: (key: string): string | null => used.get(key) ?? null,
   }
 }
 export type PendingPostStore = ReturnType<typeof createPendingPostStore>

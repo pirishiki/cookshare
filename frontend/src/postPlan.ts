@@ -77,7 +77,12 @@ export function planPostReply(s: PostReplyNow): PostReplyPlan {
  * タブが隠れた（visibilitychange の hidden）・閉じる（pagehide）ときの状態。owned＝この画面に預ける人がいる（ログインして開いた）。
  * ready＝入力欄が出ている。otherUser＝別の人がログインしている。sending＝送っている。held＝もう預けている。unchanged＝入力が変えていない形
  */
-export type PostHideNow = { owned: boolean; ready: boolean; otherUser: boolean; sending: boolean; held: boolean; unchanged: boolean }
+/**
+ * used：この画面の札を、別の画面（送っている間に離れた古い画面）がもう使い終えたか。no＝まだ／same＝使い終えて、いまの入力は送った中身と同じ／
+ * changed＝使い終えて、いまの入力は直してある（2026-12-01、C-F6 のレビューの S3・ユーザー決定 A）
+ */
+export type PostKeyUsed = 'no' | 'same' | 'changed'
+export type PostHideNow = { owned: boolean; ready: boolean; otherUser: boolean; sending: boolean; held: boolean; unchanged: boolean; used: PostKeyUsed }
 /**
  * none＝何もしない／whileSending＝送った札・送った中身で、届いたかもしれない預かりを書く（送っている間の後始末に任せる前に。2.4 節）／
  * writeUnsent＝送っていない書きかけとして新しく預ける／write＝いまの預かりを、いまの入力で書き直す
@@ -87,17 +92,24 @@ export function planPostHide(s: PostHideNow): PostHidePlan {
   // 別の人がログインしている・入力欄が出ていない：触らない
   if (!s.owned || !s.ready || s.otherUser) return 'none'
   if (s.sending) return 'whileSending'
+  // 札を使い終えていて、入力が送った中身のまま：投稿済みの入力を預かりに書き戻さない（開き直して「戻しました」で出さない）。
+  // 直してあれば、送ったことのある札の預かりとして書く（同じ札で送ると、保存済みと中身がちがう＝編集に引き継ぐ道）
+  if (s.used === 'same') return 'none'
+  if (s.used === 'changed') return 'write'
   // まだ預けていない：入力があるときだけ、送っていない書きかけとして預ける（中身のない預かりを作らない）
   if (!s.held) return s.unchanged ? 'none' : 'writeUnsent'
   return 'write'
 }
 
 /** 預けているあいだに入力を直したときの状態。heldSent＝いまの預かりが、送ったことのある札のもの */
-export type PostEditNow = { held: boolean; sending: boolean; heldSent: boolean; unchanged: boolean }
+export type PostEditNow = { held: boolean; sending: boolean; heldSent: boolean; unchanged: boolean; used: PostKeyUsed }
 /** none＝何もしない（送っている間は返事の後始末に任せる）／drop＝預かりを外す／write＝預かりも直す */
 export type PostEditPlan = 'none' | 'drop' | 'write'
 export function planPostEdit(s: PostEditNow): PostEditPlan {
   if (!s.held || s.sending) return 'none'
+  // 札を使い終えていて、入力が送った中身のまま：書き戻さない（S3）。直してあれば書く（画面は、使い終えた札を送ったものとして書く）
+  if (s.used === 'same') return 'none'
+  if (s.used === 'changed') return 'write'
   // 送っていない書きかけのまま、入力を変えていない形に戻した：中身のない預かりを残さない（送ったことのある預かりは札を持つので残す）
   if (!s.heldSent && s.unchanged) return 'drop'
   return 'write'
