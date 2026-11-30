@@ -191,6 +191,9 @@ let inFlight: {
   sentBody: RecipeBody | null
   heldVer: number
   wrote: boolean
+  /** 送った人・送った時点の U3 の引き継ぎの印（離れたあとの後始末で、この画面の値は別のレシピのものに変わることがある） */
+  owner: number | null
+  alreadySaved: boolean
 } | null = null
 function stashOnHide() {
   // どうするかは planEditHide（editPlan.ts）が決める
@@ -229,13 +232,19 @@ function stashWhileSending() {
   f.wrote = true
   if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
 }
-/** 送っている間に書いた預かりを、送る前に戻す（確かな失敗・札切れ：この送信はサーバーに記録されていない） */
-function undoSendingStash() {
+/**
+ * 送っている間に書いた預かりを、送る前に戻す（確かな失敗・札切れ：この送信はサーバーに記録されていない）。
+ * keepUnsent：送る前の預かりがなくても外さず、送った中身を付けない「送っていない書きかけ」として残す（離れた画面の入力の唯一の置き場。planEditReply の M1）
+ */
+function undoSendingStash(keepUnsent: boolean) {
   const f = inFlight
   if (!f || !f.wrote) return
   // 送る前の預かりは、置き場にあったままの形で戻す（形を整えて書き直さない）
   if (f.pre && typeof f.pre === 'object') cs.pendingEdit.save(f.pre as PendingEdit)
-  else cs.pendingEdit.remove(f.id)
+  else if (keepUnsent && f.owner !== null) {
+    const stored = cs.pendingEdit.save({ userId: f.owner, recipeId: f.id, version: f.version, savedAt: f.at, form: f.form, ...(f.alreadySaved ? { alreadySaved: true } : {}) })
+    if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
+  } else cs.pendingEdit.remove(f.id)
   if (f.id === recipeId) {
     heldSince = f.since
     heldSentBody = f.sentBody
@@ -538,7 +547,7 @@ async function markDeleted() {
 async function afterSaved(id: number, title: string, same: () => boolean, sentForm: RecipeForm) {
   // 一覧・詳細への合図は、台帳（write）が出す（docs/change-ledger.md の 3 節 editRecipe）
   // どうするかは planEditReply（editPlan.ts）が決める
-  const plan = planEditReply({ outcome: 'ok', alive: same(), pendingExists: cs.pendingEdit.get(id) !== null, owned: ownerId !== null })
+  const plan = planEditReply({ outcome: 'ok', alive: same(), pendingExists: cs.pendingEdit.get(id) !== null, owned: ownerId !== null, hiddenOnly: false })
   // 保存できた：このレシピの預かりは空にする（次に編集画面を開いたとき、前の入力が戻らない）
   if (plan.drop === 'key') dropPendingEdit(id)
   else if (plan.drop === 'ifUnchanged') {
@@ -602,6 +611,8 @@ async function save(fromPanel = false) {
     sentBody: heldSentBody,
     heldVer: heldVersion,
     wrote: false,
+    owner: ownerId,
+    alreadySaved: heldAlreadySaved,
   }
   inFlight = flight
   // 台帳の道（送った時点の家族の位置で決める。送っている間に別のレシピを開き直しても、送ったレシピの鍵で合図する）
@@ -634,9 +645,9 @@ async function save(fromPanel = false) {
           : e instanceof ApiError && e.status === 404
             ? 'gone'
             : 'refused'
-    const plan = planEditReply({ outcome, alive: same(), pendingExists: cs.pendingEdit.get(id) !== null, owned: (same() ? ownerId : sentOwner) !== null })
+    const plan = planEditReply({ outcome, alive: same(), pendingExists: cs.pendingEdit.get(id) !== null, owned: (same() ? ownerId : sentOwner) !== null, hiddenOnly: flight.wrote && flight.pre === null })
     // 確かな失敗・札切れ：送っている間に隠れて書いた預かりを、送る前の状態に戻す（この送信はサーバーに記録されていない。2.4 節）
-    if (plan.undoHide) undoSendingStash()
+    if (plan.undoHide) undoSendingStash(plan.keepUnsent)
     if (!same()) {
       // 送っている間に別の画面へ移った：通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い分ける。
       // 一覧・詳細の読み直しは台帳が頼む（済んでいたなら、直したタイトルが出る。時間切れなら 5 秒・15 秒にも）

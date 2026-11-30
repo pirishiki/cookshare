@@ -377,12 +377,18 @@ function stashWhileSending() {
   }
   if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
 }
-/** 送っている間に書いた預かりを、送る前の状態に戻す（確かな失敗・札切れ：この送信はサーバーに記録されていない） */
-function undoSendingStash() {
+/**
+ * 送っている間に書いた預かりを、送る前の状態に戻す（確かな失敗・札切れ：この送信はサーバーに記録されていない）。
+ * keepUnsent：送る前の預かりがなくても外さず、送った中身を「送っていない書きかけ」として残す（離れた画面の入力の唯一の置き場。planPostReply の M1）
+ */
+function undoSendingStash(keepUnsent: boolean) {
   const f = inFlight
   if (!f || !f.wrote) return
   if (f.pre) cs.pendingPost.upsert(f.pre)
-  else cs.pendingPost.remove(f.key)
+  else if (keepUnsent && ownerId !== null) {
+    const { stored } = cs.pendingPost.upsert({ userId: ownerId, idempotencyKey: f.key, savedAt: f.at, form: f.form, ...f.fields, sent: false })
+    if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
+  } else cs.pendingPost.remove(f.key)
   if (f.key === key) {
     heldSince = f.since
     heldSent = f.sent
@@ -865,7 +871,7 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
     // 200（同じ番号札の再送）・預かりを戻した画面では出さない（親が生きているうちに保存されたかもしれず、「書いている間に」が嘘になる）
     const deletedWhileWriting = sentParent !== null && res.status === 201 && saved.arrange?.parentDeleted === true && !restoredScreen
     // 預かりをどうするかは planPostReply（postPlan.ts）が決める。ここは計画を当てはめ、画面の一言・移動をするだけ
-    const plan = planPostReply({ outcome: differs ? 'okDiffers' : 'ok', alive, canHandOff: differs && canHandOff(saved, sentForm), pendingExists: cs.pendingPost.has(sentKey) })
+    const plan = planPostReply({ outcome: differs ? 'okDiffers' : 'ok', alive, canHandOff: differs && canHandOff(saved, sentForm), pendingExists: cs.pendingPost.has(sentKey), hiddenOnly: flight.wrote && flight.pre === null })
     // 2xx が届いた：この札はサーバーに届いている。送っていない書きかけの預かりなら、送ったものにする（2.4 節）
     if (plan.noteSent) noteSent(sentKey)
     // 前の送信がすでに保存されていて、中身が送った入力とちがう（U3）：直した入力は、そのレシピの編集の預かりに引き継ぐ（黙って捨てない）
@@ -922,11 +928,11 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
         : e instanceof ApiError && e.status === 404 && !revengeRefused && !parentMissing
           ? 'gone'
           : 'refused'
-    const plan = planPostReply({ outcome, alive, canHandOff: false, pendingExists: cs.pendingPost.has(sentKey) })
+    const plan = planPostReply({ outcome, alive, canHandOff: false, pendingExists: cs.pendingPost.has(sentKey), hiddenOnly: flight.wrote && flight.pre === null })
     // 結果が分からない：この札はサーバーに届いたかもしれない。送っていない書きかけの預かりなら、送ったものにする（期限は送った時刻から。2.4 節）
     if (plan.noteSent) noteSent(sentKey)
     // 確かな失敗・札切れ：送っている間に隠れて書いた預かりを、送る前の状態に戻す（この送信はサーバーに記録されていない。2.4 節）
-    if (plan.undoHide) undoSendingStash()
+    if (plan.undoHide) undoSendingStash(plan.keepUnsent)
     // 結果が分からない失敗：入力・番号札・預けた時刻（アレンジなら親の欄も）を預ける（再読み込み・開き直しのあとも同じ札で送れる）。
     // 離れていて、同じ札の預かりがもうあれば書きかえない（新しく開いた画面がそれを戻して直していたら、古い中身で上書きしない）
     if (plan.write) writePending(sentKey, sentFields)

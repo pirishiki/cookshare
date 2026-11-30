@@ -10,15 +10,17 @@
  */
 export type EditOutcome = 'ok' | 'uncertain' | 'expired' | 'forbidden' | 'gone' | 'refused'
 /** alive＝まだこの画面（同じ読み込み）にいる。pendingExists＝このレシピの編集の預かりが、もうある。owned＝送った人が分かる */
-export type EditReplyNow = { outcome: EditOutcome; alive: boolean; pendingExists: boolean; owned: boolean }
+/** hiddenOnly＝送っている間に隠れて預けていて、送る前の預かりはなかった（投稿の postPlan.ts と同じ） */
+export type EditReplyNow = { outcome: EditOutcome; alive: boolean; pendingExists: boolean; owned: boolean; hiddenOnly: boolean }
 /**
- * undoHide：送っている間に隠れて書いた預かりを、送る前に戻す（確かな失敗・札切れ）。
+ * undoHide：送っている間に隠れて書いた預かりを、送る前に戻す（確かな失敗・札切れ）。keepUnsent：戻すとき、送る前の預かりがなくても外さず、
+ * 送った中身を付けない「送っていない書きかけ」として残す（離れた画面の入力は、もう預かりにしか残っていない。2026-12-01、M1・ユーザー決定 A。403 は空にする）。
  * write：送った中身つきで預ける（結果が分からない。画面にいればいまの入力、離れていれば送った時点の控え）。
  * drop：key＝このレシピの預かりを空にする／ifUnchanged＝中身が送ったままのときだけ空にする（離れたあと、新しく開いた画面の直しを消さない）。
  * login：直しかけと読んだ version を預けてログイン画面へ（札切れ。画面にいるときだけ）
  */
-export type EditReplyPlan = { undoHide: boolean; write: boolean; drop: 'none' | 'key' | 'ifUnchanged'; login: boolean }
-const REPLY_NONE: EditReplyPlan = { undoHide: false, write: false, drop: 'none', login: false }
+export type EditReplyPlan = { undoHide: boolean; keepUnsent: boolean; write: boolean; drop: 'none' | 'key' | 'ifUnchanged'; login: boolean }
+const REPLY_NONE: EditReplyPlan = { undoHide: false, keepUnsent: false, write: false, drop: 'none', login: false }
 
 export function planEditReply(s: EditReplyNow): EditReplyPlan {
   switch (s.outcome) {
@@ -29,16 +31,16 @@ export function planEditReply(s: EditReplyNow): EditReplyPlan {
       // 結果が分からない：入力と送った中身を預ける（開き直すと戻る。U13）。離れていて、このレシピの預かりがもうあれば書きかえない
       return { ...REPLY_NONE, write: s.owned && (s.alive || !s.pendingExists) }
     case 'expired':
-      return { ...REPLY_NONE, undoHide: true, login: s.alive }
+      return { ...REPLY_NONE, undoHide: true, keepUnsent: !s.alive && s.hiddenOnly, login: s.alive }
     case 'forbidden':
       // 編集できないと確か：預かりは空にする（離れていても。U13）
       return { ...REPLY_NONE, undoHide: true, drop: 'key' }
     case 'gone':
       // 先に削除されていた：画面にいれば預かりを空にする（入力は画面に残る）。離れていたら外さない
       // （入力はもう預かりにしか残っていない。次に開くと 404 になり、入力を戻して「削除されました」を出し、そこで空にする）
-      return { ...REPLY_NONE, undoHide: true, drop: s.alive ? 'key' : 'none' }
+      return { ...REPLY_NONE, undoHide: true, keepUnsent: !s.alive && s.hiddenOnly, drop: s.alive ? 'key' : 'none' }
     case 'refused':
-      return { ...REPLY_NONE, undoHide: true }
+      return { ...REPLY_NONE, undoHide: true, keepUnsent: !s.alive && s.hiddenOnly }
   }
 }
 

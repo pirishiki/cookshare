@@ -124,7 +124,7 @@ const EXPECTED: Record<string, Record<string, number>> = {
     'save：pendingEdit.save': 1,
     'stashWhileSending：pendingEdit.save': 1,
     'undoSendingStash：pendingEdit.remove': 1,
-    'undoSendingStash：pendingEdit.save': 1,
+    'undoSendingStash：pendingEdit.save': 2, // 送る前の預かりに戻す・送っていない書きかけとして残す（M1）
     'writePendingEdit：pendingEdit.save': 1,
   },
   'views/NewView.vue': {
@@ -142,7 +142,7 @@ const EXPECTED: Record<string, Record<string, number>> = {
     'openParent：pendingPost.remove': 1,
     'stashWhileSending：pendingPost.upsert': 1,
     'undoSendingStash：pendingPost.remove': 1,
-    'undoSendingStash：pendingPost.upsert': 1,
+    'undoSendingStash：pendingPost.upsert': 2, // 送る前の預かりに戻す・送っていない書きかけとして残す（M1）
     'writePending：pendingPost.upsert': 1,
     '（上の段）：draft.clear': 2,
     '（上の段）：pendingPost.discardIfOtherUser': 1,

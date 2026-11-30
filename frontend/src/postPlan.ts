@@ -15,13 +15,16 @@ export type PostOutcome = 'ok' | 'okDiffers' | 'uncertain' | 'expired' | 'gone' 
 
 /**
  * 返事のときの状態。alive＝まだこの画面にいる。canHandOff＝そのレシピの編集の預かりに引き継げる（編集の預かりがない・同じ入力の引き継ぎ。
- * 前の編集の直しかけがあれば false＝上書きしない）。pendingExists＝送った札の投稿の預かりが、もうある（離れたあと、新しく開いた画面が戻して直したかもしれない）
+ * 前の編集の直しかけがあれば false＝上書きしない）。pendingExists＝送った札の投稿の預かりが、もうある（離れたあと、新しく開いた画面が戻して直したかもしれない）。
+ * hiddenOnly＝送っている間に隠れて預けていて、送る前の預かりはなかった（その預かりが、入力の唯一の置き場かもしれない）
  */
-export type PostReplyNow = { outcome: PostOutcome; alive: boolean; canHandOff: boolean; pendingExists: boolean }
+export type PostReplyNow = { outcome: PostOutcome; alive: boolean; canHandOff: boolean; pendingExists: boolean; hiddenOnly: boolean }
 
 /**
  * 返事の計画。noteSent：送った札の預かりが「送っていない書きかけ」なら送ったものにする（2xx・結果が分からない＝サーバーに届いたかもしれない）。
  * undoHide：送っている間に隠れて書いた預かりを、送る前に戻す（確かな失敗・札切れ＝この送信はサーバーに記録されていない）。
+ * keepUnsent：戻すとき、送る前の預かりがなくても外さず、送った中身を「送っていない書きかけ」として残す（離れた画面の入力は、もう預かりにしか
+ *   残っていない。2026-12-01、C-F6 のレビューの必須 M1・ユーザー決定 A。作ってみたの「離れた × 400・429」と同じ）
  * handOff：入力を、保存済みのレシピの編集の預かりに引き継ぐ（U3）。write：送った札・送った中身で、投稿の預かりに書く。
  * drop：key＝送った札の預かりを外す／ifUnchanged＝預かりの中身が送った中身のままなら外す（離れたあと、新しく開いた画面の直しを消さない）。
  * newKey：この画面の番号札を新しくする（404 の札は使えない）。login：入力と札を預けてログイン画面へ（札切れ。画面にいるときだけ）
@@ -29,13 +32,14 @@ export type PostReplyNow = { outcome: PostOutcome; alive: boolean; canHandOff: b
 export type PostReplyPlan = {
   noteSent: boolean
   undoHide: boolean
+  keepUnsent: boolean
   handOff: boolean
   write: boolean
   drop: 'none' | 'key' | 'ifUnchanged'
   newKey: boolean
   login: boolean
 }
-const REPLY_NONE: PostReplyPlan = { noteSent: false, undoHide: false, handOff: false, write: false, drop: 'none', newKey: false, login: false }
+const REPLY_NONE: PostReplyPlan = { noteSent: false, undoHide: false, keepUnsent: false, handOff: false, write: false, drop: 'none', newKey: false, login: false }
 const reply = (p: Partial<PostReplyPlan>): PostReplyPlan => ({ ...REPLY_NONE, ...p })
 
 export function planPostReply(s: PostReplyNow): PostReplyPlan {
@@ -53,14 +57,15 @@ export function planPostReply(s: PostReplyNow): PostReplyPlan {
       return reply({ noteSent: true, write: s.alive || !s.pendingExists })
     case 'expired':
       // 札切れ：送る前の預かりに戻し、画面にいれば入力と札を預けてログイン画面へ（離れた画面は一言だけ）
-      return reply({ undoHide: true, login: s.alive })
+      return reply({ undoHide: true, keepUnsent: !s.alive && s.hiddenOnly, login: s.alive })
     case 'gone':
       // 番号札のレシピが削除されていた：画面にいれば、その札の預かりを外して新しい札にする（自動では送らない）。
       // 離れていたら外さない（入力はもう預かりにしか残っていない。次に開くと戻り、送ると 404 で新しい札に変わる＝黙って消さない）
-      return reply({ undoHide: true, drop: s.alive ? 'key' : 'none', newKey: s.alive })
+      return reply({ undoHide: true, keepUnsent: !s.alive && s.hiddenOnly, drop: s.alive ? 'key' : 'none', newKey: s.alive })
     case 'refused':
       // 確かな失敗：札は使い切られず、入力も画面に残っている。送る前の預かりに戻すだけ
-      return reply({ undoHide: true })
+      // 離れていて、隠れて書いた預かりが入力の唯一の置き場なら、外さずに送っていない書きかけとして残す（M1）
+      return reply({ undoHide: true, keepUnsent: !s.alive && s.hiddenOnly })
   }
 }
 

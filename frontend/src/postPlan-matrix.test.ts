@@ -1,17 +1,17 @@
 // 投稿の預かりの計画（postPlan.ts）の全マスの表（2026-11-30、4-1 の C-F6b）。決まりの本体は docs/screen-design.md の 2.4 節（ここに書き写さない）。
 // 状態を持つ：はい（預かり・番号札・送信中）。
 // 表 1（返事）：返事の分け方 6（成功・中身がちがう 200・結果が分からない・札切れ・番号札の 404・それ以外の確かな失敗）×
-//   画面にいる 2 × 編集の預かりに引き継げる 2 × 同じ札の投稿の預かりがもうある 2 ＝ 48 マス。
+//   画面にいる 2 × 編集の預かりに引き継げる 2 × 同じ札の投稿の預かりがもうある 2 × 隠れて預けたのが唯一の置き場 2 ＝ 96 マス（最後の軸は 2026-12-01、M1）。
 //   「引き継げる」は中身がちがう 200 のときだけ画面が調べる（ほかは false を渡す）が、除かずに流し、ほかの返事では計画に効かないことを確かめる。
 // 期待は、計画の欄ごとに、設計書の決まりから別々に書く（実装を写さない）。預かりに当てはめる所は、画面の表（post-hidden-*・uncertain*）が確かめる
 import { describe, expect, it } from 'vitest'
 import { planPostDraft, planPostEdit, planPostHide, planPostPending, planPostReply, type PostOutcome } from './postPlan'
 
 const OUTCOMES: PostOutcome[] = ['ok', 'okDiffers', 'uncertain', 'expired', 'gone', 'refused']
-const replyCells = OUTCOMES.flatMap((outcome) => [true, false].flatMap((alive) => [true, false].flatMap((canHandOff) => [true, false].map((pendingExists) => ({ outcome, alive, canHandOff, pendingExists })))))
+const replyCells = OUTCOMES.flatMap((outcome) => [true, false].flatMap((alive) => [true, false].flatMap((canHandOff) => [true, false].flatMap((pendingExists) => [true, false].map((hiddenOnly) => ({ outcome, alive, canHandOff, pendingExists, hiddenOnly }))))))
 
 describe('表 1：返事の計画', () => {
-  it('マスは 6 × 2 × 2 × 2 ＝ 48（ちょうど）', () => expect(replyCells).toHaveLength(48))
+  it('マスは 6 × 2 × 2 × 2 × 2 ＝ 96（ちょうど）', () => expect(replyCells).toHaveLength(96))
   it.each(replyCells.map((c) => [JSON.stringify(c), c] as const))('%s', (_n, c) => {
     const p = planPostReply(c)
     const reached = c.outcome === 'ok' || c.outcome === 'okDiffers' || c.outcome === 'uncertain' // サーバーに届いたかもしれない
@@ -20,6 +20,8 @@ describe('表 1：返事の計画', () => {
     expect(p.noteSent, '送ったものにする').toBe(reached)
     // 送っている間に隠れて書いた預かりを戻すのは、サーバーに記録されていないと確かなときだけ
     expect(p.undoHide, '送る前の預かりに戻す').toBe(!reached)
+    // 戻すとき、離れていて隠れて預けたのが唯一の置き場なら、外さずに送っていない書きかけとして残す（離れた画面の入力は、もう預かりにしか残っていない。M1）
+    expect(p.keepUnsent, '送っていない書きかけとして残す').toBe(!reached && !c.alive && c.hiddenOnly)
     // 編集の預かりへの引き継ぎは、中身がちがう 200 で、前の編集の直しかけがないときだけ
     expect(p.handOff, '編集の預かりに引き継ぐ').toBe(handOff)
     // 投稿の預かりに書くのは、結果が分からない・中身がちがうのに引き継げないとき。離れていて同じ札の預かりがもうあれば、新しく開いた画面の直しを上書きしない

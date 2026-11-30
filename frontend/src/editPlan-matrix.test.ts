@@ -1,7 +1,7 @@
 // 編集の預かりの計画（editPlan.ts）の全マスの表（2026-11-30、4-1 の C-F6c）。決まりの本体は docs/screen-design.md の 2.4 節（U13。ここに書き写さない）。
 // 状態を持つ：はい（預かり・送信中・version）。期待は、計画の欄ごとに、設計書の決まりから別々に書く（実装を写さない）。
 // 預かりに当てはめる所は、画面の表（edit-hidden-matrix・uncertain*）が確かめる。
-// 表 1 返事：分け方 6 × 画面にいる 2 × 預かりがもうある 2 × 送った人が分かる 2 ＝ 48
+// 表 1 返事：分け方 6 × 画面にいる 2 × 預かりがもうある 2 × 送った人が分かる 2 × 隠れて預けたのが唯一の置き場 2 ＝ 96（最後の軸は 2026-12-01、M1）
 // 表 2 タブが隠れた：7 つの真偽の全部 ＝ 128／表 3 入力を直した：6 つの真偽 ＝ 64／表 4 開いたときの ①：3 つの真偽 ＝ 8／
 // 表 5 開いたときの ②：6 つの真偽 ＝ 64／表 6 開いたら削除されていた：② 7 通り（なし・持ち主 3 × 読める 2）× ① 5 通り（なし・同じ人 2 × 読める 2）＝ 35
 import { describe, expect, it } from 'vitest'
@@ -14,13 +14,15 @@ function bools<K extends string>(names: readonly K[]): Record<K, boolean>[] {
 }
 
 const OUTCOMES: EditOutcome[] = ['ok', 'uncertain', 'expired', 'forbidden', 'gone', 'refused']
-const replyCells = OUTCOMES.flatMap((outcome) => bools(['alive', 'pendingExists', 'owned'] as const).map((b) => ({ outcome, ...b })))
+const replyCells = OUTCOMES.flatMap((outcome) => bools(['alive', 'pendingExists', 'owned', 'hiddenOnly'] as const).map((b) => ({ outcome, ...b })))
 describe('表 1：保存の返事の計画', () => {
-  it('マスは 6 × 8 ＝ 48（ちょうど）', () => expect(replyCells).toHaveLength(48))
+  it('マスは 6 × 16 ＝ 96（ちょうど）', () => expect(replyCells).toHaveLength(96))
   it.each(replyCells.map((c) => [JSON.stringify(c), c] as const))('%s', (_n, c) => {
     const p = planEditReply(c)
     // 送る前の預かりに戻すのは、サーバーに記録されていないと確かなときだけ（成功・結果が分からないは戻さない）
     expect(p.undoHide, '送る前に戻す').toBe(c.outcome !== 'ok' && c.outcome !== 'uncertain')
+    // 戻すとき、離れていて隠れて預けたのが唯一の置き場なら、外さずに送っていない書きかけとして残す（M1。403 は戻す先がないので残さない＝下の drop で空にする）
+    expect(p.keepUnsent, '送っていない書きかけとして残す').toBe(p.undoHide && !c.alive && c.hiddenOnly && c.outcome !== 'forbidden')
     // 預けるのは結果が分からないときだけ。離れていて預かりがもうあれば、新しく開いた画面の直しを上書きしない
     expect(p.write, '預ける').toBe(c.outcome === 'uncertain' && c.owned && (c.alive || !c.pendingExists))
     // 空にする：保存できた（離れていたら中身が送ったままのときだけ）・編集できない（いつも）・削除されていた（画面にいるときだけ。離れていたら入力は預かりにしか残らない）
