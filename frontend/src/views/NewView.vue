@@ -1067,7 +1067,8 @@ const bandText = computed(() =>
     <!-- 置きかえる前の入力（「最新の元に合わせて書き直す」）。コピーして使えるよう、文字で残す（新しいものが先） -->
     <details v-if="previous.length" class="arrange-prev">
       <summary>{{ M.previous }}</summary>
-      <div v-for="(p, i) in previous" :key="i" class="arrange-prev-item">
+      <!-- 中身はユーザーが書いた文：共通の class（user-text）で改行と長い字の折り返しをそろえる（チェックリスト C7。src/user-text-static.test.ts が見る） -->
+      <div v-for="(p, i) in previous" :key="i" class="arrange-prev-item user-text">
         <p>タイトル：{{ p.title }}</p>
         <p v-if="p.description">説明：{{ p.description }}</p>
         <p v-if="p.minutes">調理時間：{{ p.minutes }}</p>

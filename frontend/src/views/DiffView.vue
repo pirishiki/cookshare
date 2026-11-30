@@ -10,6 +10,7 @@ import { focusAfter, takeFocusTicket } from '../focus'
 import { PLUS, MINUS, TILDE } from '../arrangeText'
 import { useChangeReread } from '../changeLedger'
 import { screenKeys } from '../changeKeys'
+import UserText from '../components/UserText.vue'
 
 type Item = { name: string; amount: string }
 type Kind = 'same' | 'added' | 'removed' | 'changed'
@@ -236,7 +237,8 @@ const gridRows = computed(() => (diff.value ? diff.value.rows.length + 1 : 1))
     <!-- 手順の違い：API の steps と same のまま。画面は手順の食いちがいを自分で見つけない -->
     <ul v-if="diff.same || diff.steps.added.length > 0 || diff.steps.removedCount >= 1 || diff.steps.reordered" class="diff-steps">
       <li v-if="diff.same">材料・手順は同じです</li>
-      <li v-for="(s, i) in diff.steps.added" :key="i">{{ s.number }} 番「{{ s.body }}」が新しい手順です</li>
+      <!-- 手順の本文はユーザーが書いた文：改行と長い字の折り返しを UserText でそろえる（チェックリスト C7・4-1 の C-F5） -->
+      <li v-for="(s, i) in diff.steps.added" :key="i">{{ s.number }} 番「<UserText tag="span" :text="s.body" />」が新しい手順です</li>
       <li v-if="diff.steps.removedCount >= 1">なくなった手順が {{ diff.steps.removedCount }} 個あります</li>
       <li v-if="diff.steps.reordered">手順の順番が変わっています</li>
     </ul>

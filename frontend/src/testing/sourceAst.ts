@@ -23,6 +23,47 @@ export function scriptOf(src: string, fileName: string): string {
   return out.join('')
 }
 
+/** テンプレートの中の {{ 式 }} 1 つ（式の字・行・外側の要素の並び。外側は近い順） */
+export type TemplateInterp = { expr: string; line: number; outer: { tag: string; classes: string[]; vFor: { aliases: string[]; source: string } | null }[] }
+
+/**
+ * .vue の <template> を Vue の公式の読み取り（vue/compiler-sfc）で読み、{{ 式 }} を全部返す（2026-11-30、4-1 の C-F5：
+ * ユーザーが書いた文を UserText 以外で出す所を見る＝src/user-text-static.test.ts）。外側の要素の、文字で書いた class と v-for も返す
+ * （:class の式・v-text・v-html は見ない＝限界。その検査のファイルの冒頭に書く）
+ */
+export function templateInterps(src: string, fileName: string): TemplateInterp[] {
+  const text = src.replace(/\r\n/g, '\n')
+  const { descriptor, errors } = parseSfc(text, { filename: fileName })
+  if (errors.length > 0) throw new Error(`.vue を読めない（${fileName}）：${String(errors[0])}`)
+  const ast = descriptor.template?.ast
+  if (!ast) {
+    if (/<template\b/i.test(text)) throw new Error(`.vue の <template> を取り出せない（${fileName}）`)
+    return []
+  }
+  // compiler-core の節の型の番号：1 要素・5 {{ }}・6 文字の属性・7 指令（v-for など）
+  type N = { type: number; tag?: string; props?: N[]; children?: N[]; name?: string; value?: { content: string }; exp?: { content: string }; content?: { content: string }; loc: { start: { line: number } }; forParseResult?: unknown }
+  const out: TemplateInterp[] = []
+  const visit = (n: N, outer: TemplateInterp['outer']) => {
+    if (n.type === 5 && n.content) out.push({ expr: n.content.content.trim(), line: n.loc.start.line, outer })
+    let next = outer
+    if (n.type === 1) {
+      const classes = (n.props ?? []).filter((p) => p.type === 6 && p.name === 'class').flatMap((p) => (p.value?.content ?? '').split(/\s+/).filter(Boolean))
+      const forProp = (n.props ?? []).find((p) => p.type === 7 && p.name === 'for')
+      let vFor: TemplateInterp['outer'][number]['vFor'] = null
+      if (forProp?.exp) {
+        // 「(s, i) in list」「s of list」の形：別名と元の式
+        const m = /^\s*\(?([^)]*?)\)?\s+(?:in|of)\s+([\s\S]+)$/.exec(forProp.exp.content)
+        if (!m) throw new Error(`v-for を読めない（${fileName}:${n.loc.start.line}）：${forProp.exp.content}`)
+        vFor = { aliases: m[1].split(',').map((a) => a.trim()).filter(Boolean), source: m[2].trim() }
+      }
+      next = [{ tag: n.tag ?? '', classes, vFor }, ...outer]
+    }
+    for (const c of n.children ?? []) visit(c, next)
+  }
+  visit(ast as unknown as N, [])
+  return out
+}
+
 /** 構文解析する。字の形が壊れていれば（解析の失敗）止める：読めないまま緑にしない */
 export function parse(src: string, fileName = 'x.ts'): ts.SourceFile {
   const sf = ts.createSourceFile(fileName.replace(/\.vue$/, '.ts'), scriptOf(src, fileName), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
