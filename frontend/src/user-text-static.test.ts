@@ -2,24 +2,74 @@
 // （決まりの本体は docs/checklist-before-writing.md の C7。2026-11-30、4-1 の C-F5：DiffView の新しい手順の文が UserText を通らず、
 // 改行がつぶれた＝review-findings の「pre-wrap の漏れ」の 4 回目。文章を足すだけでなく、機械で止める）。
 // .vue の <template> を testing/sourceAst.ts の templateInterps（Vue の公式の読み取り）で読み、次の {{ 式 }} が user-text の要素の中にないと止める：
-//   1. 説明・作ってみたのメモ・コツやコメントや手順の本文：式の最後の名前が description・note・body（errors. などの「画面の文」は除く＝下の SCREEN_TEXT）
-//   2. 手順：v-for で steps（とその added）を回した別名そのもの・別名の .text・.body
-// 限界（見ない）：:class の式で付けた user-text・v-text・v-html・テンプレートの外（render 関数）・名前を変えた欄。見たら人が直す
+//   1. 説明・作ってみたのメモ・コツやコメントや手順の本文：式の中のどこかに .description・.note・.body・.memo がある
+//      （式の途中＝shorten(x.description)・x.body.trim()・x.note || '…' も。2026-12-01、C-F6 のレビューの推奨 R5：前は式の最後の名前だけを見ていた）。
+//      ただし、字の数を数える・比べるだけ（count(…)・over(…)・.length）と、画面の文（errors. などで始まる＝下の SCREEN_ROOTS）は除く
+//   2. 手順：v-for で手順（元の式の最後の名前が step・steps・…Steps・added）を回した別名（分割代入の名前もふくむ）と、その .text・.body
+// 式は TypeScript の構文解析で読む（testing/sourceAst.ts の parse）。
+// 限界（見ない）：:class の式で付けた user-text（止まる側に倒れる）・v-text・v-html・テンプレートの外（render 関数）・上の名前でない欄。見たら人が直す
+import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
-import { templateInterps, type TemplateInterp } from './testing/sourceAst'
+import { parse, templateInterps, walk, type TemplateInterp } from './testing/sourceAst'
 
-/** 画面の文（ユーザーが書いた文ではない）。式の頭がこの名前なら、最後の名前が description などでも見ない */
-const SCREEN_TEXT = /^(errors|L|LIMITS|M|T)\./
+/** 画面の文（ユーザーが書いた文ではない）の頭の名前 */
+const SCREEN_ROOTS = new Set(['errors', 'L', 'LIMITS', 'M', 'T'])
+/** ユーザーが書いた複数行の文の欄の名前 */
+const USER_FIELDS = new Set(['description', 'note', 'body', 'memo'])
+/** 字の数を数える・比べるだけの関数（中の文は画面に出ない） */
+const COUNTERS = new Set(['count', 'over'])
 
-function isUserMultiline(i: TemplateInterp): boolean {
-  if (/(^|\.)(description|note|body)$/.test(i.expr) && !SCREEN_TEXT.test(i.expr)) return true
-  for (const o of i.outer) {
-    if (!o.vFor || !/(^|\.)steps(\.added)?$/.test(o.vFor.source)) continue
-    const item = o.vFor.aliases[0]
-    if (item && (i.expr === item || i.expr === `${item}.text` || i.expr === `${item}.body`)) return true
+/** 式の一番左の名前（a.b.c なら a） */
+function rootName(e: ts.Expression): string | null {
+  let x: ts.Expression = e
+  while (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x) || ts.isCallExpression(x) || ts.isNonNullExpression(x)) x = x.expression
+  return ts.isIdentifier(x) ? x.text : null
+}
+/** 字の数を数えるだけの所の中か（count(…)・over(…) の引数・.length の手前） */
+function onlyCounted(n: ts.Node): boolean {
+  for (let p: ts.Node = n; p.parent; p = p.parent) {
+    const q = p.parent
+    if (ts.isPropertyAccessExpression(q) && q.expression === p && q.name.text === 'length') return true
+    if (ts.isCallExpression(q) && q.arguments.includes(p as ts.Expression) && ts.isIdentifier(q.expression) && COUNTERS.has(q.expression.text)) return true
   }
   return false
+}
+/** v-for の別名の字（「s」「{ text }」「{ body: b }」）から、ローカルの名前を全部取り出す */
+function aliasNames(alias: string): string[] {
+  const t = alias.trim()
+  if (!t.startsWith('{')) return [t]
+  return t
+    .replace(/[{}]/g, '')
+    .split(',')
+    .map((part) => (part.includes(':') ? part.split(':')[1] : part).trim())
+    .filter(Boolean)
+}
+
+function isUserMultiline(i: TemplateInterp): boolean {
+  const stepAliases = new Set<string>()
+  for (const o of i.outer) {
+    if (!o.vFor || !o.vFor.aliases[0]) continue
+    const last = o.vFor.source.split('.').pop() ?? ''
+    if (/^(steps?|added)$/.test(last) || /Steps?$/.test(last)) for (const a of aliasNames(o.vFor.aliases[0])) stepAliases.add(a)
+  }
+  let found = false
+  walk(parse(`void (${i.expr})`, 'expr.ts'), (n) => {
+    if (found) return
+    if (ts.isPropertyAccessExpression(n) && USER_FIELDS.has(n.name.text)) {
+      const root = rootName(n)
+      if (root !== null && SCREEN_ROOTS.has(root)) return
+      if (!onlyCounted(n)) found = true
+      return
+    }
+    // 手順の別名そのもの（a.b の b の側の名前は除く）と、その .text・.body
+    if (ts.isIdentifier(n) && stepAliases.has(n.text) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) {
+      const p = n.parent
+      const usedAs = ts.isPropertyAccessExpression(p) && p.expression === n ? p.name.text : null
+      if ((usedAs === null || usedAs === 'text' || usedAs === 'body') && !onlyCounted(n)) found = true
+    }
+  })
+  return found
 }
 
 export function userTextProblems(src: string, file: string): string[] {
@@ -38,6 +88,14 @@ describe('userTextProblems（悪い例で止まる・良い例は通る）', () 
     ['手順の別名そのもの', '<ol><li v-for="(s, j) in p.steps" :key="j">{{ s }}</li></ol>'],
     ['手順の別名の text', '<ol><li v-for="row in f.steps" :key="row.key">{{ row.text }}</li></ol>'],
     ['ほかの class だけ', '<p class="arrange-prev">{{ p.description }}</p>'],
+    // 2026-12-01、C-F6 のレビューの推奨 R5：前は式の最後の名前だけを見ていて、次がすり抜けた
+    ['関数に通す', '<p>{{ shorten(recipe.description) }}</p>'],
+    ['なければ別の字', "<p>{{ recipe.description || '（なし）' }}</p>"],
+    ['途中で整える', '<p>{{ c.body.trim() }}</p>'],
+    ['memo の欄', '<p>{{ r.memo }}</p>'],
+    ['v-for の分割代入', '<ol><li v-for="{ text } in f.steps" :key="text">{{ text }}</li></ol>'],
+    ['v-for の分割代入で名前を変える', '<ol><li v-for="{ body: b } in diff.steps.added" :key="b">{{ b }}</li></ol>'],
+    ['手順の計算結果の名前', '<ol><li v-for="s in shownSteps" :key="s">{{ s }}</li></ol>'],
   ])('%s', (_n, t) => {
     expect(userTextProblems(vue(t), 'x.vue').join('／')).toContain('UserText か class="user-text"')
   })
@@ -49,6 +107,9 @@ describe('userTextProblems（悪い例で止まる・良い例は通る）', () 
     ['数えた字の数', '<p>{{ count(f.description) }} / {{ L.description }}</p>'],
     ['手順の番号', '<ol><li v-for="(s, i) in diff.steps.added" :key="i" class="user-text">{{ s.number }}</li></ol>'],
     ['steps でない v-for の別名', '<li v-for="r in p.ingredients" :key="r.name">{{ r }}</li>'],
+    ['字の数だけ（.length）', '<p>{{ f.description.length }} 字</p>'],
+    ['手順の数だけ', '<ol><li v-for="s in p.steps" :key="s">{{ s.length }}</li></ol>'],
+    ['画面の文の頭（M.）', '<p>{{ M.body }}</p>'],
   ])('良い例：%s は止まらない', (_n, t) => {
     expect(userTextProblems(vue(t), 'x.vue')).toEqual([])
   })

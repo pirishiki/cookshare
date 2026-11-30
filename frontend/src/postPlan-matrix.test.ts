@@ -5,7 +5,7 @@
 //   「引き継げる」は中身がちがう 200 のときだけ画面が調べる（ほかは false を渡す）が、除かずに流し、ほかの返事では計画に効かないことを確かめる。
 // 期待は、計画の欄ごとに、設計書の決まりから別々に書く（実装を写さない）。預かりに当てはめる所は、画面の表（post-hidden-*・uncertain*）が確かめる
 import { describe, expect, it } from 'vitest'
-import { planPostDraft, planPostEdit, planPostHide, planPostPending, planPostReply, postFailureOf, type PostOutcome } from './postPlan'
+import { planPostDraft, planPostEdit, planPostHide, planPostLogin, planPostLoginStayed, planPostParent, planPostPending, planPostReply, planPostSync, postFailureOf, type PostOutcome } from './postPlan'
 import { ApiError, NetworkError, SessionExpiredError } from './session'
 
 const OUTCOMES: PostOutcome[] = ['ok', 'okDiffers', 'uncertain', 'expired', 'gone', 'refused']
@@ -89,7 +89,7 @@ describe('表 4：開いたときの ①', () => {
   })
 })
 
-// 表 5（開いたときの ②＝結果が分からない失敗のあとの預かり）：ある 2 × 読める 2 × 期限切れ 2 × 親を読み直す 2 ＝ 16 マス
+// 表 5（開いたときの ②＝結果が分からない失敗のあとの預かり）：ある 2 × 読める 2 × 期限切れ 2 × 親を読み直す 2 ＝ 16 マス。画面は「ある」「読める」を真で渡す（見つけて読めたときだけ呼ぶ）ので、製品で起きるのは 4 マス。残りは、計画が偽のときに何もしないことを確かめる（S1）
 const pendingCells = B.flatMap((found) => B.flatMap((readable) => B.flatMap((expired) => B.map((needParent) => ({ found, readable, expired, needParent })))))
 describe('表 5：開いたときの ②', () => {
   it('マスは 2 の 4 乗 ＝ 16（ちょうど）', () => expect(pendingCells).toHaveLength(16))
@@ -140,5 +140,40 @@ describe('表 6：投稿の失敗の返事の分け方', () => {
     // 結果が分からない：通信切れと 5xx（サーバーが断ったと確かでない）。札切れは確か。番号札の 404 は、上の 2 つでない 404 だけ
     const want = c.fail.kind === 'network' || api?.status === 500 ? 'uncertain' : c.fail.kind === 'expired' ? 'expired' : api?.status === 404 && !revengeRefused && !parentMissing ? 'gone' : 'refused'
     expect(r.outcome).toBe(want)
+  })
+})
+
+// 表 7〜10（2026-12-01、C-F6 のレビューの推奨 R2：画面が自分で決めていた後始末を計画にした）
+// 表 7 親を読んだあと：結果 4 × 5 つの真偽 ＝ 128／表 8 親の欄の同期：4／表 9 ログインし直す道：8／表 10 ログイン画面へ移れなかった：4
+const PARENT_RESULTS = ['ok', 'notfound', 'failed', 'switched'] as const
+const parentCells = PARENT_RESULTS.flatMap((result) =>
+  B.flatMap((draftPending) => B.flatMap((expiredKey) => B.flatMap((keepInput) => B.flatMap((owned) => B.map((restoredPending) => ({ result, draftPending, expiredKey, keepInput, owned, restoredPending })))))),
+)
+describe('表 7：親を読んだあとの後始末', () => {
+  it('マスは 4 × 2 の 5 乗 ＝ 128（ちょうど）', () => expect(parentCells).toHaveLength(128))
+  it.each(parentCells.map((c) => [JSON.stringify(c), c] as const))('%s', (_n, c) => {
+    const p = planPostParent(c)
+    // 読めた：残していた ① は入力欄に移し終えた・期限切れの札の ② は外す（入力は画面にあり、札は新しくした）
+    expect(p.clearDraft, '① を空にする').toBe(c.result === 'ok' && c.draftPending)
+    expect(p.dropExpired, '期限切れの ② を外す').toBe(c.result === 'ok' && c.expiredKey)
+    // 見つからない：預かりの入力を戻していたら、ふつうの投稿の預かりに移す（親の画面は開けない＝黙って使われないままにしない）
+    const handOver = c.result === 'notfound' && c.keepInput && c.owned
+    expect(p.movePendingToPlain, '② を移す').toBe(handOver && c.restoredPending)
+    expect(p.rewriteDraftAsPlain, '① を移す').toBe(handOver && c.draftPending)
+  })
+})
+describe('表 8〜10：親の欄の同期・ログインし直す道', () => {
+  it.each(B.flatMap((held) => B.map((sending) => ({ held, sending }))))('同期 %o', (c) => {
+    // 預けていて、送っていないときだけ（送っている間は、送った時点の親の欄のまま返事の後始末に任せる）
+    expect(planPostSync(c)).toBe(c.held && !c.sending)
+  })
+  it.each(B.flatMap((otherUser) => B.flatMap((keepForm) => B.map((owned) => ({ otherUser, keepForm, owned })))))('ログインし直す %o', (c) => {
+    const p = planPostLogin(c)
+    // 別の人がログインしている：その人を追い出さず、預かりにも触らない
+    expect(p).toEqual(c.otherUser ? { save: false, go: false } : { save: c.keepForm && c.owned, go: true })
+  })
+  it.each(B.flatMap((saved) => B.map((draftPending) => ({ saved, draftPending }))))('移れなかった %o', (c) => {
+    // このとき預けたものだけ外す。前からの ①（親を読めるまで残しているもの）は消さない
+    expect(planPostLoginStayed(c)).toBe(c.saved && !c.draftPending)
   })
 })

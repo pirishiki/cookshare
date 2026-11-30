@@ -19,7 +19,7 @@ import { emitChange, write } from '../changeLedger'
 import { famFromDetail, roadKeys, type Fam } from '../changeKeys'
 import { parseRecipeId } from '../recipeId'
 import { useLeaveGuard } from '../leaveGuard'
-import { editFailureOf, planEditDeleted, planEditDraft, planEditForm, planEditHide, planEditPending, planEditReply } from '../editPlan'
+import { editFailureOf, planEditDeleted, planEditDraft, planEditForm, planEditHide, planEditLogin, planEditLoginStayed, planEditPending, planEditReply, planEditRepost } from '../editPlan'
 import RecipeFields from '../components/RecipeFields.vue'
 import LeaveConfirm from '../components/LeaveConfirm.vue'
 import ConflictPanel from '../components/ConflictPanel.vue'
@@ -168,7 +168,7 @@ onBeforeUnmount(() => {
   // 「投稿し直す」で預けたのに、投稿画面以外へ移った（待っている間に別の移動を選んだ）：預かりを捨てる（あとの投稿画面に急に出さない）
   // （投稿画面へ移るとき・札が切れてログイン画面へ移るときは、預かりを残す）
   const dest = router.currentRoute.value.path
-  if (reposting.value && dest !== '/recipes/new' && dest !== '/login') cs.draft.clear()
+  if (planEditRepost({ reposting: reposting.value, navFailed: false, leftTo: dest === '/recipes/new' ? 'new' : dest === '/login' ? 'login' : 'other' })) cs.draft.clear()
   window.removeEventListener('pagehide', stashOnHide)
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
@@ -645,19 +645,18 @@ async function save(fromPanel = false) {
       // 一覧・詳細の読み直しは台帳が頼む（済んでいたなら、直したタイトルが出る。時間切れなら 5 秒・15 秒にも）
       if (plan.write && sentOwner !== null) {
         // 入力も預ける（開き直すと戻る。U13）。この画面の値（別のレシピに変わっていることがある）は使わず、送った時点の控えで書く。
-        // このレシピの預かりがもうあれば書きかえない（新しく開いた画面がそれを戻して直していたら、古い中身で上書きしない＝計画が決める）
-        {
-          const stored = cs.pendingEdit.save({
-            userId: sentOwner,
-            recipeId: id,
-            version: sentVersion,
-            savedAt: sentHeldSince ?? cs.now(),
-            form: sentForm,
-            sentBody: body,
-            ...(sentAlreadySaved ? { alreadySaved: true } : {}),
-          })
-          if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
-        }
+        // このレシピの預かりがもうあれば書きかえない（新しく開いた画面がそれを戻して直していたら、古い中身で上書きしない＝計画が決める）。
+        // sentOwner !== null は型のための確かめ（計画の owned も同じ値で決めている）
+        const stored = cs.pendingEdit.save({
+          userId: sentOwner,
+          recipeId: id,
+          version: sentVersion,
+          savedAt: sentHeldSince ?? cs.now(),
+          form: sentForm,
+          sentBody: body,
+          ...(sentAlreadySaved ? { alreadySaved: true } : {}),
+        })
+        if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
       } else if (plan.drop === 'key') {
         cs.pendingEdit.remove(id) // 編集できないと確か：預かりは空にする（U13）
       }
@@ -672,16 +671,16 @@ async function save(fromPanel = false) {
       // ログアウトを押したあとの窓に届いた札切れ（byLogout）は、ログイン画面へ動かさない（ヘッダーが、ログアウトの通信のあとに一覧へ移す）。
       // 入力の預かりと、確認なしで移れる状態（release）はそのまま。ここに戻す（hold・預かりを空にする）こともしない（入力は預かりにだけ残る）
       const byLogout = inLogoutWindow(seq0, cs.session.state)
-      if (ownerId !== null && !cs.draft.save({ userId: ownerId, kind: 'edit', recipeId: id, version: sentVersion, form: plainForm(form) })) {
+      // どうするかは planEditLogin・planEditLoginStayed（editPlan.ts）が決める
+      if (planEditLogin({ owned: ownerId !== null }).save && ownerId !== null && !cs.draft.save({ userId: ownerId, kind: 'edit', recipeId: id, version: sentVersion, form: plainForm(form) })) {
         cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: byLogout ? 1 : 2 })
       }
       leave.release()
       const path = route.path
       if (!byLogout) await cs.goLogin()
-      if (!byLogout && same() && route.path === path) {
-        leave.hold()
-        cs.draft.clear()
-      }
+      const stayed = same() && route.path === path
+      if (!byLogout && stayed) leave.hold()
+      if (planEditLoginStayed({ byLogout, stayed })) cs.draft.clear()
     } else if (outcome === 'forbidden') {
       if (plan.drop === 'key') dropPendingEdit(id) // 編集できない：預かりは空にする（U13）
       cs.flash.show(CANNOT_EDIT, 'error', { navigating: true })
@@ -776,9 +775,11 @@ async function repost() {
   } catch {
     failed = true // 移動が例外で終わった：入力欄が押せないまま戻らないようにする
   }
-  if (failed && alive && my === loadId) {
-    // 移れなかった（別の移動が先に入った、など）：入力はここに残っているので、預かりを捨てて、また押せるようにする
-    cs.draft.clear()
+  const stay = failed && alive && my === loadId
+  // 移れなかった（別の移動が先に入った、など）：入力はここに残っているので、預かりを捨てる（どうするかは planEditRepost）
+  if (planEditRepost({ reposting: true, navFailed: stay, leftTo: null })) cs.draft.clear()
+  if (stay) {
+    // また押せるようにする
     reposting.value = false
     // 預かりを捨てたので、「閉じると消えます」の一言も外す（入力はこの画面に残っている。次の画面へ持ちこさない）
     if (notStored) cs.flash.hide(PENDING_NOT_STORED, 'repost')

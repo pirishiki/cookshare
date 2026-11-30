@@ -5,7 +5,7 @@
 // 表 2 タブが隠れた：7 つの真偽の全部 ＝ 128／表 3 入力を直した：6 つの真偽 ＝ 64／表 4 開いたときの ①：3 つの真偽 ＝ 8／
 // 表 5 開いたときの ②：6 つの真偽 ＝ 64／表 6 開いたら削除されていた：② 7 通り（なし・持ち主 3 × 読める 2）× ① 5 通り（なし・同じ人 2 × 読める 2）＝ 35
 import { describe, expect, it } from 'vitest'
-import { editFailureOf, planEditDeleted, planEditDraft, planEditForm, planEditHide, planEditPending, planEditReply, type EditDeletedNow, type EditOutcome } from './editPlan'
+import { editFailureOf, planEditDeleted, planEditDraft, planEditForm, planEditHide, planEditLogin, planEditLoginStayed, planEditPending, planEditReply, planEditRepost, type EditDeletedNow, type EditOutcome } from './editPlan'
 import { ApiError, NetworkError, SessionExpiredError } from './session'
 
 const B = [true, false]
@@ -126,4 +126,21 @@ const editFails: [string, unknown, string][] = [
 describe('表 7：保存の失敗の返事の分け方', () => {
   it('マスは 8（ちょうど）', () => expect(editFails).toHaveLength(8))
   it.each(editFails)('%s', (_n, e, want) => expect(editFailureOf(e)).toBe(want))
+})
+
+// 表 8〜10（R2）：札切れのログイン画面へ（2）・移れなかった（4）・投稿し直すの後始末（投稿し直している 2 × 移れなかった 2 × 外れたときの行き先 4 ＝ 16）
+describe('表 8〜10：ログイン画面へ・投稿し直す', () => {
+  it.each(B.map((owned) => ({ owned })))('札切れ %o', (c) => expect(planEditLogin(c)).toEqual({ save: c.owned }))
+  it.each(B.flatMap((byLogout) => B.map((stayed) => ({ byLogout, stayed }))))('移れなかった %o', (c) => {
+    // ログアウトを押したあとの窓は動かさない（① は残す）。移れずにこの画面に残ったら、預けた ① を外す（入力は画面にある）
+    expect(planEditLoginStayed(c)).toBe(!c.byLogout && c.stayed)
+  })
+  const repostCells = B.flatMap((reposting) => B.flatMap((navFailed) => ([null, 'new', 'login', 'other'] as const).map((leftTo) => ({ reposting, navFailed, leftTo }))))
+  it('投稿し直すのマスは 16（ちょうど）', () => expect(repostCells).toHaveLength(16))
+  it.each(repostCells)('投稿し直す %o', (c) => {
+    // 投稿し直していない：① に触らない。外れたとき：投稿画面・ログイン画面なら残す（そこで受け取る）、ほかへ移ったら捨てる。
+    // まだ外れていない：投稿画面へ移れなかったときだけ捨てる（入力は画面にある）
+    const want = !c.reposting ? false : c.leftTo !== null ? c.leftTo === 'other' : c.navFailed
+    expect(planEditRepost(c)).toBe(want)
+  })
 })

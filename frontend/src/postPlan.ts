@@ -159,3 +159,46 @@ export function postFailureOf(e: unknown, sent: { revenge: boolean; parent: bool
         : 'refused'
   return { outcome, revengeRefused, parentMissing }
 }
+
+// ---------------------------------------------------------------- 親を読んだあと・ログイン画面へ移るとき（2026-12-01、C-F6 のレビューの推奨 R2：前は画面が自分で決めていた）
+
+/**
+ * 親を読んだ（開くとき・もう一度読み込む）結果のあとの後始末。result：ok＝読めた（預かりの親の欄で開いたときも）／notfound＝見つからない／
+ * failed＝読めない／switched＝待っている間に人が変わった。draftPending＝親を読めるまで ① を残している。expiredKey＝親を読めるまで、期限切れの札の ② を残している。
+ * keepInput＝預かりの入力を画面に戻している（親の中身で入力欄を作らない）。owned＝ログインして開いた。restoredPending＝② を戻している
+ */
+export type PostParentNow = { result: 'ok' | 'notfound' | 'failed' | 'switched'; draftPending: boolean; expiredKey: boolean; keepInput: boolean; owned: boolean; restoredPending: boolean }
+/**
+ * clearDraft：① を空にする（入力欄に移し終えた）。dropExpired：期限切れの札の ② を外す（入力は画面にあり、札は新しくした）。
+ * movePendingToPlain：② を「ふつうの投稿」の預かりに移す（親が見つからず画面を開けない：黙って使われないままにしない）。
+ * rewriteDraftAsPlain：① を「ふつうの投稿」の形で書き直す（同じ理由）
+ */
+export type PostParentPlan = { clearDraft: boolean; dropExpired: boolean; movePendingToPlain: boolean; rewriteDraftAsPlain: boolean }
+export function planPostParent(s: PostParentNow): PostParentPlan {
+  if (s.result === 'ok') return { clearDraft: s.draftPending, dropExpired: s.expiredKey, movePendingToPlain: false, rewriteDraftAsPlain: false }
+  // 親が見つからない：預かりの入力を戻していれば、ふつうの投稿の預かりに移す（親の画面は開けないので、ふつうの投稿画面で戻る）
+  if (s.result === 'notfound' && s.keepInput && s.owned) return { clearDraft: false, dropExpired: false, movePendingToPlain: s.restoredPending, rewriteDraftAsPlain: s.draftPending }
+  // 読めない・人が変わった：触らない（「もう一度読み込む」で読み直す。預かりは残す）
+  return { clearDraft: false, dropExpired: false, movePendingToPlain: false, rewriteDraftAsPlain: false }
+}
+
+/** 親の情報が変わった（読み直し・書き直し）：預けていて送っていなければ、預かりの親の欄も新しくする（再読み込みのあと古い親の欄で開かない） */
+export function planPostSync(s: { held: boolean; sending: boolean }): boolean {
+  return s.held && !s.sending
+}
+
+/**
+ * ログインし直す道（札切れ・ログアウトしたあとに押した）。otherUser＝別の人がログインしている（その人を追い出さず、預かりにも触らない）。
+ * keepForm＝入力を預ける（入力欄がまだない画面で、預かりの入力を戻していなければ預けない）。owned＝ログインして開いた
+ */
+export function planPostLogin(s: { otherUser: boolean; keepForm: boolean; owned: boolean }): { save: boolean; go: boolean } {
+  if (s.otherUser) return { save: false, go: false }
+  return { save: s.keepForm && s.owned, go: true }
+}
+/**
+ * ログイン画面へ移れなかった（待っている間に別の人がログインした、など）：このとき預けたものだけ外す（入力は画面に残っている）。
+ * 前からあった ①（親を読めるまで残している draftPending）は消さない（そこにしか入力がないことがある）
+ */
+export function planPostLoginStayed(s: { saved: boolean; draftPending: boolean }): boolean {
+  return s.saved && !s.draftPending
+}

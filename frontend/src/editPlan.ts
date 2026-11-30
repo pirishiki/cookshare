@@ -132,3 +132,26 @@ export function planEditDeleted(s: EditDeletedNow): EditDeletedPlan {
   if (!s.pending.readable) return { dropPending, clearDraft: false, show: 'none', notice: 'unreadable' }
   return { dropPending, clearDraft: false, show: 'pending', notice: 'none' }
 }
+
+// ---------------------------------------------------------------- ログイン画面へ移る・投稿し直す（2026-12-01、C-F6 のレビューの推奨 R2）
+
+/**
+ * 札切れでログイン画面へ（保存の返事）。owned＝開いた人が分かる（直しかけと読んだ version を ① に預ける）。
+ * 移ったあと（stayed＝ログアウトを押したあとの窓でなく、移れずにこの画面に残った）：預けた ① を外す（入力は画面に残っている）
+ */
+export function planEditLogin(s: { owned: boolean }): { save: boolean } {
+  return { save: s.owned }
+}
+export function planEditLoginStayed(s: { byLogout: boolean; stayed: boolean }): boolean {
+  return !s.byLogout && s.stayed
+}
+
+/**
+ * 「新しいレシピとして投稿し直す」で預けた ① の後始末。navFailed＝投稿画面へ移れなかった（この画面に残った）。
+ * leftTo＝部品が外れたときの行き先（投稿画面・ログイン画面なら ① を残す。それ以外へ移ったら、あとの投稿画面に急に出さないよう捨てる）
+ */
+export function planEditRepost(s: { reposting: boolean; navFailed: boolean; leftTo: 'new' | 'login' | 'other' | null }): boolean {
+  if (!s.reposting) return false
+  if (s.leftTo !== null) return s.leftTo === 'other'
+  return s.navFailed
+}

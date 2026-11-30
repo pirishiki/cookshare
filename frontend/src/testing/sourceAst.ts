@@ -64,6 +64,14 @@ export function templateInterps(src: string, fileName: string): TemplateInterp[]
   return out
 }
 
+/** .vue の <template> の中身（字のまま。なければ空）。.ts は空（2026-12-01、預かりの見張りがテンプレートの中の置き場の名前を止めるため） */
+export function templateText(src: string, fileName: string): string {
+  if (!fileName.endsWith('.vue')) return ''
+  const { descriptor, errors } = parseSfc(src.replace(/\r\n/g, '\n'), { filename: fileName })
+  if (errors.length > 0) throw new Error(`.vue を読めない（${fileName}）：${String(errors[0])}`)
+  return descriptor.template?.content ?? ''
+}
+
 /** 構文解析する。字の形が壊れていれば（解析の失敗）止める：読めないまま緑にしない */
 export function parse(src: string, fileName = 'x.ts'): ts.SourceFile {
   const sf = ts.createSourceFile(fileName.replace(/\.vue$/, '.ts'), scriptOf(src, fileName), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)

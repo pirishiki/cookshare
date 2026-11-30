@@ -376,3 +376,35 @@ describe('D：409 の返事に parent がなく、ログアウトしたまま「
     expect(ctx.read().title).toBe('鶏肉・カレー風味')
   })
 })
+
+// ================================================================ 2026-12-01、C-F6 のレビューの推奨 R2：親を読めたあとの後始末（planPostParent）
+describe('親の欄が読めない預かりで開き、「もう一度読み込む」で親を読めた', () => {
+  it('ログイン画面用の預かり（①）：入力欄に移し終えたので空にする（あとで開き直しても、古い入力が戻らない）', async () => {
+    const w = world()
+    const ctx = await keptErrorScreen(w, 'draft')
+    expect(ctx.sessionStorage.getItem('cookshare.draft'), '前提：親を読めるまで ① を残している').not.toBeNull()
+    await ctx.press(RETRY)
+    await settle(6)
+    expect(ctx.read().title, '前提：入力は画面にある').toBe('鶏肉・カレー風味')
+    expect(ctx.sessionStorage.getItem('cookshare.draft'), '① は空にする').toBeNull()
+  })
+  it('期限切れの札の投稿の預かり（②）：親を読めたら外す（入力は画面にあり、札は新しくした）', async () => {
+    const w = world()
+    const ctx = await mountAt(urlOf(w.parent), { api: w.api, user: w.me })
+    await ctx.fill(EDITED)
+    w.api.networkDown(isCreateCall)
+    await ctx.press('投稿する')
+    await settle(4)
+    // 送ったことのある札の預かりを 7 日前のものにし、親の欄を壊す（親を読めるまで外さない＝expiredKey）
+    const list = JSON.parse(ctx.sessionStorage.getItem('cookshare.pendingPost')!)
+    ctx.sessionStorage.setItem('cookshare.pendingPost', JSON.stringify(list.map((e: any) => ({ ...e, parentCopy: 'こわれている', savedAt: Date.now() - 7 * 24 * 60 * 60 * 1000 }))))
+    w.api.replyError(isDetailGet(w.parent.id), 500, 'internal', MSG.server) // 1 回だけ失敗（次は読める）
+    await ctx.reload(urlOf(w.parent))
+    expect(ctx.has('読み込めませんでした'), '前提：親を読めない').toBe(true)
+    expect(ctx.sessionStorage.getItem('cookshare.pendingPost') ?? '', '前提：親を読めるまで ② を残している').toContain('カレー粉を炒める')
+    await ctx.press(RETRY)
+    await settle(6)
+    expect(ctx.read().title, '前提：入力は画面にある').toBe('鶏肉・カレー風味')
+    expect(ctx.sessionStorage.getItem('cookshare.pendingPost') ?? '', '期限切れの ② は外す').not.toContain('カレー粉を炒める')
+  })
+})

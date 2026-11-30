@@ -23,7 +23,7 @@ import { emptyForm, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
 import { DELETED_NOTICE, DIFFERENT_BLOCKED, DIFFERENT_LEFT, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
 import type { FormBanner } from '../saveError'
-import { planPostDraft, planPostEdit, planPostHide, planPostPending, planPostReply, postFailureOf } from '../postPlan'
+import { planPostDraft, planPostEdit, planPostHide, planPostLogin, planPostLoginStayed, planPostParent, planPostPending, planPostReply, planPostSync, postFailureOf } from '../postPlan'
 import { useLeaveGuard } from '../leaveGuard'
 import { focusAfter, moveFocusToSubmit, takeFocusTicket } from '../focus'
 import type { FocusTicket } from '../focus'
@@ -309,7 +309,7 @@ function writePending(k: string, fields: ArrangeFields = currentFields()) {
 }
 /** 親の情報が変わったとき（読み直し・書き直し）：預けていれば、預かりの親の欄も新しくする（再読み込みのあと古い親の欄で開かない） */
 function syncPending() {
-  if (heldSince !== null && !sending.value) writePending(key)
+  if (planPostSync({ held: heldSince !== null, sending: sending.value })) writePending(key)
 }
 /** 番号札を捨てるとき（成功・404）：その札の預かりだけを外す。別の札の預かり（② で残したもの）は消さない */
 function dropPending(k: string) {
@@ -530,9 +530,11 @@ async function fetchParent(): Promise<ParentResult> {
 
 /** 親が見つからず画面を開けなかったが、預かりの入力がある：「ふつうの投稿」の預かりに移す（黙って使われないままにしない） */
 function handOverKeptInput() {
-  if (!keepInput || ownerId === null) return
+  // どうするかは planPostParent（postPlan.ts）が決める
+  const plan = planPostParent({ result: 'notfound', draftPending, expiredKey: expiredKey !== null, keepInput, owned: ownerId !== null, restoredPending: restoredPending !== null })
+  if (ownerId === null) return
   const f = plainForm(form)
-  if (restoredPending) {
+  if (plan.movePendingToPlain && restoredPending) {
     // 番号札・預けた時刻・入力はそのまま。どの画面かの印と親の欄を外す（ふつうの投稿画面 /recipes/new が戻せる形にする）
     const { arrangeOf: _a, detached: _d, parentRecipeId: _r, parentVersion: _v, parentCopy: _c, parentTitle: _t, revengeOf: _rv, revengeDropped: _rd, ...plain } = restoredPending
     // 一覧の末尾（いちばん新しい側）に回す：ほかのふつうの投稿の預かりより先に戻り、「開くと戻ります」が確実に当たるように
@@ -541,7 +543,7 @@ function handOverKeptInput() {
     if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
     handedOver.value = true
   }
-  if (draftPending) {
+  if (plan.rewriteDraftAsPlain) {
     // 同じ入力の書きかえなので、先に空にする（別の画面の預かりとして一覧へ移す動き〔推奨 5〕で、写しを 2 つ作らない）
     cs.draft.clear()
     if (!cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: f })) cs.flash.show(PENDING_NOT_STORED, 'error')
@@ -573,18 +575,9 @@ async function openParent(ticket: FocusTicket | null) {
       baseline = formFingerprint(plainForm(form))
     }
     phase.value = 'ready'
-    // 親を読めたので、ログイン画面へ移るときの預かりは入力欄に移し終えた
-    if (draftPending) {
-      cs.draft.clear()
-      draftPending = false
-    }
+    // どうするかは planPostParent（postPlan.ts）が決める：親を読めたので、ログイン画面へ移るときの預かりは入力欄に移し終えた。
     // 期限切れの番号札の預かりも、ここで外す（入力は画面に戻っていて、番号札は新しくした）
-    if (expiredKey !== null) {
-      cs.pendingPost.remove(expiredKey)
-      expiredKey = null
-      restoredPending = null
-    }
-    syncPending()
+    applyParentRead()
     await nextTick()
     if (ticket) focusAfter(ticket, titleInput())
   } else if (r.kind === 'notfound') {
@@ -620,13 +613,15 @@ function retry() {
  *   前からあった預かり（親を読めるまで残しているログイン画面用の預かり＝draftPending）は消さない（そこにしか入力がないことがある）
  */
 async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = false, byLogout = false) {
-  if (cs.session.state.user !== null) {
+  // どうするかは planPostLogin・planPostLoginStayed（postPlan.ts）が決める
+  const plan = planPostLogin({ otherUser: cs.session.state.user !== null, keepForm, owned: ownerId !== null })
+  if (!plan.go) {
     // 押した時点では何も読んでいないので、事実どおり「いまの操作はできません」と言う（「読み込んだ内容は使いませんでした」は、待つ間に変わったときだけ）
     if (reading) cs.flash.show(M.blocked, 'error')
     else await cs.goLogin() // 「ログインが切りかわったため、操作は送られませんでした…」を出し、移らない
     return
   }
-  const saving = keepForm && ownerId !== null
+  const saving = plan.save
   let notStored = false
   if (saving && ownerId !== null && !cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form), ...fields })) {
     // owner：あとで外すときに、別の出来事（前の預かりを移せなかった）の同じ一言まで外さないため
@@ -640,13 +635,28 @@ async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = 
   await cs.goLogin()
   if (alive && router.currentRoute.value.path === '/recipes/new') {
     leave.hold()
-    if (saving && !draftPending) {
+    if (planPostLoginStayed({ saved: saving, draftPending })) {
       cs.draft.clear()
       // 預けたものを外したので、「預かれませんでした…閉じると消えます」はもう当てはまらない（入力は画面に残っている。持ちこさない）
       // 外すのは自分が出した分だけ（前の預かりの「預かれませんでした」は、別の事実なので残す）
       if (notStored) cs.flash.hide(PENDING_NOT_STORED, 'arrange-login')
     }
   }
+}
+
+/** 親が分かった（読めた・預かりの親の欄で開いた）あとの後始末（planPostParent の ok の計画を当てはめる） */
+function applyParentRead() {
+  const plan = planPostParent({ result: 'ok', draftPending, expiredKey: expiredKey !== null, keepInput, owned: ownerId !== null, restoredPending: restoredPending !== null })
+  if (plan.clearDraft) {
+    cs.draft.clear()
+    draftPending = false
+  }
+  if (plan.dropExpired && expiredKey !== null) {
+    cs.pendingPost.remove(expiredKey)
+    expiredKey = null
+    restoredPending = null
+  }
+  syncPending()
 }
 
 if (arranging.value) {
@@ -656,11 +666,7 @@ if (arranging.value) {
     phase.value = 'ready'
     // 親の家族の位置は分からないまま（親を読まない決まり＝FA8。台帳の鍵は、成功の返事の元の番号で補う。docs/change-ledger.md の LG9）
     // ① の預かりに親の欄がなく、② の同じ番号札の預かりから親の欄が読めたとき：① の預かりはもう画面に移し終えた
-    if (draftPending) {
-      cs.draft.clear()
-      draftPending = false
-    }
-    syncPending()
+    applyParentRead()
   } else {
     // 預かりの入力を戻したが親の欄が読めない（FA8c）：入力は残して、親の欄と帯だけを親から作る
     keepInput = restored

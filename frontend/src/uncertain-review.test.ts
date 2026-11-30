@@ -141,6 +141,52 @@ describe('1c: 編集の預かりの後始末（2026-11-30、4-1 の C-F6c。変�
   })
 })
 
+describe('1e: 編集の ① の後始末（2026-12-01、C-F6 のレビューの推奨 R2。planEditLoginStayed・planEditRepost）', () => {
+  it('札切れでログイン画面へ移ろうとして移れなかった：このとき預けた ① を外す（入力は画面に残っている）', async () => {
+    const { api, ctx } = await openEdit()
+    setValue(ctx.field('タイトル'), EDITED)
+    await settle(1)
+    api.expireAccessTokens()
+    api.expireRefreshTokens()
+    ctx.router.beforeEach((to: { path: string }) => to.path !== '/login') // ログイン画面へ移れない
+    await ctx.press('保存する')
+    await settle(6)
+    expect(ctx.pathname(), '前提：移れなかった').not.toBe('/login')
+    expect(ctx.field('タイトル').value, '前提：入力は画面にある').toBe(EDITED)
+    expect(ctx.sessionStorage.getItem('cookshare.draft'), '預けた ① は外す').toBeNull()
+  })
+  it('「新しいレシピとして投稿し直す」で、投稿画面へ移れなかった：預けた ① を捨てる（入力は画面にある）', async () => {
+    const { api, ctx, r } = await openEdit()
+    setValue(ctx.field('タイトル'), EDITED)
+    await settle(1)
+    api.removeBehindTheScenes(r.id)
+    await ctx.press('保存する')
+    await settle(6)
+    expect(ctx.find(REPOST), '前提：投稿し直すが出ている').not.toBeNull()
+    ctx.router.beforeEach((to: { path: string }) => to.path !== '/recipes/new') // 投稿画面へ移れない
+    await ctx.press(REPOST)
+    await settle(6)
+    expect(ctx.field('タイトル').value, '前提：入力は画面にある').toBe(EDITED)
+    expect(ctx.sessionStorage.getItem('cookshare.draft'), '預けた ① は捨てる').toBeNull()
+  })
+  it('「新しいレシピとして投稿し直す」の移動が、別の画面へ変わった：預けた ① を捨てる（あとの投稿画面に急に出さない）', async () => {
+    const { api, ctx, r } = await openEdit()
+    setValue(ctx.field('タイトル'), EDITED)
+    await settle(1)
+    api.removeBehindTheScenes(r.id)
+    await ctx.press('保存する')
+    await settle(6)
+    ctx.router.beforeEach((to: { path: string }) => (to.path === '/recipes/new' ? '/' : true)) // 投稿画面への移動が一覧に変わる
+    await ctx.press(REPOST)
+    await settle(6)
+    // 一覧へ移るので、離れる確認が出る（利用者が「移る」を選んだのと同じにする）
+    if (ctx.has(LOSE_CONFIRM) || ctx.has(KEPT_CONFIRM)) await ctx.press('移る')
+    await settle(6)
+    expect(ctx.pathname(), '前提：一覧へ移った').toBe('/')
+    expect(ctx.sessionStorage.getItem('cookshare.draft'), '預けた ① は捨てる').toBeNull()
+  })
+})
+
 describe('1d: 開いたら削除されていた：① が読めず、② が自分の読める預かり（2026-12-01、C-F6 のレビューの推奨 R3）', () => {
   it('② の入力で「このレシピは削除されました」の状態にする（② は空にするので、戻さないと入力が黙って消える）。① の一言も出す', async () => {
     const api = createFakeApi()
