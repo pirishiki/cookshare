@@ -113,7 +113,7 @@ describe('1b: 結果が分からない預かりがあるまま押し直し、送
 
 describe('1c: 編集の預かりの後始末（2026-11-30、4-1 の C-F6c。変異で見つけた穴）', () => {
   it('送っている間に離れて 403（編集できない）：このレシピの預かりは空にする（開き直しても、編集できない入力を戻さない）', async () => {
-    const { api, ctx, r } = await openEdit()
+    const { api, ctx } = await openEdit()
     await editAndFail(api, ctx) // 1 回目は届かない（預かりに残る）
     expect(ctx.sessionStorage.holds(EDITED), '前提：預かりに残った').toBe(true)
     const gate = api.hold(isPut)
@@ -122,7 +122,6 @@ describe('1c: 編集の預かりの後始末（2026-11-30、4-1 の C-F6c。変�
     gate.respond(403, { code: 'forbidden', detail: 'このレシピは編集できません' })
     await settle(8)
     expect(ctx.sessionStorage.holds(EDITED), '編集できないと確かな預かりは空にする').toBe(false)
-    void r
   })
   it('札切れでログイン画面へ預けた直しかけ（①）は、戻したら空にする：あとで開き直しても、古い直しかけが戻らない', async () => {
     const { api, ctx, r, me } = await openEdit()
@@ -139,6 +138,24 @@ describe('1c: 編集の預かりの後始末（2026-11-30、4-1 の C-F6c。変�
     await goTo(ctx, '/')
     await goTo(ctx, `/recipes/${r.id}/edit`)
     expect(ctx.field('タイトル').value, '戻した ① は空にしてある（読んだ内容で開く）').toBe('肉じゃが')
+  })
+})
+
+describe('1d: 開いたら削除されていた：① が読めず、② が自分の読める預かり（2026-12-01、C-F6 のレビューの推奨 R3）', () => {
+  it('② の入力で「このレシピは削除されました」の状態にする（② は空にするので、戻さないと入力が黙って消える）。① の一言も出す', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const store = new MemoryStorage()
+    // 別の人の ① は、ログインしたときに捨てられる（afterLogin）ので、ここで起きるのは「同じ人の ① が読めない」
+    store.setItem('cookshare.draft', JSON.stringify({ userId: me.id, kind: 'edit', recipeId: r.id, version: 1, form: { title: '形の壊れた直しかけ' } }))
+    store.setItem('cookshare.pendingEdit', JSON.stringify({ [r.id]: { userId: me.id, recipeId: r.id, version: 1, savedAt: Date.parse('2026-11-09T09:00:00Z'), form: { title: EDITED, description: '', ingredients: [{ name: 'じゃがいも', amount: '3 個' }], steps: ['切る'], minutes: '', servings: '' } } }))
+    api.removeBehindTheScenes(r.id)
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me, sessionStorage: store })
+    await settle(8)
+    expect(ctx.has('前に書いていた内容を読み取れなかったので、戻せませんでした'), '① の一言').toBe(true)
+    expect(ctx.has('このレシピは削除されました')).toBe(true)
+    expect(ctx.field('タイトル').value, '② の入力を戻す').toBe(EDITED)
   })
 })
 

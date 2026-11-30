@@ -5,7 +5,8 @@
 // 表 2 タブが隠れた：7 つの真偽の全部 ＝ 128／表 3 入力を直した：6 つの真偽 ＝ 64／表 4 開いたときの ①：3 つの真偽 ＝ 8／
 // 表 5 開いたときの ②：6 つの真偽 ＝ 64／表 6 開いたら削除されていた：② 7 通り（なし・持ち主 3 × 読める 2）× ① 5 通り（なし・同じ人 2 × 読める 2）＝ 35
 import { describe, expect, it } from 'vitest'
-import { planEditDeleted, planEditDraft, planEditForm, planEditHide, planEditPending, planEditReply, type EditDeletedNow, type EditOutcome } from './editPlan'
+import { editFailureOf, planEditDeleted, planEditDraft, planEditForm, planEditHide, planEditPending, planEditReply, type EditDeletedNow, type EditOutcome } from './editPlan'
+import { ApiError, NetworkError, SessionExpiredError } from './session'
 
 const B = [true, false]
 /** 名前つきの真偽の全部の組み合わせ */
@@ -95,9 +96,11 @@ describe('表 6：開いたら削除されていた', () => {
     // ② は 404 なので、あれば必ず空にする。① は、あれば必ず空にする
     expect(p.dropPending, '② を空にする').toBe(c.pending !== null)
     expect(p.clearDraft, '① を空にする').toBe(c.draft !== null)
-    // ① があれば ① だけを見る（新しいほう）。同じ人で読めれば戻す
+    // ① があれば ① を先に見る（新しいほう）。同じ人で読めれば戻す
+    const pendingOk = c.pending !== null && c.pending.owner === 'same' && c.pending.readable
     if (c.draft) {
-      expect(p.show).toBe(c.draft.sameUser && c.draft.readable ? 'draft' : 'none')
+      // ① が使えなければ、自分の読める ② で戻す（② は空にするので、戻さないと入力が消える。R3）
+      expect(p.show).toBe(c.draft.sameUser && c.draft.readable ? 'draft' : pendingOk ? 'pending' : 'none')
       expect(p.notice).toBe(!c.draft.sameUser ? 'mismatch' : !c.draft.readable ? 'unreadable' : 'none')
       return
     }
@@ -107,4 +110,20 @@ describe('表 6：開いたら削除されていた', () => {
     expect(p.show).toBe(ok ? 'pending' : 'none')
     expect(p.notice).toBe(ok ? 'none' : c.pending.owner === 'other' ? 'mismatch' : 'unreadable')
   })
+})
+
+// 表 7（保存の失敗の返事の分け方 editFailureOf。R1）：通信切れ・札切れ・code のある 400・403・404・409・429・500 ＝ 8 マス
+const editFails: [string, unknown, string][] = [
+  ['通信切れ', new NetworkError(), 'uncertain'],
+  ['札切れ', new SessionExpiredError(), 'expired'],
+  ['400', new ApiError(400, 'x', 'x', {}, {}), 'refused'],
+  ['403', new ApiError(403, 'x', 'x', {}, {}), 'forbidden'],
+  ['404', new ApiError(404, 'x', 'x', {}, {}), 'gone'],
+  ['409', new ApiError(409, 'x', 'x', {}, {}), 'refused'],
+  ['429', new ApiError(429, 'x', 'x', {}, {}), 'refused'],
+  ['500', new ApiError(500, 'x', 'x', {}, {}), 'uncertain'],
+]
+describe('表 7：保存の失敗の返事の分け方', () => {
+  it('マスは 8（ちょうど）', () => expect(editFails).toHaveLength(8))
+  it.each(editFails)('%s', (_n, e, want) => expect(editFailureOf(e)).toBe(want))
 })

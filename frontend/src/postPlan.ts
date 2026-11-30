@@ -6,6 +6,10 @@
 // 全マスの表は src/postPlan-matrix.test.ts。実際に預かりへ当てはめる所は、画面の表（post-hidden-matrix・post-hidden-sending-matrix・
 // uncertain*.test.ts など）が確かめる
 
+import { ApiError, SessionExpiredError } from './session'
+import { isUncertain } from './saveError'
+import { PARENT_BODY_FIELDS } from './arrangeForm'
+
 /**
  * 投稿の返事の分け方。ok＝2xx で中身が同じ（または 201）／okDiffers＝200（同じ番号札の再送）で、保存済みの中身が送った入力とちがう（U3）／
  * uncertain＝結果が分からない（通信切れ・時間切れ・5xx・2xx なのに読めない）／expired＝札切れ（取り直しもだめ）／
@@ -134,4 +138,24 @@ export function planPostPending(s: PostPendingNow): PostPendingPlan {
   if (!s.found || !s.readable) return 'none'
   if (s.expired) return s.needParent ? 'expiredKeep' : 'expiredDrop'
   return 'restore'
+}
+
+/**
+ * 投稿の失敗の返事を分ける（2026-12-01、C-F6 のレビューの推奨 R1：前は画面の catch の中で決めていて、表で確かめていなかった）。
+ * revengeRefused＝revengeOf が断られた（400・404 で fields に revengeOf だけ。親の欄の断りと一緒なら親の側）。
+ * parentMissing＝親が見つからない（404 で fields に parentRecipeId）。どちらも、番号札のレシピが削除された 404（gone）とは取りちがえない
+ * （取りちがえると、入力の預かりを捨てて札を変える道に入る）。sent：送った中身に revengeOf・親の欄を付けたか
+ */
+export function postFailureOf(e: unknown, sent: { revenge: boolean; parent: boolean }): { outcome: PostOutcome; revengeRefused: boolean; parentMissing: boolean } {
+  const fields: Record<string, string> = e instanceof ApiError ? { ...(e.fields ?? {}) } : {}
+  const revengeRefused = sent.revenge && e instanceof ApiError && (e.status === 400 || e.status === 404) && 'revengeOf' in fields && !PARENT_BODY_FIELDS.some((k) => k in fields)
+  const parentMissing = sent.parent && e instanceof ApiError && e.status === 404 && 'parentRecipeId' in fields
+  const outcome: PostOutcome = isUncertain(e)
+    ? 'uncertain'
+    : e instanceof SessionExpiredError
+      ? 'expired'
+      : e instanceof ApiError && e.status === 404 && !revengeRefused && !parentMissing
+        ? 'gone'
+        : 'refused'
+  return { outcome, revengeRefused, parentMissing }
 }

@@ -5,7 +5,8 @@
 //   「引き継げる」は中身がちがう 200 のときだけ画面が調べる（ほかは false を渡す）が、除かずに流し、ほかの返事では計画に効かないことを確かめる。
 // 期待は、計画の欄ごとに、設計書の決まりから別々に書く（実装を写さない）。預かりに当てはめる所は、画面の表（post-hidden-*・uncertain*）が確かめる
 import { describe, expect, it } from 'vitest'
-import { planPostDraft, planPostEdit, planPostHide, planPostPending, planPostReply, type PostOutcome } from './postPlan'
+import { planPostDraft, planPostEdit, planPostHide, planPostPending, planPostReply, postFailureOf, type PostOutcome } from './postPlan'
+import { ApiError, NetworkError, SessionExpiredError } from './session'
 
 const OUTCOMES: PostOutcome[] = ['ok', 'okDiffers', 'uncertain', 'expired', 'gone', 'refused']
 const replyCells = OUTCOMES.flatMap((outcome) => [true, false].flatMap((alive) => [true, false].flatMap((canHandOff) => [true, false].flatMap((pendingExists) => [true, false].map((hiddenOnly) => ({ outcome, alive, canHandOff, pendingExists, hiddenOnly }))))))
@@ -98,5 +99,46 @@ describe('表 5：開いたときの ②', () => {
     // 期限切れ：札は使わない。預かりは、親を読み直すときは読めるまで残し、そうでなければ外す（入力はどちらも戻す）
     if (c.expired) return expect(p).toBe(c.needParent ? 'expiredKeep' : 'expiredDrop')
     expect(p).toBe('restore')
+  })
+})
+
+// 表 6（失敗の返事の分け方 postFailureOf。2026-12-01、C-F6 のレビューの推奨 R1）：
+//   失敗（通信切れ・札切れ・code のある 4xx／5xx の 6 つ × fields 6 通り）× 送った中身（何も付けない・親の欄・親の欄と revengeOf・revengeOf だけ）＝ (2 ＋ 6 × 6) × 4 ＝ 152 マス。
+//   「revengeOf だけ」は画面が送らない（revengeOf は親の欄と一緒にだけ付ける＝NewView の sentRevenge）が、除かずに流し、revengeOf の断りとして読むことを確かめる
+const STATUSES = [400, 403, 404, 409, 429, 500] as const
+const FIELDS: Record<string, Record<string, string>> = {
+  なし: {},
+  revengeOf: { revengeOf: 'その記録は使えません' },
+  parentRecipeId: { parentRecipeId: '見つかりません' },
+  両方: { revengeOf: 'x', parentRecipeId: 'y' },
+  parentVersion: { parentVersion: 'x' },
+  title: { title: '長すぎます' },
+}
+const SENT = [
+  { revenge: false, parent: false },
+  { revenge: false, parent: true },
+  { revenge: true, parent: true },
+  { revenge: true, parent: false },
+]
+type Fail = { kind: 'network' } | { kind: 'expired' } | { kind: 'api'; status: number; fields: string }
+const FAILS: Fail[] = [{ kind: 'network' }, { kind: 'expired' }, ...STATUSES.flatMap((status) => Object.keys(FIELDS).map((fields) => ({ kind: 'api' as const, status, fields })))]
+const failCells = FAILS.flatMap((fail) => SENT.map((sent) => ({ fail, sent })))
+const errorOf = (f: Fail): unknown =>
+  f.kind === 'network' ? new NetworkError() : f.kind === 'expired' ? new SessionExpiredError() : new ApiError(f.status, 'x', 'だめです', FIELDS[f.fields], {})
+describe('表 6：投稿の失敗の返事の分け方', () => {
+  it('マスは (2 ＋ 6 × 6) × 4 ＝ 152（ちょうど）', () => expect(failCells).toHaveLength(152))
+  it.each(failCells.map((c) => [JSON.stringify(c), c] as const))('%s', (_n, c) => {
+    const r = postFailureOf(errorOf(c.fail), c.sent)
+    const api = c.fail.kind === 'api' ? c.fail : null
+    const keys = api ? Object.keys(FIELDS[api.fields]) : []
+    // revengeOf の断り：revengeOf を送って、400・404 で fields が revengeOf だけ（親の欄の断りと一緒なら、親の側として読む）
+    const revengeRefused = !!api && c.sent.revenge && (api.status === 400 || api.status === 404) && keys.includes('revengeOf') && !keys.some((k) => k.startsWith('parent'))
+    expect(r.revengeRefused, 'revengeOf の断り').toBe(revengeRefused)
+    // 親が見つからない：親の欄を送って、404 で fields に parentRecipeId
+    const parentMissing = !!api && c.sent.parent && api.status === 404 && keys.includes('parentRecipeId')
+    expect(r.parentMissing, '親が見つからない').toBe(parentMissing)
+    // 結果が分からない：通信切れと 5xx（サーバーが断ったと確かでない）。札切れは確か。番号札の 404 は、上の 2 つでない 404 だけ
+    const want = c.fail.kind === 'network' || api?.status === 500 ? 'uncertain' : c.fail.kind === 'expired' ? 'expired' : api?.status === 404 && !revengeRefused && !parentMissing ? 'gone' : 'refused'
+    expect(r.outcome).toBe(want)
   })
 })

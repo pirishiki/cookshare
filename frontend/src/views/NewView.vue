@@ -23,7 +23,7 @@ import { emptyForm, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
 import { DELETED_NOTICE, DIFFERENT_BLOCKED, DIFFERENT_LEFT, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
 import type { FormBanner } from '../saveError'
-import { planPostDraft, planPostEdit, planPostHide, planPostPending, planPostReply, type PostOutcome } from '../postPlan'
+import { planPostDraft, planPostEdit, planPostHide, planPostPending, planPostReply, postFailureOf } from '../postPlan'
 import { useLeaveGuard } from '../leaveGuard'
 import { focusAfter, moveFocusToSubmit, takeFocusTicket } from '../focus'
 import type { FocusTicket } from '../focus'
@@ -918,16 +918,8 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
     }
   } catch (e) {
     const fields: Record<string, string> = e instanceof ApiError ? { ...(e.fields ?? {}) } : {}
-    // revengeOf の断り（400・404）・親が見つからない 404 は、番号札の 404 とは取りちがえない（fields で見分ける）
-    const revengeRefused = sentRevenge !== null && e instanceof ApiError && (e.status === 400 || e.status === 404) && 'revengeOf' in fields && !PARENT_BODY_FIELDS.some((k) => k in fields)
-    const parentMissing = sentParent !== null && e instanceof ApiError && e.status === 404 && 'parentRecipeId' in fields
-    const outcome: PostOutcome = isUncertain(e)
-      ? 'uncertain'
-      : e instanceof SessionExpiredError
-        ? 'expired'
-        : e instanceof ApiError && e.status === 404 && !revengeRefused && !parentMissing
-          ? 'gone'
-          : 'refused'
+    // 返事の分け方は postFailureOf（postPlan.ts）。revengeOf の断り（400・404）・親が見つからない 404 は、番号札の 404 とは取りちがえない（fields で見分ける）
+    const { outcome, revengeRefused, parentMissing } = postFailureOf(e, { revenge: sentRevenge !== null, parent: sentParent !== null })
     const plan = planPostReply({ outcome, alive, canHandOff: false, pendingExists: cs.pendingPost.has(sentKey), hiddenOnly: flight.wrote && flight.pre === null })
     // 結果が分からない：この札はサーバーに届いたかもしれない。送っていない書きかけの預かりなら、送ったものにする（期限は送った時刻から。2.4 節）
     if (plan.noteSent) noteSent(sentKey)

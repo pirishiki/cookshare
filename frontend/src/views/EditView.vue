@@ -19,7 +19,7 @@ import { emitChange, write } from '../changeLedger'
 import { famFromDetail, roadKeys, type Fam } from '../changeKeys'
 import { parseRecipeId } from '../recipeId'
 import { useLeaveGuard } from '../leaveGuard'
-import { planEditDeleted, planEditDraft, planEditForm, planEditHide, planEditPending, planEditReply, type EditOutcome } from '../editPlan'
+import { editFailureOf, planEditDeleted, planEditDraft, planEditForm, planEditHide, planEditPending, planEditReply } from '../editPlan'
 import RecipeFields from '../components/RecipeFields.vue'
 import LeaveConfirm from '../components/LeaveConfirm.vue'
 import ConflictPanel from '../components/ConflictPanel.vue'
@@ -636,15 +636,7 @@ async function save(fromPanel = false) {
       return
     }
     // どうするかは planEditReply（editPlan.ts）が決める
-    const outcome: EditOutcome = isUncertain(e)
-      ? 'uncertain'
-      : e instanceof SessionExpiredError
-        ? 'expired'
-        : e instanceof ApiError && e.status === 403
-          ? 'forbidden'
-          : e instanceof ApiError && e.status === 404
-            ? 'gone'
-            : 'refused'
+    const outcome = editFailureOf(e)
     const plan = planEditReply({ outcome, alive: same(), pendingExists: cs.pendingEdit.get(id) !== null, owned: (same() ? ownerId : sentOwner) !== null, hiddenOnly: flight.wrote && flight.pre === null })
     // 確かな失敗・札切れ：送っている間に隠れて書いた預かりを、送る前の状態に戻す（この送信はサーバーに記録されていない。2.4 節）
     if (plan.undoHide) undoSendingStash(plan.keepUnsent)

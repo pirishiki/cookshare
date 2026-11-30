@@ -4,11 +4,22 @@
 // タブが隠れたとき・閉じるときの書きかけの預かり）。全マスの表は src/editPlan-matrix.test.ts。預かりに当てはめる所は、画面の表
 // （edit-hidden-matrix・uncertain*.test.ts など）が確かめる
 
+import { ApiError, SessionExpiredError } from './session'
+import { isUncertain } from './saveError'
+
 /**
  * 保存の返事の分け方。ok＝2xx（と、409 でも先に保存された内容が送った内容と同じ）／uncertain＝結果が分からない／expired＝札切れ（取り直しもだめ）／
  * forbidden＝403（編集できない）／gone＝404（先に削除されていた）／refused＝それ以外の確かな失敗（409 の食いちがい・400 など）
  */
 export type EditOutcome = 'ok' | 'uncertain' | 'expired' | 'forbidden' | 'gone' | 'refused'
+/** 保存の失敗の返事を分ける（2026-12-01、C-F6 のレビューの推奨 R1。409 で先に保存された内容が同じ＝成功は、画面が先に見分けて ok にする） */
+export function editFailureOf(e: unknown): EditOutcome {
+  if (isUncertain(e)) return 'uncertain'
+  if (e instanceof SessionExpiredError) return 'expired'
+  if (e instanceof ApiError && e.status === 403) return 'forbidden'
+  if (e instanceof ApiError && e.status === 404) return 'gone'
+  return 'refused'
+}
 /** alive＝まだこの画面（同じ読み込み）にいる。pendingExists＝このレシピの編集の預かりが、もうある。owned＝送った人が分かる */
 /** hiddenOnly＝送っている間に隠れて預けていて、送る前の預かりはなかった（投稿の postPlan.ts と同じ） */
 export type EditReplyNow = { outcome: EditOutcome; alive: boolean; pendingExists: boolean; owned: boolean; hiddenOnly: boolean }
@@ -108,9 +119,13 @@ export type EditDeletedNow = {
 export type EditDeletedPlan = { dropPending: boolean; clearDraft: boolean; show: 'none' | 'pending' | 'draft'; notice: 'none' | 'mismatch' | 'unreadable' }
 export function planEditDeleted(s: EditDeletedNow): EditDeletedPlan {
   const dropPending = s.pending !== null
+  const pendingOk = s.pending !== null && s.pending.owner === 'same' && s.pending.readable
   if (s.draft) {
     const notice = !s.draft.sameUser ? 'mismatch' : !s.draft.readable ? 'unreadable' : 'none'
-    return { dropPending, clearDraft: true, show: notice === 'none' ? 'draft' : 'none', notice }
+    if (notice === 'none') return { dropPending, clearDraft: true, show: 'draft', notice }
+    // ① が使えない（別の人・読めない）：② が自分の読める預かりなら、② で戻す（② は空にするので、戻さないと入力が黙って消える。
+    // 2026-12-01、C-F6 のレビューの推奨 R3）。① の一言は出す
+    return { dropPending, clearDraft: true, show: pendingOk ? 'pending' : 'none', notice }
   }
   if (!s.pending) return { dropPending, clearDraft: false, show: 'none', notice: 'none' }
   if (s.pending.owner !== 'same') return { dropPending, clearDraft: false, show: 'none', notice: s.pending.owner === 'other' ? 'mismatch' : 'unreadable' }
