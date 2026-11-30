@@ -1,54 +1,51 @@
-// 預かりを書く・外す呼び出しは、決めた所だけ（決まりの本体は docs/checklist-before-writing.md の C5「預かりを書く所は 1 か所にまとめる」。
-// 2026-11-30、4-1 の C-F6：投稿・編集の預かりを書く所が、画面の中の 30 か所あまりに散らばっていた）。
-// どうするか（預ける・外す・何もしない）は計画の関数（cookPlan.ts・postPlan.ts・editPlan.ts）が決め、画面はその計画を当てはめるだけにする。
-// この見張りは testing/sourceAst.ts の構文解析で、本体の .ts・.vue の `cs.<置き場>.<書く名前>(…)` を全部拾い、ファイル × 囲む関数ごとの件数が
-// 下の一覧とちょうど同じかを見る（増えても減っても落ちる。足すときは、その関数が計画を当てはめる所か＝自分で決めていないかを見て、一覧と理由を直す）。
-// すり抜ける書き方は「止める形」で止める（2026-12-01、C-F6 のレビューの推奨 R4）：cs['draft']・(cs.draft as any)・cs.draft!・置き場を値として使う
-// （別名・引数・分割代入の元）・書く名前を呼ばずに取り出す（.call・.bind・別名）・置き場の名前の分割代入・<template> の中の置き場の名前。
-// cookExec.ts の applyCookPlan は、置き場を引数（cooks）で受け取って計画を当てはめる部品なので、そのファイルだけ引数の cooks の書く呼び出しも数える。
+// 預かりの置き場に書く・外す呼び出しは、受付（stash.ts）の中だけ（決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」と、
+// docs/checklist-before-writing.md の C5「預かりを書く所は 1 か所にまとめる」）。
+// 2026-12-01、4-1 の C-F6 の再レビュー 1 回目：前は画面の中の書く呼び出しを関数ごとに数えていたが、別名・引数・分割代入・置き場を直接作る形で
+// すり抜けた（推奨 R4・再レビュー 1 回目の推奨 1）。ユーザー決定 A で、置き場を CookShare の型から外し、画面には受付の書き手だけを渡した
+// （置き場に触る書き方は、型の検査 vue-tsc が止める）。この見張りは、その残りを testing/sourceAst.ts の構文解析で見る：
+//  1. 置き場を作る関数（createDraftStore・createPendingPostStore・createPendingEditStore・createCookStore）の名前が出てよいのは、
+//     stash.ts と、置き場を定義するファイル（draft.ts・cookStore.ts）だけ（import・別名・呼び出しのどれも。名前が出たら止める）
+//  2. stash.ts の中の、置き場（rawDraft・pendingPost・pendingEdit・cooks）に書く呼び出しは、囲む関数ごとの件数が下の一覧とちょうど同じ
+//     （増えても減っても落ちる。足すときは、その関数が書き手の守り〔may〕を通るかを見て、一覧と理由を直す）
+//  3. stash.ts の中で、置き場そのもの・書く名前を、呼ばずに値として使わない（返す・別名・引数＝守りを通らずに書ける道を外へ出さない）
+// sessionStorage・localStorage を本体から直接読む書き方は lint（frontend/eslint.config.js の storageRules）が止める（main.ts だけが、置き場に渡す Storage を選ぶ）。
 // 限界（見ない）：Reflect.get・キーを変数で作る形・eval（故意の回避。test-quality-lint.md の「故意の回避は止めない」と同じ考え）。
-// cooks.noteMade・setSending・setTipSending は預かり（sessionStorage）でなく、この画面のメモリの印なので数えない
+// 作ってみたの送信中の旗・札・記録が確かになった番号（setSending・setTipSending・keyFor・adoptKey・dropKey・noteMade）は
+// sessionStorage でなくメモリの印なので、書く名前に数えない（離れた画面でも必ず戻すので、守りの外。stash.ts の冒頭）
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
 import { parse, templateText, walk } from './testing/sourceAst'
 
-/** 置き場 → 書く・外す名前（読むだけの名前＝get・peek・find・has・newestFor・takeBroken・persisted などは見ない） */
+/** stash.ts の中の置き場の変数 → 書く・外す名前（読むだけの名前＝get・peek・find・newestFor・takeBroken・persisted などは見ない） */
 const WRITERS: Record<string, readonly string[]> = {
-  draft: ['save', 'clear'],
+  rawDraft: ['save', 'clear', 'discardIfOtherUser'],
   pendingPost: ['upsert', 'remove', 'discardIfOtherUser'],
   pendingEdit: ['save', 'remove', 'discardIfOtherUser'],
-  cooks: ['put', 'adoptKey', 'dropKey', 'dropPendingCook', 'markPendingSent', 'dropPendingTip', 'discardIfOtherUser'],
+  cooks: ['put', 'dropPendingCook', 'markPendingSent', 'dropPendingTip', 'discardIfOtherUser'],
 }
+const STORES = Object.keys(WRITERS)
+/** 置き場を作る関数の名前 */
+const CREATORS = ['createDraftStore', 'createPendingPostStore', 'createPendingEditStore', 'createCookStore']
+/** 置き場を作る関数の名前が出てよいファイル（作る所と、定義する所） */
+const CREATOR_FILES = ['stash.ts', 'draft.ts', 'cookStore.ts']
 
-/** 囲む関数の名前（関数の宣言・変数に入れた関数・メソッド。どれでもなければ「（上の段）」） */
+/** 囲む関数の名前（関数の宣言・変数に入れた関数・メソッド・オブジェクトの欄の関数。どれでもなければ「（上の段）」） */
 function enclosingName(n: ts.Node): string {
   for (let p: ts.Node | undefined = n.parent; p; p = p.parent) {
     if (ts.isFunctionDeclaration(p) && p.name) return p.name.text
     if ((ts.isArrowFunction(p) || ts.isFunctionExpression(p)) && ts.isVariableDeclaration(p.parent) && ts.isIdentifier(p.parent.name)) return p.parent.name.text
     if (ts.isMethodDeclaration(p) && ts.isIdentifier(p.name)) return p.name.text
-    if ((ts.isArrowFunction(p) || ts.isFunctionExpression(p)) && ts.isCallExpression(p.parent)) {
-      // watch(…, () => …)・onBeforeUnmount(() => …) のような、呼び出しに渡した関数：呼んだ名前で数える
-      const callee = p.parent.expression
-      if (ts.isIdentifier(callee)) return `${callee.text}(…)`
-    }
+    // put: (…) => cookWrite(…, () => cooks.put(…)) のような、オブジェクトの欄の関数：欄の名前で数える（内側の矢印は飛ばして外の欄まで上がる）
+    if ((ts.isArrowFunction(p) || ts.isFunctionExpression(p)) && ts.isPropertyAssignment(p.parent) && ts.isIdentifier(p.parent.name)) return p.parent.name.text
   }
   return '（上の段）'
 }
-
-const STORES = Object.keys(WRITERS)
 /** かっこ・型の断言・非 null をはずす */
 function bare(e: ts.Expression): ts.Expression {
   let x = e
   while (ts.isParenthesizedExpression(x) || ts.isAsExpression(x) || ts.isNonNullExpression(x) || ts.isSatisfiesExpression(x) || ts.isTypeAssertionExpression(x)) x = x.expression
   return x
-}
-/** 置き場の式か（cs.<置き場>。cookExec.ts では引数の cooks も）。置き場の名前を返す */
-function storeOf(e: ts.Expression, file: string): string | null {
-  const x = bare(e)
-  if (ts.isPropertyAccessExpression(x) && ts.isIdentifier(bare(x.expression)) && (bare(x.expression) as ts.Identifier).text === 'cs' && STORES.includes(x.name.text)) return x.name.text
-  if (file === 'cookExec.ts' && ts.isIdentifier(x) && x.text === 'cooks') return 'cooks'
-  return null
 }
 /** 外側のかっこ・型の断言・非 null を上へたどった先 */
 function upward(n: ts.Node): ts.Node {
@@ -57,110 +54,117 @@ function upward(n: ts.Node): ts.Node {
   return p
 }
 
-/**
- * 1 つのファイルの `cs.<置き場>.<書く名前>(…)` を囲む関数ごとに数え、すり抜ける書き方を problems に集める。純粋な関数（下の悪い例で確かめる）
- */
+/** 1 つのファイルの、置き場を作る関数の名前（どの形でも）。stash.ts・draft.ts・cookStore.ts 以外で出たら止める。純粋な関数（下の悪い例で確かめる） */
+export function creatorProblems(src: string, file: string): string[] {
+  if (CREATOR_FILES.includes(file)) return []
+  const sf = parse(src, file)
+  const out: string[] = []
+  walk(sf, (n) => {
+    if (ts.isIdentifier(n) && CREATORS.includes(n.text)) out.push(`${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}：置き場を作る ${n.text} は受付（stash.ts）の中だけ`)
+  })
+  // <template> の中（イベントの式）
+  const tpl = templateText(src, file)
+  for (const c of CREATORS) if (new RegExp(`\\b${c}\\b`).test(tpl)) out.push(`${file}：<template> の中に ${c}`)
+  return out
+}
+
+/** stash.ts の、置き場に書く呼び出しを囲む関数ごとに数え、値として外へ出す書き方を problems に集める。純粋な関数（下の悪い例で確かめる） */
 export function stashScan(src: string, file: string): { counts: Record<string, number>; problems: string[] } {
   const counts: Record<string, number> = {}
   const problems: string[] = []
   const sf = parse(src, file)
   const lineOf = (n: ts.Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1
   walk(sf, (n) => {
-    // cs['draft']：キーを字で書く読み方
-    if (ts.isElementAccessExpression(n) && ts.isIdentifier(bare(n.expression)) && (bare(n.expression) as ts.Identifier).text === 'cs') {
-      problems.push(`${file}:${lineOf(n)}：cs を添え字で読んでいる（置き場は cs.<名前>.<書く名前>(…) の形で呼ぶ）`)
+    if (!ts.isIdentifier(n) || !STORES.includes(n.text)) return
+    const parent0 = n.parent
+    // 名前の側（x.cooks の cooks）・宣言の名前（const cooks = …）・オブジェクトの欄の名前（{ cooks: … }）・分割代入の欄の名前は、置き場の式ではない
+    if (ts.isPropertyAccessExpression(parent0) && parent0.name === n) return
+    if ((ts.isVariableDeclaration(parent0) || ts.isParameter(parent0) || ts.isBindingElement(parent0)) && parent0.name === n) {
+      // ただし、置き場の変数を分割代入で取り出す（const { put } = cooks）のは、呼ばずに取り出すのと同じ
       return
     }
-    // 置き場の名前の分割代入（const { draft } = useCookShare() など）
-    if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) {
-      const key = n.propertyName && ts.isIdentifier(n.propertyName) ? n.propertyName.text : ts.isIdentifier(n.name) ? n.name.text : null
-      if (key !== null && STORES.includes(key)) problems.push(`${file}:${lineOf(n)}：置き場 ${key} を分割代入で取り出している`)
+    if ((ts.isPropertyAssignment(parent0) || ts.isPropertySignature(parent0)) && parent0.name === n) return
+    if (ts.isShorthandPropertyAssignment(parent0)) {
+      problems.push(`${file}:${lineOf(n)}：置き場 ${n.text} をオブジェクトに入れて外へ出している`)
       return
     }
-    // 置き場の式そのもの（いちばん内側の cs.<置き場>。外側のかっこ・型の断言は upward でたどる＝同じ呼び出しを 2 回数えない）
-    if (!ts.isPropertyAccessExpression(n) && !ts.isIdentifier(n)) return
-    if (ts.isIdentifier(n) && ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) return // 名前の側（x.cooks の cooks）
-    if (ts.isIdentifier(n) && (ts.isParameter(n.parent) || ts.isVariableDeclaration(n.parent)) && n.parent.name === n) return // 宣言の名前（cookExec.ts の引数 cooks）
-    const store = storeOf(n, file)
-    if (store === null) return
-    // 置き場の式は、すぐ後ろに .名前 が続く形だけ（値として使う＝別名・引数・return は止める）
     const top = upward(n)
     const parent = top.parent
-    // ただし、計画を置き場に当てはめる部品（cookExec.ts の applyCookPlan）に置き場を渡すのは許す（その中の書く呼び出しは、cookExec.ts で数える）
-    if (parent && ts.isCallExpression(parent) && ts.isIdentifier(parent.expression) && parent.expression.text === 'applyCookPlan' && parent.arguments[0] === top) return
-    if (!parent || !ts.isPropertyAccessExpression(parent) || parent.expression !== top) {
-      // cs.draft の cs だけを見たときの内側の節（cs そのもの）はここに来ない。置き場の式そのものが値として使われている
-      problems.push(`${file}:${lineOf(n)}：置き場 ${store} を値として使っている（別名・引数・分割代入の元）`)
+    // 置き場の式は、すぐ後ろに .名前 が続く形だけ（値として使う＝別名・引数・return・分割代入の元は止める）
+    if (!parent || !ts.isPropertyAccessExpression(parent) || bare(parent.expression) !== n) {
+      if (parent && ts.isElementAccessExpression(parent)) problems.push(`${file}:${lineOf(n)}：置き場 ${n.text} を添え字で読んでいる`)
+      else problems.push(`${file}:${lineOf(n)}：置き場 ${n.text} を値として使っている（別名・引数・return・分割代入の元）`)
       return
     }
     const method = parent.name.text
-    if (!WRITERS[store].includes(method)) return
+    if (!WRITERS[n.text].includes(method)) return
     const call = upward(parent).parent
     if (!call || !ts.isCallExpression(call) || bare(call.expression) !== parent) {
-      problems.push(`${file}:${lineOf(n)}：書く名前 ${store}.${method} を呼ばずに取り出している（.call・.bind・別名）`)
+      problems.push(`${file}:${lineOf(n)}：書く名前 ${n.text}.${method} を呼ばずに取り出している（.call・.bind・別名・欄に入れて外へ出す）`)
       return
     }
-    const k = `${enclosingName(call)}：${store}.${method}`
+    const k = `${enclosingName(call)}：${n.text}.${method}`
     counts[k] = (counts[k] ?? 0) + 1
   })
-  // <template> の中の置き場の名前（イベントの式で直接書く形）
-  const tpl = templateText(src, file)
-  if (new RegExp(`\\bcs\\s*(\\[|\\.\\s*(${STORES.join('|')})\\b)`).test(tpl) || new RegExp(`\\b(${STORES.join('|')})\\s*\\.\\s*(${[...new Set(Object.values(WRITERS).flat())].join('|')})\\b`).test(tpl)) {
-    problems.push(`${file}：<template> の中で置き場を書いている（script の、計画を当てはめる関数から呼ぶ）`)
-  }
   return { counts, problems }
 }
-/** 件数だけ（前の形の名前） */
-export const stashWriters = (src: string, file: string) => stashScan(src, file).counts
 
-describe('stashWriters（拾う・拾わない）', () => {
-  it('書く名前を、囲む関数ごとに数える', () => {
-    const src = [
-      'function a() { cs.draft.clear(); cs.draft.clear() }',
-      'const b = () => cs.pendingPost.upsert(x)',
-      "watch(form, () => { cs.pendingEdit.remove(1) })",
-      'cs.cooks.put(1, 2, {}, 3)',
-    ].join('\n')
-    expect(stashWriters(src, 'x.ts')).toEqual({ 'a：draft.clear': 2, 'b：pendingPost.upsert': 1, 'watch(…)：pendingEdit.remove': 1, '（上の段）：cooks.put': 1 })
-  })
-  it('読むだけの名前・cs でない入れ物は拾わない', () => {
-    expect(stashWriters('cs.draft.peek(); cs.pendingPost.find(k); other.draft.clear(); cs.flash.clear()', 'x.ts')).toEqual({})
-  })
+describe('creatorProblems（置き場を作る関数の名前）', () => {
   it.each([
-    ['添え字', "cs['draft'].clear()"],
-    ['別名', 'const d = cs.draft\nd.clear()'],
-    ['引数で渡す', 'helper(cs.pendingPost)'],
-    ['分割代入', 'const { draft } = useCookShare()\ndraft.clear()'],
-    ['別の名前の分割代入', 'const { draft: d } = cs\nd.clear()'],
-    ['.call', 'cs.draft.clear.call(null)'],
-    ['.bind', 'const f = cs.pendingEdit.remove.bind(cs.pendingEdit)\nf(1)'],
-    ['書く名前の別名', 'const f = cs.cooks.put\nf(1, 2, {}, 3)'],
-  ])('すり抜ける形「%s」は止まる', (_n, code) => {
-    expect(stashScan(code, 'x.ts').problems.length, code).toBeGreaterThan(0)
+    ['import', "import { createDraftStore } from './draft'"],
+    ['別名の import', "import { createCookStore as make } from './cookStore'\nmake(s, r)"],
+    ['呼び出し', 'const d = createPendingPostStore(s)'],
+    ['値として渡す', 'run(createPendingEditStore)'],
+  ])('「%s」は止まる', (_n, code) => {
+    expect(creatorProblems(code, 'views/X.vue.ts').length, code).toBeGreaterThan(0)
   })
-  it('型の断言つきでも、呼んでいれば数える（止めずに数える＝見えない所を作らない）', () => {
-    expect(stashScan('(cs.draft as any).clear()', 'x.ts').counts).toEqual({ '（上の段）：draft.clear': 1 })
+  it('<template> の中も止まる', () => {
+    expect(creatorProblems('<template><p :x="createDraftStore" /></template>\n<script setup lang="ts">\nconst a = 1\n</script>\n', 'x.vue').join('／')).toContain('<template>')
   })
-  it('<template> の中の置き場の名前は止まる', () => {
-    expect(stashScan('<template><button @click="cs.draft.clear()">x</button></template>\n<script setup lang="ts">\nconst a = 1\n</script>\n', 'x.vue').problems.join('／')).toContain('<template>')
-  })
-  it('applyCookPlan に置き場を渡すのは許す（ほかの関数に渡すのは止める）', () => {
-    expect(stashScan('applyCookPlan(cs.cooks, p, a)', 'x.ts').problems).toEqual([])
-    expect(stashScan('other(cs.cooks, p, a)', 'x.ts').problems.length).toBe(1)
-  })
-  it('cookExec.ts だけは、引数の cooks の書く呼び出しも数える', () => {
-    expect(stashScan('function applyCookPlan(cooks) { cooks.put(1, 2, {}, 3) }', 'cookExec.ts').counts).toEqual({ 'applyCookPlan：cooks.put': 1 })
-    expect(stashScan('function f(cooks) { cooks.put(1, 2, {}, 3) }', 'other.ts').counts).toEqual({})
-  })
-  it('良い例：読むだけ・ふつうの呼び出しは止めない', () => {
-    expect(stashScan('const p = cs.pendingPost.find(k)\ncs.draft.clear()\nconst u = cs.session.state.user', 'x.ts').problems).toEqual([])
-  })
-  it('.vue の script の中も拾う', () => {
-    expect(stashWriters('<template><p /></template>\n<script setup lang="ts">\ncs.draft.save(d)\n</script>\n', 'x.vue')).toEqual({ '（上の段）：draft.save': 1 })
+  it('作る所・定義する所は止めない／ほかの名前は止めない', () => {
+    expect(creatorProblems("import { createDraftStore } from './draft'", 'stash.ts')).toEqual([])
+    expect(creatorProblems('export function createDraftStore() {}', 'draft.ts')).toEqual([])
+    expect(creatorProblems("import { createCommentStore } from './commentStore'\ncreateCommentStore(s)", 'createCookShare.ts')).toEqual([])
   })
 })
 
-/** src の下の本体の .ts・.vue（テスト・テストの部品・置き場そのものを除く） */
+describe('stashScan（stash.ts の書く呼び出し）', () => {
+  it('書く名前を、囲む関数ごとに数える', () => {
+    const src = [
+      'function keepDisplaced() { pendingPost.upsert(x); pendingEdit.save(y) }',
+      'const draft = { save(d) { rawDraft.save(d) }, clear() { rawDraft.clear() } }',
+      'const cook = { put: (u, r) => cookWrite(u, r, true, () => cooks.put(u, r)) }',
+    ].join('\n')
+    expect(stashScan(src, 'stash.ts').counts).toEqual({
+      'keepDisplaced：pendingPost.upsert': 1,
+      'keepDisplaced：pendingEdit.save': 1,
+      'save：rawDraft.save': 1,
+      'clear：rawDraft.clear': 1,
+      'put：cooks.put': 1,
+    })
+  })
+  it('読むだけの名前・メモリの印は数えない', () => {
+    expect(stashScan('pendingPost.find(k); rawDraft.peek(); cooks.setSending(1, 2, true); const c = { isSending: cooks.isSending }', 'stash.ts')).toEqual({ counts: {}, problems: [] })
+  })
+  it.each([
+    ['置き場を返す', 'function f() { return pendingPost }'],
+    ['置き場の別名', 'const p = pendingEdit\np.save(x)'],
+    ['置き場を引数で渡す', 'helper(cooks)'],
+    ['置き場を欄に入れる', 'const o = { pendingPost }'],
+    ['置き場の分割代入の元', 'const { put } = cooks'],
+    ['添え字', "cooks['put'](1, 2)"],
+    ['書く名前を欄に入れて外へ出す', 'const o = { put: cooks.put }'],
+    ['.call', 'rawDraft.clear.call(null)'],
+    ['.bind', 'const f = pendingEdit.remove.bind(pendingEdit)'],
+  ])('すり抜ける形「%s」は止まる', (_n, code) => {
+    expect(stashScan(code, 'stash.ts').problems.length, code).toBeGreaterThan(0)
+  })
+  it('型の断言つきでも、呼んでいれば数える（止めずに数える＝見えない所を作らない）', () => {
+    expect(stashScan('function f() { (pendingPost as any).remove(k) }', 'stash.ts').counts).toEqual({ 'f：pendingPost.remove': 1 })
+  })
+})
+
+/** src の下の本体の .ts・.vue（テスト・テストの部品を除く） */
 function sourceFiles(): string[] {
   const out: string[] = []
   const visit = (rel: string) => {
@@ -176,96 +180,57 @@ function sourceFiles(): string[] {
 }
 
 /**
- * ファイル → 囲む関数：置き場.名前 → 件数（ちょうど）。どの関数も「計画を当てはめる」所か、計画のない決まった後始末（理由は各ファイルのコメント）。
- * CookSection：runCook・runTip が計画（planCook・planTip）、restore が planRestore を当てはめる。
- * NewView：writePending・dropPending・noteSent・stashWhileSending・undoSendingStash・dropPendingIfUnchanged・handOffAlreadySaved が置き場を書く部品で、
- *   どれを呼ぶかは postPlan.ts の計画が決める。上の段は開いたときの ①・②（planPostDraft・planPostPending）。
- *   applyParentRead・handOverKeptInput は planPostParent、goLoginKeeping は planPostLogin・planPostLoginStayed を当てはめる（2026-12-01、レビューの R2）
- * EditView：writePendingEdit・dropPendingEdit・stashWhileSending・undoSendingStash が書く部品で、どれを呼ぶかは editPlan.ts の計画が決める。
- *   load は開いたときの ①・②、restoreForDeleted は planEditDeleted、afterSaved・save は planEditReply を当てはめる。
- *   onBeforeUnmount・repost は planEditRepost、save の札切れの ① は planEditLogin・planEditLoginStayed を当てはめる（R2）
- * afterLogin.ts：ログインしたときに、別の人の預かりを捨てる（3 つの置き場をまとめて片づける所）。
- * createCookShare.ts は cs を通さず置き場を直接持つので、ここには出ない（ログイン画面の預かりを編集の預かりに移す所）
+ * stash.ts の、囲む関数：置き場.名前 → 件数（ちょうど）。
+ * keepDisplaced：ログイン画面へ移るときの預かりの上書きで、前の預かりを一覧の預かりへ移す（draft.save の中から、守りを通ったあとにだけ呼ぶ）。
+ * save・clear・upsert・remove・put など：書き手の守り（may）を通ってから書く（作ってみたは cookWrite の中で守りを通る）。
+ * discardIfOtherUser：ログインしたとき・投稿画面を開いたときに、別の人の預かりを捨てる（画面にいる間だけ呼ばれる。別の人の枠なので守りの比べはしない）
  */
-const EXPECTED: Record<string, Record<string, number>> = {
-  // applyCookPlan：planCook の計画を、渡された置き場に当てはめる部品（CookSection の runCook から呼ぶ）
-  'cookExec.ts': {
-    'applyCookPlan：cooks.dropKey': 1,
-    'applyCookPlan：cooks.dropPendingCook': 1,
-    'applyCookPlan：cooks.markPendingSent': 1,
-    'applyCookPlan：cooks.put': 1,
-  },
-  'afterLogin.ts': {
-    'settleDraftsAfterLogin：cooks.discardIfOtherUser': 1,
-    'settleDraftsAfterLogin：pendingEdit.discardIfOtherUser': 1,
-    'settleDraftsAfterLogin：pendingPost.discardIfOtherUser': 1,
-  },
-  'components/CookSection.vue': {
-    // restore：planRestore の計画を当てはめる（期限切れ・札を使う・中身のないコツ・ほかの記録のコツ）
-    'restore：cooks.adoptKey': 1,
-    'restore：cooks.dropKey': 1,
-    'restore：cooks.dropPendingTip': 2,
-    'restore：cooks.put': 1,
-    // runTip：planTip の計画を当てはめる（記録の計画は cookExec.ts の applyCookPlan が当てはめる）
-    'runTip：cooks.dropPendingTip': 1,
-    'runTip：cooks.put': 1,
-  },
-  'views/EditView.vue': {
-    'afterSaved：pendingEdit.remove': 1,
-    'dropPendingEdit：pendingEdit.remove': 1,
-    'load：draft.clear': 1,
-    'load：pendingEdit.remove': 3,
-    'onBeforeUnmount(…)：draft.clear': 1,
-    'repost：draft.clear': 1,
-    'repost：draft.save': 1,
-    'restoreForDeleted：draft.clear': 1,
-    'restoreForDeleted：pendingEdit.remove': 1,
-    'save：draft.clear': 1,
-    'save：draft.save': 1,
-    'save：pendingEdit.remove': 1,
-    'save：pendingEdit.save': 1,
-    'stashWhileSending：pendingEdit.save': 1,
-    'undoSendingStash：pendingEdit.remove': 1,
-    'undoSendingStash：pendingEdit.save': 2, // 送る前の預かりに戻す・送っていない書きかけとして残す（M1）
-    'writePendingEdit：pendingEdit.save': 1,
-  },
-  'views/NewView.vue': {
-    'dropPendingIfUnchanged：pendingPost.remove': 1,
-    'dropPending：pendingPost.remove': 1,
-    'goLoginKeeping：draft.clear': 1,
-    'goLoginKeeping：draft.save': 1,
-    'handOffAlreadySaved：pendingEdit.save': 1,
-    'handOverKeptInput：draft.clear': 1,
-    'handOverKeptInput：draft.save': 1,
-    'handOverKeptInput：pendingPost.remove': 1,
-    'handOverKeptInput：pendingPost.upsert': 1,
-    'noteSent：pendingPost.upsert': 1,
-    'applyParentRead：draft.clear': 1, // planPostParent の ok の計画を当てはめる
-    'applyParentRead：pendingPost.remove': 1,
-    'stashWhileSending：pendingPost.upsert': 1,
-    'undoSendingStash：pendingPost.remove': 1,
-    'undoSendingStash：pendingPost.upsert': 2, // 送る前の預かりに戻す・送っていない書きかけとして残す（M1）
-    'writePending：pendingPost.upsert': 1,
-    '（上の段）：draft.clear': 1,
-    '（上の段）：pendingPost.discardIfOtherUser': 1,
-    '（上の段）：pendingPost.remove': 1,
-  },
+const EXPECTED: Record<string, number> = {
+  'keepDisplaced：pendingPost.upsert': 1,
+  'keepDisplaced：pendingEdit.save': 1,
+  'save：rawDraft.save': 1,
+  'clear：rawDraft.clear': 1,
+  'discardIfOtherUser：rawDraft.discardIfOtherUser': 1,
+  'upsert：pendingPost.upsert': 1,
+  'remove：pendingPost.remove': 1,
+  'discardIfOtherUser：pendingPost.discardIfOtherUser': 1,
+  'save：pendingEdit.save': 1,
+  'remove：pendingEdit.remove': 1,
+  'discardIfOtherUser：pendingEdit.discardIfOtherUser': 1,
+  'put：cooks.put': 1,
+  'dropPendingCook：cooks.dropPendingCook': 1,
+  'markPendingSent：cooks.markPendingSent': 1,
+  'dropPendingTip：cooks.dropPendingTip': 1,
+  'discardIfOtherUser：cooks.discardIfOtherUser': 1,
 }
 
-describe('実物：預かりを書く呼び出しは、決めた所だけ', () => {
-  const actual = Object.fromEntries(
-    sourceFiles()
-      .filter((f) => !['draft.ts', 'cookStore.ts', 'commentStore.ts'].includes(f))
-      .map((f) => [f, stashWriters(readFileSync(`${__dirname}/${f}`, 'utf8'), f)] as const)
-      .filter(([, m]) => Object.keys(m).length > 0),
-  )
-  it('ファイル × 囲む関数ごとの件数が、一覧とちょうど同じ', () => {
-    expect(actual).toEqual(EXPECTED)
+describe('実物：置き場を作る・書くのは、受付の中だけ', () => {
+  const STASH = readFileSync(`${__dirname}/stash.ts`, 'utf8')
+  it('置き場を作る関数の名前が、受付と定義の外のどこにもない', () => {
+    expect(sourceFiles().flatMap((f) => creatorProblems(readFileSync(`${__dirname}/${f}`, 'utf8'), f))).toEqual([])
   })
-  it('すり抜ける書き方が、本体のどこにもない', () => {
-    const problems = sourceFiles()
-      .filter((f) => !['draft.ts', 'cookStore.ts', 'commentStore.ts'].includes(f))
-      .flatMap((f) => stashScan(readFileSync(`${__dirname}/${f}`, 'utf8'), f).problems)
-    expect(problems).toEqual([])
+  it('stash.ts の書く呼び出しは、囲む関数ごとの件数が一覧とちょうど同じ', () => {
+    expect(stashScan(STASH, 'stash.ts').counts).toEqual(EXPECTED)
+  })
+  it('stash.ts で、置き場・書く名前を値として外へ出していない', () => {
+    expect(stashScan(STASH, 'stash.ts').problems).toEqual([])
+  })
+  it('書き手の守り：守りの付いた書く名前は、どれも may を呼んでから書く（keepDisplaced・discardIfOtherUser を除く）', () => {
+    // 書く名前を囲む関数（keepDisplaced・discardIfOtherUser 以外）の本文に may( があるか。作ってみたは cookWrite の中の may を通る
+    const sf = parse(STASH, 'stash.ts')
+    const missing: string[] = []
+    walk(sf, (n) => {
+      if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression) || !ts.isIdentifier(n.expression.expression)) return
+      const store = n.expression.expression.text
+      if (!STORES.includes(store) || !WRITERS[store].includes(n.expression.name.text)) return
+      const name = enclosingName(n)
+      if (name === 'keepDisplaced' || name === 'discardIfOtherUser') return
+      // 囲む関数のうち、いちばん外の欄・メソッドの本文
+      let p: ts.Node = n
+      while (p.parent && !(ts.isMethodDeclaration(p) || (ts.isPropertyAssignment(p.parent) && (ts.isArrowFunction(p) || ts.isFunctionExpression(p))))) p = p.parent
+      const text = p.getText(sf)
+      if (!/\bmay\(/.test(text) && !/\bcookWrite\(/.test(text)) missing.push(`${name}：${store}.${n.expression.name.text}`)
+    })
+    expect(missing).toEqual([])
   })
 })

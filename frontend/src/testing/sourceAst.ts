@@ -64,6 +64,25 @@ export function templateInterps(src: string, fileName: string): TemplateInterp[]
   return out
 }
 
+/**
+ * .vue の <template> の指令（v-text・v-html・v-for など。名前は v- を外したもの）と行。.ts は空
+ * （2026-12-01、user-text の見張りが v-text・v-html を止めるため。Vue の公式の読み取りで、どの深さの要素の指令も拾う）
+ */
+export function templateDirectives(src: string, fileName: string): { name: string; line: number }[] {
+  if (!fileName.endsWith('.vue')) return []
+  const { descriptor, errors } = parseSfc(src.replace(/\r\n/g, '\n'), { filename: fileName })
+  if (errors.length > 0) throw new Error(`.vue を読めない（${fileName}）：${String(errors[0])}`)
+  type N = { type: number; props?: N[]; children?: N[]; name?: string; loc: { start: { line: number } } }
+  const out: { name: string; line: number }[] = []
+  const visit = (n: N) => {
+    if (n.type === 1) for (const p of n.props ?? []) if (p.type === 7 && p.name) out.push({ name: p.name, line: p.loc.start.line })
+    for (const c of n.children ?? []) visit(c)
+  }
+  const ast = descriptor.template?.ast
+  if (ast) visit(ast as unknown as N)
+  return out
+}
+
 /** .vue の <template> の中身（字のまま。なければ空）。.ts は空（2026-12-01、預かりの見張りがテンプレートの中の置き場の名前を止めるため） */
 export function templateText(src: string, fileName: string): string {
   if (!fileName.endsWith('.vue')) return ''

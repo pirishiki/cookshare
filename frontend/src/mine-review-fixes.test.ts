@@ -334,7 +334,7 @@ describe('同じ形の既存の画面：ログアウトの窓に届いた札切�
         const gate = w.api.hold((r) => r.method === 'POST' && r.path === `/api/recipes/${w.r1.id}/cooks`)
         click(ctx.get('😋 おいしかった'))
         await settle(6)
-        return { ctx, api: w.api, gate, path: urlOf(w.r1), kept: () => !!csOf(ctx).cooks.get(w.me.id, w.r1.id)?.cook }
+        return { ctx, api: w.api, gate, path: urlOf(w.r1), kept: () => !!csOf(ctx).stash.writer().cook.get(w.me.id, w.r1.id)?.cook }
       },
     },
     {
@@ -348,7 +348,7 @@ describe('同じ形の既存の画面：ログアウトの窓に届いた札切�
         const gate = w.api.hold(isTipPut)
         click(ctx.get('コツを送る'))
         await settle(6)
-        return { ctx, api: w.api, gate, path: urlOf(w.r1), kept: () => Object.keys(csOf(ctx).cooks.get(w.me.id, w.r1.id)?.tips ?? {}).length > 0 }
+        return { ctx, api: w.api, gate, path: urlOf(w.r1), kept: () => Object.keys(csOf(ctx).stash.writer().cook.get(w.me.id, w.r1.id)?.tips ?? {}).length > 0 }
       },
     },
     {
@@ -386,7 +386,7 @@ describe('同じ形の既存の画面：ログアウトの窓に届いた札切�
         const gate = w.api.hold((r) => r.method === 'POST' && r.path === '/api/recipes')
         await ctx.press('投稿する')
         await settle(6)
-        return { ctx, api: w.api, gate, path: '/recipes/new', kept: () => csOf(ctx).draft.peek() !== null }
+        return { ctx, api: w.api, gate, path: '/recipes/new', kept: () => csOf(ctx).stash.writer().draft.peek() !== null }
       },
     },
     {
@@ -423,7 +423,7 @@ describe('同じ形の既存の画面：ログアウトの窓に届いた札切�
         const gate = w.api.hold((r) => r.method === 'PUT' && r.path === `/api/recipes/${mine.id}`)
         await ctx.press('保存する')
         await settle(6)
-        return { ctx, api: w.api, gate, path: `/recipes/${mine.id}/edit`, kept: () => csOf(ctx).draft.peek() !== null }
+        return { ctx, api: w.api, gate, path: `/recipes/${mine.id}/edit`, kept: () => csOf(ctx).stash.writer().draft.peek() !== null }
       },
     },
   ]

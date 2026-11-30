@@ -5,7 +5,7 @@
 //   「引き継げる」は中身がちがう 200 のときだけ画面が調べる（ほかは false を渡す）が、除かずに流し、ほかの返事では計画に効かないことを確かめる。
 // 期待は、計画の欄ごとに、設計書の決まりから別々に書く（実装を写さない）。預かりに当てはめる所は、画面の表（post-hidden-*・uncertain*）が確かめる
 import { describe, expect, it } from 'vitest'
-import { planPostDraft, planPostEdit, planPostHide, planPostLogin, planPostLoginStayed, planPostParent, planPostPending, planPostReply, planPostSync, postFailureOf, type PostOutcome } from './postPlan'
+import { planPostDraft, planPostEdit, planPostHide, planPostLogin, planPostLoginStayed, planPostParent, planPostPending, planNoteSent, planPostReply, planPostSync, planUndoSending, postFailureOf, whileSendingSince, type PostOutcome, type UndoSendingPlan } from './postPlan'
 import { ApiError, NetworkError, SessionExpiredError } from './session'
 
 const OUTCOMES: PostOutcome[] = ['ok', 'okDiffers', 'uncertain', 'expired', 'gone', 'refused']
@@ -182,5 +182,33 @@ describe('表 8〜10：親の欄の同期・ログインし直す道', () => {
   it.each(B.flatMap((saved) => B.map((draftPending) => ({ saved, draftPending }))))('移れなかった %o', (c) => {
     // このとき預けたものだけ外す。前からの ①（親を読めるまで残しているもの）は消さない
     expect(planPostLoginStayed(c)).toBe(c.saved && !c.draftPending)
+  })
+})
+
+// 送っている間の後始末（2026-12-01、C-F6 の再レビュー 1 回目の推奨 2：前は画面の中で決めていた）。投稿・編集の両方が使う。
+// 離れた画面が新しい画面の直しを書きかえないことは、受付（stash.ts）が守る（src/left-hidden-matrix.test.ts の表 2・src/stash.test.ts）
+describe('表：送っている間の後始末', () => {
+  const undoCells = B.flatMap((wrote) => B.flatMap((hasPre) => B.flatMap((keepUnsent) => B.map((owned) => ({ wrote, hasPre, keepUnsent, owned })))))
+  it('送る前に戻す：マスは 2 × 2 × 2 × 2 ＝ 16（ちょうど）', () => expect(undoCells).toHaveLength(16))
+  it.each(undoCells.map((c) => [JSON.stringify(c), c] as const))('送る前に戻す %s', (_n, c) => {
+    // 隠れて書いていなければ、戻すものはない。書いていれば、送る前の預かりがあればそれに戻す（前の送信は届いたかもしれない）。
+    // なければ、離れた画面の入力の唯一の置き場として残す（M1。持ち主の分かるときだけ）。それ以外は外す（この送信はサーバーに記録されていない）
+    const want: UndoSendingPlan = !c.wrote ? 'none' : c.hasPre ? 'restorePre' : c.keepUnsent && c.owned ? 'writeUnsent' : 'remove'
+    expect(planUndoSending(c)).toBe(want)
+  })
+  it.each([
+    ['預かりなし', null, 50],
+    ['送ったことのある預かり', { savedAt: 10 }, 10],
+    ['送っていない書きかけ', { savedAt: 10, sent: false as const }, 50],
+  ] as const)('隠れたときの預けた時刻：%s', (_n, pre, want) => {
+    // 前に送った札なら、その時刻のまま（期限を延ばさない）。それ以外は送った時刻（それまでサーバーに札はなかった）
+    expect(whileSendingSince(pre, 50)).toBe(want)
+  })
+  it.each([
+    ['預かりなし', null, false],
+    ['送ったことのある預かり', {}, false],
+    ['送っていない書きかけ', { sent: false as const }, true],
+  ] as const)('送ったものにする：%s', (_n, cur, want) => {
+    expect(planNoteSent(cur)).toBe(want)
   })
 })

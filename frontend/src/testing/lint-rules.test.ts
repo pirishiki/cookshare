@@ -238,6 +238,39 @@ describe('本体の lint：変える道は台帳（write）を通る', () => {
   })
 })
 
+// 本体の「預かりは受付を通す」の lint（2026-12-01、4-1 の C-F6 の再レビュー 1 回目の推奨 1・ユーザー決定 A。決まりの本体は docs/screen-design.md の 2.4 節
+// 「預かりの受付（離れた画面の後始末）」）。置き場は CookShare の型にないので、画面が預かりの枠に触る残りの道は、Storage を直接読むことだけ
+describe('本体の lint：sessionStorage・localStorage を直接読まない', () => {
+  const vue = (s: string) => `<script setup lang="ts">\n${s}\n</script>\n<template><p>x</p></template>\n`
+  it.each([
+    ['sessionStorage を直接', "sessionStorage.setItem('cookshare.pendingPost', '[]')", 'no-restricted-globals'],
+    ['localStorage を直接', "void localStorage.getItem('x')", 'no-restricted-globals'],
+    ['別名に入れる', 'const s = sessionStorage\nvoid s', 'no-restricted-globals'],
+    ['引数に渡す', 'helper(sessionStorage)', 'no-restricted-globals'],
+    ['window.sessionStorage', "window.sessionStorage.removeItem('x')", 'no-restricted-properties'],
+    ["globalThis['localStorage']", "void globalThis['localStorage']", 'no-restricted-properties'],
+    ['window からの分割代入', 'const { sessionStorage: s } = window\nvoid s', 'no-restricted-properties'],
+  ])('%s：.ts でも .vue でも止まる', async (_n, code, rule) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts'), '.ts').toContain(rule)
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain(rule)
+  })
+  it.each([
+    ['deps で受け取った Storage（createCookShare の形）', 'const stash = createStash({ sessionStorage: deps.sessionStorage })\nvoid stash'],
+    ['型の中の名前（Deps の形）', 'export type D = { sessionStorage: Storage; localStorage: Storage }'],
+    ['受け取った storage の setItem（draft.ts の形）', "export function f(storage: Storage) { storage.setItem('k', 'v') }"],
+  ])('良い例：%s は止まらない', async (_n, code) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts')).toEqual([])
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue')).toEqual([])
+  })
+  it('Storage を選ぶ所（main.ts）とテストは止めない', async () => {
+    for (const f of ['src/main.ts', 'src/__fixture__.test.ts', 'src/testing/__fixture__.ts']) {
+      const ids = await ruleIdsOf("void window.sessionStorage\nvoid localStorage.getItem('x')", f)
+      expect(ids, f).not.toContain('no-restricted-globals')
+      expect(ids, f).not.toContain('no-restricted-properties')
+    }
+  })
+})
+
 describe('eslint-disable は、理由つき・決まった件数だけ', () => {
   describe('拾う形（悪い例は拾う・良い例は許す）', () => {
     const badLines = [

@@ -6,10 +6,7 @@ import type { Router, RouterHistory } from 'vue-router'
 import AppRoot from './App.vue'
 import { createSession } from './session'
 import { createFlash } from './flash'
-import { DRAFT_UNREADABLE, PENDING_DROPPED, PENDING_NOT_STORED, createDraftStore, createPendingEditStore, createPendingPostStore } from './draft'
-import type { Draft, DraftStore } from './draft'
-import { readDraftForm } from './recipeForm'
-import { screenOf } from './arrangeForm'
+import { createStash } from './stash'
 import { COOKSHARE } from './context'
 import type { CookShare } from './context'
 import ListView from './views/ListView.vue'
@@ -28,7 +25,6 @@ import { parseRecipeId } from './recipeId'
 import { isTimeout } from './saveError'
 import { emptySignal, raiseSignal } from './listSignal'
 import { emptyChanges } from './changeLedger'
-import { createCookStore } from './cookStore'
 import { createCommentStore } from './commentStore'
 import { loggedOutSince } from './tipsLoadGuard'
 import { canvasCodec, preparePhotoWith } from './photoPrepare'
@@ -47,80 +43,11 @@ export type Deps = {
 export function createCookShare(deps: Deps): { app: App; router: Router } {
   const session = createSession({ fetch: deps.fetch, localStorage: deps.localStorage })
   const now = deps.now ?? (() => Date.now())
-  // 結果が分からない失敗のあとの預かりは、ログイン画面へ移るときの預かりと別の置き場（片方が、もう片方を上書きして消さないように）。
-  // 投稿は番号札ごとの一覧（U14）、編集はレシピごとに 1 つ（U13）
-  const pendingPost = createPendingPostStore(deps.sessionStorage)
-  const pendingEdit = createPendingEditStore(deps.sessionStorage)
-  const rawDraft = createDraftStore(deps.sessionStorage)
-  // 作ってみた（3-1）の送信中の旗・番号札・預かり。詳細の画面の部品の外に置く（離れて戻っても 2 回送らない）
-  const cooks = createCookStore(deps.sessionStorage, deps.randomId)
+  // 預かりの受付（stash.ts）。置き場（draft・pendingPost・pendingEdit・cooks）は受付の中で作り、ここにも出さない
+  // （flash は下で作るので、使うときに読む）
+  const stash = createStash({ sessionStorage: deps.sessionStorage, randomId: deps.randomId, now, flash: () => flash })
   // コメント（3-4）の書きかけの置き場。アプリに 1 つ（書けないときのメモリの分を、詳細を離れて戻っても失わない）
   const comments = createCommentStore(deps.sessionStorage, deps.randomId, now)
-
-  /**
-   * ログイン画面へ移るときの預かり（1 件だけ）が、別の画面の預かりで上書きされるとき、前の預かりを一覧の預かりへ移す（推奨 5）。
-   * 例：アレンジ画面の預かりが、親を読めるまで残っている間に、別のレシピの編集で札が切れた。
-   * 同じ画面（同じ人・同じ種類・投稿は同じ番号札と同じ URL・編集は同じレシピ）の書き直しは、そのまま上書きしてよい
-   */
-  /**
-   * keepDisplaced の一言の出し方。上書きのすぐあとに、ログイン画面（札切れ）か投稿画面（「投稿し直す」）へ移るので、
-   * 移ったあとも出し続ける（flash.ts：navs＝あと何回の移動まで残すか）。
-   * ログイン画面への道は 2（移った先と、そこからもう 1 回移った先まで。ログインしたあとは finishLogin が知らせを消し直すので、ログイン画面で読める）、
-   * 「投稿し直す」の道は 1（移った投稿画面で入力を受け取るので、その先へは持ちこさない）。呼ぶ側が draft.save の opts.navs で決める
-   */
-  function keepDisplaced(next: Draft, navs: number) {
-    const MOVING = { navigating: true, navs } as const
-    const old = rawDraft.peek()
-    if (!old) return
-    const sameScreen =
-      old.userId === next.userId &&
-      old.kind === next.kind &&
-      (old.kind === 'new'
-        ? (old.idempotencyKey ?? '') === (next.idempotencyKey ?? '') && screenOf(old).target === screenOf(next).target
-        : old.recipeId === next.recipeId)
-    if (sameScreen) return
-    const form = readDraftForm(old.form)
-    if (!form) {
-      // 読めない預かり（形がちがう・壊れた）：移せるものがない。黙って上書きせず、戻せなかったと伝える
-      flash.show(DRAFT_UNREADABLE, 'notice', MOVING)
-      return
-    }
-    if (old.kind === 'new') {
-      // 番号札がない預かり（「新しいレシピとして投稿し直す」の引き継ぎ）は、まだ送っていないので新しい札で預ける
-      const key = typeof old.idempotencyKey === 'string' && old.idempotencyKey !== '' ? old.idempotencyKey : deps.randomId()
-      const cur = pendingPost.find(key)
-      const { arrangeOf, detached, parentRecipeId, parentVersion, parentCopy, parentTitle, revengeOf, revengeDropped } = old
-      const { dropped, stored } = pendingPost.upsert({
-        userId: old.userId,
-        idempotencyKey: key,
-        // 同じ番号札の預かりがもうあれば、その預けた時刻のまま（期限を延ばさない）
-        savedAt: cur ? cur.savedAt : now(),
-        form,
-        ...(arrangeOf !== undefined ? { arrangeOf } : {}),
-        ...(detached !== undefined ? { detached } : {}),
-        ...(parentRecipeId !== undefined ? { parentRecipeId, parentVersion, parentCopy, parentTitle } : {}),
-        // revengeOf も親の欄と同じ組として移す（置きかえられた預かりが、リベンジ版でなくなって戻らないように）
-        ...(revengeOf !== undefined ? { revengeOf } : {}),
-        ...(revengeDropped !== undefined ? { revengeDropped } : {}),
-      })
-      if (dropped > 0) flash.show(PENDING_DROPPED, 'notice', MOVING)
-      // sessionStorage に書けず、メモリにしか移せなかった：画面を閉じると消えることを伝える
-      if (!stored) flash.show(PENDING_NOT_STORED, 'error', MOVING)
-    } else if (typeof old.recipeId === 'number' && typeof old.version === 'number' && pendingEdit.get(old.recipeId) === null) {
-      const stored = pendingEdit.save({ userId: old.userId, recipeId: old.recipeId, version: old.version, savedAt: now(), form, alreadySaved: old.alreadySaved })
-      if (!stored) flash.show(PENDING_NOT_STORED, 'error', MOVING)
-    } else {
-      // そのレシピの編集の預かりがもうある：上書きせず、移せなかったことを伝える（黙って消さない）
-      flash.show(PENDING_DROPPED, 'notice', MOVING)
-    }
-  }
-  const draft: DraftStore = {
-    ...rawDraft,
-    save(d: Draft, opts?: { navs?: number }) {
-      keepDisplaced(d, opts?.navs ?? 2)
-      return rawDraft.save(d)
-    },
-  }
 
   const router = createRouter({
     history: deps.history,
@@ -185,10 +112,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   const cs: CookShare = {
     session,
     flash,
-    draft,
-    pendingPost,
-    pendingEdit,
-    cooks,
+    stash,
     comments,
     router,
     randomId: deps.randomId,

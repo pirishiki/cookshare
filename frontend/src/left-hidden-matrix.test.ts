@@ -116,3 +116,91 @@ describe('送っている間に隠れて離れたあと、確かに断られた'
     expect(w.ctx.field('タイトル').value, '開き直すと戻る').toBe(B_TITLE)
   })
 })
+
+// ---------------------------------------------------------------- 表 2：離れたあと、新しく開いた画面が同じ預かりを直した（2026-12-01、C-F6 の再レビュー 1 回目の必須）
+// 決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」。状態を持つ：はい。
+// 軸：画面（投稿・編集）× 送る前の預かり（なし・送っていない・送った）× 古い画面への返事（投稿 6：201・200 の中身ちがい・400・404・札切れ・通信切れ／
+// 編集 6：200・400・404・札切れ・403・通信切れ）× 新しい画面（開かない・開いて直した）。投稿 3 × 6 × 2 ＝ 36、編集 3 × 6 × 2 ＝ 36、合わせて 72 マス。除く行はない。
+// 出来事の並びは 1 つ（送る → 隠れる → 離れる →〔新しい画面が開いて直す〕→ 古い画面への返事 → 開き直す）。
+// 期待：新しい画面が直したら、古い画面の後始末（送る前に戻す・外す・送っていない書きかけとして残す・成功で外す・403 で空にする）は、その直しを書きかえも外しもしない
+// （受付が「その枠の中身が、自分が最後に書いた中身のときだけ」に限る）。新しい画面が開かなければ、今までどおり（表 1・U13・U14）。
+// 落ちる理由（直す前）：確かな失敗の後始末（undoSendingStash）と 403 の空にするが、新しい画面の直しを、送った中身・空で上書きした。
+const NEWEST = '新しく開いた画面で直した書きかけ'
+type Reply2 = '2xx' | '200differs' | '400' | '404' | 'expired' | '403' | 'network'
+const POST_REPLIES: Reply2[] = ['2xx', '200differs', '400', '404', 'expired', 'network']
+const EDIT_REPLIES: Reply2[] = ['2xx', '400', '404', 'expired', '403', 'network']
+type After = 'none' | 'newEdited'
+const cells2 = (['post', 'edit'] as const).flatMap((screen) =>
+  (['none', 'unsent', 'sent'] as const).flatMap((before) =>
+    (screen === 'post' ? POST_REPLIES : EDIT_REPLIES).flatMap((reply) => (['none', 'newEdited'] as const).map((after) => ({ screen: screen as Screen, before: before as Before, reply, after: after as After }))),
+  ),
+)
+/** 預かりの枠（投稿は title で探す・編集はレシピの枠）の中身のタイトル */
+function slotTitles(w: World): string[] {
+  const text = w.ctx.sessionStorage.getItem(w.recipeId === null ? PENDING_POST_KEY : PENDING_EDIT_KEY)
+  if (!text) return []
+  const all = JSON.parse(text)
+  if (w.recipeId === null) return Array.isArray(all) ? all.map((p: any) => p?.form?.title) : []
+  const p = all[String(w.recipeId)]
+  return p ? [p.form?.title] : []
+}
+/** 新しい画面が開かないときに、古い画面の返事のあと、枠に B が残るか（表 1・U13・U14 のとおり） */
+function keepsB(screen: Screen, reply: Reply2): boolean {
+  if (reply === '2xx') return false // 成功：外す
+  if (screen === 'edit' && reply === '403') return false // 編集できない：空にする（U13）
+  if (screen === 'post' && reply === '200differs') return false // 編集の預かりに引き継いで、投稿の枠からは外す（U3）
+  return true
+}
+function respond2(w: World, gate: ReturnType<FakeApi['hold']>, reply: Reply2) {
+  if (reply === '2xx') gate.release()
+  else if (reply === '200differs')
+    gate.respond(200, { recipe: { id: 999, title: '先に保存された別の中身', description: '', ingredients: [{ name: '卵', amount: '2 個' }], steps: ['焼く'], version: 1 } })
+  else if (reply === 'expired') {
+    w.api.expireRefreshTokens()
+    gate.respond(401, { code: 'unauthorized', detail: 'ログインし直してください' })
+  } else if (reply === '400') gate.respond(400, { code: 'validation', detail: '入力にまちがいがあります', fields: { title: '長すぎます' } })
+  else if (reply === '404') gate.respond(404, { code: 'not_found', detail: '見つかりませんでした' })
+  else if (reply === '403') gate.respond(403, { code: 'forbidden', detail: 'このレシピは編集できません' })
+  else gate.fail()
+}
+
+describe('表 2：送っている間に隠れて離れたあと、新しく開いた画面が直してから、古い画面に返事が届く', () => {
+  it('マスは 投稿 36 ＋ 編集 36 ＝ 72（ちょうど）', () => expect(cells2).toHaveLength(72))
+  it.each(cells2.map((c) => [`${c.screen}・送る前 ${c.before}・${c.reply}・新しい画面 ${c.after}`, c] as const))('%s', async (_n, c) => {
+    const w = await open(c.screen)
+    await settle(6)
+    await makeBefore(w, c.before)
+    await fillTitle(w, B_TITLE)
+    const gate = w.api.hold(c.screen === 'post' ? isPost : isPut)
+    await w.ctx.press(c.screen === 'post' ? '投稿する' : '保存する')
+    await settle(2)
+    await hide()
+    expect(w.ctx.sessionStorage.holds(B_TITLE), '前提：隠れて預けた').toBe(true)
+    await leaveTo(w.ctx, '/')
+    if (c.after === 'newEdited') {
+      // 同じ URL を新しく開く：預かり（送った中身）が戻る。それを直す（受付が新しい中身を枠に書く）
+      await w.ctx.router.push(w.url)
+      await settle(6)
+      expect(w.ctx.field('タイトル').value, '前提：新しい画面に預かりが戻った').toBe(B_TITLE)
+      setValue(w.ctx.field('タイトル'), NEWEST)
+      await settle(2)
+      expect(slotTitles(w), '前提：新しい画面の直しが枠に入った').toContain(NEWEST)
+    }
+    respond2(w, gate, c.reply)
+    await settle(8)
+    const titles = slotTitles(w)
+    if (c.after === 'newEdited') {
+      expect(titles, '新しい画面の直しは消えない').toContain(NEWEST)
+      expect(titles, '古い画面の送った中身で書き戻さない').not.toContain(B_TITLE)
+    } else if (keepsB(c.screen, c.reply)) expect(titles, '入力は預かりに残る').toContain(B_TITLE)
+    else expect(titles, '預かりから外す').not.toContain(B_TITLE)
+    const want = c.after === 'newEdited' ? NEWEST : keepsB(c.screen, c.reply) ? B_TITLE : null
+    if (want === null) return
+    // 開き直すと戻る
+    await w.ctx.reload(w.url)
+    await settle(6)
+    if (w.ctx.pathname() === '/login') await w.ctx.logIn(w.me)
+    await settle(6)
+    expect(w.ctx.field('タイトル').value, '開き直すと戻る').toBe(want)
+  })
+})

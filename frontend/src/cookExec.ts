@@ -4,7 +4,8 @@
 // （frontend/src/cooks-exec-matrix.test.ts）。ここは画面の旗（heldKey・フォームの値）を受け取って返すだけで、画面には触らない。
 // 一言の出し方（reportNotStored）と、開き直させる印（reopen）は、画面の側（CookSection.vue）が、この結果を見てやる。
 import type { CookPlan } from './cookPlan'
-import type { CookReason, CookStore, PendingCookSend } from './cookStore'
+import type { CookReason, PendingCookSend } from './cookStore'
+import type { CookWriter } from './stash'
 
 export type ApplyCookArgs = {
   owner: number
@@ -28,7 +29,7 @@ export type ApplyCookResult = {
 }
 
 /** 記録の計画を、預かりの置き場に当てはめる。順番：札を捨てる → 預かりを外す・送ったにする → heldKey を外す → 預ける */
-export function applyCookPlan(cooks: CookStore, p: CookPlan, a: ApplyCookArgs): ApplyCookResult {
+export function applyCookPlan(cooks: CookWriter, p: CookPlan, a: ApplyCookArgs): ApplyCookResult {
   let heldKey = a.heldKey
   if (a.eventKey !== null) {
     if (p.dropKey) cooks.dropKey(a.owner, a.rid, a.eventKey)

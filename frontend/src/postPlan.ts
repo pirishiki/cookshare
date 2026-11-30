@@ -30,7 +30,7 @@ export type PostReplyNow = { outcome: PostOutcome; alive: boolean; canHandOff: b
  * keepUnsent：戻すとき、送る前の預かりがなくても外さず、送った中身を「送っていない書きかけ」として残す（離れた画面の入力は、もう預かりにしか
  *   残っていない。2026-12-01、C-F6 のレビューの必須 M1・ユーザー決定 A。作ってみたの「離れた × 400・429」と同じ）
  * handOff：入力を、保存済みのレシピの編集の預かりに引き継ぐ（U3）。write：送った札・送った中身で、投稿の預かりに書く。
- * drop：key＝送った札の預かりを外す／ifUnchanged＝預かりの中身が送った中身のままなら外す（離れたあと、新しく開いた画面の直しを消さない）。
+ * drop：key＝送った札の預かりを外す／ifUnchanged＝離れた画面の後始末として外す（新しく開いた画面が直していたら外さない。比べるのは受付 stash.ts＝screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」）。
  * newKey：この画面の番号札を新しくする（404 の札は使えない）。login：入力と札を預けてログイン画面へ（札切れ。画面にいるときだけ）
  */
 export type PostReplyPlan = {
@@ -101,6 +101,36 @@ export function planPostHide(s: PostHideNow): PostHidePlan {
   return 'write'
 }
 
+// ---------------------------------------------------------------- 送っている間の後始末（2026-12-01、C-F6 の再レビュー 1 回目の推奨 2：前は画面の noteSent・stashWhileSending・undoSendingStash の中で決めていた）
+// 離れた画面の後始末が、新しく開いた画面の直しを書きかえないことは、受付（stash.ts）が守る。ここは「何を書くか」だけを決める
+
+/**
+ * 送っている間に隠れた・閉じるときの、預けた時刻。前に送って結果が分からなかった札の預かりがあれば、その時刻のまま（期限を延ばさない）。
+ * なければ（送っていない書きかけ・預かりなし）送った時刻（それまでサーバーに札はなかった）
+ */
+export function whileSendingSince(pre: { savedAt: number; sent?: false } | null, sentAt: number): number {
+  return pre && pre.sent !== false ? pre.savedAt : sentAt
+}
+
+/**
+ * 送っている間に書いた預かりを、送る前に戻す（planPostReply・planEditReply の undoHide）。wrote＝送っている間に隠れて書いた。
+ * hasPre＝送る前の預かりがあった。keepUnsent＝計画の keepUnsent（離れた画面の入力の唯一の置き場）。owned＝送った人が分かる。
+ * none＝何もしない（書いていない）／restorePre＝送る前の預かりに戻す／writeUnsent＝送った中身を「送っていない書きかけ」として残す／remove＝外す
+ */
+export type UndoSendingPlan = 'none' | 'restorePre' | 'writeUnsent' | 'remove'
+export function planUndoSending(s: { wrote: boolean; hasPre: boolean; keepUnsent: boolean; owned: boolean }): UndoSendingPlan {
+  if (!s.wrote) return 'none'
+  if (s.hasPre) return 'restorePre'
+  // 送った人が分からないと、送っていない書きかけとして書けない（持ち主のない預かりを作らない）。そのときは外す（今までどおり）
+  if (s.keepUnsent && s.owned) return 'writeUnsent'
+  return 'remove'
+}
+
+/** その札で送って、2xx が届いた・結果が分からない（planPostReply の noteSent）：預かりが「送っていない書きかけ」なら、送ったものにする */
+export function planNoteSent(cur: { sent?: false } | null): boolean {
+  return cur !== null && cur.sent === false
+}
+
 /** 預けているあいだに入力を直したときの状態。heldSent＝いまの預かりが、送ったことのある札のもの */
 export type PostEditNow = { held: boolean; sending: boolean; heldSent: boolean; unchanged: boolean; used: PostKeyUsed }
 /** none＝何もしない（送っている間は返事の後始末に任せる）／drop＝預かりを外す／write＝預かりも直す */
@@ -116,7 +146,7 @@ export function planPostEdit(s: PostEditNow): PostEditPlan {
 }
 
 /**
- * 開いたときの ①（ログイン画面へ移る前に預けた入力。cs.draft）。present＝投稿の預かりがある（kind が new）。owned＝ログインして開いた。
+ * 開いたときの ①（ログイン画面へ移る前に預けた入力。受付の draft）。present＝投稿の預かりがある（kind が new）。owned＝ログインして開いた。
  * sameUser＝預けた人といまの人が同じ。mine＝この画面（URL の ?parent=）の預かり。readable＝入力の形が読める。
  * keepForParent＝アレンジ画面で、預かりの親の欄が読めず親を読み直す（読めるまで預かりを空にしない）
  */
@@ -135,7 +165,7 @@ export function planPostDraft(s: PostDraftNow): PostDraftPlan {
 }
 
 /**
- * 開いたときの ②（結果が分からない失敗のあとの投稿の預かり。cs.pendingPost）。found＝見る預かりがある（① で同じ札を戻したときはその札、
+ * 開いたときの ②（結果が分からない失敗のあとの投稿の預かり。受付の post）。found＝見る預かりがある（① で同じ札を戻したときはその札、
  * 何も戻していないときはこの画面のいちばん新しい預かり）。readable＝入力の形が読める（① で戻したときは ① の入力を使う）。
  * expired＝送ったことのある札で、6 日を過ぎた・時計が戻った（送っていない書きかけは期限を当てない）。
  * needParent＝アレンジ画面で、親の欄がどこからも読めず親を読み直す（親を読めるまで預かりを外さない）

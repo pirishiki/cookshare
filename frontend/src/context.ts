@@ -4,26 +4,21 @@ import type { InjectionKey } from 'vue'
 import type { Router } from 'vue-router'
 import type { createSession } from './session'
 import type { Flash } from './flash'
-import type { DraftStore, PendingEditStore, PendingPostStore } from './draft'
+import type { Stash, StashWriter } from './stash'
+import { useStashWriter } from './stash'
 import type { ListSignal } from './listSignal'
 import type { ChangeSignal } from './changeLedger'
-import type { CookStore } from './cookStore'
 import type { CommentStore } from './commentStore'
 import type { PreparePhoto } from './photoPrepare'
 
 export type CookShare = {
   session: ReturnType<typeof createSession>
   flash: Flash
-  draft: DraftStore
-  /** 結果が分からない失敗のあとの投稿の預かり（番号札ごとの一覧。入力・番号札・savedAt。画面設計書 2.4 節・U14）。draft とは別の置き場 */
-  pendingPost: PendingPostStore
-  /** 結果が分からない失敗のあとの編集の預かり（レシピごとに 1 つ。入力・読んだ version・savedAt。U13）。draft とは別の置き場 */
-  pendingEdit: PendingEditStore
   /**
-   * 作ってみた（3-1）の、画面の部品の外で持つもの：送信中の旗・番号札（「人 × レシピ」ごと）・預かり（cookStore.ts）。
-   * 詳細の画面を離れて戻っても、送っている間は押せず、結果が分からない失敗のあとは同じ札で送り直す
+   * 預かりの受付（stash.ts）。置き場（draft・pendingPost・pendingEdit・cooks）は受付の中にだけあり、画面は useStash() でもらう書き手を通して読む・書く
+   * （決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」）
    */
-  cooks: CookStore
+  stash: Stash
   /**
    * コメント（3-4）の書きかけの置き場（commentStore.ts。sessionStorage の cookshare.pendingComment）。アプリに 1 つ
    * （書けないときのメモリの分も、詳細を離れて戻ったときに残るように）
@@ -76,4 +71,9 @@ export function useCookShare(): CookShare {
   const c = inject(COOKSHARE)
   if (!c) throw new Error('CookShare の文脈がない（createCookShare を通していない）')
   return c
+}
+
+/** 画面の部品の中で、預かりの書き手をもらう（部品が外れるとき、書き手は自動で「離れた」になる。stash.ts の useStashWriter） */
+export function useStash(): StashWriter {
+  return useStashWriter(useCookShare().stash)
 }

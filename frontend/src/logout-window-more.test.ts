@@ -135,6 +135,6 @@ describe('投稿・編集：送っている間に確認で「移る」を選び�
     await settle(10)
     expect(ctx.pathname(), 'ログイン画面へは動かさない').toBe('/')
     expect(ctx.has(leftSaveMessage(new SessionExpiredError(), title, kind === '投稿' ? 'new' : 'edit')), '「保存できませんでした」の一言').toBe(true)
-    expect(csOf(ctx).draft.peek(), '入力は預かりに残さない').toBeNull()
+    expect(csOf(ctx).stash.writer().draft.peek(), '入力は預かりに残さない').toBeNull()
   })
 })

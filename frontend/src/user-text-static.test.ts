@@ -7,11 +7,14 @@
 //      ただし、字の数を数える・比べるだけ（count(…)・over(…)・.length）と、画面の文（errors. などで始まる＝下の SCREEN_ROOTS）は除く
 //   2. 手順：v-for で手順（元の式の最後の名前が step・steps・…Steps・added）を回した別名（分割代入の名前もふくむ）と、その .text・.body
 // 式は TypeScript の構文解析で読む（testing/sourceAst.ts の parse）。
-// 限界（見ない）：:class の式で付けた user-text（止まる側に倒れる）・v-text・v-html・テンプレートの外（render 関数）・上の名前でない欄。見たら人が直す
+// v-text・v-html は、使うこと自体を止める（中身を {{ }} の網で見られないため。2026-12-01）。
+// 限界（見ない）：:class の式で付けた user-text（止まる側に倒れる）・テンプレートの外（render 関数）・上の名前でない欄・
+// computed や関数で別の名前に移した文（const d = computed(() => recipe.description) のあとの {{ d }}。名前の網では、移した先の名前が何の文かを見分けられない。
+// 2026-12-01、C-F6 の再レビュー 1 回目の推奨 1。おすすめで決めた分：限界に書いて人が見る）。見たら人が直す
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
-import { parse, templateInterps, walk, type TemplateInterp } from './testing/sourceAst'
+import { parse, templateDirectives, templateInterps, walk, type TemplateInterp } from './testing/sourceAst'
 
 /** 画面の文（ユーザーが書いた文ではない）の頭の名前 */
 const SCREEN_ROOTS = new Set(['errors', 'L', 'LIMITS', 'M', 'T'])
@@ -73,9 +76,15 @@ function isUserMultiline(i: TemplateInterp): boolean {
 }
 
 export function userTextProblems(src: string, file: string): string[] {
-  return templateInterps(src, file)
+  const interp = templateInterps(src, file)
     .filter((i) => isUserMultiline(i) && !i.outer.some((o) => o.classes.includes('user-text')))
     .map((i) => `${file}:${i.line}：ユーザーが書いた文 {{ ${i.expr} }} を、UserText か class="user-text" の中で出していない（改行がつぶれる・長い字がはみ出す）`)
+  // v-text・v-html は、何を出しているかを {{ }} の網で見られないので、使うこと自体を止める（2026-12-01、C-F6 の再レビュー 1 回目の推奨 1。
+  // いまは本体のどこにも使っていない。v-html は、ユーザーの文を HTML として読むと危ないので、どのみち使わない）
+  const directives = templateDirectives(src, file)
+    .filter((d) => d.name === 'text' || d.name === 'html')
+    .map((d) => `${file}:${d.line}：v-${d.name} は使わない（ユーザーの文は {{ }} か UserText で出す。見張りが中身を見られない）`)
+  return [...interp, ...directives]
 }
 
 describe('userTextProblems（悪い例で止まる・良い例は通る）', () => {
@@ -112,6 +121,17 @@ describe('userTextProblems（悪い例で止まる・良い例は通る）', () 
     ['画面の文の頭（M.）', '<p>{{ M.body }}</p>'],
   ])('良い例：%s は止まらない', (_n, t) => {
     expect(userTextProblems(vue(t), 'x.vue')).toEqual([])
+  })
+  it.each([
+    ['v-text', '<p v-text="recipe.description" />'],
+    ['v-html', '<div v-html="tip.body" />'],
+    ['深い所の v-text', '<section><ul><li v-for="s in p.steps" :key="s"><span v-text="s" /></li></ul></section>'],
+    ['user-text の中でも v-text', '<p class="user-text" v-text="recipe.description" />'],
+  ])('%s は止まる', (_n, t) => {
+    expect(userTextProblems(vue(t), 'x.vue').join('／')).toContain('は使わない')
+  })
+  it('良い例：ほかの指令（v-if・v-for・v-model）は止めない', () => {
+    expect(userTextProblems(vue('<input v-model="f.title" /><p v-if="ok">a</p><li v-for="x in xs" :key="x">b</li>'), 'x.vue')).toEqual([])
   })
   it('悪い例の対：読み取りが 0 件で緑にならない（{{ }} を数える）', () => {
     expect(templateInterps(vue('<p>{{ a }}</p><p>{{ b.c }}</p>'), 'x.vue').map((i) => i.expr)).toEqual(['a', 'b.c'])

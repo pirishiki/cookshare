@@ -1,0 +1,127 @@
+// 預かりの受付（stash.ts）の書き手の守りの全マスの表（2026-12-01、4-1 の C-F6 の再レビュー 1 回目の必須・ユーザー決定 A「置き場で守る」）。
+// 決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」。状態を持つ：はい。
+// 軸：置き場 4（draft・投稿・編集・作ってみた）× 操作 2（書く・外す）× 書き手 A 2（画面にいる・離れた）×
+//   A が最後に書いたあとに、別の書き手 B がしたこと 5（何もしない・読んだだけ・別の中身を書いた・同じ中身を書き戻した・外した）＝ 80 マス。除く行はない。
+// 出来事の並びは 1 つ（A が書く →〔A が離れる〕→ B がする → A が書く・外す）。
+// 期待（設計書から別に書く）：画面にいる A はいつも書ける。離れた A は、枠の中身が A の最後に書いた中身のままのときだけ書ける
+// （何もしない・読んだだけ・同じ中身の書き戻しは書ける。別の中身・外したは書かない＝新しい画面の直し・後始末を、古い画面が上書きしない）。
+// 画面の通しの表は src/left-hidden-matrix.test.ts の表 2
+import { describe, expect, it } from 'vitest'
+import { createStash, type StashWriter } from './stash'
+import type { Flash } from './flash'
+import type { RecipeForm } from './validate'
+
+/** メモリだけの Storage（書けない場合は使わない） */
+function memoryStorage(): Storage {
+  const m = new Map<string, string>()
+  return {
+    get length() {
+      return m.size
+    },
+    clear: () => m.clear(),
+    getItem: (k) => m.get(k) ?? null,
+    key: (i) => [...m.keys()][i] ?? null,
+    removeItem: (k) => void m.delete(k),
+    setItem: (k, v) => void m.set(k, v),
+  }
+}
+const flash = { show: () => undefined, hide: () => undefined } as unknown as Flash
+const FORM = (title: string): RecipeForm => ({ title, description: '', ingredients: [{ name: '卵', amount: '2 個' }], steps: ['焼く'], cookingMinutes: '', servings: '' }) as unknown as RecipeForm
+
+type Area = 'draft' | 'post' | 'edit' | 'cook'
+type Op = 'write' | 'remove'
+type Other = 'none' | 'read' | 'wroteOther' | 'wroteSame' | 'removed'
+const AREAS: Area[] = ['draft', 'post', 'edit', 'cook']
+const OTHERS: Other[] = ['none', 'read', 'wroteOther', 'wroteSame', 'removed']
+const cells = AREAS.flatMap((area) => (['write', 'remove'] as const).flatMap((op) => [false, true].flatMap((left) => OTHERS.map((other) => ({ area, op: op as Op, left, other })))))
+
+/** 置き場ごとの、書く・外す・読む・いまの題（枠の中身を見分ける） */
+function ops(area: Area) {
+  const U = 1
+  const R = 7
+  const K = 'k1'
+  return {
+    write: (w: StashWriter, title: string) => {
+      if (area === 'draft') w.draft.save({ userId: U, kind: 'edit', recipeId: R, version: 1, form: FORM(title) })
+      else if (area === 'post') w.post.upsert({ userId: U, idempotencyKey: K, savedAt: 1, form: FORM(title) })
+      else if (area === 'edit') w.edit.save({ userId: U, recipeId: R, version: 1, savedAt: 1, form: FORM(title) })
+      else w.cook.put(U, R, { cook: { key: K, result: 'fail', reasons: [], note: title, sent: true } }, 1)
+    },
+    remove: (w: StashWriter) => {
+      if (area === 'draft') w.draft.clear()
+      else if (area === 'post') w.post.remove(K)
+      else if (area === 'edit') w.edit.remove(R)
+      else w.cook.dropPendingCook(U, R, K, 1)
+    },
+    read: (w: StashWriter) => {
+      if (area === 'draft') w.draft.peek()
+      else if (area === 'post') w.post.find(K)
+      else if (area === 'edit') w.edit.get(R)
+      else w.cook.get(U, R)
+    },
+    /** 枠のいまの題（ないなら null） */
+    title: (w: StashWriter): string | null => {
+      if (area === 'draft') return ((w.draft.peek()?.form as RecipeForm | undefined)?.title as string | undefined) ?? null
+      if (area === 'post') return ((w.post.find(K)?.form as RecipeForm | undefined)?.title as string | undefined) ?? null
+      if (area === 'edit') return ((w.edit.get(R) as { form?: RecipeForm } | null)?.form?.title as string | undefined) ?? null
+      return w.cook.get(U, R)?.cook?.note ?? null
+    },
+  }
+}
+
+describe('受付の書き手の守り', () => {
+  it('マスは 4 × 2 × 2 × 5 ＝ 80（ちょうど）', () => expect(cells).toHaveLength(80))
+  it.each(cells.map((c) => [`${c.area}・${c.op}・${c.left ? '離れた' : '画面にいる'}・ほかの書き手 ${c.other}`, c] as const))('%s', (_n, c) => {
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const a = stash.writer()
+    const b = stash.writer()
+    const o = ops(c.area)
+    o.write(a, 'A の中身')
+    if (c.left) a.leave()
+    if (c.other === 'read') o.read(b)
+    else if (c.other === 'wroteOther') o.write(b, 'B の直し')
+    else if (c.other === 'wroteSame') o.write(b, 'A の中身')
+    else if (c.other === 'removed') o.remove(b)
+    const before = o.title(b)
+    if (c.op === 'write') o.write(a, 'A の後始末')
+    else o.remove(a)
+    // 画面にいればいつも書ける。離れていれば、枠が A の最後に書いた中身のままのときだけ
+    const allowed = !c.left || c.other === 'none' || c.other === 'read' || c.other === 'wroteSame'
+    const after = o.title(b)
+    if (!allowed) expect(after, '新しい画面の直し・後始末を上書きしない').toBe(before)
+    else expect(after, 'A の後始末が効く').toBe(c.op === 'write' ? 'A の後始末' : null)
+  })
+  it('離れたあとに続けて書く・外す：自分が書いた中身なので続けて効く（書いた中身を覚える）', () => {
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const a = stash.writer()
+    const o = ops('post')
+    o.write(a, '1')
+    a.leave()
+    o.write(a, '2')
+    expect(o.title(a)).toBe('2')
+    o.remove(a)
+    expect(o.title(a)).toBe(null)
+  })
+  it('離れたあとに読んでも、読んだ中身を自分のものにしない（新しい画面の直しを上書きできるようにしない）', () => {
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const a = stash.writer()
+    const b = stash.writer()
+    const o = ops('edit')
+    o.write(a, 'A')
+    a.leave()
+    o.write(b, 'B')
+    o.read(a)
+    o.write(a, 'A2')
+    expect(o.title(b)).toBe('B')
+  })
+  it('送っている間の旗（メモリの印）は守りの外：離れた画面でも必ず下ろせる', () => {
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const a = stash.writer()
+    const b = stash.writer()
+    a.cook.setSending(1, 7, true)
+    a.leave()
+    b.cook.put(1, 7, { cook: { key: 'x', result: 'good', reasons: [], note: '', sent: true } }, 1)
+    a.cook.setSending(1, 7, false)
+    expect(b.cook.isSending(1, 7)).toBe(false)
+  })
+})

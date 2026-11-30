@@ -11,17 +11,18 @@ import type { CookShare } from './context'
  */
 export function settleDraftsAfterLogin(cs: CookShare, userId: number) {
   // ログイン画面へ移るときの預かりも、投稿・編集の預かり（結果が分からない失敗のあと）も、別の人のものは捨てる。
-  // 全部を必ず確かめる（|| で片方だけにしない）
-  const otherDraft = cs.draft.discardIfOtherUser(userId)
-  const otherPending = cs.pendingPost.discardIfOtherUser(userId)
-  const otherEdit = cs.pendingEdit.discardIfOtherUser(userId)
+  // 全部を必ず確かめる（|| で片方だけにしない）。受付の書き手はこの片づけだけに使う（画面の部品の外なので、離れる印はない）
+  const st = cs.stash.writer()
+  const otherDraft = st.draft.discardIfOtherUser(userId)
+  const otherPending = st.post.discardIfOtherUser(userId)
+  const otherEdit = st.edit.discardIfOtherUser(userId)
   // 作ってみた（3-1）の預かり（😅 の理由・メモ、コツ、番号札）も、別の人のものは捨てる（本人だけのメモを次の人に見せない）
-  const otherCook = cs.cooks.discardIfOtherUser(userId)
+  const otherCook = st.cook.discardIfOtherUser(userId)
   // 壊れた印も、全部を必ず取り出す（|| で片方だけにしない。残った印があとの画面で 2 回目の一言にならないように）
-  const brokenDraft = cs.draft.takeBroken()
-  const brokenPost = cs.pendingPost.takeBroken()
-  const brokenEdit = cs.pendingEdit.takeBroken()
-  const brokenCook = cs.cooks.takeBroken()
+  const brokenDraft = st.draft.takeBroken()
+  const brokenPost = st.post.takeBroken()
+  const brokenEdit = st.edit.takeBroken()
+  const brokenCook = st.cook.takeBroken()
   if (otherDraft || otherPending || otherEdit || otherCook) cs.flash.show(DRAFT_MISMATCH, 'notice', { navigating: true, navs: 2 })
   if (brokenDraft || brokenPost || brokenEdit || brokenCook) cs.flash.show(DRAFT_UNREADABLE, 'notice', { navigating: true, navs: 2 })
 }

@@ -4,7 +4,7 @@
 // URL の ?parent= の親を読んで入力欄に入れ、親の番号・読んだ version・材料と手順の写し（parentCopy）を一緒に送る。
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterLink, isNavigationFailure, useRouter } from 'vue-router'
-import { useCookShare } from '../context'
+import { useCookShare, useStash } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { inLogoutWindow } from '../tipsLoadGuard'
 import {
@@ -23,7 +23,7 @@ import { emptyForm, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
 import { DELETED_NOTICE, DIFFERENT_BLOCKED, DIFFERENT_LEFT, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
 import type { FormBanner } from '../saveError'
-import { planPostDraft, planPostEdit, planPostHide, planPostLogin, planPostLoginStayed, planPostParent, planPostPending, planPostReply, planPostSync, postFailureOf, type PostKeyUsed } from '../postPlan'
+import { planPostDraft, planPostEdit, planPostHide, planPostLogin, planPostLoginStayed, planPostParent, planPostPending, planPostReply, planPostSync, planNoteSent, planUndoSending, postFailureOf, whileSendingSince, type PostKeyUsed } from '../postPlan'
 import { useLeaveGuard } from '../leaveGuard'
 import { focusAfter, moveFocusToSubmit, takeFocusTicket } from '../focus'
 import type { FocusTicket } from '../focus'
@@ -46,6 +46,8 @@ const props = defineProps<{
 }>()
 
 const cs = useCookShare()
+/** 預かりの書き手（stash.ts。この画面が外れたら、自分の書いた中身のままの枠にだけ後始末を書く） */
+const st = useStash()
 const router = useRouter()
 
 // この画面を開いた人（入力の持ち主）。ログインの期限切れで預けるとき、この人の id を一緒に預ける
@@ -109,7 +111,7 @@ const rewriting = ref(false)
 let restoredScreen = false
 /** 親を読むとき、入力欄を親の中身で上書きしない（預かりの入力を戻したが、親の欄が読めなかった。FA8c） */
 let keepInput = false
-/** ログイン画面へ移るときの預かり（cs.draft）を、親を読めるまで空にしない（読めずに終わったとき、入力が黙って消えないように） */
+/** ログイン画面へ移るときの預かり（st.draft）を、親を読めるまで空にしない（読めずに終わったとき、入力が黙って消えないように） */
 let draftPending = false
 /** 親が見つからず画面を開けなかったが、預かりの入力を「ふつうの投稿」の預かりに移した（一言を出す） */
 const handedOver = ref(false)
@@ -122,7 +124,7 @@ const sending = ref(false)
 // 番号札：画面を開いたときに 1 つ作る（押すたびには作らない）。結果が分からない失敗のあとも、同じ札で送り直す
 let key = ''
 /**
- * 結果が分からない失敗のあと、いまの番号札を預けている（cs.pendingPost）ときの「預けた時刻」。null なら預けていない。
+ * 結果が分からない失敗のあと、いまの番号札を預けている（st.post）ときの「預けた時刻」。null なら預けていない。
  * 同じ番号札で 2 回目・3 回目に失敗しても、最初に預けた時刻のまま保つ（サーバーの番号札の 7 日は、最初の保存から数えるので、
  * 新しい時刻に書きかえると、6 日の期限が実際より遅れて、期限切れの札で 2 件になることがある）
  */
@@ -155,7 +157,7 @@ const canRestore = !(arrangeOpen && parentId === null)
 let restored = false
 /** 預かりから読めた親の欄（そろって正しいときだけ。これがあれば親を読まずに開く。FA8） */
 let restoredParent: ParentInfo | null = null
-const d = canRestore ? cs.draft.peek() : null
+const d = canRestore ? st.draft.peek() : null
 {
   // どうするかは planPostDraft（postPlan.ts）が決める。ここは、いまの状態を渡して、計画を入力欄と預かりに当てはめるだけ
   const isNew = !!d && d.kind === 'new'
@@ -189,7 +191,7 @@ const d = canRestore ? cs.draft.peek() : null
     }
   }
   // 別の画面の預かり（leave）は、使わず消さない（その画面を開いたときに戻る）
-  if (plan.clear) cs.draft.clear()
+  if (plan.clear) st.draft.clear()
 }
 
 // ② 結果が分からない失敗のあとの投稿の預かり（U1〜U10・U14・U16）を戻す。預かりは番号札ごとの一覧。
@@ -206,10 +208,10 @@ let restoredPending: PendingPost | null = null
 let expiredKey: string | null = null
 if (ownerId !== null && canRestore) {
   // 別の人の預かり：戻さずに捨てる（ログインしたときにも捨てているが、すり抜けた場合のため）
-  if (cs.pendingPost.discardIfOtherUser(ownerId)) cs.flash.show(DRAFT_MISMATCH, 'notice')
-  const sameKey = restored && key !== '' && cs.pendingPost.has(key)
+  if (st.post.discardIfOtherUser(ownerId)) cs.flash.show(DRAFT_MISMATCH, 'notice')
+  const sameKey = restored && key !== '' && st.post.has(key)
   // ① で同じ番号札を戻したときは、その札の預かりを見る。何も戻していないときは、この画面のいちばん新しい預かりを見る
-  const p = sameKey ? cs.pendingPost.find(key) : restored ? null : cs.pendingPost.newestFor(ownerId, readDraftForm, isMine)
+  const p = sameKey ? st.post.find(key) : restored ? null : st.post.newestFor(ownerId, readDraftForm, isMine)
   if (p) {
     const saved = restored ? plainForm(form) : readDraftForm(p.form)
     if (saved) {
@@ -239,7 +241,7 @@ if (ownerId !== null && canRestore) {
         // 番号札は新しく作り、前の投稿が保存されたかを一覧で確かめてもらう（古い札は置き場からも外す。ほかの札の預かりは残す）
         if (plan === 'expiredKeep') expiredKey = p.idempotencyKey
         else {
-          cs.pendingPost.remove(p.idempotencyKey)
+          st.post.remove(p.idempotencyKey)
           restoredPending = null
         }
         key = ''
@@ -255,7 +257,7 @@ if (ownerId !== null && canRestore) {
     }
   }
   // 預かりの中身が壊れていた（全体・1 件）：黙って捨てず、戻せなかったと伝える
-  if (cs.pendingPost.takeBroken() || cs.draft.takeBroken()) cs.flash.show(DRAFT_UNREADABLE, 'notice')
+  if (st.post.takeBroken() || st.draft.takeBroken()) cs.flash.show(DRAFT_UNREADABLE, 'notice')
 }
 if (!key) key = cs.randomId()
 if (pendingNotice) banner.value = pendingNotice
@@ -293,7 +295,7 @@ const currentFields = (): ArrangeFields => screenFieldsOf(parentId, arranging.va
 function writePending(k: string, fields: ArrangeFields = currentFields()) {
   if (ownerId === null) return
   if (heldSince === null) heldSince = cs.now()
-  const { dropped, stored } = cs.pendingPost.upsert({
+  const { dropped, stored } = st.post.upsert({
     userId: ownerId,
     idempotencyKey: k,
     savedAt: heldSince,
@@ -313,7 +315,7 @@ function syncPending() {
 }
 /** 番号札を捨てるとき（成功・404）：その札の預かりだけを外す。別の札の預かり（② で残したもの）は消さない */
 function dropPending(k: string) {
-  cs.pendingPost.remove(k)
+  st.post.remove(k)
   if (k === key) {
     heldSince = null
     heldSent = true
@@ -328,10 +330,11 @@ function noteSent(k: string) {
     heldSent = true
     heldSince = cs.now()
   }
-  const cur = cs.pendingPost.find(k)
-  if (cur && cur.sent === false) {
+  // 送ったものにするかは planNoteSent（postPlan.ts）が決める
+  const cur = st.post.find(k)
+  if (cur && planNoteSent(cur)) {
     const { sent: _s, ...rest } = cur
-    cs.pendingPost.upsert({ ...rest, savedAt: cs.now() })
+    st.post.upsert({ ...rest, savedAt: cs.now() })
   }
 }
 /**
@@ -344,7 +347,7 @@ function noteSent(k: string) {
  * 預けるなら送ったものとして書く（heldSent を真にする）
  */
 function keyUsed(): PostKeyUsed {
-  const fp = cs.pendingPost.usedAs(key)
+  const fp = st.post.usedAs(key)
   if (fp === null) return 'no'
   heldSent = true
   return fp === formFingerprint(plainForm(form)) ? 'same' : 'changed'
@@ -379,8 +382,9 @@ let inFlight: { key: string; form: RecipeForm; fields: ArrangeFields; at: number
 function stashWhileSending() {
   const f = inFlight
   if (!f || ownerId === null) return
-  const since = f.pre && f.pre.sent !== false ? f.pre.savedAt : f.at
-  const { stored } = cs.pendingPost.upsert({ userId: ownerId, idempotencyKey: f.key, savedAt: since, form: f.form, ...f.fields })
+  // 預けた時刻は whileSendingSince（postPlan.ts）が決める
+  const since = whileSendingSince(f.pre, f.at)
+  const { stored } = st.post.upsert({ userId: ownerId, idempotencyKey: f.key, savedAt: since, form: f.form, ...f.fields })
   f.wrote = true
   if (f.key === key) {
     heldSince = since
@@ -394,29 +398,31 @@ function stashWhileSending() {
  */
 function undoSendingStash(keepUnsent: boolean) {
   const f = inFlight
-  if (!f || !f.wrote) return
-  if (f.pre) cs.pendingPost.upsert(f.pre)
-  else if (keepUnsent && ownerId !== null) {
-    const { stored } = cs.pendingPost.upsert({ userId: ownerId, idempotencyKey: f.key, savedAt: f.at, form: f.form, ...f.fields, sent: false })
+  if (!f) return
+  // どう戻すかは planUndoSending（postPlan.ts）が決める。離れた画面のときは、新しく開いた画面が直した預かりを書きかえない（受付 stash.ts が守る）
+  const plan = planUndoSending({ wrote: f.wrote, hasPre: f.pre !== null, keepUnsent, owned: ownerId !== null })
+  if (plan === 'none') return
+  if (plan === 'restorePre' && f.pre) st.post.upsert(f.pre)
+  else if (plan === 'writeUnsent' && ownerId !== null) {
+    const { stored } = st.post.upsert({ userId: ownerId, idempotencyKey: f.key, savedAt: f.at, form: f.form, ...f.fields, sent: false })
     if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
-  } else cs.pendingPost.remove(f.key)
+  } else if (plan === 'remove') st.post.remove(f.key)
   if (f.key === key) {
     heldSince = f.since
     heldSent = f.sent
   }
 }
 /**
- * 送っている間に離れた画面の後始末で、その札の預かりを外すとき：預かりの中身が、この画面が送った中身のままのときだけ外す。
- * 新しく開いた画面が同じ札の預かりを戻して直していたら、その直しを消さない（同じ札なので、送ると「中身がちがう」として編集に引き継がれる）
+ * 送っている間に離れた画面の後始末で、その札の預かりを外すとき（planPostReply の ifUnchanged）。新しく開いた画面が同じ札の預かりを戻して直していたら、
+ * その直しを消さない（同じ札なので、送ると「中身がちがう」として編集に引き継がれる）。比べるのは受付（stash.ts）：この画面は離れているので、
+ * 預かりの枠が、この画面が最後に読んだ・書いた中身のままのときだけ外れる（前はここで送った中身と比べていた。比べ方を 1 か所にした）
  */
-function dropPendingIfUnchanged(k: string, sent: RecipeForm) {
-  const cur = cs.pendingPost.find(k)
-  const f = cur ? readDraftForm(cur.form) : null
-  if (!cur || (f && formFingerprint(f) === formFingerprint(sent))) cs.pendingPost.remove(k)
+function dropPendingIfUnchanged(k: string) {
+  st.post.remove(k)
 }
 /**
  * U3：前の送信がすでに保存されていて、中身が入力とちがう。入力を、そのレシピの編集の預かりに引き継ぐ（alreadySaved）。
- * ログイン画面へ移るときの預かり（cs.draft・1 件だけ）は使わない（札切れで預けた編集の直しかけを上書きして消さないため）。
+ * ログイン画面へ移るときの預かり（st.draft・1 件だけ）は使わない（札切れで預けた編集の直しかけを上書きして消さないため）。
  * 編集画面は、開いたときに読んだ内容を「先に保存された内容」、入力を「自分の入力」として 2 択で見せる。
  * 送る version は開いたときに読んだ version なので、返事に version がなくても入力は戻る。
  * そのレシピに、結果が分からなかった編集の預かりがすでにあるときは、上書きしない（前の編集の入力が黙って消えるため）。
@@ -425,7 +431,7 @@ function dropPendingIfUnchanged(k: string, sent: RecipeForm) {
  */
 function canHandOff(saved: RecipeDetail, f: RecipeForm): boolean {
   if (ownerId === null) return false
-  const cur = cs.pendingEdit.get(saved.id) as { alreadySaved?: unknown; form?: unknown } | null
+  const cur = st.edit.get(saved.id) as { alreadySaved?: unknown; form?: unknown } | null
   if (cur === null) return true
   const curForm = cur && typeof cur === 'object' ? readDraftForm(cur.form) : null
   return !!cur && cur.alreadySaved === true && !!curForm && formFingerprint(curForm) === formFingerprint(f)
@@ -433,7 +439,7 @@ function canHandOff(saved: RecipeDetail, f: RecipeForm): boolean {
 /** 引き継ぐ（canHandOff が真のときだけ呼ぶ。どうするかは planPostReply が決める） */
 function handOffAlreadySaved(saved: RecipeDetail, f: RecipeForm) {
   if (ownerId === null) return
-  const stored = cs.pendingEdit.save({
+  const stored = st.edit.save({
     userId: ownerId,
     recipeId: saved.id,
     version: typeof saved.version === 'number' ? saved.version : 0,
@@ -445,7 +451,7 @@ function handOffAlreadySaved(saved: RecipeDetail, f: RecipeForm) {
 }
 /** いまの入力を預かってあるか（離れる確認の文言を「入力は預かってあります」にするか。U15）。メモリだけのときは「消えます」側に倒す */
 // 「書き直す」で置きかえる前の入力（折りたたみ）があるときは「消えます」側（預かりは置きかえたあとの中身で、利用者の入力ではない。必須 2）
-const isHeld = () => heldSince !== null && previous.value.length === 0 && cs.pendingPost.persisted() && cs.pendingPost.has(key)
+const isHeld = () => heldSince !== null && previous.value.length === 0 && st.post.persisted() && st.post.has(key)
 // 預けているあいだに入力を直したら、預かりも直す（直したあとで再読み込みしても、直した入力が戻るように）
 watch(
   form,
@@ -550,15 +556,15 @@ function handOverKeptInput() {
     // 番号札・預けた時刻・入力はそのまま。どの画面かの印と親の欄を外す（ふつうの投稿画面 /recipes/new が戻せる形にする）
     const { arrangeOf: _a, detached: _d, parentRecipeId: _r, parentVersion: _v, parentCopy: _c, parentTitle: _t, revengeOf: _rv, revengeDropped: _rd, ...plain } = restoredPending
     // 一覧の末尾（いちばん新しい側）に回す：ほかのふつうの投稿の預かりより先に戻り、「開くと戻ります」が確実に当たるように
-    cs.pendingPost.remove(plain.idempotencyKey)
-    const { stored } = cs.pendingPost.upsert({ ...plain, form: f })
+    st.post.remove(plain.idempotencyKey)
+    const { stored } = st.post.upsert({ ...plain, form: f })
     if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
     handedOver.value = true
   }
   if (plan.rewriteDraftAsPlain) {
     // 同じ入力の書きかえなので、先に空にする（別の画面の預かりとして一覧へ移す動き〔推奨 5〕で、写しを 2 つ作らない）
-    cs.draft.clear()
-    if (!cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: f })) cs.flash.show(PENDING_NOT_STORED, 'error')
+    st.draft.clear()
+    if (!st.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: f })) cs.flash.show(PENDING_NOT_STORED, 'error')
     draftPending = false
     handedOver.value = true
   }
@@ -635,7 +641,7 @@ async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = 
   }
   const saving = plan.save
   let notStored = false
-  if (saving && ownerId !== null && !cs.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form), ...fields })) {
+  if (saving && ownerId !== null && !st.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form), ...fields })) {
     // owner：あとで外すときに、別の出来事（前の預かりを移せなかった）の同じ一言まで外さないため
     cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: byLogout ? 1 : 2, owner: 'arrange-login' })
     notStored = true
@@ -648,7 +654,7 @@ async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = 
   if (alive && router.currentRoute.value.path === '/recipes/new') {
     leave.hold()
     if (planPostLoginStayed({ saved: saving, draftPending })) {
-      cs.draft.clear()
+      st.draft.clear()
       // 預けたものを外したので、「預かれませんでした…閉じると消えます」はもう当てはまらない（入力は画面に残っている。持ちこさない）
       // 外すのは自分が出した分だけ（前の預かりの「預かれませんでした」は、別の事実なので残す）
       if (notStored) cs.flash.hide(PENDING_NOT_STORED, 'arrange-login')
@@ -660,11 +666,11 @@ async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = 
 function applyParentRead() {
   const plan = planPostParent({ result: 'ok', draftPending, expiredKey: expiredKey !== null, keepInput, owned: ownerId !== null, restoredPending: restoredPending !== null })
   if (plan.clearDraft) {
-    cs.draft.clear()
+    st.draft.clear()
     draftPending = false
   }
   if (plan.dropExpired && expiredKey !== null) {
-    cs.pendingPost.remove(expiredKey)
+    st.post.remove(expiredKey)
     expiredKey = null
     restoredPending = null
   }
@@ -859,7 +865,7 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
   // 送った時点の入力（送っている間は入力欄を押せないので、画面の入力と同じ。離れたあとの後始末で比べるのに使う）
   const sentForm = plainForm(form)
   // 送っている間に隠れた・閉じるときのための控え（2.4 節）。送る前の預かりも控え、確かな失敗・札切れのときはそれに戻す
-  const flight = { key: sentKey, form: sentForm, fields: sentFields, at: cs.now(), pre: cs.pendingPost.find(sentKey), since: heldSince, sent: heldSent, wrote: false }
+  const flight = { key: sentKey, form: sentForm, fields: sentFields, at: cs.now(), pre: st.post.find(sentKey), since: heldSince, sent: heldSent, wrote: false }
   inFlight = flight
   // アレンジは、親の番号・読んだ version・写しを、いつも一緒に送る（親が生きていても。写しは入力欄の写しではない）
   // リベンジ版は、親の欄と一緒に revengeOf（失敗の記録の番号）も送る
@@ -889,11 +895,11 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
     // 200（同じ番号札の再送）・預かりを戻した画面では出さない（親が生きているうちに保存されたかもしれず、「書いている間に」が嘘になる）
     const deletedWhileWriting = sentParent !== null && res.status === 201 && saved.arrange?.parentDeleted === true && !restoredScreen
     // 預かりをどうするかは planPostReply（postPlan.ts）が決める。ここは計画を当てはめ、画面の一言・移動をするだけ
-    const plan = planPostReply({ outcome: differs ? 'okDiffers' : 'ok', alive, canHandOff: differs && canHandOff(saved, sentForm), pendingExists: cs.pendingPost.has(sentKey), hiddenOnly: flight.wrote && flight.pre === null })
+    const plan = planPostReply({ outcome: differs ? 'okDiffers' : 'ok', alive, canHandOff: differs && canHandOff(saved, sentForm), pendingExists: st.post.has(sentKey), hiddenOnly: flight.wrote && flight.pre === null })
     // 2xx が届いた：この札はサーバーに届いている。送っていない書きかけの預かりなら、送ったものにする（2.4 節）
     if (plan.noteSent) noteSent(sentKey)
     // 札を使い終えた：同じ札の預かりを戻して開いているほかの画面が、投稿済みの入力を書き戻さないように覚える（メモリだけ。S3）
-    cs.pendingPost.markUsed(sentKey, formFingerprint(sentForm))
+    st.post.markUsed(sentKey, formFingerprint(sentForm))
     // 前の送信がすでに保存されていて、中身が送った入力とちがう（U3）：直した入力は、そのレシピの編集の預かりに引き継ぐ（黙って捨てない）
     if (plan.handOff) handOffAlreadySaved(saved, sentForm)
     // 中身がちがうのに引き継げない（そのレシピに前の編集の預かりがある）：編集の預かりは上書きせず、この入力は投稿の預かり（同じ番号札）に残す
@@ -904,7 +910,7 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
       if (differs) cs.flash.show(`「${saved.title}」は、${plan.handOff ? DIFFERENT_LEFT : DIFFERENT_BLOCKED}`, 'notice')
       else cs.flash.show(`「${body.title}」を投稿しました`, 'done')
       // 番号札は使い終えたので、預かりも外す（新しく開いた画面が同じ札で直していたら、その直しは消さない）
-      if (plan.drop === 'ifUnchanged') dropPendingIfUnchanged(sentKey, sentForm)
+      if (plan.drop === 'ifUnchanged') dropPendingIfUnchanged(sentKey)
       return
     }
     if (differs && !plan.handOff) {
@@ -940,7 +946,7 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
     const fields: Record<string, string> = e instanceof ApiError ? { ...(e.fields ?? {}) } : {}
     // 返事の分け方は postFailureOf（postPlan.ts）。revengeOf の断り（400・404）・親が見つからない 404 は、番号札の 404 とは取りちがえない（fields で見分ける）
     const { outcome, revengeRefused, parentMissing } = postFailureOf(e, { revenge: sentRevenge !== null, parent: sentParent !== null })
-    const plan = planPostReply({ outcome, alive, canHandOff: false, pendingExists: cs.pendingPost.has(sentKey), hiddenOnly: flight.wrote && flight.pre === null })
+    const plan = planPostReply({ outcome, alive, canHandOff: false, pendingExists: st.post.has(sentKey), hiddenOnly: flight.wrote && flight.pre === null })
     // 結果が分からない：この札はサーバーに届いたかもしれない。送っていない書きかけの預かりなら、送ったものにする（期限は送った時刻から。2.4 節）
     if (plan.noteSent) noteSent(sentKey)
     // 確かな失敗・札切れ：送っている間に隠れて書いた預かりを、送る前の状態に戻す（この送信はサーバーに記録されていない。2.4 節）

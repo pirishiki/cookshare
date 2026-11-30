@@ -118,6 +118,21 @@ const timerRules = {
   ],
 }
 
+// 預かりの置き場の規則（本体だけ。2026-12-01、4-1 の C-F6 の再レビュー 1 回目の推奨 1・ユーザー決定 A「すべてを 1 つの受付に」）：
+// sessionStorage・localStorage を本体から直接読まない（預かりは受付 stash.ts の書き手を通す。札は session.ts が deps で受け取る）。
+// どの Storage を使うかを選ぶのは main.ts だけ。置き場を作る関数の名前は src/stash-writers-static.test.ts が見る。効いていることは src/testing/lint-rules.test.ts
+const STORAGE_MSG = '預かりは受付（stash.ts）の書き手を通す。sessionStorage・localStorage を直接読まない（Storage は main.ts が選んで deps で渡す）'
+const STORAGE_NAMES = ['sessionStorage', 'localStorage']
+const storageRules = {
+  // sessionStorage.setItem(…)・const s = localStorage など、名前の参照を全部止める
+  'no-restricted-globals': ['error', ...STORAGE_NAMES.map((name) => ({ name, message: STORAGE_MSG }))],
+  // window.sessionStorage・globalThis['localStorage']・const { sessionStorage } = window など
+  'no-restricted-properties': [
+    'error',
+    ...['globalThis', 'window', 'self', 'global', 'document'].flatMap((object) => STORAGE_NAMES.map((property) => ({ object, property, message: STORAGE_MSG }))),
+  ],
+}
+
 // 「飛ばす・絞る・確かめない」を止める規則（どのテスト関連ファイルにもかける）
 const qualityRules = {
   // it.skip / describe.skip / xit ＝ 常に「通った」ことにならない偽の合格を止める
@@ -167,5 +182,12 @@ export default tseslint.config(
     ignores: ['src/**/*.{test,spec}.{ts,tsx}', 'src/testing/**', 'src/**/*.d.ts', 'src/session.ts', 'src/changeLedger.ts', 'src/createCookShare.ts', 'src/main.ts'],
     languageOptions: { parser: vueParser, parserOptions: { parser: tseslint.parser, extraFileExtensions: ['.vue'], sourceType: 'module' } },
     rules: { 'no-restricted-syntax': ['error', ...ledgerSelectors] },
+  },
+  {
+    // 本体（.ts・.vue）：預かりの置き場に直接触らない（上の storageRules）。main.ts だけが Storage を選ぶ
+    files: ['src/**/*.{ts,vue}'],
+    ignores: ['src/**/*.{test,spec}.{ts,tsx}', 'src/testing/**', 'src/**/*.d.ts', 'src/main.ts'],
+    languageOptions: { parser: vueParser, parserOptions: { parser: tseslint.parser, extraFileExtensions: ['.vue'], sourceType: 'module' } },
+    rules: storageRules,
   },
 )

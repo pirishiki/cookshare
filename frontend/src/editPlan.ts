@@ -27,7 +27,7 @@ export type EditReplyNow = { outcome: EditOutcome; alive: boolean; pendingExists
  * undoHide：送っている間に隠れて書いた預かりを、送る前に戻す（確かな失敗・札切れ）。keepUnsent：戻すとき、送る前の預かりがなくても外さず、
  * 送った中身を付けない「送っていない書きかけ」として残す（離れた画面の入力は、もう預かりにしか残っていない。2026-12-01、M1・ユーザー決定 A。403 は空にする）。
  * write：送った中身つきで預ける（結果が分からない。画面にいればいまの入力、離れていれば送った時点の控え）。
- * drop：key＝このレシピの預かりを空にする／ifUnchanged＝中身が送ったままのときだけ空にする（離れたあと、新しく開いた画面の直しを消さない）。
+ * drop：key＝このレシピの預かりを空にする／ifUnchanged＝離れた画面の後始末として空にする（新しく開いた画面が直していたら空にしない。比べるのは受付 stash.ts＝screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」）。
  * login：直しかけと読んだ version を預けてログイン画面へ（札切れ。画面にいるときだけ）
  */
 export type EditReplyPlan = { undoHide: boolean; keepUnsent: boolean; write: boolean; drop: 'none' | 'key' | 'ifUnchanged'; login: boolean }
