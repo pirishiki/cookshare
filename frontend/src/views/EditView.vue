@@ -19,6 +19,7 @@ import { emitChange, write } from '../changeLedger'
 import { famFromDetail, roadKeys, type Fam } from '../changeKeys'
 import { parseRecipeId } from '../recipeId'
 import { useLeaveGuard } from '../leaveGuard'
+import { planEditDeleted, planEditDraft, planEditForm, planEditHide, planEditPending, planEditReply, type EditOutcome } from '../editPlan'
 import RecipeFields from '../components/RecipeFields.vue'
 import LeaveConfirm from '../components/LeaveConfirm.vue'
 import ConflictPanel from '../components/ConflictPanel.vue'
@@ -192,16 +193,20 @@ let inFlight: {
   wrote: boolean
 } | null = null
 function stashOnHide() {
-  if (ownerId === null || phase.value !== 'ready' || deleted.value) return
+  // どうするかは planEditHide（editPlan.ts）が決める
   const now = cs.session.state.user?.id ?? null
-  if (now !== null && now !== ownerId) return // 別の人がログインしている：開いた人の預かりに触らない
-  if (sending.value) {
-    stashWhileSending()
-    return
-  }
-  // 預けていなければ、入力があるときだけ書く（送った中身は付けない＝送っていない書きかけ）
-  if (heldSince === null && asLoaded()) return
-  writePendingEdit(recipeId, heldSince === null ? version : heldVersion)
+  const plan = planEditHide({
+    owned: ownerId !== null,
+    ready: phase.value === 'ready',
+    deleted: deleted.value,
+    otherUser: now !== null && now !== ownerId,
+    sending: sending.value,
+    held: heldSince !== null,
+    asLoaded: asLoaded(),
+  })
+  if (plan === 'whileSending') stashWhileSending()
+  // 預けていなければ、送った中身は付けない（送っていない書きかけ）
+  else if (plan === 'write') writePendingEdit(recipeId, heldSince === null ? version : heldVersion)
 }
 /** 送っている間に隠れた・閉じる：送った中身つき（届いたかもしれない）で書く。期限はないので、時刻は前の預かりのまま・なければ送った時刻 */
 function stashWhileSending() {
@@ -341,11 +346,14 @@ async function load() {
     // ① で直しかけを戻したか（戻したら、② の預かりはその続きとして扱う）
     let restoredDraft = false
     let restoredAlreadySaved = false
-    if (d && d.kind === 'edit' && d.recipeId === r.id) {
-      const saved = readDraftForm(d.form)
-      if (d.userId !== me.id) {
+    {
+      // どうするかは planEditDraft（editPlan.ts）が決める。このレシピの ① があれば、どの場合も空にする
+      const present = !!d && d.kind === 'edit' && d.recipeId === r.id
+      const saved = d && present ? readDraftForm(d.form) : null
+      const plan = planEditDraft({ present, sameUser: !!d && d.userId === me.id, readable: saved !== null && typeof d?.version === 'number' })
+      if (plan.action === 'mismatch') {
         cs.flash.show(DRAFT_MISMATCH, 'notice')
-      } else if (saved && typeof d.version === 'number') {
+      } else if (plan.action === 'restore' && d && saved && typeof d.version === 'number') {
         values = saved
         restoredDraft = true
         restoredAlreadySaved = d.alreadySaved === true
@@ -359,11 +367,11 @@ async function load() {
           // 預けたときに読んでいた version で送る（ログイン画面にいる間に別の場所で直されていたら 409 になり、黙って上書きしない）
           version = d.version
         }
-      } else {
+      } else if (plan.action === 'unreadable') {
         // 同じ人の預かりなのに読めない（形がちがう・version がない）：黙って捨てず、戻せなかったと伝える
         cs.flash.show(DRAFT_UNREADABLE, 'notice')
       }
-      cs.draft.clear()
+      if (plan.clear) cs.draft.clear()
     }
     // ② 結果が分からない失敗のあとの、このレシピの編集の預かり（U13）。期限はなく、何日たっても・時計が戻っていても戻す。
     // - 別の人のもの → 戻さず捨て、「戻しませんでした」
@@ -373,25 +381,34 @@ async function load() {
     //   （いま読んだ内容と version で開く。期限がないので、残すと戻り続けるため）
     // - U3 の引き継ぎ（alreadySaved）→ 入力を戻し、いま読んだ内容を「先に保存された内容」として 2 択で見せる。送る version はいま読んだもの
     const raw = cs.pendingEdit.get(r.id)
-    if (raw !== null && !restoredAlreadySaved) {
-      const pe = readPendingEdit(raw)
-      if (pendingOwner(raw) !== null && pendingOwner(raw) !== me.id) {
+    const pe = raw !== null ? readPendingEdit(raw) : null
+    // どうするかは planEditPending（editPlan.ts）が決める
+    const pendingPlan = planEditPending({
+      present: raw !== null && !restoredAlreadySaved,
+      otherOwner: pendingOwner(raw) !== null && pendingOwner(raw) !== me.id,
+      readable: pe !== null,
+      restoredDraft,
+      sameAsLoaded: pe !== null && formFingerprint(pe.form) === baseline,
+      alreadySaved: pe?.alreadySaved === true,
+    })
+    if (pendingPlan !== 'none') {
+      if (pendingPlan === 'mismatch') {
         cs.pendingEdit.remove(r.id)
         cs.flash.show(DRAFT_MISMATCH, 'notice')
-      } else if (!pe) {
+      } else if (pendingPlan === 'unreadable' || !pe) {
         // 同じ人の預かりなのに読めない：黙って捨てず、戻せなかったと伝える
         cs.pendingEdit.remove(r.id)
         cs.flash.show(DRAFT_UNREADABLE, 'notice')
-      } else if (restoredDraft) {
+      } else if (pendingPlan === 'continue') {
         heldSince = pe.savedAt
         heldVersion = version
         heldSentBody = pe.sentBody
         heldAlreadySaved = pe.alreadySaved
         unsureBody = pe.sentBody
-      } else if (formFingerprint(pe.form) === baseline) {
+      } else if (pendingPlan === 'drop') {
         // 保存済みの内容と同じ：戻さず、預かりを空にする
         cs.pendingEdit.remove(r.id)
-      } else if (pe.alreadySaved) {
+      } else if (pendingPlan === 'restoreAlreadySaved') {
         values = pe.form
         theirsOnOpen = r
         heldSince = pe.savedAt
@@ -429,38 +446,25 @@ async function load() {
 function restoreForDeleted(id: number): boolean {
   const me = cs.session.state.user
   if (!me) return false
-  // 結果が分からない失敗のあとの編集の預かり（U13）も見る。404 なので預かりは空にするが、入力は黙って消さず画面に残す
+  // どうするかは planEditDeleted（editPlan.ts）が決める。結果が分からない失敗のあとの編集の預かり（U13）も見る。
+  // 404 なので預かりは空にするが、入力は黙って消さず画面に残す。① があれば ① を戻す（新しいほう）
   const raw = cs.pendingEdit.get(id)
-  if (raw !== null) cs.pendingEdit.remove(id)
+  const pe = raw !== null ? readPendingEdit(raw) : null
   const d = cs.draft.peek()
-  if (!d || d.kind !== 'edit' || d.recipeId !== id) {
-    if (raw === null) return false
-    if (pendingOwner(raw) !== me.id) {
-      if (pendingOwner(raw) !== null) cs.flash.show(DRAFT_MISMATCH, 'notice')
-      else cs.flash.show(DRAFT_UNREADABLE, 'notice')
-      return false
-    }
-    const pe = readPendingEdit(raw)
-    if (!pe) {
-      cs.flash.show(DRAFT_UNREADABLE, 'notice')
-      return false
-    }
-    showDeleted(id, pe.version, me.id, pe.form)
-    return true
-  }
-  cs.draft.clear()
-  if (d.userId !== me.id) {
-    // 別のアカウントの入力は戻さない
-    cs.flash.show(DRAFT_MISMATCH, 'notice')
-    return false
-  }
-  const saved = readDraftForm(d.form)
-  if (!saved) {
-    cs.flash.show(DRAFT_UNREADABLE, 'notice')
-    return false
-  }
-  showDeleted(id, typeof d.version === 'number' ? d.version : 0, me.id, saved)
-  return true
+  const draft = d && d.kind === 'edit' && d.recipeId === id ? d : null
+  const draftForm = draft ? readDraftForm(draft.form) : null
+  const owner = pendingOwner(raw)
+  const plan = planEditDeleted({
+    pending: raw === null ? null : { owner: owner === null ? 'unknown' : owner === me.id ? 'same' : 'other', readable: pe !== null },
+    draft: draft ? { sameUser: draft.userId === me.id, readable: draftForm !== null } : null,
+  })
+  if (plan.dropPending) cs.pendingEdit.remove(id)
+  if (plan.clearDraft) cs.draft.clear()
+  if (plan.notice === 'mismatch') cs.flash.show(DRAFT_MISMATCH, 'notice')
+  else if (plan.notice === 'unreadable') cs.flash.show(DRAFT_UNREADABLE, 'notice')
+  if (plan.show === 'draft' && draft && draftForm) showDeleted(id, typeof draft.version === 'number' ? draft.version : 0, me.id, draftForm)
+  else if (plan.show === 'pending' && pe) showDeleted(id, pe.version, me.id, pe.form)
+  return plan.show !== 'none'
 }
 /** 預かった入力を画面に入れて、「このレシピは削除されました」の状態にする */
 function showDeleted(id: number, ver: number, owner: number, saved: RecipeForm) {
@@ -487,13 +491,10 @@ watch(
 watch(
   form,
   () => {
-    if (heldSince === null || sending.value || phase.value !== 'ready' || deleted.value) return
-    // 送っていない書きかけの預かりのまま、読んだ内容に戻した：中身のない預かりを残さない（2.4 節。送った中身のある預かりは残す）
-    if (heldUnsent() && asLoaded()) {
-      dropPendingEdit(recipeId)
-      return
-    }
-    writePendingEdit(recipeId, heldVersion)
+    // どうするかは planEditForm（editPlan.ts）が決める（送っていない書きかけを読んだ内容に戻したら空にする。2.4 節）
+    const plan = planEditForm({ held: heldSince !== null, sending: sending.value, ready: phase.value === 'ready', deleted: deleted.value, heldUnsent: heldUnsent(), asLoaded: asLoaded() })
+    if (plan === 'drop') dropPendingEdit(recipeId)
+    else if (plan === 'write') writePendingEdit(recipeId, heldVersion)
   },
   { deep: true },
 )
@@ -536,10 +537,11 @@ async function markDeleted() {
 /** 保存が済んだあとの動き（成功の返事のときも、409 で先に保存された内容が自分の送った内容と同じだったときも同じ） */
 async function afterSaved(id: number, title: string, same: () => boolean, sentForm: RecipeForm) {
   // 一覧・詳細への合図は、台帳（write）が出す（docs/change-ledger.md の 3 節 editRecipe）
-  if (same()) {
-    // 保存できた：このレシピの預かりは空にする（次に編集画面を開いたとき、前の入力が戻らない）
-    dropPendingEdit(id)
-  } else {
+  // どうするかは planEditReply（editPlan.ts）が決める
+  const plan = planEditReply({ outcome: 'ok', alive: same(), pendingExists: cs.pendingEdit.get(id) !== null, owned: ownerId !== null })
+  // 保存できた：このレシピの預かりは空にする（次に編集画面を開いたとき、前の入力が戻らない）
+  if (plan.drop === 'key') dropPendingEdit(id)
+  else if (plan.drop === 'ifUnchanged') {
     // 送っている間に離れた古い画面：預かりの中身が送った中身のままのときだけ空にする。
     // 新しく開いた画面がそれを戻して直していたら、その直しを消さない（送ると 409 になり、黙って上書きしない）
     const cur = readPendingEdit(cs.pendingEdit.get(id))
@@ -622,15 +624,26 @@ async function save(fromPanel = false) {
       await afterSaved(id, body.title, same, sentForm)
       return
     }
+    // どうするかは planEditReply（editPlan.ts）が決める
+    const outcome: EditOutcome = isUncertain(e)
+      ? 'uncertain'
+      : e instanceof SessionExpiredError
+        ? 'expired'
+        : e instanceof ApiError && e.status === 403
+          ? 'forbidden'
+          : e instanceof ApiError && e.status === 404
+            ? 'gone'
+            : 'refused'
+    const plan = planEditReply({ outcome, alive: same(), pendingExists: cs.pendingEdit.get(id) !== null, owned: (same() ? ownerId : sentOwner) !== null })
     // 確かな失敗・札切れ：送っている間に隠れて書いた預かりを、送る前の状態に戻す（この送信はサーバーに記録されていない。2.4 節）
-    if (!isUncertain(e)) undoSendingStash()
+    if (plan.undoHide) undoSendingStash()
     if (!same()) {
       // 送っている間に別の画面へ移った：通信切れ・5xx は保存が済んでいることがあるので「確かめられませんでした」と言い分ける。
       // 一覧・詳細の読み直しは台帳が頼む（済んでいたなら、直したタイトルが出る。時間切れなら 5 秒・15 秒にも）
-      if (isUncertain(e)) {
+      if (plan.write && sentOwner !== null) {
         // 入力も預ける（開き直すと戻る。U13）。この画面の値（別のレシピに変わっていることがある）は使わず、送った時点の控えで書く。
-        // ただし、このレシピの預かりがもうあれば書きかえない（新しく開いた画面がそれを戻して直していたら、古い中身で上書きしない）
-        if (sentOwner !== null && cs.pendingEdit.get(id) === null) {
+        // このレシピの預かりがもうあれば書きかえない（新しく開いた画面がそれを戻して直していたら、古い中身で上書きしない＝計画が決める）
+        {
           const stored = cs.pendingEdit.save({
             userId: sentOwner,
             recipeId: id,
@@ -642,7 +655,7 @@ async function save(fromPanel = false) {
           })
           if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
         }
-      } else if (e instanceof ApiError && e.status === 403) {
+      } else if (plan.drop === 'key') {
         cs.pendingEdit.remove(id) // 編集できないと確か：預かりは空にする（U13）
       }
       // 404：預かりは外さない。この画面の入力は、もう預かりにしか残っていない
@@ -650,7 +663,7 @@ async function save(fromPanel = false) {
       cs.flash.show(leftSaveMessage(e, body.title, 'edit'), 'error')
       return
     }
-    if (e instanceof SessionExpiredError) {
+    if (plan.login) {
       // 取り直しもだめ：直しかけと、読んだ version を預けて、ログイン画面へ（確認は出さない）。
       // sessionStorage に書けなかったら（メモリだけ）、画面を閉じると消えることを伝える（ログイン画面と戻った画面まで出す）
       // ログアウトを押したあとの窓に届いた札切れ（byLogout）は、ログイン画面へ動かさない（ヘッダーが、ログアウトの通信のあとに一覧へ移す）。
@@ -666,14 +679,14 @@ async function save(fromPanel = false) {
         leave.hold()
         cs.draft.clear()
       }
-    } else if (e instanceof ApiError && e.status === 403) {
-      dropPendingEdit(id) // 編集できない：預かりは空にする（U13）
+    } else if (outcome === 'forbidden') {
+      if (plan.drop === 'key') dropPendingEdit(id) // 編集できない：預かりは空にする（U13）
       cs.flash.show(CANNOT_EDIT, 'error', { navigating: true })
       leave.release()
       await router.replace(`/recipes/${id}`)
-    } else if (e instanceof ApiError && e.status === 404) {
+    } else if (outcome === 'gone') {
       // 先に削除されていた：入力は画面に残す（「見つかりませんでした」のページに切りかえない）。預かりは空にする（U13）
-      dropPendingEdit(id) // 一覧への合図は台帳が出す（404 も「変わった」）
+      if (plan.drop === 'key') dropPendingEdit(id) // 一覧への合図は台帳が出す（404 も「変わった」）
       conflict.value = null
       deleted.value = true
       banner.value = { kind: 'error', lines: [DELETED_WHILE_EDITING] }
@@ -698,10 +711,10 @@ async function save(fromPanel = false) {
       // 結果が分からない失敗：送った中身を覚えておく（押し直したときの 409 が、自分の前の送信のせいか分かるように）。
       // 入力と、送った version（読んだときの version）も、その場で預ける（再読み込み・開き直しのあとも戻る。U13）。
       // 400 などサーバーが断ったと確かな失敗では預けない
-      if (isUncertain(e)) {
+      if (outcome === 'uncertain') {
         unsureBody = body
         heldSentBody = body
-        writePendingEdit(id, sentVersion)
+        if (plan.write) writePendingEdit(id, sentVersion)
         // 画面にいたままでも、一覧・詳細の読み直しは台帳が頼む（離れたときと同じ。時間切れなら 5 秒・15 秒あとにも。
         // このあと 15 秒以内に一覧へ移ると、サーバーがあとで済ませた直しが一覧に出る。LS53）
       }

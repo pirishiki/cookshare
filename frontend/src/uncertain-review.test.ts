@@ -111,6 +111,37 @@ describe('1b: 結果が分からない預かりがあるまま押し直し、送
   })
 })
 
+describe('1c: 編集の預かりの後始末（2026-11-30、4-1 の C-F6c。変異で見つけた穴）', () => {
+  it('送っている間に離れて 403（編集できない）：このレシピの預かりは空にする（開き直しても、編集できない入力を戻さない）', async () => {
+    const { api, ctx, r } = await openEdit()
+    await editAndFail(api, ctx) // 1 回目は届かない（預かりに残る）
+    expect(ctx.sessionStorage.holds(EDITED), '前提：預かりに残った').toBe(true)
+    const gate = api.hold(isPut)
+    await ctx.press('保存する')
+    expect(await goTo(ctx, '/')).toBe(KEPT_CONFIRM)
+    gate.respond(403, { code: 'forbidden', detail: 'このレシピは編集できません' })
+    await settle(8)
+    expect(ctx.sessionStorage.holds(EDITED), '編集できないと確かな預かりは空にする').toBe(false)
+    void r
+  })
+  it('札切れでログイン画面へ預けた直しかけ（①）は、戻したら空にする：あとで開き直しても、古い直しかけが戻らない', async () => {
+    const { api, ctx, r, me } = await openEdit()
+    setValue(ctx.field('タイトル'), EDITED)
+    await settle(1)
+    api.expireAccessTokens()
+    api.expireRefreshTokens()
+    await ctx.press('保存する')
+    await settle(6)
+    expect(ctx.pathname(), '前提：ログイン画面へ').toBe('/login')
+    await ctx.logIn(me)
+    await settle(6)
+    expect(ctx.field('タイトル').value, '前提：① を戻した').toBe(EDITED)
+    await goTo(ctx, '/')
+    await goTo(ctx, `/recipes/${r.id}/edit`)
+    expect(ctx.field('タイトル').value, '戻した ① は空にしてある（読んだ内容で開く）').toBe('肉じゃが')
+  })
+})
+
 // ------------------------------------------------------------------ 2
 describe('2: 送っている間に離れた古い画面の失敗が、新しく開いた画面で直した預かりを上書きしない', () => {
   it('2: 編集。古い画面の失敗のあとも、新しい画面で直した入力が預かりに残る', async () => {

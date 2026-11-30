@@ -81,6 +81,7 @@
   - 人：別の人がログインしているときは書かない（開いた人の預かりに、別の人の画面から触らない）。ログアウトしただけ（「このまま書く」で残った画面）なら、開いた人の預かりとして書く。
   - 離れる確認の文言は、上の決まりのとおり預かりがあれば「入力は預かってあります」（送っていない預かりも同じ）。「移る」で離れても預かりは残り、次に開くと一言つきで戻る（編集は「預かりを捨てる」で捨てられる）。sessionStorage に書けなかったときは、上の ⑥ のとおり「入力を預かれませんでした。この画面を閉じると消えます」（`pagehide` のあとは画面がないので出せない）。
   - 場面は [scenarios-uncertain-failure.md](scenarios-uncertain-failure.md) の U18〜U20。全マスの表は `frontend/src/post-hidden-matrix.test.ts`（投稿・送っていないとき）・`frontend/src/post-hidden-sending-matrix.test.ts`（投稿・送っている間）と `frontend/src/edit-hidden-matrix.test.ts`（編集）。
+  - どうするか（預ける・外す・何もしない）を決める所は、画面ごとに 1 つの純粋な関数（投稿 `frontend/src/postPlan.ts`・編集 `editPlan.ts`・作ってみた `cookPlan.ts`。全マスの表は `postPlan-matrix`・`editPlan-matrix`・`cooks-matrix`・`cookRestore-matrix` の各 `.test.ts`）。画面は計画を当てはめるだけで、預かりを書く呼び出しは決めた関数だけ（`frontend/src/stash-writers-static.test.ts` が件数で止める。2026-11-30、4-1 の C-F6）
 
 ## 3. 一覧
 
