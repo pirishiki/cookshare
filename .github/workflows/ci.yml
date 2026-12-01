@@ -57,7 +57,7 @@ jobs:
     name: backend-race-groups（go test -race・${{ matrix.group }}）
     if: ${{ github.event_name == 'pull_request' }}  # main への push では動かさない（上の説明）
     runs-on: ubuntu-latest
-    timeout-minutes: 20 # go test の -timeout 14m（scripts/race-groups.sh の GO_TIMEOUT）より長く。2026-12-02、PR #49
+    timeout-minutes: 35 # go test の -timeout 28m（scripts/race-groups.sh の GO_TIMEOUT）より長く。2026-12-02、PR #49（CI の機械の速さが 1.5 倍ほど揺れる）
     # 1 つが失敗しても、ほかのグループは最後まで動かす（失敗の全体が 1 回で分かる）
     strategy:
       fail-fast: false
@@ -104,7 +104,7 @@ jobs:
   frontend:
     name: frontend（ビルド・npm test）
     runs-on: ubuntu-latest
-    timeout-minutes: 25 # 画面のテストが 26,000 件を超え、15 分では CI の機械の速さの揺れで切れた（2026-12-02、PR #49）
+    timeout-minutes: 35 # 画面のテストが 26,000 件を超え、遅い機械では 16 分かかった（速さが 1.5 倍ほど揺れる。2026-12-02、PR #49）
     defaults:
       run:
         working-directory: frontend

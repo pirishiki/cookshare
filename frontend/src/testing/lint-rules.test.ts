@@ -3,10 +3,14 @@
 // 悪い例で「必ず止まる」こと、良い例で「止まらない」こと（「ある」の対）を、ESLint を本物で動かして確かめる。
 // 規則を設定から消したり、効かない書き方に変えたりすると、ここが落ちる。
 // さらに、規則を黙らせる disable コメントが「理由つき・決まった件数」だけであることを、全ファイルを読んで確かめる。
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { ESLint } from 'eslint'
 import tseslint from 'typescript-eslint'
 import { readFileSync, readdirSync } from 'node:fs'
+
+// このファイルのテストは、中で ESLint を何度も動かすので、1 件の上限を 30 秒にする（ほかのファイルは 5 秒のまま。
+// 2026-12-02、PR #49 の CI：遅い機械で「src の全ファイルの eslint 設定コメント」が 5 秒を超えた。ユーザー決定）
+vi.setConfig({ testTimeout: 30_000 })
 
 // frontend/ の直下（eslint.config.js がある場所）。__dirname は src/testing/（node の型は node-fs.d.ts のとおり、入れずに済ませている）
 const root = `${__dirname}/../..`

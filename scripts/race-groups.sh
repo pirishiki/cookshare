@@ -29,10 +29,11 @@ group="${1:-}"
 cd "$(dirname "$0")/../backend"
 
 # go test の時間の上限。Go の決まり（10 分）のままだと、rest が CI の機械の速さの揺れ（3 分ほど）で切れた
-# （2026-12-02、PR #49：写真の全マスの表を足した rest が 10 分を超えた。写真の表は heavy に移した）。
-# CI の job の上限（ci.yml の backend-race-groups の timeout-minutes＝20）より短くして、切れたときは go test が
+# （2026-12-02、PR #49：写真の全マスの表を足した rest が 10 分を超えた。写真の表は heavy に移した。3 回目の CI では、機械が遅く、
+# 写真の表が -race だけで 670 秒・rest も 14 分を超えたので、ユーザー決定「上限をさらに上げる」で 28 分にした）。
+# CI の job の上限（ci.yml の backend-race-groups の timeout-minutes＝35）より短くして、切れたときは go test が
 # 動いていたテストの名前を出して止まるようにする（job の上限で切れると、名前が出ない）
-GO_TIMEOUT=14m
+GO_TIMEOUT=28m
 
 # -race を付けるか。RACE_FLAG が未設定なら付ける（CI はこちら）。空にすると付けない（手元で流れだけ試すとき）
 race_args=()
