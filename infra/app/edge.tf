@@ -7,7 +7,7 @@ resource "aws_cloudfront_vpc_origin" "app" {
   # CloudFront を付けかえてから古いものを消す
   lifecycle {
     create_before_destroy = true
-    replace_triggered_by  = [aws_instance.app]
+    replace_triggered_by  = [aws_instance.app.id]
   }
 
   vpc_origin_endpoint_config {

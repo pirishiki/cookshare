@@ -112,7 +112,7 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 | CloudFront の管理ポリシー ID | **直した**：1 つ写しまちがい。4 つとも `aws cloudfront get-…-policy` で名前を確かめた |
 | 最初のバックアップ（前の版がない）／毎時の timer／`snapshot-at`・`users` のメタデータ | 通った。`head-object` は 404 で返り（403 でない）、`backup ok` が出た。17:00 の timer も自動で 1 件取れた |
 | EC2 を作り直して、DB が戻る・全員ログアウト | **戻った**（レシピ 2 件）。作り直し前のアクセストークンは 401、新しくログインは 200 |
-| 作り直したときの VPC オリジンの付けかえ | **直した**：使用中の VPC オリジンは更新できない（409）。名前に EC2 の ID・`create_before_destroy`・`replace_triggered_by`（5.3 の 4）。回復は `-replace=aws_cloudfront_vpc_origin.app` |
+| 作り直したときの VPC オリジンの付けかえ | **直した**：使用中の VPC オリジンは更新できない（409）。名前に EC2 の ID・`create_before_destroy`・`replace_triggered_by`（5.3 の 4。指すのは `aws_instance.app.id`＝作り直したときだけ。資源全体を指すと、EC2 のその場の更新でも作り直し、同じ名前の VPC オリジンを先に作ろうとする。2026-12-01、4-1 のインフラの小さい S2。**`.id` にしてからの apply は本物では確かめていない**）。回復は `-replace=aws_cloudfront_vpc_origin.app` |
 | 戻しの失敗：バケット名の間違い・認証エラー | `restore failed`（終了コード 1）で止まり、空の DB も印も作られず、サーバーは起動しない。**`restore failed` のアラームのメールが届いた** |
 | 戻しの失敗：最新の版が壊れている | `file is not a database` で拒否。unit は failed、DB・印なし、サーバーは起動しない |
 | 4.4（別の版へ戻す：timer 停止→`copy-object` で良い版を最新に→DB を退避→印を消す→restore） | 戻せた（`restore ok`・サーバー active・レシピが戻った） |

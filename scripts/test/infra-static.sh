@@ -320,7 +320,9 @@ text_lacks "E2 aws_instance.app に key_name（キーペア）がない（SSH �
 # 1-5（2026-11-15）で分かった：使われている VPC オリジンは更新できない。EC2 の作り直しで、新しい VPC オリジンを先に作る
 vpco_block="$(block 'resource "aws_cloudfront_vpc_origin" "app" {' "${APP_TF[@]}" | grep -v '^[[:space:]]*#')"  # コメント行は数えない（コメントに書いただけで通らないように）
 text_has "E4b VPC オリジンに create_before_destroy = true（新しいものを先に作り、CloudFront を付けかえてから古いものを消す）" "$vpco_block" 'create_before_destroy[[:space:]]*=[[:space:]]*true'
-text_has "E4b VPC オリジンが EC2 の作り直しで一緒に作り直される（replace_triggered_by に aws_instance.app）" "$vpco_block" 'replace_triggered_by[[:space:]]*=[[:space:]]*\[[^]]*aws_instance[.]app'
+# 資源全体（aws_instance.app）を指すと、EC2 のその場の更新（タグなど）でも作り直し、名前（EC2 の ID 入り）が重なる。
+# ID（作り直したときだけ変わる）を指す（2026-12-01、4-1 のインフラの小さい S2）
+text_has "E4b VPC オリジンが EC2 の作り直しで一緒に作り直される（replace_triggered_by に aws_instance.app.id）" "$vpco_block" 'replace_triggered_by[[:space:]]*=[[:space:]]*\[[^]]*aws_instance[.]app[.]id[]]'
 absent "E2 aws_key_pair の資源がない" '^resource[[:space:]]+"aws_key_pair"' "${APP_TF[@]}"
 
 # ---------------------------------------------------------------- E5〜E7：門番と作る順番
