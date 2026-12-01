@@ -468,6 +468,8 @@ else
   # 見る所を docs の下全部・README・本番の script・設計図の雛形に、形を sudo -u・--user・-u=・runuser -u に広げ、「ある」の対（正しい直し方の sudo touch）も見る
   u15_files=()
   while IFS= read -r f; do u15_files+=("$f"); done < <(find "$ROOT/docs" -name '*.md' -type f; printf '%s\n' "$ROOT/README.md"; find "$ROOT/scripts" -maxdepth 1 -name '*.sh' -type f; find "$ROOT/infra" -name '*.tftpl' -type f)
+  # わざと：grep の正規表現の中で、文書のコードの囲み「`」を字として探す（展開しない一重の引用符が正しい。2026-12-02、/infra-check でユーザーと決定）
+  # shellcheck disable=SC2016
   absent "U15 文書・script の命令で、root の戻しの印に cookshare の人で書かない（sudo -u・--user・runuser -u）" \
     '(sudo[^`]*(-u|--user)[ =]*cookshare|runuser[^`]*-u[ =]*cookshare)[^`]*\.restore-done' "${u15_files[@]}"
   present "U15 対：写真の掃除の直し方は、root の印を sudo touch で作り直す（docs/photo-design.md）" 'sudo touch /var/lib/cookshare/\.restore-done' "$ROOT"/docs/photo-design.md
