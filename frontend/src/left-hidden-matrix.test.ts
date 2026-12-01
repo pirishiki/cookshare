@@ -119,8 +119,10 @@ describe('送っている間に隠れて離れたあと、確かに断られた'
 
 // ---------------------------------------------------------------- 表 2：離れたあと、新しく開いた画面が同じ預かりを直した（2026-12-01、C-F6 の再レビュー 1 回目の必須）
 // 決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」。状態を持つ：はい。
-// 軸：画面（投稿・編集）× 送る前の預かり（なし・送っていない・送った）× 古い画面への返事（投稿 6：201・200 の中身ちがい・400・404・札切れ・通信切れ／
-// 編集 6：200・400・404・札切れ・403・通信切れ）× 新しい画面（開かない・開いて直した）。投稿 3 × 6 × 2 ＝ 36、編集 3 × 6 × 2 ＝ 36、合わせて 72 マス。除く行はない。
+// 軸：画面（投稿・編集）× 送る前の預かり（なし・送っていない・送った）× 古い画面への返事（投稿 13：201・200 の中身ちがい・400・404・札切れ・通信切れ・
+// 409・500・502・時間切れ・読めない 2xx・code のない 4xx・429／編集 12：200・400・404・札切れ・403・通信切れ・409・500・502・時間切れ・読めない 2xx・
+// code のない 4xx）× 新しい画面（開かない・開いて直した）。投稿 3 × 13 × 2 ＝ 78、編集 3 × 12 × 2 ＝ 72、合わせて 150 マス。除く行はない
+// （編集の 429 は、道が返さないので軸に入れない。理由と確かめは下の REPLIES の注）。
 // 出来事の並びは 1 つ（送る → 隠れる → 離れる →〔新しい画面が開いて直す〕→ 古い画面への返事 → 開き直す）。
 // 期待：新しい画面が直したら、古い画面の後始末（送る前に戻す・外す・送っていない書きかけとして残す・成功で外す・403 で空にする）は、その直しを書きかえも外しもしない
 // （受付が「その枠の中身が、自分が最後に書いた中身のときだけ」に限る）。新しい画面が開かなければ、今までどおり（表 1・U13・U14）。
@@ -128,7 +130,8 @@ describe('送っている間に隠れて離れたあと、確かに断られた'
 const NEWEST = '新しく開いた画面で直した書きかけ'
 // 2026-12-01、C-F6 の再レビュー 3 回目の推奨 4（型「軸の取りこぼし」）：返事の軸に、409・429・5xx（500・502）・時間切れ（30 秒）・
 // 読めない 2xx・code のない 4xx（HTML の 400）を足した。429 は投稿だけ（返らない：PUT /api/recipes/{id} は上限の確かめ writeLimit を通らない
-// ＝backend/recipes.go の writeLimit は POST の 1 か所だけ。確かめ：「投稿：上限の 429」）
+// ＝上限の 429 を返す writeLimit の道に、編集の道はない。確かめ：backend/limit_routes_static_test.go の TestLimitRoutes_EditNeverReturns429。
+// 画面のテストは Go のソースを字で読まない決まり（source-readers.test.ts）なので、確かめは Go の側に置く）
 type Reply2 = '2xx' | '200differs' | '400' | '404' | 'expired' | '403' | 'network' | '409' | '429' | '500' | '502' | 'timeout' | 'unreadable2xx' | 'nocode4xx'
 const MORE_REPLIES: Reply2[] = ['409', '500', '502', 'timeout', 'unreadable2xx', 'nocode4xx']
 const POST_REPLIES: Reply2[] = ['2xx', '200differs', '400', '404', 'expired', 'network', ...MORE_REPLIES, '429']
@@ -179,11 +182,6 @@ describe('表 2：送っている間に隠れて離れたあと、新しく開�
     vi.useRealTimers()
   })
   it('マスは 投稿 3 × 13 × 2 ＝ 78 ＋ 編集 3 × 12 × 2 ＝ 72、合わせて 150（ちょうど）', () => expect(cells2).toHaveLength(150))
-  it('確かめ：投稿：上限の 429（投稿の道だけが 429 を返す。編集の道の返事の軸に 429 を入れない理由）', async () => {
-    const { readFileSync } = await import('node:fs')
-    const go = readFileSync(`${__dirname}/../../backend/recipes.go`, 'utf8')
-    expect([...go.matchAll(/writeLimit\(w, "([A-Z]+ [^"]+)"/g)].map((m) => m[1])).toEqual(['POST /api/recipes'])
-  })
   it.each(cells2.map((c) => [`${c.screen}・送る前 ${c.before}・${c.reply}・新しい画面 ${c.after}`, c] as const))('%s', async (_n, c) => {
     // 時間切れ（30 秒）は偽の時計で進める（hold は中止を受けないので、hangUntilTimeout で待たせる）
     if (c.reply === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

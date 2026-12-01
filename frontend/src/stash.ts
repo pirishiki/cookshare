@@ -5,10 +5,8 @@
 // ここで作り、ここの外へは出さない。画面がもらえるのは「書き手」（StashWriter）だけで、読む・書くは全部それを通す
 // （CookShare の型に置き場がないので、別名・引数・分割代入で置き場に触る書き方は、型の検査 vue-tsc が止める）。
 //
-// 書き手は、置き場の 1 枠（投稿は番号札ごと・編集はレシピごと・作ってみたは人 × レシピの記録の部分とコツ〔記録の番号ごと〕・draft は 1 つ）ごとに、
-// 「自分が最後に読んだ・書いた中身」を覚える。画面を離れたら（leave。部品が外れたとき。部品は道の番号が変わると必ず作り直す＝App.vue の key）、そのあとの書きかえ・外すは、
-// 枠の中身が、自分が最後に読んだ・書いた中身のままのときだけ行う（新しく開いた画面がその枠を直していたら、何もしない）。
-// 送っている間の旗・使っている番号札・記録が確かになった番号（メモリの印）は守りの外：離れた画面でも必ず戻す（戻さないと押しても何もしない）。
+// 書き手の守り（どの単位の枠で比べるか・離れたあとに書ける条件・守りの外のメモリの印・部品の作り直し）は、上の 2.4 節の
+// 「預かりの受付（離れた画面の後始末）」の箇条のとおり（ここに書き写さない。2026-12-01、C-F6 の再レビュー 3 回目の小さい 9）。
 import { onBeforeUnmount } from 'vue'
 import { DRAFT_UNREADABLE, PENDING_DROPPED, PENDING_NOT_STORED, createDraftStore, createPendingEditStore, createPendingPostStore } from './draft'
 import type { Draft, PendingEdit, PendingPost } from './draft'
