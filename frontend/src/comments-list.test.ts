@@ -13,7 +13,7 @@ import {
   reloadBtn, needReload, isHead, isCont, headIdsNow, CM, type CommentsWorld,
 } from './testing/commentsScenes'
 import { COMMENTS_HEADING, COMMENTS_EMPTY, COMMENTS_LOAD_FAIL, COMMENTS_RECIPE_GONE } from './socialText'
-import { MINE_MORE, MINE_MORE_FAIL, MINE_RETRY, MINE_RELOAD } from './mineText'
+import { MINE_MORE, MINE_MORE_FAIL, MINE_RETRY, MINE_RELOAD, MINE_LOADING } from './mineText'
 import { localDateTime } from './format'
 
 vi.setConfig({ testTimeout: 30000 })
@@ -366,6 +366,8 @@ describe('SC122：一覧の下の「先頭から読み直す」', () => {
     await settle(4)
     expect(gate.pending).toBe(1)
     expect(isDisabled(needReload(ctx))).toBe(true)
+    // 読んでいる間は文言も変える（送るボタンの「送っています…」と同じ考え。4-1 の画面の小さい C-F7）
+    expect(needReload(ctx).textContent?.trim()).toBe(MINE_LOADING)
     expect(isDisabled(needMore(ctx))).toBe(true)
     click(needReload(ctx))
     click(needMore(ctx))
@@ -376,6 +378,7 @@ describe('SC122：一覧の下の「先頭から読み直す」', () => {
     await settle(6)
     gMore.remove()
     expect(isDisabled(needReload(ctx))).toBe(false)
+    expect(needReload(ctx).textContent?.trim(), '読み終えたら元の文言').toBe(MINE_RELOAD)
   })
 
   it('開いた直後の読み込み中は「もっと見る」も「先頭から読み直す」もまだ出ていない（重ねて押せる所がない）。読めたら出る（対）', async () => {

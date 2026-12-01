@@ -41,7 +41,7 @@ import {
   commentLeftMessage,
   commentLength,
 } from '../socialText'
-import { MINE_MORE, MINE_MORE_FAIL, MINE_RETRY, MINE_RELOAD } from '../mineText'
+import { MINE_MORE, MINE_MORE_FAIL, MINE_RETRY, MINE_RELOAD, MINE_LOADING } from '../mineText'
 
 const props = defineProps<{ recipe: { id: number; title: string } }>()
 
@@ -678,7 +678,7 @@ const errorId = `comment-error-${uid2}`
     <p v-if="phase === 'recipeGone'" ref="goneBox" class="banner banner-notice" data-testid="comments-gone" tabindex="-1">{{ COMMENTS_RECIPE_GONE }}</p>
     <template v-else-if="phase === 'error'">
       <p class="banner banner-notice">{{ COMMENTS_LOAD_FAIL }}</p>
-      <button type="button" class="btn btn-block" data-retry :aria-disabled="headLoading ? 'true' : undefined" @click="reloadHead">{{ MINE_RETRY }}</button>
+      <button type="button" class="btn btn-block" data-retry :aria-disabled="headLoading ? 'true' : undefined" @click="reloadHead">{{ headLoading ? MINE_LOADING : MINE_RETRY }}</button>
     </template>
     <template v-else-if="phase === 'ready'">
       <p v-if="rows.length === 0" class="muted">{{ COMMENTS_EMPTY }}</p>
@@ -712,11 +712,11 @@ const errorId = `comment-error-${uid2}`
         <button type="button" class="btn btn-block" data-retry @click="more">{{ MINE_RETRY }}</button>
       </template>
       <button v-else-if="nextBefore !== null" type="button" class="btn btn-block" data-testid="comments-more" :aria-disabled="moreLoading || headLoading ? 'true' : undefined" @click="more">
-        {{ MINE_MORE }}
+        {{ moreLoading || headLoading ? MINE_LOADING : MINE_MORE }}
       </button>
       <!-- 一覧の下に、いつでも（0 件でも）：先頭から読み直す。読んでいる間は aria-disabled（disabled にすると印が先頭へ飛ぶ） -->
       <button type="button" class="btn btn-block" data-testid="comments-reload" :aria-disabled="headLoading ? 'true' : undefined" @click="reloadHead">
-        {{ MINE_RELOAD }}
+        {{ headLoading ? MINE_LOADING : MINE_RELOAD }}
       </button>
     </template>
   </section>

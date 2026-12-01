@@ -712,11 +712,11 @@ const dateOf = (iso: string) => mineAddedOn(localDate(iso))
           <button type="button" class="btn btn-block" @click="more">{{ MINE_RETRY }}</button>
         </template>
         <!-- 行が 0 件で続きが残っているときは「もっと見る」を出さない（上の読み込み中の表示。続きは自動で読む） -->
-        <button v-else-if="nextBefore !== null && rows.length > 0" type="button" class="btn btn-block" :aria-disabled="moreLoading || headLoading ? 'true' : undefined" @click="more">
-          {{ MINE_MORE }}
+        <button v-else-if="nextBefore !== null && rows.length > 0" type="button" class="btn btn-block" data-testid="mine-more" :aria-disabled="moreLoading || headLoading ? 'true' : undefined" @click="more">
+          {{ moreLoading || headLoading ? MINE_LOADING : MINE_MORE }}
         </button>
         <!-- 一覧の下に、読めているときはいつでも（0 件でも）：先頭から読み直す。読んでいる間は aria-disabled -->
-        <button type="button" class="btn btn-block" :aria-disabled="headLoading ? 'true' : undefined" @click="reloadHead">{{ MINE_RELOAD }}</button>
+        <button type="button" class="btn btn-block" data-testid="mine-reload" :aria-disabled="headLoading ? 'true' : undefined" @click="reloadHead">{{ headLoading ? MINE_LOADING : MINE_RELOAD }}</button>
       </template>
       <!-- 外したあとの一言：レシピごとに別々（外した行が続いても、先の「戻す」をあとの一言で消さない） -->
       <div v-for="n in notes" :key="n.id" :data-testid="`mine-note-${tab}-${n.id}`" class="banner banner-notice mine-note" role="status">

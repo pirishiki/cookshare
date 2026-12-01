@@ -191,7 +191,8 @@ describe('SC126：返事を待つ間の、ほかの出来事', () => {
     click(button)
     await settle(4)
     expect(gate.pending, '前提').toBe(1)
-    const more = ctx.get(MINE_MORE)
+    // 読んでいる間は文言が「読み込んでいます…」に変わるので、印（data-testid）で探す（4-1 の画面の小さい C-F7）
+    const more = ctx.container.querySelector<HTMLElement>('[data-testid="people-more"]')!
     more.focus()
     more.click()
     await settle(4)

@@ -906,7 +906,8 @@ async function submit(opts: { dropRevenge?: boolean } = {}) {
     if (!alive) {
       // 送っている間に別の画面へ移った：引き戻さず、いまの画面の上に知らせだけ出す（橙の帯は、離れた画面には出さない）。
       // 中身がちがう（U3）ときは「投稿しました」とは言わない（送った内容は保存されていない）
-      if (differs) cs.flash.show(`「${saved.title}」は、${plan.handOff ? DIFFERENT_LEFT : DIFFERENT_BLOCKED}`, 'notice')
+      // 離れた先の結果の一言：上限で捨てない（keep。赤でないので。4-1 の画面の小さい C-F9）
+      if (differs) cs.flash.show(`「${saved.title}」は、${plan.handOff ? DIFFERENT_LEFT : DIFFERENT_BLOCKED}`, 'notice', { keep: true })
       else cs.flash.show(`「${body.title}」を投稿しました`, 'done')
       // 番号札は使い終えたので、預かりも外す（新しく開いた画面が同じ札で直していたら、その直しは消さない）
       if (plan.drop === 'ifUnchanged') dropPendingIfUnchanged(sentKey)
@@ -1065,7 +1066,7 @@ const bandText = computed(() =>
           <button type="button" class="btn btn-block" @click="quit">{{ M.quit }}</button>
         </template>
         <template v-else-if="arrangeBand === 'badinfo'">
-          <button type="button" class="btn btn-block" :aria-disabled="reloading ? 'true' : undefined" @click="reloadParent">{{ M.reloadParent }}</button>
+          <button type="button" class="btn btn-block" :aria-disabled="reloading ? 'true' : undefined" @click="reloadParent">{{ reloading ? M.loading : M.reloadParent }}</button>
           <button type="button" class="btn btn-block" @click="postAsNew">{{ M.postAsNew }}</button>
         </template>
         <button v-else type="button" class="btn btn-block" @click="postAsNew">{{ M.postAsNew }}</button>

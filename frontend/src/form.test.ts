@@ -706,6 +706,18 @@ describe('F8・F15: 行を足す・消す・並べかえる', () => {
     expect(document.activeElement).toBe(ctx.section('材料').rows[1].down)
   })
 
+  // 4-1 の画面の小さい C-F10（2026-12-02）：空かどうかは、送るときと同じ cleanText で見る（見えない字・前後の空白だけの行は「空の行」）
+  it('F15: 見えない字（U+200B）や全角の空白だけの行を動かすと「（空の行）」と読み上げる。前後の見えない字は名前に入れない', async () => {
+    const { ctx } = await openNew()
+    await ctx.fill({ ingredients: [['​', ''], ['​牛肉　', ''], ['　', '']] })
+    await ctx.press(ctx.section('材料').rows[0].down)
+    expect(ctx.has('材料（空の行）を 2 番目へ動かしました')).toBe(true)
+    await ctx.press(ctx.section('材料').rows[0].down)
+    expect(ctx.has('材料『牛肉』を 2 番目へ動かしました'), '前後の見えない字・全角の空白は名前に入れない').toBe(true)
+    await ctx.press(ctx.section('材料').rows[2].up)
+    expect(ctx.has('材料（空の行）を 2 番目へ動かしました')).toBe(true)
+  })
+
   it('F15: 手順も同じ。「手順『二』を 1 番目へ動かしました」と読み上げ用の文を出し、動かした行のボタンにフォーカスを戻す（端なら反対側）', async () => {
     const { ctx } = await openNew()
     await ctx.fill({ steps: ['一', '二', '三'] })

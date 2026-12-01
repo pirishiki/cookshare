@@ -287,10 +287,28 @@ describe('#RR2: 上限を超えて捨てるとき、残す必要のある知ら�
     f.show('失敗', 'error')
     f.show('注意その 1', 'notice')
     f.show('注意その 2', 'notice')
+    // 赤は上限（3 件）に数えない（2026-12-02、4-1 の画面の小さい C-F9）。注意を 3 件目まで足すと、上限を超えて、いまの画面だけの注意の古いほうから捨てる
+    f.show('注意その 3', 'notice')
     const texts = f.state.items.map((i) => i.text)
     expect(texts).toContain('別アカウントの知らせ')
     expect(texts).toContain('失敗')
-    expect(texts).toHaveLength(3)
+    expect(texts, 'いまの画面だけの注意の、いちばん古いものを捨てる').not.toContain('注意その 1')
+    expect(texts).toEqual(['別アカウントの知らせ', '失敗', '注意その 2', '注意その 3'])
+  })
+  // 4-1 の画面の小さい C-F9（2026-12-02）：送っている間に離れた先の「保存できなかった・保存できたか分からない」の一言は、その一言にしか
+  // 結果が残らない（落ちると、操作が黙って使われなかったことになる）。赤（失敗）は上限で捨てない。赤でない結果の一言は keep で出す
+  it('赤（失敗）は上限で捨てない：4 つ重なっても全部残る。注意は今までどおり上限の 3 件に数える', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: {} }] })
+    await router.push('/')
+    const f = createFlash(router)
+    for (let i = 1; i <= 4; i++) f.show(`「レシピ${i}」は保存できたか確かめられませんでした`, 'error')
+    f.show('注意その 1', 'notice')
+    f.show('注意その 2', 'notice')
+    f.show('注意その 3', 'notice')
+    f.show('注意その 4', 'notice')
+    const texts = f.state.items.map((i) => i.text)
+    for (let i = 1; i <= 4; i++) expect(texts, `赤 ${i}`).toContain(`「レシピ${i}」は保存できたか確かめられませんでした`)
+    expect(texts.filter((t) => t.startsWith('注意')), '注意は上限の 3 件まで').toEqual(['注意その 2', '注意その 3', '注意その 4'])
   })
 })
 

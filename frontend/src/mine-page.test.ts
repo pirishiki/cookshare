@@ -15,7 +15,7 @@ import {
   strayMeMessages, meTraceCount, TITLE_R2, type MineTab,
   seedTabList, isTabHeadRead,
 } from './testing/mineScenes'
-import { MINE_MORE, MINE_MORE_FAIL, MINE_RELOAD, MINE_REMOVE, MINE_HEADER_LINK, mineEmpty, mineLoadFail, mineTabName, type MineKindTab } from './mineText'
+import { MINE_MORE, MINE_MORE_FAIL, MINE_RELOAD, MINE_LOADING, MINE_REMOVE, MINE_HEADER_LINK, mineEmpty, mineLoadFail, mineTabName, type MineKindTab } from './mineText'
 
 vi.setConfig({ testTimeout: 30000 })
 afterEach(() => {
@@ -468,6 +468,8 @@ describe.each(ME_TABS)('SC100 読み進め（%s）', (tab) => {
     await settle(4)
     expect(gate.pending, '読み直しの要求が本当に止まっている').toBe(1)
     expect(isDisabled(needReload(ctx))).toBe(true)
+    // 読んでいる間は文言も変える（4-1 の画面の小さい C-F7）
+    expect(needReload(ctx).textContent?.trim()).toBe(MINE_LOADING)
     click(needReload(ctx))
     click(needReload(ctx))
     await settle(4)
@@ -476,6 +478,7 @@ describe.each(ME_TABS)('SC100 読み進め（%s）', (tab) => {
     await settle(8)
     expect(w.api.mineGets(kind).filter((r) => r.query.before === undefined), '最初の 1 回と読み直しの 1 回').toHaveLength(2)
     expect(isDisabled(needReload(ctx))).toBe(false)
+    expect(needReload(ctx).textContent?.trim(), '読み終えたら元の文言').toBe(MINE_RELOAD)
   })
 
   it('取り戻せる：読み進めている間に、付け直されたレシピが目印より上へ動くと、ページ送りでは出ない。「先頭から読み直す」で先頭に出る', async () => {

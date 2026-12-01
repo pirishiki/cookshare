@@ -52,7 +52,14 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     localStorage: deps.localStorage,
     // ログインが通って人が決まった直後に、受付の中で別の人の預かりを捨てる（画面からは呼べない。2026-12-02、再レビュー 7 回目の推奨 1）
     onLogin: () => {
-      const r = stash.settleLogin()
+      let r: { otherUser: boolean; broken: boolean }
+      try {
+        r = stash.settleLogin()
+      } catch {
+        // 片づけが例外で止まった：預かりを確かめきれなかったので、「読み取れなかった」として伝える（黙って終えない。
+        // ログインそのものは成功のまま。2026-12-02、再レビュー 8 回目の推奨 1）
+        r = { otherUser: false, broken: true }
+      }
       loginSettled = { otherUser: loginSettled.otherUser || r.otherUser, broken: loginSettled.broken || r.broken }
     },
   })
@@ -181,17 +188,25 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
         rereadTimers.add(t)
       }
     },
-    goLogin() {
-      // 並んで走った 2 つの操作が、どちらも札切れになったとき、2 回目は何もしない
-      // （2 回目は戻り先が「ログイン画面そのもの」になり、ログイン後に元の画面へ戻れなくなる）
-      if (loginMove) return loginMove
-      if (router.currentRoute.value.path === '/login') return Promise.resolve()
+    goLogin(text?: string) {
+      // 並んで走った 2 つの操作が、どちらも札切れになったとき、2 回目は移さない
+      // （2 回目は戻り先が「ログイン画面そのもの」になり、ログイン後に元の画面へ戻れなくなる）。
+      // 2 回目が自分の一言（text）を渡したときは、先の一言を外さずに足す（2026-12-02、4-1 の画面の小さい C-F8：
+      // 前は写真が、ふつうの一言を出し手なしで外してから自分の一言を出し、先に出ていた別の操作の一言まで消した）
+      if (loginMove) {
+        if (text !== undefined) flash.show(text, 'notice', { navigating: true })
+        return loginMove
+      }
+      if (router.currentRoute.value.path === '/login') {
+        if (text !== undefined) flash.show(text, 'notice')
+        return Promise.resolve()
+      }
       // 待っている間に別の人がログインしていたら、その人をログイン画面へ追い出さない（操作だけが送られなかったと伝える）
       if (session.state.user) {
         flash.show('ログインが切りかわったため、操作は送られませんでした。もう一度お試しください', 'error')
         return Promise.resolve()
       }
-      flash.show('もう一度ログインしてください', 'notice', { navigating: true })
+      flash.show(text ?? 'もう一度ログインしてください', 'notice', { navigating: true })
       loginMove = router
         .replace({ path: '/login', query: { redirect: router.currentRoute.value.fullPath } })
         .then(() => undefined)

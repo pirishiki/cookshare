@@ -68,8 +68,11 @@ export type CookShare = {
    * photoIds があれば、時間切れでなくても、5 秒・15 秒に写真の合図（photoSignal）を出し直す（photo-design.md の 5.4）
    */
   rereadListAfter: (e: unknown, ids?: readonly number[], photoIds?: readonly number[]) => void
-  /** 札が使えなくなったとき：「もう一度ログインしてください」を出して、いまの画面を戻り先にしてログイン画面へ移る */
-  goLogin: () => Promise<void>
+  /**
+   * 札が使えなくなったとき：「もう一度ログインしてください」を出して、いまの画面を戻り先にしてログイン画面へ移る。
+   * text を渡すと、ふつうの一言の代わりにその一言を出す（すでに移っている途中なら、先の一言を外さずに足す。4-1 の画面の小さい C-F8）
+   */
+  goLogin: (text?: string) => Promise<void>
 }
 export const COOKSHARE: InjectionKey<CookShare> = Symbol('cookshare')
 

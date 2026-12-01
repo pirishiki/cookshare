@@ -506,6 +506,73 @@ describe('受付の書き手の守り（足した表 4〜10）', () => {
     },
   )
 
+  // 表 11（2026-12-02、再レビュー 8 回目の小さい 3・印 1）：だれも読んでも書いてもいない空の枠を、画面にいる B が外すだけ（中身は変わらない）
+  // × 対象 5 × 離れた A（その枠に触れていない）の操作 2 ＝ 10 マス。期待：A の操作は効く（中身が変わっていないので、世代も進めない。
+  // 前は、受付が覚えていない枠は「変わった」と数えて世代を進め、A の書きが止まった）
+  const t11 = (['draft', 'post', 'edit', 'cook', 'tip'] as const).flatMap((area) => (['write', 'remove'] as const).map((op) => ({ area, op })))
+  it('表 11 のマスは 5 × 2 ＝ 10（ちょうど）', () => expect(t11).toHaveLength(10))
+  it.each(t11.map((c) => [`表 11：${c.area}・空の枠を B が外すだけ・離れた A（触れていない）${c.op}`, c] as const))('%s', (_n, c) => {
+    const storage = memoryStorage()
+    const s = make(storage)
+    const o = ops10(c.area)
+    const look = () => o.title(make(storage).writer())
+    const a = s.writer()
+    const b = s.writer()
+    a.leave()
+    o.remove(b)
+    if (c.op === 'write') {
+      o.write(a, 'A の後始末')
+      expect(look(), '中身は変わっていないので、A の書きは効く').toBe('A の後始末')
+    } else {
+      // 外すは、もともと空なので見た目は変わらない。続けて書いて、止まっていないこと（世代が進んでいないこと）を見る
+      o.remove(a)
+      o.write(a, 'A の後始末')
+      expect(look(), 'A の外す・書くは効く').toBe('A の後始末')
+    }
+  })
+
+  // 2026-12-02、再レビュー 8 回目の推奨 2：置き場の口を全部包んだので、メモリだけの口（送信中の旗・札・確かになった番号・使い終えた印）も
+  // 呼ぶたびに覚えている枠を全部読み直していた。メモリだけの口は見直さない（一覧に載せ忘れても、遅くなるだけで守りは外れない）
+  it('メモリだけの口は、呼んでも storage を読まない', () => {
+    const base = memoryStorage()
+    let reads = 0
+    const counting: Storage = { ...base, getItem: (k: string) => (reads++, base.getItem(k)) } as Storage
+    Object.defineProperty(counting, 'length', { get: () => base.length })
+    const s = make(counting)
+    const w = s.writer()
+    // 覚えている枠を作る（このあとの見直しが、読む対象を持つように）
+    w.post.upsert({ userId: 1, idempotencyKey: 'k1', savedAt: 1, form: FORM('A') })
+    w.cook.put(1, 7, { cook: { key: 'c', result: 'fail', reasons: [], note: 'n', sent: true } }, 1)
+    reads = 0
+    w.cook.isSending(1, 7)
+    w.cook.setSending(1, 7, true)
+    w.cook.setSending(1, 7, false)
+    w.cook.isTipSending(5)
+    w.cook.setTipSending(5, true)
+    w.cook.setTipSending(5, false)
+    w.cook.keyFor(1, 7)
+    w.cook.noteMade(1, 7, 5)
+    w.cook.lastMade(1, 7)
+    w.post.usedAs('k1')
+    expect(reads, 'メモリだけの口で storage を読まない').toBe(0)
+    // 対：storage の口は読む（数える仕組みが効いている）
+    w.post.find('k1')
+    expect(reads).toBeGreaterThan(0)
+  })
+
+  // 2026-12-02、再レビュー 8 回目の小さい 5（印 2）：同じ人のログインの片づけ（何も捨てない）は、離れた A の後始末を止めない
+  it.each(['draft', 'post', 'edit', 'cook', 'tip'] as const)('同じ人のログインの片づけ（何も捨てない）のあと、離れた A の外すは効く：%s', (area) => {
+    const storage = memoryStorage()
+    const s = make(storage)
+    const o = ops10(area)
+    const a = s.writer()
+    o.write(a, 'X')
+    a.leave()
+    expect(s.settleLogin().otherUser, '前提：同じ人なので捨てない').toBe(false)
+    o.remove(a)
+    expect(o.title(make(storage).writer())).toBe(null)
+  })
+
   // 表 9（m7）：離れた画面の draft.save が前の draft を移す先（投稿の枠・編集の枠）を、A が前に書いていた × B がしたこと 3（同じ中身をそのまま・ABA・外した）＝ 6。
   // 期待：同じ中身をそのまま書いただけなら移す（中身が A の知っているまま）。ABA・外したは移さず「保存できませんでした」を出す
   it.each((['post', 'edit'] as const).flatMap((to) => (['wroteSame', 'aba', 'removed'] as const).map((ev) => [`表 9：移す先 ${to}・B ${ev}`, to, ev] as const)))(

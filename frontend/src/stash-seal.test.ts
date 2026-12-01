@@ -12,6 +12,7 @@ import { op } from './stashOps'
 import type { Flash } from './flash'
 import type { RecipeForm } from './validate'
 import { createCookShare } from './createCookShare'
+import { createSession } from './session'
 import { COOKSHARE } from './context'
 import type { CookShare } from './context'
 import { MemoryStorage } from './testing/harness'
@@ -156,6 +157,96 @@ describe('アプリの文脈（CookShare）の stash は中身のない印で、
     expect(w.post.find('k1'), '別の人のログイン：前の人の預かりを捨てる').toBeNull()
     expect(cs.takeLoginSettle()).toEqual({ otherUser: true, broken: false })
     expect(cs.takeLoginSettle(), '受け取ると空に戻る（2 回目の一言にしない）').toEqual({ otherUser: false, broken: false })
+  })
+  // 2026-12-02、再レビュー 8 回目の推奨 1：片づけを session の受け口へ移したので、受け口が例外を投げると、人は決まったのに login が失敗で返り、
+  // 画面が「ログインできませんでした」と出した。受け口の失敗はログインの成功を変えない（session が受け止める）
+  it('ログインの受け口（onLogin）が例外を投げても、ログインは成功で返り、人も決まる', async () => {
+    const api = createFakeApi()
+    const a = api.seedUser()
+    const session = createSession({
+      fetch: api.fetch,
+      localStorage: new MemoryStorage(),
+      onLogin: () => {
+        throw new Error('片づけの失敗')
+      },
+    })
+    await expect(session.login(a.email, a.password)).resolves.toMatchObject({ id: a.id })
+    expect(session.state.user?.id).toBe(a.id)
+    await expect(session.loginIf(a.email, a.password, () => true)).resolves.toMatchObject({ id: a.id })
+  })
+  it('片づけが例外を投げたら、結果は「読み取れなかった」にする（黙って終えない）', async () => {
+    const api = createFakeApi()
+    const a = api.seedUser()
+    let inner: Stash | null = null
+    const { app } = createCookShare({
+      fetch: api.fetch,
+      localStorage: new MemoryStorage(),
+      sessionStorage: new MemoryStorage(),
+      history: createMemoryHistory(),
+      randomId: () => 'r',
+      now: () => 1_000,
+      onStash: (s) => {
+        inner = s
+      },
+    })
+    const cs = (app as any)._context.provides[COOKSHARE as any] as CookShare
+    ;(inner as unknown as Stash).settleLogin = () => {
+      throw new Error('片づけの失敗')
+    }
+    await cs.session.login(a.email, a.password)
+    expect(cs.session.state.user?.id).toBe(a.id)
+    expect(cs.takeLoginSettle()).toEqual({ otherUser: false, broken: true })
+  })
+  // 再レビュー 8 回目の小さい 5（印 3・印 4）
+  it('受け取らないまま 2 回ログインしても、どちらの結果も落とさず、1 回で受け取ると空に戻る', async () => {
+    const api = createFakeApi()
+    const a = api.seedUser()
+    const b = api.seedUser()
+    let inner: Stash | null = null
+    const { app } = createCookShare({
+      fetch: api.fetch,
+      localStorage: new MemoryStorage(),
+      sessionStorage: new MemoryStorage(),
+      history: createMemoryHistory(),
+      randomId: () => 'r',
+      now: () => 1_000,
+      onStash: (s) => {
+        inner = s
+      },
+    })
+    const cs = (app as any)._context.provides[COOKSHARE as any] as CookShare
+    const w = (inner as unknown as Stash).writer()
+    w.post.upsert({ userId: a.id, idempotencyKey: 'k1', savedAt: 1_000, form: FORM('A の書きかけ') })
+    await cs.session.login(b.email, b.password)
+    await cs.session.login(a.email, a.password)
+    expect(cs.takeLoginSettle(), '1 回目の「別の人のものを捨てた」が 2 回目で消えない').toEqual({ otherUser: true, broken: false })
+    expect(cs.takeLoginSettle()).toEqual({ otherUser: false, broken: false })
+  })
+  it('loginIf が断ったとき（use が偽）は、人も変わらず、片づけも走らない', async () => {
+    const api = createFakeApi()
+    const a = api.seedUser()
+    const b = api.seedUser()
+    let inner: Stash | null = null
+    const { app } = createCookShare({
+      fetch: api.fetch,
+      localStorage: new MemoryStorage(),
+      sessionStorage: new MemoryStorage(),
+      history: createMemoryHistory(),
+      randomId: () => 'r',
+      now: () => 1_000,
+      onStash: (s) => {
+        inner = s
+      },
+    })
+    const cs = (app as any)._context.provides[COOKSHARE as any] as CookShare
+    const w = (inner as unknown as Stash).writer()
+    await cs.session.login(a.email, a.password)
+    cs.takeLoginSettle()
+    w.post.upsert({ userId: a.id, idempotencyKey: 'k1', savedAt: 1_000, form: FORM('A の書きかけ') })
+    expect(await cs.session.loginIf(b.email, b.password, () => false)).toBeNull()
+    expect(cs.session.state.user?.id, '人は変わらない').toBe(a.id)
+    expect(w.post.find('k1'), 'A の預かりは残る').not.toBeNull()
+    expect(cs.takeLoginSettle()).toEqual({ otherUser: false, broken: false })
   })
   it('画面の依頼書に、人の番号を受け取って預かりを捨てるものはない（いまの人は受付が読む）', () => {
     expect(Object.keys(op).filter((k) => /Discard/.test(k))).toEqual(['postDiscardOthers'])

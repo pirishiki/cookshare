@@ -237,6 +237,19 @@ export function createSession(deps: SessionDeps) {
     return { status: r.status, data: r.data as T }
   }
 
+  /**
+   * ログインの受け口（onLogin）を呼ぶ。受け口が例外を投げても、ログインそのものは成功のまま返す（人はもう決まっている。
+   * 失敗で返すと、画面が「ログインできませんでした」と出し、人と画面が食いちがう。2026-12-02、再レビュー 8 回目の推奨 1）。
+   * 受け口の失敗を利用者に伝えるのは、受け口の側（createCookShare が片づけの結果を「読み取れなかった」にする）
+   */
+  function notifyLogin() {
+    try {
+      deps.onLogin?.()
+    } catch {
+      // 上の説明のとおり、ここでは止めない
+    }
+  }
+
   function setSession(tokens: { accessToken: string; refreshToken: string; user: User }) {
     // この画面が持っていた前の札（取り直しに失敗したまま残っていたものなど）は、サーバーでも使えなくする
     // （7 日間使える札を残さない）。localStorage にある札は、別のタブのものかもしれないので触らない
@@ -263,7 +276,7 @@ export function createSession(deps: SessionDeps) {
   async function login(email: string, password: string): Promise<User> {
     const { data } = await call<{ accessToken: string; refreshToken: string; user: User }>('POST', '/api/auth/login', { body: { email, password } })
     setSession(data)
-    deps.onLogin?.()
+    notifyLogin()
     return data.user
   }
 
@@ -291,7 +304,7 @@ export function createSession(deps: SessionDeps) {
       return null
     }
     setSession(data)
-    deps.onLogin?.()
+    notifyLogin()
     return data.user
   }
 

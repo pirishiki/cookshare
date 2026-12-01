@@ -362,13 +362,15 @@ export function needRestoreBtn(ctx: Ctx, tab: MineTab, id: number): HTMLElement 
 }
 /** 見えているタブパネルの中のボタン（名前でちょうど一致。<button> だけ） */
 export const panelButtons = (ctx: Ctx, name: string): HTMLElement[] => buttonsIn(mePanel(ctx), name)
-export const moreBtn = (ctx: Ctx): HTMLElement | null => panelButtons(ctx, MINE_MORE)[0] ?? null
+// 印（data-testid）で探す：読んでいる間は文言が「読み込んでいます…」に変わるため（4-1 の画面の小さい C-F7）
+export const moreBtn = (ctx: Ctx): HTMLElement | null => mePanel(ctx).querySelector<HTMLElement>('[data-testid="mine-more"]')
 export function needMore(ctx: Ctx): HTMLElement {
   const b = moreBtn(ctx)
   if (!b) throw new Error(`「${MINE_MORE}」が出ていない。画面の文字：${panelText(ctx).slice(0, 200)}`)
   return b
 }
-export const reloadBtn = (ctx: Ctx): HTMLElement | null => panelButtons(ctx, MINE_RELOAD)[0] ?? null
+// 印（data-testid）で探す：読んでいる間は文言が「読み込んでいます…」に変わるため（4-1 の画面の小さい C-F7）
+export const reloadBtn = (ctx: Ctx): HTMLElement | null => mePanel(ctx).querySelector<HTMLElement>('[data-testid="mine-reload"]') ?? null
 export function needReload(ctx: Ctx): HTMLElement {
   const b = reloadBtn(ctx)
   if (!b) throw new Error(`「${MINE_RELOAD}」が出ていない。画面の文字：${panelText(ctx).slice(0, 200)}`)

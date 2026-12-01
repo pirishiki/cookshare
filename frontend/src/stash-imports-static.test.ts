@@ -303,4 +303,19 @@ describe('実物：本体の .ts・.vue の全部', () => {
     expect([...where]).toEqual(['createCookShare.ts'])
     expect(files, '前提：main.ts を見ている').toContain('main.ts')
   })
+  // 2026-12-02、再レビュー 8 回目の小さい 4：ログインの片づけの結果を受け取る口（受け取ると空に戻る）は、ログイン画面の後始末（afterLogin.ts）だけが呼ぶ。
+  // ほかの画面が呼ぶと、ログイン画面に出るはずの「戻しませんでした」を横取りして、だれにも出さずに終わる
+  it('takeLoginSettle の名前が出るのは、定義（context.ts）・作る所（createCookShare.ts）・受け取る所（afterLogin.ts）だけ', () => {
+    const where = new Set<string>()
+    for (const f of files) {
+      const src = readFileSync(`${__dirname}/${f}`, 'utf8')
+      const sf = parse(f.endsWith('.vue') ? scriptOf(src, f) : src, f.endsWith('.vue') ? 'x.ts' : f)
+      walk(sf, (n) => {
+        if ((ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && n.text === 'takeLoginSettle') where.add(f)
+      })
+      // .vue のテンプレートの中も見る（字で）
+      if (f.endsWith('.vue') && /takeLoginSettle/.test(src)) where.add(f)
+    }
+    expect([...where].sort()).toEqual(['afterLogin.ts', 'context.ts', 'createCookShare.ts'])
+  })
 })

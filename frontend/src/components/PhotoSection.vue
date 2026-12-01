@@ -228,10 +228,9 @@ function putFailed(req: Request, ticket: FocusTicket, e: unknown) {
     if (verdict === 'ignore') signalChanged(req.id, e) // PU13
     else if (verdict === 'unsure') putUnsure(req, ticket, e) // PU12
     else if (req.sameScreen()) {
-      // PU11：goLogin の短い一言を、写真の確かめ方まで書いた一言に置きかえる
-      void cs.goLogin()
-      cs.flash.hide('もう一度ログインしてください')
-      cs.flash.show(PHOTO_PUT_LOGIN, 'notice', { navigating: true })
+      // PU11：goLogin の短い一言の代わりに、写真の確かめ方まで書いた一言を出す（外してから出し直さない。
+      // 同じ文言をほかの出来事も出すので、外すとその一言まで消えた。4-1 の画面の小さい C-F8）
+      void cs.goLogin(PHOTO_PUT_LOGIN)
     }
     return
   }

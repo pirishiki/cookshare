@@ -11,6 +11,7 @@ import { mountAt, settle, setValue, type Ctx } from './testing/harness'
 import { createFakeApi, MSG, type FakeApi, type FakeUser } from './testing/fakeApi'
 import { crossProduct } from './testing/matrixRows'
 import { at, before, classifyOrders, permutations, type OrderRule } from './testing/orderMatrix'
+import { DRAFT_MISMATCH } from './draft'
 
 vi.setConfig({ testTimeout: 30000 })
 
@@ -163,6 +164,52 @@ describe('F41：表の外：離れて別の人がログインし、ログアウ�
     expect(ctx.find('アカウントのメニュー'), 'ログインしない').toBeNull()
     expect(ctx.has(NOT_USED)).toBe(true)
     expect(api.callsTo('POST /api/auth/logout').some((r) => (r.body as { refreshToken?: string } | undefined)?.refreshToken === token)).toBe(true)
+  })
+})
+
+// 2026-12-02、再レビュー 8 回目の小さい 5（印 5）：離れた先で成功が届いたとき（LoginView が片づけの結果を直接出す道）も、
+// 別の人の預かりを捨てたなら「戻しませんでした」を出す（「ログインしました」と並ぶ）
+describe('F41：表の外：離れて成功が届き、別の人の預かりを捨てた', () => {
+  it('離れた先に「ログインしました」と「別のアカウントのものなので、戻しませんでした」の両方が出る', async () => {
+    const c: Cell = { start: 'none', result: 'ok', leave: 'left', change: 'none', order: ['L', 'R'] }
+    const w = await open(c)
+    const { api, ctx, z } = w
+    ctx.stash().writer().post.upsert({ userId: z.id, idempotencyKey: 'kz', savedAt: Date.now(), form: { title: 'Z の書きかけ' } } as never)
+    const gate = api.hold('POST /api/auth/login')
+    await ctx.submit()
+    await ctx.router.push('/register')
+    await settle()
+    gate.release()
+    await settle(8)
+    expect(ctx.pathname(), '離れた先の画面を移さない').toBe('/register')
+    expect(ctx.has(LEFT_DONE)).toBe(true)
+    expect(ctx.has(DRAFT_MISMATCH), '別の人の預かりを捨てたことも伝える').toBe(true)
+    expect(ctx.stash().writer().post.find('kz'), 'Z の預かりは捨てた').toBeNull()
+  })
+})
+
+// 4-1 の画面の小さい C-F11（2026-12-02）：2xx なのに返事を読めなかったときは「届きませんでした」と言わず、その理由を出す
+// （保存の画面の describeFailure と同じ言い分け。通信切れ・時間切れは今までどおり「届きませんでした」）
+describe('ログインの返事が読めない（2xx なのに読めない）', () => {
+  it('帯に「サーバーの返事を読めませんでした」を出し、「届きませんでした」とは言わない', async () => {
+    const c: Cell = { start: 'none', result: 'net', leave: 'none', change: 'none', order: ['R'] }
+    const { api, ctx } = await open(c)
+    const gate = api.hold('POST /api/auth/login')
+    await ctx.submit()
+    gate.respondRaw(200, '<html><body>途中の機械の画面</body></html>', 'text/html; charset=utf-8')
+    await settle(8)
+    expect(ctx.pathname(), 'ログイン画面のまま').toBe('/login')
+    expect(ctx.has('サーバーの返事を読めませんでした。もう一度お試しください')).toBe(true)
+    expect(ctx.has(NET), '届かなかったとは言わない').toBe(false)
+  })
+  it('対：通信切れは今までどおり「サーバーに届きませんでした」', async () => {
+    const c: Cell = { start: 'none', result: 'net', leave: 'none', change: 'none', order: ['R'] }
+    const { api, ctx } = await open(c)
+    const gate = api.hold('POST /api/auth/login')
+    await ctx.submit()
+    gate.fail()
+    await settle(8)
+    expect(ctx.has(NET)).toBe(true)
   })
 })
 

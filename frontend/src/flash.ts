@@ -22,7 +22,8 @@ export type FlashOwner = (typeof FLASH_OWNERS)[number]
 export const MAX_FLASH_OWNERS = 6
 
 /**
- * 同時に持つ知らせの上限（下の「入力を失った・預かれなかった知らせ」は数えない）。これを超えたら、残す必要が低いものから捨てる。
+ * 同時に持つ知らせの上限（下の「入力を失った・預かれなかった知らせ」・keep・赤〔失敗〕は数えない）。これを超えたら、残す必要が低いものから捨てる
+ * （いまの画面だけの注意・完了 → 移動先に出す注意・完了。同じ順位の中では古いものから）。
  * 3 件にしている理由：スマホ（360px）で、知らせだけで画面が埋まって入力欄が見えなくならないように
  */
 const MAX_ITEMS = 3
@@ -71,16 +72,19 @@ export function createFlash(router: Router) {
     who.add(opts.owner ?? '*')
     owners.set(text, who)
     if (opts.keep) kept.add(text)
-    // 上限を超えたら、残す必要が低いものから捨てる：①いまの画面だけの注意・完了（残り 0）→②移動先に出す注意・完了
-    // →③最後まで赤（失敗）。同じ順位の中では古いものから。別アカウントの知らせ（残り 2）や失敗を、先に捨てない。
-    // 入力を失った・預かれなかった知らせ（LOSS_TEXTS）は、上限に数えず、捨てる相手にもしない
-    const rank = (i: FlashItem) => (i.kind === 'error' ? 2 : (remaining.get(keyOf(i)) ?? 0) > 0 ? 1 : 0)
-    const uncapped = (t: string) => LOSS_TEXTS.has(t) || kept.has(t)
-    const countable = () => state.items.filter((i) => !uncapped(i.text))
+    // 上限を超えたら、残す必要が低いものから捨てる：①いまの画面だけの注意・完了（残り 0）→②移動先に出す注意・完了。
+    // 同じ順位の中では古いものから。別アカウントの知らせ（残り 2）を、先に捨てない。
+    // 入力を失った・預かれなかった知らせ（LOSS_TEXTS）・keep・赤（失敗）は、上限に数えず、捨てる相手にもしない
+    // （赤は 2026-12-02、4-1 の画面の小さい C-F9：送っている間に離れた先の「保存できなかった・保存できたか分からない」の一言は、
+    // その一言にしか結果が残らない。落ちると、操作が黙って使われなかったことになる。前は赤も上限に数え、最後に捨てていた。
+    // 赤でない結果の一言〔「前の送信がすでに保存されていました…」〕は、出す所で keep を付ける）
+    const rank = (i: FlashItem) => ((remaining.get(keyOf(i)) ?? 0) > 0 ? 1 : 0)
+    const uncapped = (i: FlashItem) => i.kind === 'error' || LOSS_TEXTS.has(i.text) || kept.has(i.text)
+    const countable = () => state.items.filter((i) => !uncapped(i))
     while (countable().length > MAX_ITEMS) {
       let victim = -1
       for (let k = 0; k < state.items.length; k++) {
-        if (uncapped(state.items[k].text)) continue
+        if (uncapped(state.items[k])) continue
         if (victim < 0 || rank(state.items[k]) < rank(state.items[victim])) victim = k
       }
       const [dropped] = state.items.splice(victim, 1)
@@ -89,11 +93,12 @@ export function createFlash(router: Router) {
   }
   /**
    * 一言を外す（移動先に出すつもりだった知らせを、移れなかったときに持ちこさない）。
-   * owner を渡したときは、その出し手の分だけを外す。ほかの出来事が同じ文言を出していれば、知らせは残す
+   * その出し手（owner）の分だけを外す。ほかの出来事が同じ文言を出していれば、知らせは残す。
+   * owner は必ず渡す（2026-12-02、4-1 の画面の小さい C-F8：出し手なしで外せると、同じ文言を出したほかの出来事の知らせまで消えた。型で止める）
    */
-  function hide(text: string, owner?: FlashOwner) {
+  function hide(text: string, owner: FlashOwner) {
     const who = owners.get(text)
-    if (owner !== undefined && who) {
+    if (who) {
       who.delete(owner)
       if (who.size > 0) return
     }

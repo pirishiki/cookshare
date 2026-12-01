@@ -13,6 +13,7 @@ import { judgeExpiry, judgeReply, takeLoadTicket, type LoadNow, type LoadTicket 
 import { useListReread, write } from '../changeLedger'
 import UserText from './UserText.vue'
 import { RouterLink } from 'vue-router'
+import { MINE_LOADING } from '../mineText'
 import {
   TIPS_HEADING,
   TIPS_EMPTY,
@@ -636,11 +637,11 @@ async function removeTip(row: Row) {
         <button type="button" class="btn btn-block" data-retry @click="more">{{ TIPS_RETRY }}</button>
       </template>
       <button v-else-if="nextBefore !== null" type="button" class="btn btn-block" data-testid="tips-more" :aria-disabled="moreLoading || headLoading ? 'true' : undefined" @click="more">
-        {{ TIPS_MORE }}
+        {{ moreLoading || headLoading ? MINE_LOADING : TIPS_MORE }}
       </button>
       <!-- 一覧の下に、いつでも（0 件でも）：先頭から読み直す。読んでいる間は aria-disabled（disabled にすると印が先頭へ飛ぶ） -->
       <button type="button" class="btn btn-block" data-testid="tips-reload" :aria-disabled="headLoading ? 'true' : undefined" @click="reloadHead">
-        {{ TIPS_RELOAD }}
+        {{ headLoading ? MINE_LOADING : TIPS_RELOAD }}
       </button>
     </template>
   </section>

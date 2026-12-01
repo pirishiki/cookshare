@@ -34,6 +34,15 @@ export type StashDeps = { sessionStorage: Storage; randomId: () => string; now: 
 export type StashWriter = ReturnType<ReturnType<typeof createStash>['writer']>
 export type Stash = ReturnType<typeof createStash>
 
+/**
+ * 見直さない口（sessionStorage に触らない、メモリだけの口）。2026-12-02、再レビュー 8 回目の推奨 2：全部の口を包むと、送信中の旗など
+ * 画面が描くたびに呼ぶ口でも、覚えている枠を全部読み直していた。ここは「見直さない」の一覧にする（載せ忘れても遅くなるだけで、守りは外れない。
+ * 逆に「見直す」の一覧にすると、新しい口の載せ忘れで世代が進まなくなる）。載せた口が storage に触らないことは stash.test.ts が数えて確かめる
+ */
+const MEMORY_ONLY = new Set([
+  'isSending', 'setSending', 'isTipSending', 'setTipSending', 'keyFor', 'adoptKey', 'dropKey', 'noteMade', 'lastMade', 'expired', 'markUsed', 'usedAs', 'persisted',
+])
+
 export function createStash(deps: StashDeps) {
   const { now } = deps
   // 結果が分からない失敗のあとの預かりは、ログイン画面へ移るときの預かりと別の置き場（片方が、もう片方を上書きして消さないように）。
@@ -145,7 +154,7 @@ export function createStash(deps: StashDeps) {
   const genOf = (slot: string) => gens.get(slot) ?? 0
   /**
    * 枠 → 受付が最後に読んだ・書いた中身の写し（どの書き手でも）。書いたあとの中身がこれと同じなら、中身は変わっていない＝世代を進めない。
-   * 書く前に枠を読み直さない（読むと壊れた預かりの印を付ける副作用がある。再レビュー 2 回目の F6-b）。覚えていない枠は「変わった」と数える（安全側）
+   * 覚えている枠を書く前に読み直さない（読むと壊れた預かりの印を付ける副作用がある。再レビュー 2 回目の F6-b）。まだ覚えていない枠は、書く前に 1 回だけ読んで覚える（may）
    */
   const lastFp = new Map<string, string>()
 
@@ -165,7 +174,7 @@ export function createStash(deps: StashDeps) {
    * 前は、書き手の書く・外す口（wrote）だけが世代を進め、ログインの片づけ（別の人の預かりを捨てる）・投稿の上限の押し出しは進めなかった。
    * 捨てたあと同じ中身が書き直されると、中身も世代も離れた古い画面の知っているままに見え、古い画面の外す・書くが新しい入力を消した。
    * 口ごとに「進める」を足す形だと、新しい口を足すたびに忘れうるので、置き場の口をまとめて包む（watch）。
-   * 覚えていない枠（受付がまだ読んでも書いてもいない）は見ない（その枠を知っている書き手はいない。初めて書いたときは wrote が進める）。
+   * 覚えていない枠（受付がまだ読んでも書いてもいない）は見ない（その枠を知っている書き手はいない。初めて書く前に may が覚える）。
    * 口を呼ぶ前にも見直す（受付を通らない変化〔期限切れの片づけ・別の受付〕に、書く前に必ず気づく。前に読んだかどうかで結果を変えない。
    * 呼ぶ前に見ないと、X→〔外〕Y→〔書き手〕X の並びが、書く前にたまたま読んだ置き場〔draft〕では ABA、読まない置き場では「変わっていない」になった）
    */
@@ -184,12 +193,12 @@ export function createStash(deps: StashDeps) {
       scanning = false
     }
   }
-  /** 置き場の口を全部包む（関数の欄は、呼ぶ前と呼んだあとに noteChanges。関数でない欄〔cooks.live などのメモリの印〕はそのまま） */
+  /** 置き場の口を全部包む（関数の欄は、呼ぶ前と呼んだあとに noteChanges。メモリだけの口と、関数でない欄〔cooks.live などのメモリの印〕はそのまま） */
   function watch<T extends object>(store: T): T {
     const out: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(store)) {
       out[k] =
-        typeof v === 'function'
+        typeof v === 'function' && !MEMORY_ONLY.has(k)
           ? (...args: unknown[]) => {
               noteChanges()
               try {
@@ -202,7 +211,7 @@ export function createStash(deps: StashDeps) {
     }
     return out as T
   }
-  /** 別の人の預かりを捨てる（いまログインしている人で。だれもログインしていなければ何もしない）。結果：捨てたか */
+  /** いまログインしている人（だれもいなければ null）。別の人の預かりを捨てる discardOthers が読む */
   const me = () => deps.userId()
 
   /** 画面ごとの書き手を作る（受付の中とテストだけ。画面には screen で、書く口のない画面の口を渡す） */
@@ -218,16 +227,22 @@ export function createStash(deps: StashDeps) {
     /**
      * 書いてよいか：画面にいる間はいつも。離れたあとは、自分が最後に読んだ・書いたあと、ほかの書き手が枠を一度も書いていない
      * （世代が同じ）、かつ中身も同じ（受付を通らない変わり方〔上限の押し出し・期限切れの片づけ〕も止める）ときだけ。
-     * 枠のいまの中身（fp）は、離れたときだけ読む（画面にいる間に毎回読み直さない。読むと壊れた印を付ける副作用もある。再レビュー 2 回目の F6-b）
+     * 枠のいまの中身（fp）は、離れたときと、受付がまだ覚えていない枠のとき（1 回だけ）に読む（画面にいる間に毎回読み直さない。
+     * 読むと壊れた印を付ける副作用もある。再レビュー 2 回目の F6-b）
      */
     const may = (slot: string, fp: () => string) => {
+      // 受付が覚えていない枠は、書く前の中身をまず覚える（読むだけ。この書き手の知っている中身〔seen〕にはしない）。
+      // 書いたあとの中身と比べて、中身が変わったときだけ世代を進めるため（2026-12-02、再レビュー 8 回目の小さい 3：前は覚えていない枠を
+      // 必ず「変わった」と数え、空の枠を外すだけで世代が進み、触れていない離れた画面の書きが止まった。覚えていない枠を読むのは、その枠で 1 回だけ）
+      if (!lastFp.has(slot)) lastFp.set(slot, fp())
       if (!left) return true
       const s = seen.get(slot) ?? { gen: 0, fp: EMPTY }
       return s.gen === genOf(slot) && s.fp === fp()
     }
     /**
      * 書いた：中身が変わったら世代を進め、書いたあとの世代と中身を覚える（離れたあとに続けて書く・外す後始末も、自分の書いた中身として比べる）。
-     * 中身が変わらない書きこみでも、自分の知っている中身にはする（同じ中身なので、ほかの書き手の守りも変わらない）
+     * 中身が変わらない書きこみでも、自分の知っている中身にはする（同じ中身なので、ほかの書き手の守りも変わらない）。
+     * 書く前に may が枠を覚えるので、ここで覚えていない枠は来ない（来たら安全側で「変わった」と数える）
      */
     const wrote = (slot: string, fp: string) => {
       if (lastFp.get(slot) !== fp) gens.set(slot, genOf(slot) + 1)

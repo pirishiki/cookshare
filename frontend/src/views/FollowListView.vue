@@ -9,7 +9,7 @@ import { useCookShare } from '../context'
 import { ApiError } from '../session'
 import { parseRecipeId } from '../recipeId'
 import { judgeReply, takeLoadTicket, type LoadKind, type LoadNow } from '../tipsLoadGuard'
-import { MINE_MORE, MINE_MORE_FAIL, MINE_RELOAD, MINE_RETRY } from '../mineText'
+import { MINE_MORE, MINE_MORE_FAIL, MINE_RELOAD, MINE_RETRY, MINE_LOADING } from '../mineText'
 import { BACK_TO_USER, FOLLOWERS_TITLE, FOLLOWING_TITLE, PEOPLE_EMPTY, PEOPLE_LOAD_FAIL, USER_GONE } from '../followText'
 import UserText from '../components/UserText.vue'
 import { useListReread } from '../changeLedger'
@@ -244,14 +244,15 @@ const title = computed(() => (props.kind === 'followers' ? FOLLOWERS_TITLE : FOL
       <button
         v-else-if="next !== null"
         ref="moreBtn"
+        data-testid="people-more"
         type="button"
         class="btn"
         :aria-disabled="moreState === 'loading' || headLoading ? 'true' : undefined"
         @click="act('more', loadMore)"
       >
-        {{ MINE_MORE }}
+        {{ moreState === 'loading' || headLoading ? MINE_LOADING : MINE_MORE }}
       </button>
-      <button type="button" class="btn" :aria-disabled="busy ? 'true' : undefined" @click="act('head', reloadFromTop)">{{ MINE_RELOAD }}</button>
+      <button type="button" class="btn" data-testid="people-reload" :aria-disabled="busy ? 'true' : undefined" @click="act('head', reloadFromTop)">{{ busy ? MINE_LOADING : MINE_RELOAD }}</button>
     </template>
   </section>
 </template>

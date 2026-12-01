@@ -47,7 +47,13 @@ function failureOf(e: unknown): { fields: { email?: string; password?: string };
     if (e.code === 'bad_credentials') return { fields: { ...fields, password: e.detail }, banner: '' }
     return { fields, banner: rest.length ? rest.join(' ') : Object.keys(e.fields).length ? '' : e.detail || 'ログインできませんでした' }
   }
-  if (e instanceof NetworkError) return { fields: {}, banner: 'サーバーに届きませんでした。通信を確かめて、もう一度お試しください' }
+  // 通信切れ・時間切れ（既定の理由）だけ「届きませんでした」。ほかの理由（2xx なのに返事を読めない、など）は、その理由を出す
+  // （保存の画面の describeFailure と同じ言い分け。2026-12-02、4-1 の画面の小さい C-F11）
+  if (e instanceof NetworkError)
+    return {
+      fields: {},
+      banner: e.message === 'サーバーに届きませんでした' ? 'サーバーに届きませんでした。通信を確かめて、もう一度お試しください' : `${e.message}。もう一度お試しください`,
+    }
   return { fields: {}, banner: 'ログインできませんでした。もう一度お試しください' }
 }
 

@@ -9,7 +9,7 @@ import { UNCERTAIN_KINDS } from './testing/cooksScenes'
 import { logoutInPlace } from './testing/mineScenes'
 import { followWorld, peopleUrl, userUrl, followBtn, showsGone } from './testing/followScenes'
 import { FOLLOWERS_TITLE, FOLLOWING_TITLE, BACK_TO_USER, PEOPLE_EMPTY, PEOPLE_LOAD_FAIL, USER_GONE } from './followText'
-import { MINE_MORE, MINE_MORE_FAIL, MINE_RETRY, MINE_RELOAD } from './mineText'
+import { MINE_MORE, MINE_MORE_FAIL, MINE_RETRY, MINE_RELOAD, MINE_LOADING } from './mineText'
 
 vi.setConfig({ testTimeout: 30000 })
 afterEach(() => {
@@ -18,6 +18,13 @@ afterEach(() => {
 
 type Kind = 'followers' | 'following'
 const PAGE = 20
+// 「もっと見る」「先頭から読み直す」は印（data-testid）で探す：読んでいる間は文言が「読み込んでいます…」に変わるため（4-1 の画面の小さい C-F7）
+const btnOf = (ctx: Ctx, id: string): HTMLElement | null => ctx.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+function needBtn(ctx: Ctx, id: string): HTMLElement {
+  const b = btnOf(ctx, id)
+  if (!b) throw new Error(`ボタン（data-testid="${id}"）が出ていない`)
+  return b
+}
 const T0 = Date.parse('2026-11-09T09:00:00Z')
 
 /** t の n 人の「相手」を、1 秒ずつ時間をずらして作る（i が大きいほど新しい。人の名前は 人01・人02…）。kind が followers なら相手が t をフォロー、following なら t が相手をフォロー */
@@ -86,7 +93,7 @@ describe('SC126：人の一覧（読み方・1 行・見出し）', () => {
     const w = await open(0)
     expect(w.ctx.has(PEOPLE_EMPTY)).toBe(true)
     expect(rows(w.ctx, w.t)).toEqual([])
-    expect(w.ctx.find(MINE_MORE)).toBeNull()
+    expect(btnOf(w.ctx, "people-more")).toBeNull()
     expect(w.ctx.has(title('followers'))).toBe(true)
     expect(w.ctx.find(BACK_TO_USER)).not.toBeNull()
   })
@@ -96,14 +103,14 @@ describe('SC126：人の一覧（読み方・1 行・見出し）', () => {
     const ctx = await mountAt('/users/99999/followers', { api: w.api, user: w.me })
     expect(ctx.has(USER_GONE)).toBe(true)
     expect(ctx.has(PEOPLE_LOAD_FAIL)).toBe(false)
-    expect(ctx.find(MINE_MORE)).toBeNull()
+    expect(btnOf(ctx, "people-more")).toBeNull()
     expect(ctx.buttons(MINE_RETRY)).toHaveLength(0)
   })
 
   it('一覧の道を読んだあとにそのユーザーが消えた（もっと見るが 404）：出した行は残し、続きの失敗の文は出さずに「このユーザーは見つかりません」', async () => {
     const w = await open(PAGE + 5)
     w.api.removeUserBehindTheScenes(w.t)
-    await w.ctx.press(w.ctx.get(MINE_MORE))
+    await w.ctx.press(needBtn(w.ctx, "people-more"))
     await settle(6)
     expect(showsGone(w.ctx)).toBe(true)
   })
@@ -114,7 +121,7 @@ describe('SC126：20 件ずつ「もっと見る」・同じ番号は 1 つ', ()
     const w = await open(PAGE + 1)
     expect(names(w.ctx, w.t)).toHaveLength(PAGE)
     const head = reads(w.api)[0]
-    const more = w.ctx.find(MINE_MORE)
+    const more = btnOf(w.ctx, "people-more")
     expect(more, '続きがあるので「もっと見る」').not.toBeNull()
     await w.ctx.press(more!)
     const got = reads(w.api)
@@ -122,14 +129,14 @@ describe('SC126：20 件ずつ「もっと見る」・同じ番号は 1 つ', ()
     expect(got[1].query.before, '目印は 1 回目の返事の nextBefore').toBe(w.api.peopleBody(w.t, 'followers').nextBefore)
     expect(got[1].headers['authorization'], '続きも札なし').toBeUndefined()
     expect(names(w.ctx, w.t)).toEqual(expectNames(newestFirst(w.people)))
-    expect(w.ctx.find(MINE_MORE), '最後まで読んだら「もっと見る」は消える').toBeNull()
+    expect(btnOf(w.ctx, "people-more"), '最後まで読んだら「もっと見る」は消える').toBeNull()
     expect(head.query.before).toBeUndefined()
   })
 
   it('ちょうど 20 人：「もっと見る」は出さない（nextBefore が null）', async () => {
     const w = await open(PAGE)
     expect(names(w.ctx, w.t)).toHaveLength(PAGE)
-    expect(w.ctx.find(MINE_MORE)).toBeNull()
+    expect(btnOf(w.ctx, "people-more")).toBeNull()
   })
 
   it('読み進めている間に、外して付け直した人（先頭に移る）が続きの返事に重ねて出ても、同じ番号の行は 1 つにまとめる（重複を出さない）', async () => {
@@ -144,7 +151,7 @@ describe('SC126：20 件ずつ「もっと見る」・同じ番号は 1 つ', ()
         return json(res.status, { ...b, items: [{ id: dup.id, displayName: dup.displayName, followedAt: '2026-11-09T10:00:00Z' }, ...b.items] })
       },
     )
-    await w.ctx.press(w.ctx.get(MINE_MORE))
+    await w.ctx.press(needBtn(w.ctx, "people-more"))
     await settle(6)
     const ids = rows(w.ctx, w.t).map((r) => r.id)
     expect(new Set(ids).size, '同じ番号の行は 1 つ').toBe(ids.length)
@@ -154,15 +161,15 @@ describe('SC126：20 件ずつ「もっと見る」・同じ番号は 1 つ', ()
   it('続きを読んでいる間は「もっと見る」を押せない（aria-disabled）。2 回押しても続きは 1 回だけ読む。「先頭から読み直す」も押せない', async () => {
     const w = await open(PAGE + 1)
     const gate = w.api.hold(isPeopleGet('followers', w.t.id, true))
-    const more = w.ctx.get(MINE_MORE)
+    const more = needBtn(w.ctx, "people-more")
     click(more)
     await settle(4)
     expect(gate.pending, '前提：続きが止まっている').toBe(1)
-    expect(isDisabled(w.ctx.get(MINE_MORE))).toBe(true)
-    click(w.ctx.get(MINE_MORE))
+    expect(isDisabled(needBtn(w.ctx, "people-more"))).toBe(true)
+    click(needBtn(w.ctx, "people-more"))
     await settle(4)
     expect(reads(w.api), '2 回押しても続きは 1 回').toHaveLength(2)
-    const reload = w.ctx.find(MINE_RELOAD)
+    const reload = btnOf(w.ctx, "people-reload")
     if (reload) {
       click(reload)
       await settle(4)
@@ -175,15 +182,15 @@ describe('SC126：20 件ずつ「もっと見る」・同じ番号は 1 つ', ()
 
   it('「先頭から読み直す」：先頭から読み直し、読み進めた分は閉じる。読み直しのあいだに増えた人も出る', async () => {
     const w = await open(PAGE + 1)
-    await w.ctx.press(w.ctx.get(MINE_MORE))
+    await w.ctx.press(needBtn(w.ctx, "people-more"))
     expect(names(w.ctx, w.t)).toHaveLength(PAGE + 1)
     const newcomer = w.api.seedUser({ displayName: '新人' })
     w.api.seedFollow(newcomer, w.t, { atMs: T0 + 999_000 })
-    await w.ctx.press(w.ctx.get(MINE_RELOAD))
+    await w.ctx.press(needBtn(w.ctx, "people-reload"))
     await settle(6)
     expect(names(w.ctx, w.t)[0]).toBe('新人')
     expect(names(w.ctx, w.t), '読み進めた分は閉じ、先頭の 1 ページだけ').toHaveLength(PAGE)
-    expect(w.ctx.find(MINE_MORE)).not.toBeNull()
+    expect(btnOf(w.ctx, "people-more")).not.toBeNull()
   })
 })
 
@@ -196,7 +203,7 @@ describe('SC126：読めない（最初の失敗・続きの失敗）', () => {
     expect(ctx.has(PEOPLE_LOAD_FAIL)).toBe(true)
     expect(ctx.has(USER_GONE), '読めないことと見つからないことを取りちがえない').toBe(false)
     expect(rows(ctx, w.t)).toEqual([])
-    expect(ctx.find(MINE_MORE)).toBeNull()
+    expect(btnOf(ctx, "people-more")).toBeNull()
     await ctx.press(ctx.get(MINE_RETRY))
     expect(ctx.has(PEOPLE_LOAD_FAIL)).toBe(false)
     expect(names(ctx, w.t)).toHaveLength(2)
@@ -205,7 +212,7 @@ describe('SC126：読めない（最初の失敗・続きの失敗）', () => {
   it.each(UNCERTAIN_KINDS.map((k) => [k.name, k] as const))('続きの読み込みが失敗（%s）：出した行は残し、「つづきを読み込めませんでした」と「もう一度読む」。もう一度読むで続きが読める', async (_n, kind) => {
     const w = await open(PAGE + 3)
     kind.arm(w.api, isPeopleGet('followers', w.t.id, true))
-    await w.ctx.press(w.ctx.get(MINE_MORE))
+    await w.ctx.press(needBtn(w.ctx, "people-more"))
     await settle(6)
     expect(names(w.ctx, w.t), '出した行は残す').toHaveLength(PAGE)
     expect(w.ctx.has(MINE_MORE_FAIL)).toBe(true)
@@ -222,7 +229,7 @@ describe('SC126：押した操作が終わったときの印の行き先（再�
   it('続きの失敗のあとの「もう一度読む」が読めて、まだ続きがある：印は足した最初の行へ（コツの一覧と同じ決まり：足した行があればそこ）', async () => {
     const w = await open(PAGE * 2 + 3)
     w.api.replyWith(isPeopleGet('followers', w.t.id, true), 500, { code: 'x', detail: 'x' }, { times: 1 })
-    await w.ctx.press(w.ctx.get(MINE_MORE))
+    await w.ctx.press(needBtn(w.ctx, "people-more"))
     await settle(8)
     const retry = w.ctx.get(MINE_RETRY)
     retry.focus()
@@ -234,11 +241,11 @@ describe('SC126：押した操作が終わったときの印の行き先（再�
   it('最後のページで足した行が 0 件（重複・空の返事）：印は見出しへ', async () => {
     const w = await open(PAGE + 1)
     w.api.replyWith(isPeopleGet('followers', w.t.id, true), 200, { items: [], nextBefore: null }, { times: 1 })
-    const more = w.ctx.get(MINE_MORE)
+    const more = needBtn(w.ctx, "people-more")
     more.focus()
     click(more)
     await settle(12)
-    expect(w.ctx.find(MINE_MORE), '前提：もっと見るは消えた').toBeNull()
+    expect(btnOf(w.ctx, "people-more"), '前提：もっと見るは消えた').toBeNull()
     expect(document.activeElement?.tagName).toBe('H1')
   })
   it('最初の読み込みの「もう一度読む」がまた失敗：印は、出し直した「もう一度読む」へ', async () => {
@@ -267,7 +274,7 @@ describe('SC126：押した操作が終わったときの印の行き先（再�
   it('「先頭から読み直す」が失敗して読み込みの失敗の画面になる：印は「もう一度読む」へ', async () => {
     const w = await open(2)
     w.api.replyWith(isPeopleGet('followers', w.t.id), 500, { code: 'x', detail: 'x' }, { times: 1 })
-    const b = w.ctx.get(MINE_RELOAD)
+    const b = needBtn(w.ctx, "people-reload")
     b.focus()
     click(b)
     await settle(12)
@@ -277,7 +284,7 @@ describe('SC126：押した操作が終わったときの印の行き先（再�
   it('「もっと見る」が失敗して帯に替わる：印は帯の「もう一度読む」へ', async () => {
     const w = await open(PAGE + 3)
     w.api.replyWith(isPeopleGet('followers', w.t.id, true), 500, { code: 'x', detail: 'x' }, { times: 1 })
-    const more = w.ctx.get(MINE_MORE)
+    const more = needBtn(w.ctx, "people-more")
     more.focus()
     click(more)
     await settle(12)
@@ -287,7 +294,7 @@ describe('SC126：押した操作が終わったときの印の行き先（再�
   it('読んでいる間に「もっと見る」をもう一度押す（キーボード）：始まらない 2 回目は控えを取らず、最後のページが届いたら印は足した最初の行へ（再レビュー 4 回目の必須 1・G26）', async () => {
     const w = await open(PAGE + 1)
     const gate = w.api.hold(isPeopleGet('followers', w.t.id, true))
-    const more = w.ctx.get(MINE_MORE)
+    const more = needBtn(w.ctx, "people-more")
     more.focus()
     more.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     more.click() // キーボードの Enter と同じ（pointerdown を伴わない click）
@@ -302,12 +309,12 @@ describe('SC126：押した操作が終わったときの印の行き先（再�
   it('読んでいる間に「先頭から読み直す」を押す（キーボード）：始まらないので控えを上書きせず、最後のページが届いたら印は足した最初の行へ（G26）', async () => {
     const w = await open(PAGE + 1)
     const gate = w.api.hold(isPeopleGet('followers', w.t.id, true))
-    const more = w.ctx.get(MINE_MORE)
+    const more = needBtn(w.ctx, "people-more")
     more.focus()
     more.click()
     await settle(4)
     expect(gate.pending, '前提').toBe(1)
-    w.ctx.get(MINE_RELOAD).click()
+    needBtn(w.ctx, "people-reload").click()
     await settle(4)
     more.focus()
     gate.release()
@@ -317,22 +324,24 @@ describe('SC126：押した操作が終わったときの印の行き先（再�
   it('「先頭から読み直す」が読めて、まだ続きがある：押したボタンが消えなくても、印が行き場を失ったら見出しへ（先頭からの読み込みの成功は見出し。G27・再レビュー 5 回目の指摘 1）', async () => {
     const w = await open(PAGE * 2 + 5)
     const gate = w.api.hold(isPeopleGet('followers', w.t.id))
-    const reload = w.ctx.get(MINE_RELOAD)
+    const reload = needBtn(w.ctx, "people-reload")
     reload.focus()
     click(reload)
     await settle(4)
     expect(gate.pending, '前提：先頭からの読み直しが止まっている').toBe(1)
+    // 読んでいる間は文言も変える（送るボタンの「送っています…」と同じ考え。4-1 の画面の小さい C-F7）
+    expect(squash(reload.textContent ?? ''), '読んでいる間の文言').toBe(squash(MINE_LOADING))
     reload.blur() // 読み直しの間に、印が行き場を失った（押したボタンが書きかえで外れたのと同じ）
     gate.release()
     await settle(12)
-    expect(w.ctx.find(MINE_MORE), '前提：続きがある').not.toBeNull()
+    expect(btnOf(w.ctx, "people-more"), '前提：続きがある').not.toBeNull()
     expect(document.activeElement?.tagName, '「もっと見る」ではなく見出し').toBe('H1')
   })
   it('「もっと見る」の返事が重複だけ（足した行が 0）で、まだ続きがある：印は「もっと見る」へ（再レビュー 5 回目の指摘 1）', async () => {
     const w = await open(PAGE + 5)
     const firstPage = newestFirst(w.people).slice(0, 2).map((p) => ({ id: p.id, displayName: p.displayName, followedAt: '2026-11-09T09:00:00Z' }))
     const gate = w.api.hold(isPeopleGet('followers', w.t.id, true))
-    const more = w.ctx.get(MINE_MORE)
+    const more = needBtn(w.ctx, "people-more")
     more.focus()
     click(more)
     await settle(4)
@@ -352,14 +361,14 @@ describe('SC126：押した操作が終わったときの印の行き先（再�
     b.focus()
     click(b)
     await settle(12)
-    expect(ctx.find(MINE_MORE), '前提：続きがある').not.toBeNull()
+    expect(btnOf(ctx, "people-more"), '前提：続きがある').not.toBeNull()
     expect(document.activeElement?.tagName).toBe('H1')
   })
   it('「もっと見る」を押して返事を待っている間に、別の一覧へ移った：前の操作の返事が届いても、その控えで新しい画面の印を動かさない', async () => {
     const w = await open(PAGE + 3)
     w.api.seedFollow(w.t, w.api.seedUser())
     const gate = w.api.hold(isPeopleGet('followers', w.t.id, true))
-    const more = w.ctx.get(MINE_MORE)
+    const more = needBtn(w.ctx, "people-more")
     more.focus()
     click(more)
     await settle(4)
@@ -390,7 +399,7 @@ describe('SC126：押した操作が終わったときの印の行き先（再�
 describe('SC126：押したボタンが消えたときの印（再レビュー 2 回目の R3・R4。C3）', () => {
   it('「先頭から読み直す」を押して 404：印は「このユーザーは見つかりません」の文へ', async () => {
     const w = await open(2)
-    const btn = w.ctx.get(MINE_RELOAD)
+    const btn = needBtn(w.ctx, "people-reload")
     btn.focus()
     w.api.removeUserBehindTheScenes(w.t)
     click(btn)
@@ -400,11 +409,11 @@ describe('SC126：押したボタンが消えたときの印（再レビュー 2
   })
   it('最後のページの「もっと見る」：押したボタンは消えるので、印は足した最初の行（のリンク）へ', async () => {
     const w = await open(PAGE + 1)
-    const more = w.ctx.get(MINE_MORE)
+    const more = needBtn(w.ctx, "people-more")
     more.focus()
     click(more)
     await settle(12)
-    expect(w.ctx.find(MINE_MORE), '前提：もっと見るは消えた').toBeNull()
+    expect(btnOf(w.ctx, "people-more"), '前提：もっと見るは消えた').toBeNull()
     const oldest = newestFirst(w.people)[PAGE]
     expect(document.activeElement?.getAttribute('href'), '足した最初の行').toBe(userUrl(oldest))
   })
@@ -413,7 +422,7 @@ describe('SC126：押したボタンが消えたときの印（再レビュー 2
 describe('SC126：404 で画面を替えたときの印（再レビュー 1 回目の推奨 4・C3）', () => {
   it('「もっと見る」を押して 404（その人が途中で消えた）：押したボタンは消えるので、印は「このユーザーは見つかりません」の文へ移る', async () => {
     const w = await open(PAGE + 1)
-    const more = w.ctx.get(MINE_MORE)
+    const more = needBtn(w.ctx, "people-more")
     more.focus()
     expect(document.activeElement, '前提：押すボタンに印がある').toBe(more)
     w.api.removeUserBehindTheScenes(w.t)
@@ -466,7 +475,7 @@ describe('SC126：遅れた返事（離れた・:id が変わった・札切れ�
     w.api.seedFollow(w.api.seedUser({ displayName: '別人A' }), w.t2, { atMs: T0 + 1000 })
     const ctx = await mountAt(peopleUrl(w.t, 'followers'), { api: w.api, user: w.me })
     const gate = w.api.hold(isPeopleGet('followers', w.t.id, true))
-    await ctx.press(ctx.get(MINE_MORE))
+    await ctx.press(needBtn(ctx, "people-more"))
     expect(gate.pending, '前提：続きが止まっている').toBe(1)
     await ctx.router.push(peopleUrl(w.t2, 'followers'))
     await settle(8)

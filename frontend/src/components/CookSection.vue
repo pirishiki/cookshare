@@ -450,6 +450,8 @@ async function send(result: 'good' | 'fail') {
       cs.flash.show(
         differs ? `「${title}」は、${COOK_DIFFERENT}` : replayed ? `「${title}」は、${COOK_REPLAYED}` : cookLeftMessage('ok', title),
         differs || replayed ? 'notice' : 'done',
+        // 内容がちがった・前の送信が記録されていた：離れた先の結果の一言なので、上限で捨てない（赤でないので keep。4-1 の画面の小さい C-F9）
+        differs || replayed ? { keep: true } : {},
       )
       // ログアウトしても画面は開いたまま（人が変わった）：記録された 😅 の入力をフォームに残すと、離れるときに書きかけとして預け直され、
       // 同じ人がログインすると記録済みのメモが「戻しました」で出る（再レビュー指摘 1）。記録されたので消す
@@ -501,8 +503,9 @@ async function send(result: 'good' | 'fail') {
       reasons.value = []
       memo.value = ''
     }
-    if (differs) cs.flash.show(COOK_DIFFERENT, 'notice')
-    else if (replayed) cs.flash.show(COOK_REPLAYED, 'notice')
+    // 入力が記録されなかった・前の送信だった、を伝える一言：上限で捨てない（4-1 の画面の小さい C-F9）
+    if (differs) cs.flash.show(COOK_DIFFERENT, 'notice', { keep: true })
+    else if (replayed) cs.flash.show(COOK_REPLAYED, 'notice', { keep: true })
     // 押したボタン（「記録する」）が消えるときは、成功の画面へ印を移す（C3）
     await nextTick()
     focusAfter(ticket, resultBox.value)
