@@ -2,7 +2,7 @@
 // 決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」（ここに書き写さない）。
 //
 // 預かりの置き場（ログイン画面へ移るときの預かり draft・投稿の預かり pendingPost・編集の預かり pendingEdit・作ってみたの預かり cooks）は、
-// ここで作り、ここの外へは出さない。書き手（StashWriter）も、ここの外へは出さない（テストだけが stashInternals で引く）。
+// ここで作り、ここの外へは出さない。書き手（StashWriter）も、ここの外へは出さない（テストだけが、createCookShare の onStash で受け取る。2026-12-02、再レビュー 6 回目：書き手を引く口を書き出さない）。
 // 画面がもらえるのは「画面の口」（ScreenStash：読む口・メモリの印・run・leave）だけで、書く・外すは依頼書（stashOps.ts の op）を run に渡す
 // （2026-12-01、C-F6 の再レビュー 4 回目・ユーザー決定「鍵を渡さない形にする」：前は画面に書き手を渡し、使い方を見張りで止めていたが、
 // 書き方を 1 つふさぐと別の書き方が出た〔検査の網のすり抜けの 9 回目〕。画面の口に書く口が実物ごとないので、型をごまかしても書けない）。
@@ -11,7 +11,7 @@
 // 世代は進めない。壊れた中身だけなので入力は失われない。2026-12-01、再レビュー 5 回目の小さい S4）。
 // 書き手の守り（どの単位の枠で比べるか・離れたあとに書ける条件・守りの外のメモリの印・部品の作り直し）は、上の 2.4 節の
 // 「預かりの受付（離れた画面の後始末）」の箇条のとおり（ここに書き写さない。2026-12-01、C-F6 の再レビュー 3 回目の小さい 9）。
-import { onBeforeUnmount } from 'vue'
+import { getCurrentInstance, onBeforeUnmount } from 'vue'
 import { DRAFT_UNREADABLE, PENDING_DROPPED, PENDING_NOT_STORED, createDraftStore, createPendingEditStore, createPendingPostStore } from './draft'
 import type { Draft, PendingEdit, PendingPost } from './draft'
 import { createCookStore } from './cookStore'
@@ -293,6 +293,10 @@ export function createStash(deps: StashDeps) {
         // 読んだ部分を覚える（記録の部分は、ないときも「ない」を覚える。コツは、ある記録の番号の分だけ。ないコツは「空」とみなす＝EMPTY）
         saw(cookSlot(userId, recipeId, 'cook'), JSON.stringify(e?.cook ?? null))
         for (const [id, body] of Object.entries(e?.tips ?? {})) saw(cookSlot(userId, recipeId, `tip:${id}`), JSON.stringify(body))
+        // 前に読んだ・書いたが、いまはないコツ（期限切れの片づけなど、受付を通らずに消えた）も「ない」と読んだことにする（lastFp を古いまま残さない。
+        // 2026-12-02、再レビュー 6 回目の小さい S1）
+        const prefix = cookSlot(userId, recipeId, 'tip:')
+        for (const slot of [...lastFp.keys()]) if (slot.startsWith(prefix) && !(slot.slice(prefix.length) in (e?.tips ?? {}))) saw(slot, EMPTY)
         return e
       },
       put: (userId: number, recipeId: number, part: { cook?: PendingCookSend | null; tip?: PendingTip; dropTip?: number }, at: number, opts?: { exactSent?: boolean }) =>
@@ -386,11 +390,11 @@ export type ScreenStash = ReturnType<Stash['screen']>
 /**
  * アプリの文脈（CookShare）に置く受付の印。中身のない凍った物で、screen も writer も持たない
  * （2026-12-01、再レビュー 5 回目の推奨 2：前は screen を持ち、部品の中で cs.stash.screen() と書くと、離れる印のない画面の口が作れた）。
- * 画面の口をもらえるのは、部品の useStash()（＝useScreenStash。外れるとき leave）と、部品の外のログイン後の片づけの outsideScreen だけ。
- * どのファイルが何を import してよいかは src/stash-imports-static.test.ts（行き先のファイルで比べる）
+ * 画面の口をもらえるのは、部品の setup の中の useStash()（＝useScreenStash。外れるとき leave）だけ。ログイン後の片づけは settleOnLogin が受付の中で行い、画面の口は返さない。
+ * 書き手を引く口・離れる印のない画面の口は、どこにも書き出さない（どの書き方で stash.ts を読み込んでも手に入らない。import の決まりは src/stash-imports-static.test.ts が補助で見る）
  */
 export type StashFront = { readonly __stashFront: true }
-/** 印 → 中の受付（画面の口を作るとき・テストが書き手を使うとき stashInternals で引く） */
+/** 印 → 中の受付（画面の口を作るとき・ログイン後の片づけのときに引く。この部品の外へは出さない） */
 const internals = new WeakMap<StashFront, Stash>()
 
 /** 受付から、アプリの文脈に置く印を作る（createCookShare だけが呼ぶ） */
@@ -405,24 +409,31 @@ function stashOf(f: StashFront): Stash {
   return s
 }
 
-/**
- * 部品の外（ログイン後の片づけ＝afterLogin.ts だけ）で画面の口をもらう。部品が外れることがないので、離れる印もない
- * （呼べるファイルは src/stash-imports-static.test.ts が決める）
- */
-export function outsideScreen(front: StashFront): ScreenStash {
-  return stashOf(front).screen()
-}
 
-/** テストの準備・確かめで、表から中の受付（書き手）を引く。本体からは呼ばない（eslint.config.js の stashRules が止める） */
-export function stashInternals(f: StashFront): Stash {
-  return stashOf(f)
+/**
+ * ログインしたあとの片づけ（afterLogin.ts の settleDraftsAfterLogin だけが呼ぶ）。別の人の預かりを 4 つの置き場の全部で捨て、
+ * 壊れた印を全部取り出して、結果（捨てたか・壊れていたか）だけを返す。画面の口は返さない
+ * （2026-12-02、再レビュー 6 回目・ユーザー決定「危ない口を書き出さない」：前は outsideScreen が離れる印のない画面の口を返していて、
+ * どの書き方でも stash.ts を読み込めば、いつまでも「画面にいる」書き手で依頼書を出せた）。
+ * 全部を必ず確かめる（|| で片方だけにしない。残った印があとの画面で 2 回目の一言にならないように）
+ */
+export function settleOnLogin(front: StashFront, userId: number): { otherUser: boolean; broken: boolean } {
+  const w = stashOf(front).writer()
+  const other = [w.draft.discardIfOtherUser(userId), w.post.discardIfOtherUser(userId), w.edit.discardIfOtherUser(userId), w.cook.discardIfOtherUser(userId)]
+  const broken = [w.draft.takeBroken(), w.post.takeBroken(), w.edit.takeBroken(), w.cook.takeBroken()]
+  w.leave()
+  return { otherUser: other.some(Boolean), broken: broken.some(Boolean) }
 }
 
 /**
  * 画面の部品の中で画面の口をもらう（setup の中で呼ぶ）。部品が外れるときに leave を必ず呼ぶ
- * （画面が呼び忘れて、離れた画面の後始末が新しい画面の直しを上書きする穴を作らないため）
+ * （画面が呼び忘れて、離れた画面の後始末が新しい画面の直しを上書きする穴を作らないため）。
+ * 部品の setup の外（部品がない所・onMounted の中など）で呼ぶと、外れるときの leave が付かないので、例外で止める
+ * （2026-12-02、再レビュー 6 回目の小さい S5・ユーザー決定「危ない口を書き出さない」：画面の口は、必ず離れる印つきでしか作れない）
  */
 export function useScreenStash(front: StashFront): ScreenStash {
+  const inst = getCurrentInstance()
+  if (!inst || inst.isMounted) throw new Error('useStash は画面の部品の setup の中で呼ぶ（外れるときに「離れた」を付けるため）')
   const sc = stashOf(front).screen()
   onBeforeUnmount(() => sc.leave())
   return sc

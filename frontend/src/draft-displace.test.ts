@@ -9,12 +9,16 @@ import { MemoryStorage } from './testing/harness'
 import { createFakeApi } from './testing/fakeApi'
 import { PENDING_DROPPED, PENDING_NOT_STORED, DRAFT_UNREADABLE, DRAFT_MISMATCH } from './draft'
 import { readDraftForm } from './recipeForm'
-import { stashInternals } from './stash'
+import type { Stash } from './stash'
 
 const FORM = (title: string) => ({ title, description: '', minutes: '', servings: '', ingredients: [{ name: '卵', amount: '2 個' }], steps: ['焼く'] })
 
+/** 印 → 中の受付（createCookShare の onStash で受け取る。stash.ts は書き手を引く口を書き出さない＝2026-12-02、再レビュー 6 回目） */
+const inner = new WeakMap<object, Stash>()
+const stashInternals = (front: object): Stash => inner.get(front)!
 function make(storage: Storage = new MemoryStorage()) {
   let n = 0
+  let stash: Stash | null = null
   const { app } = createCookShare({
     fetch: createFakeApi().fetch,
     localStorage: new MemoryStorage(),
@@ -22,8 +26,12 @@ function make(storage: Storage = new MemoryStorage()) {
     history: createMemoryHistory(),
     randomId: () => `gen-${++n}`,
     now: () => 1_000,
+    onStash: (s) => {
+      stash = s
+    },
   })
   const cs = (app as any)._context.provides[COOKSHARE as any] as CookShare
+  inner.set(cs.stash, stash!)
   const said = () => cs.flash.state.items.map((i) => i.text)
   return { cs, said }
 }

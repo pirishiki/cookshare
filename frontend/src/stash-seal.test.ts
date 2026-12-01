@@ -5,7 +5,9 @@
 // 3. アプリの文脈（CookShare）の stash には、画面の口を作る screen しかない（writer を持たない）
 import { describe, expect, it } from 'vitest'
 import { createMemoryHistory } from 'vue-router'
-import { createStash, stashInternals } from './stash'
+import { createStash } from './stash'
+import * as stashModule from './stash'
+import type { Stash } from './stash'
 import { op } from './stashOps'
 import type { Flash } from './flash'
 import type { RecipeForm } from './validate'
@@ -89,8 +91,9 @@ describe('書けるのは、封をした依頼書を run に渡したときだ�
   })
 })
 
-describe('アプリの文脈（CookShare）の stash は、画面の口を作る screen しか持たない', () => {
-  it('中身のない印（screen も writer もない＝部品の外で離れる印のない画面の口を作れない）。テストが書き手を使うときは stashInternals を通す', () => {
+describe('アプリの文脈（CookShare）の stash は中身のない印で、stash.ts は守りの外の口を書き出さない', () => {
+  const boot = () => {
+    let inner: Stash | null = null
     const { app } = createCookShare({
       fetch: createFakeApi().fetch,
       localStorage: new MemoryStorage(),
@@ -98,11 +101,34 @@ describe('アプリの文脈（CookShare）の stash は、画面の口を作る
       history: createMemoryHistory(),
       randomId: () => 'r',
       now: () => 1_000,
+      onStash: (s) => {
+        inner = s
+      },
     })
     const cs = (app as any)._context.provides[COOKSHARE as any] as CookShare
+    return { cs, inner: inner as Stash | null }
+  }
+  it('中身のない凍った印（screen も writer もない）。テストの書き手は createCookShare の onStash で受け取る', () => {
+    const { cs, inner } = boot()
     // 2026-12-01、再レビュー 5 回目の推奨 2：前は screen を持ち、部品の中で cs.stash.screen() と書くと、離れる印のない画面の口が作れた
     expect(Object.getOwnPropertyNames(cs.stash)).toEqual([])
     expect(Object.isFrozen(cs.stash)).toBe(true)
-    expect(typeof stashInternals(cs.stash).writer, '対：中の受付には書き手がある').toBe('function')
+    expect(typeof inner?.writer, '対：onStash で受け取った中の受付には書き手がある').toBe('function')
+  })
+  // 2026-12-02、再レビュー 6 回目の必須（検査の網のすり抜けの 11 回目）・ユーザー決定「危ない口を書き出さない」：
+  // 前は stashInternals（書き手を引く）と outsideScreen（離れる印のない画面の口）を書き出していて、import.meta.glob など
+  // どの書き方でも stash.ts を読み込めば手に入った。書き出しの全部を、守りの外の口がないものに限る（足したら、ここで理由を書く）
+  it('stash.ts の書き出し（値）は、決めたものだけ', () => {
+    expect(Object.keys(stashModule).sort()).toEqual(['createStash', 'frontOf', 'settleOnLogin', 'useScreenStash'])
+  })
+  it('useScreenStash は、部品の setup の外では例外（離れる印のない画面の口を作らない）', () => {
+    const { cs } = boot()
+    expect(() => stashModule.useScreenStash(cs.stash)).toThrow()
+  })
+  it('settleOnLogin は、結果（捨てたか・壊れていたか）だけを返す（画面の口・書き手を返さない）', () => {
+    const { cs } = boot()
+    const r = stashModule.settleOnLogin(cs.stash, 1)
+    expect(Object.keys(r).sort()).toEqual(['broken', 'otherUser'])
+    expect(r).toEqual({ otherUser: false, broken: false })
   })
 })

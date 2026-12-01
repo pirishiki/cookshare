@@ -1,8 +1,8 @@
 // 預かりの受付（stash.ts）の書き手の守りの全マスの表（2026-12-01、4-1 の C-F6 の再レビュー 1 回目の必須・ユーザー決定 A「置き場で守る」）。
 // 決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」。状態を持つ：はい。
 // 軸：置き場 4（draft・投稿・編集・作ってみた）× 操作 2（書く・外す）× 書き手 A 2（画面にいる・離れた）×
-//   A が最後に書いたあとに、別の書き手 B がしたこと 6（何もしない・読んだだけ・別の中身を書いた・同じ中身をそのまま書いた・別の中身に変えてから
-//   元に戻した〔ABA〕・外した）＝ 96 マス。除く行はない。
+//   A が最後に書いたあとに、別の書き手 B がしたこと 7（何もしない・読んだだけ・別の中身を書いた・同じ中身をそのまま書いた・別の中身に変えてから
+//   元に戻した〔ABA〕・外した・外してから同じ中身を書いた）＝ 112 マス。除く行はない。表 2〜9 は下（読んでいない枠・受付の外の変化・読んだだけの A・前からある中身・同じ受付の中の外の変化・離れた画面 2 つ・作ってみたの複数の部分・移し先）。
 // 出来事の並びは 1 つ（A が書く →〔A が離れる〕→ B がする → A が書く・外す）。
 // 期待（設計書から別に書く）：画面にいる A はいつも書ける。離れた A は、A が最後に読んだ・書いたあと、ほかの書き手が枠の中身を一度も変えていないときだけ書ける
 // （何もしない・読んだだけ・同じ中身をそのまま書いただけは書ける。別の中身・ABA・外したは書かない＝新しい画面の直し・後始末を、古い画面が上書きしない。
@@ -35,10 +35,10 @@ const flash = { show: () => undefined, hide: () => undefined } as unknown as Fla
 const FORM = (title: string): RecipeForm => ({ title, description: '', ingredients: [{ name: '卵', amount: '2 個' }], steps: ['焼く'], minutes: '', servings: '' }) as unknown as RecipeForm
 
 type Area = 'draft' | 'post' | 'edit' | 'cook'
+type Other = 'none' | 'read' | 'wroteOther' | 'wroteSame' | 'aba' | 'removed' | 'removeThenSame'
 type Op = 'write' | 'remove'
-type Other = 'none' | 'read' | 'wroteOther' | 'wroteSame' | 'aba' | 'removed'
+const OTHERS: Other[] = ['none', 'read', 'wroteOther', 'wroteSame', 'aba', 'removed', 'removeThenSame']
 const AREAS: Area[] = ['draft', 'post', 'edit', 'cook']
-const OTHERS: Other[] = ['none', 'read', 'wroteOther', 'wroteSame', 'aba', 'removed']
 const cells = AREAS.flatMap((area) => (['write', 'remove'] as const).flatMap((op) => [false, true].flatMap((left) => OTHERS.map((other) => ({ area, op: op as Op, left, other })))))
 
 /** 置き場ごとの、書く・外す・読む・いまの題（枠の中身を見分ける） */
@@ -76,7 +76,7 @@ function ops(area: Area) {
 }
 
 describe('受付の書き手の守り', () => {
-  it('マスは 4 × 2 × 2 × 6 ＝ 96（ちょうど）', () => expect(cells).toHaveLength(96))
+  it('マスは 4 × 2 × 2 × 7 ＝ 112（ちょうど）', () => expect(cells).toHaveLength(112))
   it.each(cells.map((c) => [`${c.area}・${c.op}・${c.left ? '離れた' : '画面にいる'}・ほかの書き手 ${c.other}`, c] as const))('%s', (_n, c) => {
     const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
     const a = stash.writer()
@@ -92,6 +92,11 @@ describe('受付の書き手の守り', () => {
       o.write(b, 'A の中身')
     }
     else if (c.other === 'removed') o.remove(b)
+    else if (c.other === 'removeThenSame') {
+      // 外してから同じ中身を書く（X→空→X。中身は 2 回変わる＝2026-12-02、再レビュー 6 回目の m12）
+      o.remove(b)
+      o.write(b, 'A の中身')
+    }
     const before = o.title(b)
     if (c.op === 'write') o.write(a, 'A の後始末')
     else o.remove(a)
@@ -290,4 +295,177 @@ describe('受付の書き手の守り', () => {
     a.cook.setSending(1, 7, false)
     expect(b.cook.isSending(1, 7)).toBe(false)
   })
+})
+
+// 2026-12-02、再レビュー 6 回目の「表にないマス」（m1・m2・m3・m5・m6・m7）。決まりの本体は screen-design.md の 2.4 節。状態を持つ：はい
+describe('受付の書き手の守り（足した表 4〜8）', () => {
+  const make = (storage: Storage = memoryStorage()) => createStash({ sessionStorage: storage, randomId: () => 'r', now: () => 1, flash: () => flash })
+  type B = 'none' | 'wroteOther' | 'wroteSame' | 'aba' | 'removed' | 'removeThenSame'
+  const doB = (o: ReturnType<typeof ops>, b: StashWriter, ev: B, same: string) => {
+    if (ev === 'wroteOther') o.write(b, 'B の直し')
+    else if (ev === 'wroteSame') o.write(b, same)
+    else if (ev === 'aba') {
+      o.write(b, 'B の直し')
+      o.write(b, same)
+    } else if (ev === 'removed') o.remove(b)
+    else if (ev === 'removeThenSame') {
+      o.remove(b)
+      o.write(b, same)
+    }
+  }
+  const expectAfter = (o: ReturnType<typeof ops>, b: StashWriter, op: Op, allowed: boolean, before: string | null) => {
+    if (allowed) expect(o.title(b), 'A の後始末が効く').toBe(op === 'write' ? 'A の後始末' : null)
+    else expect(o.title(b), '新しい画面の直し・後始末を上書きしない').toBe(before)
+  }
+
+  // 表 4（m1）：A は画面にいる間に読んだだけ（書いていない）× B 6 × 操作 2 × 置き場 4 ＝ 48。期待：中身を変えていない（なし・同じ中身をそのまま）だけ効く
+  const B6: B[] = ['none', 'wroteOther', 'wroteSame', 'aba', 'removed', 'removeThenSame']
+  const t4 = AREAS.flatMap((area) => (['write', 'remove'] as const).flatMap((op) => B6.map((ev) => ({ area, op, ev }))))
+  it('表 4 のマスは 4 × 2 × 6 ＝ 48（ちょうど）', () => expect(t4).toHaveLength(48))
+  it.each(t4.map((c) => [`表 4：${c.area}・${c.op}・A は読んだだけ・B ${c.ev}`, c] as const))('%s', (_n, c) => {
+    const s = make()
+    const b = s.writer()
+    const a = s.writer()
+    const o = ops(c.area)
+    o.write(b, 'B0 の中身')
+    o.read(a)
+    a.leave()
+    doB(o, b, c.ev, 'B0 の中身')
+    const before = o.title(b)
+    if (c.op === 'write') o.write(a, 'A の後始末')
+    else o.remove(a)
+    expectAfter(o, b, c.op, c.ev === 'none' || c.ev === 'wroteSame', before)
+  })
+
+  // 表 5（m2）：枠に前から中身がある（前のページ読み込みの預かり。A は触れていない＝「空」を知っていた）× B 4 × 操作 2 × 置き場 4 ＝ 32。
+  // 期待：A は何もしない（知らない中身を上書き・外ししない。B が外して空にしても、B が中身を変えたので止まる）
+  const B4: B[] = ['none', 'wroteSame', 'wroteOther', 'removed']
+  const t5 = AREAS.flatMap((area) => (['write', 'remove'] as const).flatMap((op) => B4.map((ev) => ({ area, op, ev }))))
+  it('表 5 のマスは 4 × 2 × 4 ＝ 32（ちょうど）', () => expect(t5).toHaveLength(32))
+  it.each(t5.map((c) => [`表 5：${c.area}・${c.op}・前から中身がある・A は触れていない・B ${c.ev}`, c] as const))('%s', (_n, c) => {
+    const storage = memoryStorage()
+    const o = ops(c.area)
+    o.write(make(storage).writer(), '前の読み込みの中身')
+    const s = make(storage)
+    const a = s.writer()
+    const b = s.writer()
+    a.leave()
+    doB(o, b, c.ev, '前の読み込みの中身')
+    const before = o.title(b)
+    if (c.op === 'write') o.write(a, 'A の後始末')
+    else o.remove(a)
+    expectAfter(o, b, c.op, false, before)
+  })
+
+  // 表 6（m3）：受付を通らずに中身が変わったあと、同じ受付の別の書き手 B が書く（この受付の lastFp は古いまま）× A の知っていた形 2 × B 3 × 操作 2 × 置き場 4 ＝ 48。
+  // 期待：B が A の知っていた中身と同じに書いたときだけ効く（中身が A の知っている中身なので、誰の入力も消さない）。何もしない・別の中身は止まる
+  const B3 = ['none', 'sameAsA', 'other'] as const
+  const t6 = AREAS.flatMap((area) => (['write', 'remove'] as const).flatMap((op) => (['wrote', 'read'] as const).flatMap((knew) => B3.map((ev) => ({ area, op, knew, ev })))))
+  it('表 6 のマスは 4 × 2 × 2 × 3 ＝ 48（ちょうど）', () => expect(t6).toHaveLength(48))
+  it.each(t6.map((c) => [`表 6：${c.area}・${c.op}・A は ${c.knew}・外の変化のあと B ${c.ev}`, c] as const))('%s', (_n, c) => {
+    const storage = memoryStorage()
+    const s = make(storage)
+    const a = s.writer()
+    const b = s.writer()
+    const o = ops(c.area)
+    if (c.knew === 'wrote') o.write(a, 'A の中身')
+    else {
+      o.write(b, 'A の中身')
+      o.read(a)
+    }
+    a.leave()
+    o.write(make(storage).writer(), '受付の外の変化')
+    if (c.ev === 'sameAsA') o.write(b, 'A の中身')
+    else if (c.ev === 'other') o.write(b, 'B の直し')
+    const before = o.title(b)
+    if (c.op === 'write') o.write(a, 'A の後始末')
+    else o.remove(a)
+    expectAfter(o, b, c.op, c.ev === 'sameAsA', before)
+  })
+
+  // 表 7（m5）：離れた画面が 2 つ（A1 が書いた中身を A2 が読んでいた）。A1 が先に後始末をしたあと、A2 が後始末する × A1 の操作 2 × A2 の操作 2 × 置き場 4 ＝ 16。
+  // 期待：A2 は何もしない（A1 が中身を変えた＝ほかの画面が変えた。A1 の外すを A2 の書く後始末が戻さない）
+  const t7 = AREAS.flatMap((area) => (['write', 'remove'] as const).flatMap((op1) => (['write', 'remove'] as const).map((op2) => ({ area, op1, op2 }))))
+  it('表 7 のマスは 4 × 2 × 2 ＝ 16（ちょうど）', () => expect(t7).toHaveLength(16))
+  it.each(t7.map((c) => [`表 7：${c.area}・A1 ${c.op1}・A2 ${c.op2}`, c] as const))('%s', (_n, c) => {
+    const s = make()
+    const a1 = s.writer()
+    const a2 = s.writer()
+    const o = ops(c.area)
+    o.write(a1, 'A の中身')
+    o.read(a2)
+    a1.leave()
+    a2.leave()
+    if (c.op1 === 'write') o.write(a1, 'A1 の後始末')
+    else o.remove(a1)
+    const before = o.title(s.writer())
+    expect(before, '前提：A1 の後始末は効いた').toBe(c.op1 === 'write' ? 'A1 の後始末' : null)
+    if (c.op2 === 'write') o.write(a2, 'A2 の後始末')
+    else o.remove(a2)
+    expect(o.title(s.writer()), 'A2 は A1 の後始末を上書きしない').toBe(before)
+  })
+
+  // 表 8（m6）：作ってみたの複数の部分を一度に書く（記録とコツ）。B が片方だけ変えた × 変えた部分 3（なし・記録・コツ）＝ 3。
+  // 期待：1 つでもちがえば何も書かない（なしのときだけ両方書く）
+  it.each(['none', 'cook', 'tip'] as const)('表 8：記録とコツを一度に書く・B が変えた部分 %s', (changed) => {
+    const s = make()
+    const a = s.writer()
+    const b = s.writer()
+    const cook = (note: string) => ({ key: 'k', result: 'fail' as const, reasons: [], note, sent: true })
+    a.cook.put(1, 7, { cook: cook('A の記録'), tip: { cookId: 5, body: 'A のコツ' } }, 1)
+    a.leave()
+    if (changed === 'cook') b.cook.put(1, 7, { cook: cook('B の記録') }, 1)
+    if (changed === 'tip') b.cook.put(1, 7, { tip: { cookId: 5, body: 'B のコツ' } }, 1)
+    a.cook.put(1, 7, { cook: cook('A の後始末'), tip: { cookId: 5, body: 'A の後始末のコツ' } }, 1)
+    const e = b.cook.get(1, 7)
+    if (changed === 'none') {
+      expect(e?.cook?.note).toBe('A の後始末')
+      expect(e?.tips?.[5]).toBe('A の後始末のコツ')
+    } else {
+      expect(e?.cook?.note, '記録は書きかえない').toBe(changed === 'cook' ? 'B の記録' : 'A の記録')
+      expect(e?.tips?.[5], 'コツも書きかえない').toBe(changed === 'tip' ? 'B のコツ' : 'A のコツ')
+    }
+  })
+
+  // 表 9（m7）：離れた画面の draft.save が前の draft を移す先（投稿の枠・編集の枠）を、A が前に書いていた × B がしたこと 3（同じ中身をそのまま・ABA・外した）＝ 6。
+  // 期待：同じ中身をそのまま書いただけなら移す（中身が A の知っているまま）。ABA・外したは移さず「保存できませんでした」を出す
+  it.each((['post', 'edit'] as const).flatMap((to) => (['wroteSame', 'aba', 'removed'] as const).map((ev) => [`表 9：移す先 ${to}・B ${ev}`, to, ev] as const)))(
+    '%s',
+    (_n, to, ev) => {
+      const shown: string[] = []
+      const f = { show: (t: string) => void shown.push(t), hide: () => undefined } as unknown as Flash
+      const s = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => f })
+      const a = s.writer()
+      const b = s.writer()
+      const slotWrite = (w: StashWriter, title: string) =>
+        to === 'post' ? w.post.upsert({ userId: 1, idempotencyKey: 'k1', savedAt: 1, form: FORM(title) }) : w.edit.save({ userId: 1, recipeId: 7, version: 1, savedAt: 1, form: FORM(title) })
+      const slotTitle = (w: StashWriter) =>
+        to === 'post'
+          ? ((w.post.find('k1')?.form as RecipeForm | undefined)?.title ?? null)
+          : (((w.edit.get(7) as { form?: RecipeForm } | null)?.form?.title as string | undefined) ?? null)
+      // A は枠に書き、移す元の draft も持つ（同じ枠の預かり）
+      slotWrite(a, 'A の中身')
+      if (to === 'post') a.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('A の draft') })
+      else a.draft.save({ userId: 1, kind: 'edit', recipeId: 7, version: 1, form: FORM('A の draft') })
+      a.leave()
+      if (ev === 'wroteSame') slotWrite(b, 'A の中身')
+      else if (ev === 'aba') {
+        slotWrite(b, 'B の直し')
+        slotWrite(b, 'A の中身')
+      } else if (to === 'post') b.post.remove('k1')
+      else b.edit.remove(7)
+      const before = slotTitle(b)
+      shown.length = 0
+      // 別の画面の draft で上書きすると、前の draft を枠へ移そうとする（編集の枠は、空のときだけ移す決まり）
+      a.draft.save({ userId: 1, kind: to === 'post' ? 'edit' : 'new', ...(to === 'post' ? { recipeId: 8, version: 1 } : { idempotencyKey: 'k9' }), form: FORM('A の次') } as never)
+      if (ev === 'wroteSame') {
+        if (to === 'post') expect(slotTitle(b), '中身が A の知っているままなので、移す').toBe('A の draft')
+        // 編集の枠は、ほかの預かりがあれば上書きしない（前からの決まり）＝移さず一言
+        else expect([slotTitle(b), shown]).toEqual(['A の中身', [PENDING_DROPPED]])
+      } else {
+        expect(slotTitle(b), 'B が中身を変えたので、移さない').toBe(before)
+        expect(shown, '移せなかった一言').toEqual([PENDING_DROPPED])
+      }
+    },
+  )
 })

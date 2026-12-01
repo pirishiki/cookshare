@@ -262,13 +262,26 @@ describe('本体の lint：sessionStorage・localStorage を直接読まない',
     expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain(rule)
   })
   it.each([
-    ['deps で受け取った Storage（createCookShare の形）', 'const stash = createStash({ sessionStorage: deps.sessionStorage })\nvoid stash'],
     ['型の中の名前（Deps の形）', 'export type D = { sessionStorage: Storage; localStorage: Storage }'],
     ['受け取った storage の setItem（draft.ts の形）', "export function f(storage: Storage) { storage.setItem('k', 'v') }"],
-    ['deps から渡す（createCookShare・session.ts の形）', 'export function f(deps: { localStorage: Storage }) { return deps.localStorage.getItem("k") }'],
   ])('良い例：%s は止まらない', async (_n, code) => {
     expect(await ruleIdsOf(code, 'src/__fixture__.ts')).toEqual([])
     expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue')).toEqual([])
+  })
+  // 2026-12-02、再レビュー 6 回目の推奨 R4・ユーザー決定「決めたファイルの引数の deps だけ許す」：前は deps という名前なら、どのファイルでも
+  // 何でも通した（const deps: any = window; deps.sessionStorage）。deps の欄を許すのは、受け取った deps を渡す 3 つのファイルだけ
+  // （その 3 つでも deps が関数の引数であることは src/stash-imports-static.test.ts が確かめる）
+  const DEPS_CODE = 'export function f(deps: { sessionStorage: Storage }) { return createStash({ sessionStorage: deps.sessionStorage }) }'
+  it('deps の欄は、決めたファイル（stash.ts・createCookShare.ts・session.ts）では止まらない', async () => {
+    for (const f of ['src/stash.ts', 'src/createCookShare.ts', 'src/session.ts']) expect(await ruleIdsOf(DEPS_CODE, f), f).not.toContain('no-restricted-syntax')
+  })
+  it.each([
+    ['ほかのファイルの deps の欄', DEPS_CODE],
+    ['deps という名前の別名（window）', 'const deps: any = window\nexport const s = deps.sessionStorage'],
+    ['deps という名前の別名（window.top）', 'const deps: any = window.top\nexport const s = deps.localStorage'],
+  ])('止まる：%s（決めたファイルの外）', async (_n, code) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts'), '.ts').toContain('no-restricted-syntax')
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain('no-restricted-syntax')
   })
   it('組み立て・通信の部品（台帳の決まりの外のファイル）でも、名前そのものの決まりは効く', async () => {
     for (const f of ['src/createCookShare.ts', 'src/session.ts', 'src/changeLedger.ts'])
@@ -304,6 +317,9 @@ describe('本体の lint：受付の中身（書き手）を引く口を import 
     ['書き出しで中継する', "export { stashInternals } from './stash'", 'no-restricted-imports'],
     ['動的な import（文字）', "void import('./stash')", 'no-restricted-syntax'],
     ['動的な import（式）', 'const p = "./st" + "ash"\nvoid import(p)', 'no-restricted-syntax'],
+    // 2026-12-02、再レビュー 6 回目の必須：Vite のまとめて読み込む書き方と require（前は本体では止まらなかった）
+    ['import.meta.glob', "const m = import.meta.glob('../stash.ts', { eager: true })\nvoid m", 'no-restricted-syntax'],
+    ['require', "const x = require('../stash')\nvoid x", 'no-restricted-syntax'],
   ])('%s：.ts でも .vue でも止まる', async (_n, code, rule) => {
     expect(await ruleIdsOf(code, 'src/__fixture__.ts'), '.ts').toContain(rule)
     expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain(rule)

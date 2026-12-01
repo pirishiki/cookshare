@@ -55,14 +55,32 @@ export function targetOf(spec: string, fromAbs: string, srcAbs: string): string 
   else if (bare.startsWith('.') && !/\.[cm]?[jt]s$/.test(bare) && /\.[a-z]+$/.test(bare) && existsSync(resolve(dirname(fromAbs), bare))) abs = resolve(dirname(fromAbs), bare)
   if (!abs) return null
   const rel = relative(srcAbs, abs).replace(/\\/g, '/')
-  return rel.startsWith('..') ? null : rel
+  return rel.startsWith('..') ? null : trueCase(srcAbs, rel)
 }
+/**
+ * 行き先の名前を、ディスクの上の本当の大文字小文字に直す（2026-12-02、再レビュー 6 回目の推奨 R1：Windows は ../Stash でも stash.ts に解決し、
+ * 解決の結果も書いた綴りの大文字小文字のままなので、「stash.ts か」の判定が飛んだ）。見つからない段は、そのまま
+ */
+function trueCase(srcAbs: string, rel: string): string {
+  let dir = srcAbs
+  const out: string[] = []
+  for (const seg of rel.split('/')) {
+    const hit = readdirSync(dir, { withFileTypes: true }).find((d) => d.name.toLowerCase() === seg.toLowerCase())
+    const name = hit ? hit.name : seg
+    out.push(name)
+    dir = `${dir}/${name}`
+  }
+  return out.join('/')
+}
+
+/** パッケージの名前（vue・vue-router・@scope/name・その下の道）。ルートからの / ・別名の記号（~ # @/）で始まる綴りは当たらない */
+const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(\/[^?#]*)?$/
 
 /** stash.ts から値で import してよい名前（ファイル → 名前）。型だけの import はどこでもよい */
 const ALLOWED_FROM_STASH: Record<string, string[]> = {
   'context.ts': ['useScreenStash'],
   'createCookShare.ts': ['createStash', 'frontOf'],
-  'afterLogin.ts': ['outsideScreen'],
+  'afterLogin.ts': ['settleOnLogin'],
 }
 
 /** 1 つのファイルの問題（純粋な関数。行き先は resolveTarget で決める） */
@@ -78,6 +96,9 @@ export function importProblems(imps: Imp[], file: string, resolveTarget: (spec: 
     const target = resolveTarget(m.spec)
     if (target === null) {
       if (m.spec.startsWith('.')) out.push(`${where}：相対の import の行き先が src の中に見つからない（${m.spec}）`)
+      // パッケージの名前でない綴り（ルートから・別名の記号つき）は、TypeScript が解決できなくても Vite が解決することがある。行き先が決まらないので書かない
+      // （2026-12-02、再レビュー 6 回目の推奨 R2：/src/stash が黙って飛ばされ、outsideScreen を引けた）
+      else if (!PACKAGE_NAME.test(m.spec)) out.push(`${where}：パッケージの名前でない綴りで import しない（行き先が決まらない。${m.spec}）`)
       continue
     }
     // 1. 正しい綴り（拡張子なし・.vue だけつき・? なし）
@@ -107,31 +128,36 @@ describe('importProblems（悪い例で止まる・良い例は通る）', () =>
   const T: Record<string, string> = {
     './stash': 'stash.ts', './stash.js': 'stash.ts', './stash.ts': 'stash.ts', './stash?raw': 'stash.ts', '../stash': 'stash.ts',
     './stashOps': 'stashOps.ts', './stashOps.js': 'stashOps.ts', '../stashOps': 'stashOps.ts', '../stashOps.js': 'stashOps.ts', '../stash.js': 'stash.ts', '../context': 'context.ts', '../context.js': 'context.ts',
-    './Child.vue': 'views/Child.vue',
+    './Child.vue': 'views/Child.vue', '../StashOps': 'stashOps.ts',
   }
   const run = (code: string, file = 'views/X.vue') => {
     const src = file.endsWith('.vue') ? `<script setup lang="ts">\n${code}\n</script>\n<template><p /></template>\n` : code
     return importProblems(importsOf(src, file), file, (s) => T[s] ?? null)
   }
+  // 3 つ目は、止めるはずの決まりの文の一部（2026-12-02、再レビュー 6 回目の小さい S3：前は件数だけを見ていて、ある決まりを消しても、
+  // 別の決まりが代わりに止めて緑になりえた）
   it.each([
-    ['拡張子つきの .js（stashInternals）', "import { stashInternals } from '../stash.js'", 'views/X.vue'],
-    ['拡張子つきの .ts', "import { stashInternals } from './stash.ts'", 'x.ts'],
-    ['? つき', "import s from './stash?raw'", 'x.ts'],
-    ['拡張子つきの context（見張りの名前の比べを抜ける）', "import { useStash } from '../context.js'", 'views/X.vue'],
-    ['拡張子つきの stashOps', "import { op } from '../stashOps.js'", 'views/X.vue'],
-    ['stashInternals（綴りは正しい）', "import { stashInternals } from '../stash'", 'views/X.vue'],
-    ['createStash を部品から', "import { createStash } from '../stash'", 'views/X.vue'],
-    ['useScreenStash を部品から（離れる印を自分で付けない）', "import { useScreenStash } from '../stash'", 'views/X.vue'],
-    ['outsideScreen を部品から（離れる印がない）', "import { outsideScreen } from '../stash'", 'views/X.vue'],
-    ['applyOp', "import { applyOp } from '../stashOps'", 'views/X.vue'],
-    ['名前空間', "import * as s from './stash'", 'x.ts'],
-    ['依頼書の名前空間', "import * as o from './stashOps'", 'x.ts'],
-    ['書き出しの中継', "export { op } from './stashOps'", 'x.ts'],
-    ['まとめて書き出す', "export * from './stash'", 'x.ts'],
-    ['動的な import', "void import('./stash')", 'x.ts'],
-    ['動的な import（式）', 'void import(p)', 'x.ts'],
-  ])('止まる：%s', (_n, code, file) => {
-    expect(run(code, file).length).toBeGreaterThan(0)
+    ['拡張子つきの .js（stashInternals）', "import { stashInternals } from '../stash.js'", 'views/X.vue', '綴りは'],
+    ['拡張子つきの .ts', "import { stashInternals } from './stash.ts'", 'x.ts', '綴りは'],
+    ['? つき', "import s from './stash?raw'", 'x.ts', '綴りは'],
+    ['拡張子つきの context（見張りの名前の比べを抜ける）', "import { useStash } from '../context.js'", 'views/X.vue', '綴りは'],
+    ['拡張子つきの stashOps', "import { op } from '../stashOps.js'", 'views/X.vue', '綴りは'],
+    ['大文字小文字のちがう綴り（Windows で同じファイル）', "import { op } from '../StashOps'", 'views/X.vue', '綴りは'],
+    ['ルートからの綴り', "import { settleOnLogin } from '/src/stash'", 'views/X.vue', 'パッケージの名前でない'],
+    ['別名の記号の綴り', "import { op } from '@/stashOps'", 'views/X.vue', 'パッケージの名前でない'],
+    ['stashInternals（綴りは正しい）', "import { stashInternals } from '../stash'", 'views/X.vue', 'import しない'],
+    ['createStash を部品から', "import { createStash } from '../stash'", 'views/X.vue', 'import しない'],
+    ['useScreenStash を部品から（離れる印を自分で付けない）', "import { useScreenStash } from '../stash'", 'views/X.vue', 'import しない'],
+    ['settleOnLogin を部品から', "import { settleOnLogin } from '../stash'", 'views/X.vue', 'import しない'],
+    ['applyOp', "import { applyOp } from '../stashOps'", 'views/X.vue', 'import しない'],
+    ['名前空間', "import * as s from './stash'", 'x.ts', '名前空間'],
+    ['依頼書の名前空間', "import * as o from './stashOps'", 'x.ts', '名前空間'],
+    ['書き出しの中継', "export { op } from './stashOps'", 'x.ts', '中継しない'],
+    ['まとめて書き出す', "export * from './stash'", 'x.ts', '名前空間'],
+    ['動的な import', "void import('./stash')", 'x.ts', '動的な import'],
+    ['動的な import（式）', 'void import(p)', 'x.ts', '動的な import'],
+  ])('止まる：%s', (_n, code, file, why) => {
+    expect(run(code, file).join('／')).toContain(why)
   })
   it.each([
     ['画面の形', "import { useStash } from '../context'\nimport { op } from '../stashOps'\nimport type { ScreenStash } from '../stash'", 'views/X.vue'],
@@ -145,7 +171,7 @@ describe('importProblems（悪い例で止まる・良い例は通る）', () =>
   it('通る：決めたファイルの決めた名前（組み立て・useStash を作る所・ログイン後の片づけ）', () => {
     expect(run("import { createStash, frontOf } from './stash'", 'createCookShare.ts')).toEqual([])
     expect(run("import { useScreenStash } from './stash'", 'context.ts')).toEqual([])
-    expect(run("import { outsideScreen } from './stash'", 'afterLogin.ts')).toEqual([])
+    expect(run("import { settleOnLogin } from './stash'", 'afterLogin.ts')).toEqual([])
   })
 })
 
@@ -164,7 +190,44 @@ function bodyFiles(): string[] {
   return out.sort()
 }
 
+/**
+ * deps という名前が、関数の引数としてだけ宣言されているか（純粋な関数）。lint は、決めたファイル（eslint.config.js の DEPS_FILES）の deps の欄の
+ * sessionStorage・localStorage を許すので、そのファイルで deps を別の物（window など）に付けると抜ける（2026-12-02、再レビュー 6 回目の推奨 R4）
+ */
+export function depsProblems(src: string, file: string): string[] {
+  const sf = parse(src, file)
+  const out: string[] = []
+  walk(sf, (n) => {
+    if (!ts.isIdentifier(n) || n.text !== 'deps') return
+    const p = n.parent
+    const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1
+    if ((ts.isVariableDeclaration(p) || ts.isBindingElement(p)) && p.name === n) out.push(`${file}:${line}：deps を変数として宣言しない（関数の引数だけ）`)
+    if (ts.isBinaryExpression(p) && p.left === n && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) out.push(`${file}:${line}：deps に代入しない`)
+    if ((ts.isImportSpecifier(p) || ts.isImportClause(p) || ts.isNamespaceImport(p)) && p.name === n) out.push(`${file}:${line}：deps という名前で import しない`)
+  })
+  return out
+}
+describe('depsProblems（悪い例で止まる・良い例は通る）', () => {
+  it.each([
+    ['変数', 'const deps: any = window\nvoid deps.sessionStorage'],
+    ['let', 'let deps = window.top\nvoid deps'],
+    ['分割代入', 'const { deps } = x\nvoid deps'],
+    ['代入', 'function f(deps: any) { deps = window; return deps.localStorage }'],
+    ['import の名前', "import deps from './x'\nvoid deps"],
+  ])('止まる：%s', (_n, code) => expect(depsProblems(code, 'x.ts').length).toBeGreaterThan(0))
+  it('通る：関数の引数（createStash・createSession の形）', () => {
+    expect(depsProblems('export function f(deps: { sessionStorage: Storage }) { return deps.sessionStorage }', 'x.ts')).toEqual([])
+  })
+})
+
 describe('実物：本体の .ts・.vue の全部', () => {
+  it('deps の欄を許すファイル（stash.ts・createCookShare.ts・session.ts）の deps は、関数の引数だけ', () => {
+    for (const f of ['stash.ts', 'createCookShare.ts', 'session.ts']) {
+      const src = readFileSync(`${__dirname}/${f}`, 'utf8')
+      expect(src.length, `前提：${f} を読めた`).toBeGreaterThan(100)
+      expect(depsProblems(src, f), f).toEqual([])
+    }
+  })
   const files = bodyFiles()
   const srcAbs = resolve(__dirname)
   const all = files.map((f) => ({ f, imps: importsOf(readFileSync(`${__dirname}/${f}`, 'utf8'), f) }))
@@ -181,6 +244,22 @@ describe('実物：本体の .ts・.vue の全部', () => {
     expect(targetOf('../stashOps.js', from, srcAbs)).toBe('stashOps.ts')
     expect(targetOf('../context.js', from, srcAbs)).toBe('context.ts')
     expect(targetOf('vue', from, srcAbs), 'パッケージは src の外').toBeNull()
+    // 大文字小文字のちがう綴りも、ディスクの上の本当の名前に直す（R1。Windows の解決は書いた綴りのまま返す）
+    expect(targetOf('../Stash', from, srcAbs)).toBe('stash.ts')
+    expect(targetOf('../STASHOPS.ts', from, srcAbs)).toBe('stashOps.ts')
+  })
+  // R3（2026-12-02、再レビュー 6 回目）：この見張りと lint が見るのは .ts・.vue だけ。src の中に、ほかの書き方のスクリプト（.tsx・.jsx・.mts・.cts・.js・.mjs・.cjs）を置かない
+  it('src の中のスクリプトは .ts・.vue だけ（ほかの拡張子は見張りの外になる）', () => {
+    const others: string[] = []
+    const visit = (rel: string) => {
+      for (const d of readdirSync(rel === '' ? __dirname : `${__dirname}/${rel}`, { withFileTypes: true })) {
+        const p = rel === '' ? d.name : `${rel}/${d.name}`
+        if (d.isDirectory()) visit(p)
+        else if (/\.(tsx|jsx|mts|cts|js|mjs|cjs)$/.test(d.name)) others.push(p)
+      }
+    }
+    visit('')
+    expect(others).toEqual([])
   })
   it('import の綴り・受付と依頼書の import の決まりを破る所がない', () => {
     expect(all.flatMap(({ f, imps }) => importProblems(imps, f, targetFor(f)))).toEqual([])

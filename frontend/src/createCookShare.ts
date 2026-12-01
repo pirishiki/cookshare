@@ -7,6 +7,7 @@ import AppRoot from './App.vue'
 import { createSession } from './session'
 import { createFlash } from './flash'
 import { createStash, frontOf } from './stash'
+import type { Stash } from './stash'
 import { COOKSHARE } from './context'
 import type { CookShare } from './context'
 import ListView from './views/ListView.vue'
@@ -38,6 +39,9 @@ export type Deps = {
   randomId: () => string // 投稿の Idempotency-Key を作る
   now?: () => number // いまの時刻（ミリ秒）。預かりの期限（6 日）の判定用。省略すると Date.now。テストでは差しかえる
   preparePhoto?: PreparePhoto // 写真を送る前に縮める部品。省略すると本物の canvas。テストでは差しかえる
+  // テストだけ：中の受付（書き手）を受け取る。本番（main.ts）は渡さない（2026-12-02、再レビュー 6 回目・ユーザー決定「危ない口を書き出さない」：
+  // 前は stash.ts が stashInternals を書き出していて、どの書き方でも stash.ts を読み込めば、アプリの書き手を引けた）
+  onStash?: (s: Stash) => void
 }
 
 export function createCookShare(deps: Deps): { app: App; router: Router } {
@@ -46,6 +50,7 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   // 預かりの受付（stash.ts）。置き場（draft・pendingPost・pendingEdit・cooks）は受付の中で作り、ここにも出さない
   // （flash は下で作るので、使うときに読む）
   const stash = createStash({ sessionStorage: deps.sessionStorage, randomId: deps.randomId, now, flash: () => flash })
+  deps.onStash?.(stash)
   // コメント（3-4）の書きかけの置き場。アプリに 1 つ（書けないときのメモリの分を、詳細を離れて戻っても失わない）
   const comments = createCommentStore(deps.sessionStorage, deps.randomId, now)
 

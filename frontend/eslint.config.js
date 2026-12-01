@@ -128,13 +128,28 @@ const STORAGE_NAMES = ['sessionStorage', 'localStorage']
 // 本体で sessionStorage・localStorage の名前を書いてよいのは、受け取った deps の欄（deps.sessionStorage）・型の欄・deps.X を渡す欄の名前だけ。
 // 字（'sessionStorage'・`localStorage`）も止める。限界：字をつないで作る名前（'session' + 'Storage'）は止めない（故意の回避。test-quality-lint.md と同じ考え）
 const STORAGE_NAME = '/^(session|local)Storage$/'
-const storageSelectors = [
+// deps の欄（deps.sessionStorage・{ sessionStorage: deps.sessionStorage }）を許すのは、受け取った deps を渡すファイル（DEPS_FILES）だけ
+// （2026-12-02、再レビュー 6 回目の推奨 R4・ユーザー決定：前は deps という名前ならどのファイルでも通し、const deps = window で抜けた。
+// DEPS_FILES の deps が関数の引数であることは src/stash-imports-static.test.ts が確かめる）
+const DEPS_FILES = ['src/stash.ts', 'src/createCookShare.ts', 'src/session.ts']
+const storageSelectorsWith = (allowDeps) => [
   {
-    selector: `Identifier[name=${STORAGE_NAME}]:not(MemberExpression[object.name='deps'] > Identifier.property):not(TSPropertySignature > Identifier.key):not(Property[value.object.name='deps'] > Identifier.key)`,
+    selector: allowDeps
+      ? `Identifier[name=${STORAGE_NAME}]:not(MemberExpression[object.name='deps'] > Identifier.property):not(TSPropertySignature > Identifier.key):not(Property[value.object.name='deps'] > Identifier.key)`
+      : `Identifier[name=${STORAGE_NAME}]:not(TSPropertySignature > Identifier.key)`,
     message: STORAGE_MSG,
   },
   { selector: `Literal[value=${STORAGE_NAME}]`, message: STORAGE_MSG },
   { selector: 'TemplateElement[value.cooked=/(session|local)Storage/]', message: STORAGE_MSG },
+]
+// 本体で、何を読み込むかが import の決まりから見えない書き方（Vite のまとめて読み込む import.meta.glob・require）を止める
+// （2026-12-02、再レビュー 6 回目の必須＝検査の網のすり抜けの 11 回目：本体では止まらず、stash.ts を読み込めた。
+// 守りそのものは「stash.ts が守りの外の口を書き出さない」で持ち、ここは補助）
+const HIDDEN_LOAD_MSG = '本体では、何を読み込むかが import の決まりから見えない書き方（動的な import・import.meta.glob・require）を使わない（docs/screen-design.md の 2.4 節）'
+const hiddenLoadSelectors = [
+  { selector: "MemberExpression[object.type='MetaProperty'][property.name=/^glob/]", message: HIDDEN_LOAD_MSG },
+  { selector: "CallExpression[callee.name='require']", message: HIDDEN_LOAD_MSG },
+  { selector: 'ImportExpression', message: HIDDEN_LOAD_MSG },
 ]
 const storageRules = {
   // sessionStorage.setItem(…)・const s = localStorage など、名前の参照を全部止める
@@ -155,8 +170,6 @@ const STASH_MSG = '画面は受付の中身（書き手）を引かない。預�
 const stashImports = (names) => ({
   'no-restricted-imports': ['error', { patterns: [{ regex: '(^|/)stash(Ops)?([.][cm]?[jt]s)?([?#].*)?$', importNames: names, message: STASH_MSG }] }],
 })
-// 読む先が式で決まる動的な import（import(p)）は、どの部品を引くか import の決まりから見えないので、本体では使わない（いまは 0 か所）
-const DYNAMIC_IMPORT_MSG = '本体では動的な import（import(…)）を使わない（何を引くか import の決まりで見えない。docs/screen-design.md の 2.4 節）'
 
 // 「飛ばす・絞る・確かめない」を止める規則（どのテスト関連ファイルにもかける）
 const qualityRules = {
@@ -204,16 +217,27 @@ export default tseslint.config(
   {
     // 本体（.ts・.vue）：変える道は台帳を通る（上の ledgerSelectors）。テストの規則はかけない
     files: ['src/**/*.{ts,vue}'],
-    ignores: ['src/**/*.{test,spec}.{ts,tsx}', 'src/testing/**', 'src/**/*.d.ts', 'src/session.ts', 'src/changeLedger.ts', 'src/createCookShare.ts', 'src/main.ts'],
+    ignores: ['src/**/*.{test,spec}.{ts,tsx}', 'src/testing/**', 'src/**/*.d.ts', 'src/session.ts', 'src/changeLedger.ts', 'src/createCookShare.ts', 'src/main.ts', 'src/stash.ts'],
     languageOptions: { parser: vueParser, parserOptions: { parser: tseslint.parser, extraFileExtensions: ['.vue'], sourceType: 'module' } },
-    rules: { 'no-restricted-syntax': ['error', ...ledgerSelectors, ...storageSelectors, { selector: 'ImportExpression', message: DYNAMIC_IMPORT_MSG }] },
+    rules: { 'no-restricted-syntax': ['error', ...ledgerSelectors, ...storageSelectorsWith(false), ...hiddenLoadSelectors] },
   },
   {
-    // 台帳の決まりの外の本体（通信の部品・台帳・組み立て）にも、storage の名前の決まりだけはかける（同じ規則の名前は後ろの設定が上書きするので、別に置く）。
-    // main.ts は Storage を選ぶ所なので除く
-    files: ['src/session.ts', 'src/changeLedger.ts', 'src/createCookShare.ts'],
+    // 受付（stash.ts）：台帳の決まりと、deps の欄を許す storage の名前の決まり（同じ規則の名前は後ろの設定が上書きするので、別に置く）
+    files: ['src/stash.ts'],
     languageOptions: { parser: tseslint.parser },
-    rules: { 'no-restricted-syntax': ['error', ...storageSelectors] },
+    rules: { 'no-restricted-syntax': ['error', ...ledgerSelectors, ...storageSelectorsWith(true), ...hiddenLoadSelectors] },
+  },
+  {
+    // 台帳の決まりの外の本体（通信の部品・組み立て）：storage の名前の決まり（deps の欄を許す）と、見えない読み込みの決まり
+    files: ['src/session.ts', 'src/createCookShare.ts'],
+    languageOptions: { parser: tseslint.parser },
+    rules: { 'no-restricted-syntax': ['error', ...storageSelectorsWith(true), ...hiddenLoadSelectors] },
+  },
+  {
+    // 台帳：storage の名前の決まり（deps を使わないので許さない）と、見えない読み込みの決まり。main.ts は Storage を選ぶ所なので除く
+    files: ['src/changeLedger.ts'],
+    languageOptions: { parser: tseslint.parser },
+    rules: { 'no-restricted-syntax': ['error', ...storageSelectorsWith(false), ...hiddenLoadSelectors] },
   },
   {
     // 本体（.ts・.vue）：受付の中身を引く口を import しない（上の stashImports）。受付そのもの（stash.ts）と組み立て（createCookShare.ts）は下で別に決める

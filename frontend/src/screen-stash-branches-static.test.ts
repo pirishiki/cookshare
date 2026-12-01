@@ -8,7 +8,7 @@
 // 受付の中身を引く import は eslint.config.js の stashImports が止める）。ここで見るのは、依頼書を出す所の形と分かれ道だけ。
 // testing/sourceAst.ts の構文解析で、本体（テストと testing/ と stash.ts を除く .ts・.vue）の全部を見る：
 //  0. 依頼書の op（stashOps.ts から import した名前）は、「画面の口.run(op.〇〇(…))」の形でだけ使う（許す形の一覧。ほかの形は全部止める）。
-//     画面の口＝const 名前 = useStash() の名前（部品の外の SCREEN_OUTSIDE のファイルだけ、const 名前 = outsideScreen(…) も）。
+//     画面の口＝const 名前 = useStash() の名前（部品の外で画面の口をもらう道はない。ログイン後の片づけは受付の中＝stash.ts の settleOnLogin。2026-12-02、再レビュー 6 回目）。
 //     op を別名で import する・名前空間で import する・値として渡す・先に作って入れておく・別の名前の run に渡す、は止まる。
 //     applyCookPlan（cookExec.ts）は、1 つ目の引数が画面の口の名前のときだけ呼べる（ほかの物を渡すと、中の run が見張りの外になる）
 //  1. 依頼書を出す呼び出し（画面の口.run(…)）の、いちばん近い分かれ道
@@ -39,8 +39,6 @@ const EXEMPT: Record<string, string> = {
   'cookExec.ts': '作ってみたの計画を当てはめる所（計画 p の欄どおりに run を呼ぶだけ。計画 × 預かりの状態の全マスは cooks-exec-matrix.test.ts）',
   'stashOps.ts': '依頼書の op を定義する所',
 }
-/** 画面の部品の外で、画面の口を outsideScreen(…) でもらってよいファイル（部品が外れることがないので、離れる印もない） */
-const SCREEN_OUTSIDE = ['afterLogin.ts']
 
 /** 囲む関数の名前（関数の宣言・変数に入れた関数・メソッド。どれでもなければ「（上の段）」） */
 function enclosingName(n: ts.Node): string {
@@ -56,7 +54,7 @@ const isFunctionLike = (n: ts.Node) => ts.isFunctionDeclaration(n) || ts.isArrow
 
 /**
  * 画面の口を入れた名前：const 名前 = useStash()（useStash は context から同じ名前で import したもの）と、
- * SCREEN_OUTSIDE のファイルだけ const 名前 = outsideScreen(…)（stash から同じ名前で import したもの）。let・あとからの代入・別名は数えない（その名前の run は 0 の形に合わず止まる）。
+ * let・あとからの代入・別名は数えない（その名前の run は 0 の形に合わず止まる）。
  * import の綴りは stash-imports-static.test.ts が「拡張子なしの正しい綴り」にそろえるので、ここは部品の名前（context・stash・stashOps）で比べてよい
  * （2026-12-01、再レビュー 5 回目の必須：前は ../context.js と書くと、ここが 0 件になった）
  */
@@ -70,14 +68,14 @@ function screenNames(sf: ts.SourceFile, file: string): Screens {
   const decls = new Set<ts.Node>()
   const out = new Set<string>()
   const useStashImported = [...importSpecs(sf)].some((s) => s.module === 'context' && s.imported === 'useStash' && s.local === 'useStash')
-  const outsideImported = SCREEN_OUTSIDE.includes(file) && [...importSpecs(sf)].some((s) => s.module === 'stash' && s.imported === 'outsideScreen' && s.local === 'outsideScreen')
+
   walk(sf, (n) => {
     if (!ts.isVariableDeclaration(n) || !n.initializer || !ts.isIdentifier(n.name)) return
     if (!ts.isVariableDeclarationList(n.parent) || (n.parent.flags & ts.NodeFlags.Const) === 0) return
     const init = n.initializer
     if (!ts.isCallExpression(init) || !ts.isIdentifier(init.expression)) return
     const c = init.expression
-    if ((useStashImported && c.text === 'useStash' && init.arguments.length === 0) || (outsideImported && c.text === 'outsideScreen' && init.arguments.length === 1)) {
+    if (useStashImported && c.text === 'useStash' && init.arguments.length === 0) {
       out.add(n.name.text)
       decls.add(n)
     }
@@ -518,9 +516,9 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
     const src = `import { useStash } from './context'\nconst st = useStash()\n${body}\n`
     expect(stashBranchScan(src, 'x.ts').valueUses.length).toBeGreaterThan(0)
   })
-  it('通る：部品の外（SCREEN_OUTSIDE）の outsideScreen(…)', () => {
+  it('部品の外のファイル（afterLogin.ts）でも、画面の口をもらう道はない（ログイン後の片づけは受付の中の settleOnLogin）', () => {
     const src = `import { op } from './stashOps'\nimport { outsideScreen } from './stash'\nexport function f(cs: any) { const st = outsideScreen(cs.stash); st.run(op.postDiscardIfOtherUser(1)) }\n`
-    expect(stashBranchScan(src, 'afterLogin.ts').valueUses).toEqual([])
+    expect(stashBranchScan(src, 'afterLogin.ts').valueUses.length).toBeGreaterThan(0)
   })
   it('通る：画面の口を読む・渡す（書く口がないので、渡しても書けない）', () => {
     expect(stashBranchScan(ts_('function a() { f(st); st.post.find("k"); return st.draft.peek() }'), 'x.ts').valueUses).toEqual([])
@@ -564,8 +562,7 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
  * 足すときは、先に計画の関数へ移せないかを考える。
  */
 const UNPLANNED: Record<string, { count: number; why: string }> = {
-  // 人で必ずすること（分かれ道ではない。決まりの本体は screen-design.md の 2.4 節）
-  'afterLogin.ts／finishLogin': { count: 4, why: 'ログインのあと、4 つの置き場の別の人の預かりを必ず捨てる（settleDraftsAfterLogin を通る）' },
+  // 人で必ずすること（分かれ道ではない。決まりの本体は screen-design.md の 2.4 節）。ログインのあとの片づけは、受付の中（settleOnLogin）に移した
   // NewView の上の段：開いたときに別の人の投稿の預かりを捨てる（隠れるときの stashOnHide は、計画 planPostHide の早期 return で分けるので一覧の外。F4）
   'views/NewView.vue／（上の段）': { count: 1, why: '開いたときに、別の人の投稿の預かりを必ず捨てる（ログインのときにも捨てているが、すり抜けた場合のため）' },
   // 押したボタンの意味そのもの
@@ -610,7 +607,7 @@ describe('実物：本体の .ts・.vue の全部', () => {
       const sf = parse(f.endsWith('.vue') ? scriptOf(src, f) : src, 'x.ts')
       return screenNames(sf, f).names.size > 0 && opNames(sf).size > 0
     })
-    expect(users).toEqual(['afterLogin.ts', 'components/CookSection.vue', 'views/EditView.vue', 'views/NewView.vue'])
+    expect(users).toEqual(['components/CookSection.vue', 'views/EditView.vue', 'views/NewView.vue'])
   })
   it('依頼書の形・テンプレートの決まりを破る所がない', () => {
     expect(scans.flatMap((s) => s.r.valueUses)).toEqual([])
