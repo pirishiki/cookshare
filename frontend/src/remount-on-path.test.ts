@@ -36,9 +36,17 @@ async function hide() {
 }
 
 describe('編集：1 → 2 → 1 と戻って直した入力は、1 で送った保存の古い成功で消えない', () => {
+  // 返事の軸（2026-12-01、C-F6 の再レビュー 3 回目の推奨 6：前は成功だけだった）：成功は外す道、確かな失敗（400・409）は送る前に戻す・
+  // 送っていない書きかけとして残す道、403 は空にする道、結果が分からない（通信切れ・500）は書かない道。どれも戻って直した入力を消さない
+  type G = { release: () => void; respond: (s: number, b?: unknown) => void; fail: () => void }
   it.each([
-    ['成功（200）', (g: { release: () => void }) => g.release()],
-  ])('%s', async (_n, finish) => {
+    ['成功（200）', (g: G) => g.release()],
+    ['確かな失敗（400）', (g: G) => g.respond(400, { code: 'validation', detail: '入力にまちがいがあります', fields: { title: '長すぎます' } })],
+    ['先に別の内容が保存された（409）', (g: G) => g.respond(409, { code: 'conflict', detail: '先に別の内容が保存されました' })],
+    ['編集できない（403）', (g: G) => g.respond(403, { code: 'forbidden', detail: 'このレシピは編集できません' })],
+    ['通信切れ', (g: G) => g.fail()],
+    ['サーバーの失敗（500）', (g: G) => g.respond(500, { code: 'internal', detail: 'サーバーで問題が起きました' })],
+  ] as const)('%s', async (_n, finish) => {
     const api = createFakeApi()
     const me = api.seedUser()
     const r1 = api.seedRecipe({ author: me, title: '肉じゃが' })
