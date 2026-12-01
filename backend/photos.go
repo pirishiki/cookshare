@@ -724,6 +724,12 @@ func sweepPhotos(ctx context.Context, store *Store, photos PhotoStore, clock Clo
 	if wait, at, err := restoreWaiting(store, now); err != nil {
 		abortSweep(ctx, "戻しの印を読めない", err)
 		return
+	} else if wait && at.After(now) {
+		// 印が時計より新しい（時計が戻った・印の時刻がおかしい）：消さないのは安全側なので同じ。ただ、時計が印に追いつくまで
+		// 毎回黙って止まるので、「やめた」の WARN にしてアラーム（photo_sweep_aborted）で知らせる（2026-12-01、4-1 のインフラの小さい S4。
+		// 直し方は infrastructure.md の「写真の掃除をやめた」の節）
+		abortSweep(ctx, "戻しの印が時計より新しい", fmt.Errorf("restored_at=%s now=%s", formatTS(at), formatTS(now)))
+		return
 	} else if wait {
 		slog.Info("写真の掃除（戻した直後なので、何も消さない）", "deleted", 0, "failed", 0, "restored_at", formatTS(at))
 		return

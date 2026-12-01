@@ -594,10 +594,17 @@ func TestPhotoImpl_SweepRestoreMarkerEdges(t *testing.T) {
 		age     time.Duration
 		stat    func(string) (fs.FileInfo, error) // nil なら本物
 		deleted bool
+		// aborted：「写真の掃除をやめた」の WARN（アラーム photo_sweep_aborted でメールが届く）か。false は INFO の 1 行
+		aborted bool
 	}{
-		{"戻してちょうど 24 時間", 24 * time.Hour, nil, true},
-		{"戻しの印が時計より新しい（時計が戻った）", -time.Hour, nil, false},
-		{"戻しの印が読めない", 48 * time.Hour, func(string) (fs.FileInfo, error) { return nil, errors.New("読めない") }, false},
+		{"戻してちょうど 24 時間", 24 * time.Hour, nil, true, false},
+		{"戻してまだ 23 時間", 23 * time.Hour, nil, false, false},
+		// 時計が戻った・印の時刻がおかしい：消さない（安全側）のは同じ。ただ、時計が印に追いつくまで黙って止まり続けるので、
+		// 「やめた」の WARN にして知らせる（2026-12-01、4-1 のインフラの小さい S4）
+		{"戻しの印が時計より新しい（時計が戻った）", -time.Hour, nil, false, true},
+		{"戻しの印が時計より 1 秒新しい", -time.Second, nil, false, true},
+		{"戻しの印がいまちょうど", 0, nil, false, false},
+		{"戻しの印が読めない", 48 * time.Hour, func(string) (fs.FileInfo, error) { return nil, errors.New("読めない") }, false, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -624,8 +631,15 @@ func TestPhotoImpl_SweepRestoreMarkerEdges(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("「写真の掃除」の行が %d 行（期待 1）", len(lines))
 			}
-			if c.stat != nil && lines[0]["level"] != "WARN" {
-				t.Errorf("印が読めないときの行の level = %v、期待 WARN", lines[0]["level"])
+			wantLevel, wantMsg := "INFO", ""
+			if c.aborted {
+				wantLevel, wantMsg = "WARN", photoSweepAbortedMessage
+			}
+			if lines[0]["level"] != wantLevel {
+				t.Errorf("行の level = %v、期待 %s", lines[0]["level"], wantLevel)
+			}
+			if wantMsg != "" && lines[0]["msg"] != wantMsg {
+				t.Errorf("行の msg = %v、期待 %q（アラームが数える文）", lines[0]["msg"], wantMsg)
 			}
 		})
 	}
