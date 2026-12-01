@@ -49,7 +49,7 @@ cat > "$CW_CONFIG" <<'JSON'
   }
 }
 JSON
-/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c "file:$CW_CONFIG"
+timeout -k 10 120 /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c "file:$CW_CONFIG"
 
 # ③ プログラムを S3 の programs/ から取る（取り消せない戻しより前に、置き忘れで止まる）。
 #    apply の途中でユーザーが置くこともあるので、置かれるまで最大 40 分待つ。1 回の取得は 5 分で打ち切る

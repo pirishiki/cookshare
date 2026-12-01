@@ -460,6 +460,16 @@ else
   # 1 周期を 120 秒未満に保つ前提：起動の前の確かめの SSM の取得は 20 秒以下で打ち切る
   present "U4 cookshare-write-env の SSM の取得は 20 秒以下で打ち切る（timeout -k <1 桁> <10〜20>）" '^v=\$\(timeout -k [0-9] (1[0-9]|20) aws ssm get-parameter ' "$ud_file"
   present "U13 見張りの timer（cookshare-health.timer）を書き出している" "cat > /etc/systemd/system/cookshare-health\\.timer <<'UNIT'" "$ud_file"
+  # U14 外へ出る命令（aws・dnf・curl・CloudWatch エージェントの起動）には、どれも時間切れを付ける（詰まると、起動の準備が終わらず、
+  # 知らせの行も出ない。D3。2026-12-01、4-1 のインフラの小さい S7：エージェントの起動だけ時間切れがなかった）。
+  # 許す形：timeout -k <秒> <秒> で包む・curl は --max-time <秒>。コメントの行は見ない
+  ud_untimed="$(grep -nEH '(^|[^-[:alnum:]_/.])(aws [a-z0-9-]+ [a-z-]+|dnf [a-z]|curl )|amazon-cloudwatch-agent-ctl ' "$ud_file" \
+    | grep -vE ':[0-9]+:[[:space:]]*#' | grep -vE 'timeout -k [0-9]+ [0-9]+ |curl [^|;&]*--max-time [0-9]+' || true)"
+  if [ -z "$ud_untimed" ]; then
+    pass "U14 user_data の外へ出る命令は、どれも時間切れつき（timeout -k・curl --max-time）"
+  else
+    fail "U14 user_data の外へ出る命令に、時間切れのないものがある：$ud_untimed"
+  fi
 fi
 
 # ---------------------------------------------------------------- M4：ロググループは EC2 より先
