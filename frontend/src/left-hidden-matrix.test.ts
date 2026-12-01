@@ -5,7 +5,7 @@
 // 期待：離れた画面の入力は、もう預かりにしか残っていない。確かに断られても（サーバーには記録されていない）、預かりは外さず「送っていない書きかけ」として残し、
 // 開き直すと戻る（作ってみたの欄の「離れた × 400・429」と同じ考え）。403（編集できない）だけは、戻す先がないので空にする（U13）。
 // 落ちる理由（直す前）：送る前の預かりがないと、確かな失敗の後始末（undoSendingStash）が預かりを外し、入力が黙って消えた。
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { mountAt, settle, setValue, type Ctx } from './testing/harness'
 import { createFakeApi, type FakeApi, type FakeRequest, type FakeUser } from './testing/fakeApi'
 import { PENDING_EDIT_KEY, PENDING_POST_KEY } from './draft'
@@ -126,9 +126,13 @@ describe('送っている間に隠れて離れたあと、確かに断られた'
 // （受付が「その枠の中身が、自分が最後に書いた中身のときだけ」に限る）。新しい画面が開かなければ、今までどおり（表 1・U13・U14）。
 // 落ちる理由（直す前）：確かな失敗の後始末（undoSendingStash）と 403 の空にするが、新しい画面の直しを、送った中身・空で上書きした。
 const NEWEST = '新しく開いた画面で直した書きかけ'
-type Reply2 = '2xx' | '200differs' | '400' | '404' | 'expired' | '403' | 'network'
-const POST_REPLIES: Reply2[] = ['2xx', '200differs', '400', '404', 'expired', 'network']
-const EDIT_REPLIES: Reply2[] = ['2xx', '400', '404', 'expired', '403', 'network']
+// 2026-12-01、C-F6 の再レビュー 3 回目の推奨 4（型「軸の取りこぼし」）：返事の軸に、409・429・5xx（500・502）・時間切れ（30 秒）・
+// 読めない 2xx・code のない 4xx（HTML の 400）を足した。429 は投稿だけ（返らない：PUT /api/recipes/{id} は上限の確かめ writeLimit を通らない
+// ＝backend/recipes.go の writeLimit は POST の 1 か所だけ。確かめ：「投稿：上限の 429」）
+type Reply2 = '2xx' | '200differs' | '400' | '404' | 'expired' | '403' | 'network' | '409' | '429' | '500' | '502' | 'timeout' | 'unreadable2xx' | 'nocode4xx'
+const MORE_REPLIES: Reply2[] = ['409', '500', '502', 'timeout', 'unreadable2xx', 'nocode4xx']
+const POST_REPLIES: Reply2[] = ['2xx', '200differs', '400', '404', 'expired', 'network', ...MORE_REPLIES, '429']
+const EDIT_REPLIES: Reply2[] = ['2xx', '400', '404', 'expired', '403', 'network', ...MORE_REPLIES]
 type After = 'none' | 'newEdited'
 const cells2 = (['post', 'edit'] as const).flatMap((screen) =>
   (['none', 'unsent', 'sent'] as const).flatMap((before) =>
@@ -161,17 +165,35 @@ function respond2(w: World, gate: ReturnType<FakeApi['hold']>, reply: Reply2) {
   } else if (reply === '400') gate.respond(400, { code: 'validation', detail: '入力にまちがいがあります', fields: { title: '長すぎます' } })
   else if (reply === '404') gate.respond(404, { code: 'not_found', detail: '見つかりませんでした' })
   else if (reply === '403') gate.respond(403, { code: 'forbidden', detail: 'このレシピは編集できません' })
+  else if (reply === '409') gate.respond(409, { code: 'conflict', detail: '先に別の内容が保存されました' })
+  else if (reply === '429') gate.respond(429, { code: 'too_many', detail: '投稿が多すぎます。しばらくしてから試してください' })
+  else if (reply === '500') gate.respond(500, { code: 'internal', detail: 'サーバーで問題が起きました' })
+  else if (reply === '502') gate.respondRaw(502, '<html><body>502 Bad Gateway</body></html>', 'text/html')
+  else if (reply === 'unreadable2xx') gate.respondRaw(200, '{ 読めない', 'application/json')
+  else if (reply === 'nocode4xx') gate.respondRaw(400, '<html><body>400 Bad Request</body></html>', 'text/html')
   else gate.fail()
 }
 
 describe('表 2：送っている間に隠れて離れたあと、新しく開いた画面が直してから、古い画面に返事が届く', () => {
-  it('マスは 投稿 36 ＋ 編集 36 ＝ 72（ちょうど）', () => expect(cells2).toHaveLength(72))
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  it('マスは 投稿 3 × 13 × 2 ＝ 78 ＋ 編集 3 × 12 × 2 ＝ 72、合わせて 150（ちょうど）', () => expect(cells2).toHaveLength(150))
+  it('確かめ：投稿：上限の 429（投稿の道だけが 429 を返す。編集の道の返事の軸に 429 を入れない理由）', async () => {
+    const { readFileSync } = await import('node:fs')
+    const go = readFileSync(`${__dirname}/../../backend/recipes.go`, 'utf8')
+    expect([...go.matchAll(/writeLimit\(w, "([A-Z]+ [^"]+)"/g)].map((m) => m[1])).toEqual(['POST /api/recipes'])
+  })
   it.each(cells2.map((c) => [`${c.screen}・送る前 ${c.before}・${c.reply}・新しい画面 ${c.after}`, c] as const))('%s', async (_n, c) => {
+    // 時間切れ（30 秒）は偽の時計で進める（hold は中止を受けないので、hangUntilTimeout で待たせる）
+    if (c.reply === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const w = await open(c.screen)
     await settle(6)
     await makeBefore(w, c.before)
     await fillTitle(w, B_TITLE)
-    const gate = w.api.hold(c.screen === 'post' ? isPost : isPut)
+    const match = c.screen === 'post' ? isPost : isPut
+    const gate = c.reply === 'timeout' ? null : w.api.hold(match)
+    if (c.reply === 'timeout') w.api.hangUntilTimeout(match)
     await w.ctx.press(c.screen === 'post' ? '投稿する' : '保存する')
     await settle(2)
     await hide()
@@ -186,7 +208,12 @@ describe('表 2：送っている間に隠れて離れたあと、新しく開�
       await settle(2)
       expect(slotTitles(w), '前提：新しい画面の直しが枠に入った').toContain(NEWEST)
     }
-    respond2(w, gate, c.reply)
+    if (gate) respond2(w, gate, c.reply)
+    else {
+      await vi.advanceTimersByTimeAsync(30_001)
+      // 偽の合格を防ぐ：偽の時計が効かずに要求が止まったままでも、「入力は預かりに残る」の期待は通ってしまうので、本当に時間切れで中止されたかを見る
+      expect(w.api.calls.filter(match).some((r: FakeRequest) => r.signal?.aborted), '前提：古い画面の送信が、時間切れで中止された').toBe(true)
+    }
     await settle(8)
     const titles = slotTitles(w)
     if (c.after === 'newEdited') {
