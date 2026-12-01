@@ -1112,8 +1112,10 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 	default:
 		var before int64
 		if found {
-			n, err := strconv.ParseInt(val, 10, 64)
-			if err != nil || n <= 0 {
+			// 作成順の目印はレシピの番号と同じ形（parseRecipeID：半角数字だけ・1 以上。符号「+5」・空白・小数・桁あふれは 400）。
+			// strconv.ParseInt だけだと「+5」を 5 と読んで通していた（2026-12-01、4-1 のサーバーの小さい F10）
+			n, valid := parseRecipeID(val)
+			if !valid {
 				badBefore()
 				return
 			}

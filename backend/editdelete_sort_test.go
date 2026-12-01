@@ -301,6 +301,9 @@ func TestS05_Sort_BadValuesAre400(t *testing.T) {
 		"sort=created&before=abc",
 		"sort=created&before=0",
 		"sort=created&before=-5",
+		// 符号つき（%2B は「+」）：ほかの目印と同じく数字だけを通す（2026-12-01、4-1 のサーバーの小さい F10）
+		"sort=created&before=%2B5",
+		"before=%2B5",
 	} {
 		t.Run(q, func(t *testing.T) {
 			assertErr(t, e.listRaw(q), 400, "invalid")
