@@ -1,0 +1,162 @@
+// 道の番号（URL のパスの値）が変わったら、画面の部品を必ず作り直す（2026-12-01、4-1 の C-F6 の再レビュー 2 回目の必須 F1・ユーザー決定 B）。
+// 決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」。状態を持つ：はい（預かり・送信中）。
+// 受付の守りは「画面を離れた＝部品が外れた（leave）」を前提にする。前は App.vue の <RouterView /> に key がなく、
+// 編集の画面は番号が変わっても部品を使い回して watch で読み直したので、/recipes/1/edit → 2 → 1 と戻っても書き手は「画面にいる」のままで、
+// 1 で送った保存の古い成功が、戻って直した預かりを外していた（入力が黙って消える）。
+// 1. 実物の通し：編集の 1 → 2 → 1 で、戻って直した入力が、古い保存の成功のあとも預かりに残る
+// 2. 番号のある全部の道（ルーターの一覧から作る。足した道も入る）：番号が変わったら、画面の要素が別のもの（作り直し）になる。
+//    同じパスの中の ? の切りかえ（一覧の ?sort・マイ記録の ?tab）は、この決まりの外（作り直さない。預かりの書き手を持たない画面）。
+//    投稿の画面は ?parent・?revenge で NewEntry が作り直す（NewEntry.vue の viewKey）
+import { describe, expect, it, vi } from 'vitest'
+import { mountAt, settle, setValue } from './testing/harness'
+import { createFakeApi } from './testing/fakeApi'
+
+vi.setConfig({ testTimeout: 60000 })
+
+const isPut = (r: { method: string; path: string }) => r.method === 'PUT' && /^\/api\/recipes\/\d+$/.test(r.path)
+type Inst = { uid: number; parent: Inst | null; type: { name?: string; __name?: string } }
+/** 要素から、それを描いた部品を上へたどり、RouterView のすぐ下の部品（画面）の番号を返す（Vue が開発の版で要素に付ける印を読む） */
+function routeComponentUid(el: Element | null): number | null {
+  let i = (el as unknown as { __vueParentComponent?: Inst } | null)?.__vueParentComponent ?? null
+  while (i && i.parent && i.parent.type.name !== 'RouterView') i = i.parent
+  return i && i.parent ? i.uid : null
+}
+/** 要素から上へたどり、名前が name の部品の番号を返す（見つからなければ null） */
+function componentUid(el: Element | null, name: string): number | null {
+  for (let i = (el as unknown as { __vueParentComponent?: Inst } | null)?.__vueParentComponent ?? null; i; i = i.parent) {
+    if (i.type.__name === name || i.type.name === name) return i.uid
+  }
+  return null
+}
+async function hide() {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+  document.dispatchEvent(new Event('visibilitychange'))
+  await settle()
+  Reflect.deleteProperty(document, 'visibilityState')
+}
+
+describe('編集：1 → 2 → 1 と戻って直した入力は、1 で送った保存の古い成功で消えない', () => {
+  it.each([
+    ['成功（200）', (g: { release: () => void }) => g.release()],
+  ])('%s', async (_n, finish) => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r1 = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const r2 = api.seedRecipe({ author: me, title: 'カレー' })
+    const ctx = await mountAt(`/recipes/${r1.id}/edit`, { api, user: me })
+    await settle(6)
+    setValue(ctx.field('タイトル'), '送った中身')
+    await settle(2)
+    const gate = api.hold(isPut)
+    await ctx.press('保存する')
+    await settle(2)
+    await hide() // 送っている間に隠れる：送った中身を預かりに書く
+    for (const id of [r2.id, r1.id]) {
+      const nav = ctx.router.push(`/recipes/${id}/edit`)
+      await settle()
+      if (ctx.has('入力は預かってあります。移りますか？')) await ctx.press('移る')
+      await nav
+      await settle(6)
+    }
+    expect(ctx.pathname()).toBe(`/recipes/${r1.id}/edit`)
+    setValue(ctx.field('タイトル'), '戻って直した中身')
+    await settle(3)
+    expect(ctx.sessionStorage.holds('戻って直した中身'), '前提：戻った画面の直しが預かりに入った').toBe(true)
+    finish(gate)
+    await settle(8)
+    expect(ctx.sessionStorage.holds('戻って直した中身'), '古い成功が、戻って直した預かりを外さない').toBe(true)
+    expect(ctx.field('タイトル').value).toBe('戻って直した中身')
+  })
+})
+
+// 預かりの書き手を持つ部品（NewView・CookSection・EditView）は、それぞれ「何の預かりか」が変わったら作り直す。
+// 書き手を持つ部品の一覧は screen-stash-branches-static.test.ts の「書き手を使うファイル」と同じ（afterLogin.ts は部品でない）
+describe('預かりの書き手を持つ部品：何の預かりかが変わったら作り直す', () => {
+  it.each([
+    // 投稿：?parent・?revenge が変わる（NewEntry.vue の viewKey）。field で探す欄は、どの形の投稿画面にもある「タイトル」
+    ['NewView', 'アレンジ A → アレンジ B', (a: number) => `/recipes/new?parent=${a}`, (b: number) => `/recipes/new?parent=${b}`],
+    ['NewView', 'アレンジ → ふつうの投稿', (a: number) => `/recipes/new?parent=${a}`, () => '/recipes/new'],
+    ['NewView', 'ふつうの投稿 → アレンジ', () => '/recipes/new', (b: number) => `/recipes/new?parent=${b}`],
+    ['EditView', '編集 A → 編集 B', (a: number) => `/recipes/${a}/edit`, (b: number) => `/recipes/${b}/edit`],
+  ] as const)('%s：%s', async (name, _n, from, to) => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const a = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const b = api.seedRecipe({ author: me, title: 'カレー' })
+    const ctx = await mountAt(from(a.id), { api, user: me })
+    await settle(8)
+    const before = componentUid(ctx.field('タイトル'), name)
+    expect(before, `前提：${name} が見つかる`).not.toBeNull()
+    const nav = ctx.router.push(to(b.id))
+    await settle()
+    if (ctx.has('移りますか？')) await ctx.press('移る')
+    await nav
+    await settle(8)
+    expect(ctx.pathname() + (ctx.router.currentRoute.value.fullPath.includes('?') ? '?' + ctx.router.currentRoute.value.fullPath.split('?')[1] : '')).toBe(to(b.id))
+    const after = componentUid(ctx.field('タイトル'), name)
+    expect(after, `前提：移ったあとも ${name} が見つかる`).not.toBeNull()
+    expect(after, `${name} を作り直す（使い回さない）`).not.toBe(before)
+  })
+  it('CookSection：詳細 A → 詳細 B（DetailView の :key="recipe.id"）', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const other = api.seedUser()
+    const a = api.seedRecipe({ author: other, title: '肉じゃが' })
+    const b = api.seedRecipe({ author: other, title: 'カレー' })
+    const ctx = await mountAt(`/recipes/${a.id}`, { api, user: me })
+    await settle(8)
+    const cookEl = () => ctx.container.querySelector('section.cook-section h2')
+    const before = componentUid(cookEl(), 'CookSection')
+    expect(before, '前提：CookSection が見つかる').not.toBeNull()
+    await ctx.router.push(`/recipes/${b.id}`)
+    await settle(8)
+    const after = componentUid(cookEl(), 'CookSection')
+    expect(after, '前提：移ったあとも CookSection が見つかる').not.toBeNull()
+    expect(after, 'CookSection を作り直す（使い回さない）').not.toBe(before)
+  })
+})
+
+describe('番号のある全部の道：番号が変わったら画面を作り直す', () => {
+  it('道の一覧を読めている（0 件で緑にしない）', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const ctx = await mountAt('/', { api, user: me })
+    const paths = ctx.router.getRoutes().map((r: { path: string }) => r.path).filter((p: string) => p.includes(':id'))
+    expect(paths.length).toBeGreaterThanOrEqual(7)
+  })
+  it('各道で、番号 A → B に移ると、画面の要素が別のものになる', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const other = api.seedUser()
+    const a = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const b = api.seedRecipe({ author: me, title: 'カレー' })
+    const probe = await mountAt('/', { api, user: me })
+    const paths = probe.router.getRoutes().map((r: { path: string }) => r.path).filter((p: string) => p.includes(':id'))
+    probe.dispose()
+    const failed: string[] = []
+    for (const p of paths) {
+      const ids = p.startsWith('/users/') ? [me.id, other.id] : [a.id, b.id]
+      const ctx = await mountAt(p.replace(':id', String(ids[0])), { api, user: me })
+      await settle(6)
+      // 画面の部品（RouterView のすぐ下の部品）の番号。要素で比べると、読み込み中と読めたあとで一番外の要素が切りかわる画面
+      // （編集）が、使い回しても「別の要素」になり偽の合格になる（2026-12-01 に実際に起きた）ので、部品そのものを比べる
+      const page = () => routeComponentUid(ctx.container.querySelector('main.page')?.lastElementChild ?? null)
+      const before = page()
+      if (before === null) {
+        failed.push(`${p}：画面の要素が見つからない`)
+        ctx.dispose()
+        continue
+      }
+      const nav = ctx.router.push(p.replace(':id', String(ids[1])))
+      await settle()
+      if (ctx.has('移りますか？')) await ctx.press('移る')
+      await nav
+      await settle(6)
+      if (ctx.pathname() !== p.replace(':id', String(ids[1]))) failed.push(`${p}：移れていない（${ctx.pathname()}）`)
+      else if (page() === null) failed.push(`${p}：移ったあとの画面の部品が見つからない`)
+      else if (page() === before) failed.push(`${p}：画面を使い回した（作り直していない）`)
+      ctx.dispose()
+    }
+    expect(failed).toEqual([])
+  })
+})

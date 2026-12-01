@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { createStash, type StashWriter } from './stash'
 import type { Flash } from './flash'
 import type { RecipeForm } from './validate'
+import { PENDING_DROPPED } from './draft'
 
 /** メモリだけの Storage（書けない場合は使わない） */
 function memoryStorage(): Storage {
@@ -26,7 +27,8 @@ function memoryStorage(): Storage {
   }
 }
 const flash = { show: () => undefined, hide: () => undefined } as unknown as Flash
-const FORM = (title: string): RecipeForm => ({ title, description: '', ingredients: [{ name: '卵', amount: '2 個' }], steps: ['焼く'], cookingMinutes: '', servings: '' }) as unknown as RecipeForm
+// 画面の入力の形（recipeForm.ts の readDraftForm が読める形。欄の名前を変えると、keepDisplaced が「読めない」で移さず、移す側のテストが偽の合格になる）
+const FORM = (title: string): RecipeForm => ({ title, description: '', ingredients: [{ name: '卵', amount: '2 個' }], steps: ['焼く'], minutes: '', servings: '' }) as unknown as RecipeForm
 
 type Area = 'draft' | 'post' | 'edit' | 'cook'
 type Op = 'write' | 'remove'
@@ -113,6 +115,35 @@ describe('受付の書き手の守り', () => {
     o.read(a)
     o.write(a, 'A2')
     expect(o.title(b)).toBe('B')
+  })
+  it('投稿の預かりの上限（5 件）を超えて古い書きかけを押し出したら、受付が一言を出す（呼ぶ側ごとに書かない。再レビュー 2 回目の F6-a）', () => {
+    const shown: string[] = []
+    const f = { show: (t: string) => void shown.push(t), hide: () => undefined } as unknown as Flash
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => f })
+    const a = stash.writer()
+    for (let i = 1; i <= 5; i++) a.post.upsert({ userId: 1, idempotencyKey: `k${i}`, savedAt: i, form: FORM(`${i}`) })
+    expect(shown, '対：5 件までは押し出さない').toEqual([])
+    const r = a.post.upsert({ userId: 1, idempotencyKey: 'k6', savedAt: 6, form: FORM('6') })
+    expect(r.dropped).toBe(1)
+    expect(shown).toEqual([PENDING_DROPPED])
+  })
+  it('離れた画面の draft.save が前の draft を投稿の枠へ移すとき（keepDisplaced）、新しい画面が直したその枠を上書きしない（再レビュー 2 回目の F6-c）', () => {
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const a = stash.writer()
+    const b = stash.writer()
+    a.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('A の投稿の書きかけ') })
+    a.leave()
+    b.post.upsert({ userId: 1, idempotencyKey: 'k1', savedAt: 1, form: FORM('B の直し') })
+    // A の draft はまだ A が書いたまま（守りは通る）。別の画面の draft で上書きすると、前の draft を k1 の枠へ移そうとする
+    a.draft.save({ userId: 1, kind: 'edit', recipeId: 7, version: 1, form: FORM('A の編集') })
+    expect((b.post.find('k1')?.form as RecipeForm | undefined)?.title).toBe('B の直し')
+  })
+  it('対：画面にいる書き手の draft.save は、前の draft を投稿の枠へ移す', () => {
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const a = stash.writer()
+    a.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('A の投稿の書きかけ') })
+    a.draft.save({ userId: 1, kind: 'edit', recipeId: 7, version: 1, form: FORM('A の編集') })
+    expect((a.post.find('k1')?.form as RecipeForm | undefined)?.title).toBe('A の投稿の書きかけ')
   })
   it('送っている間の旗（メモリの印）は守りの外：離れた画面でも必ず下ろせる', () => {
     const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })

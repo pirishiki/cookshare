@@ -44,7 +44,7 @@ export function createStash(deps: StashDeps) {
    * 一言は、上書きのすぐあとにログイン画面（札切れ）か投稿画面（「投稿し直す」）へ移るので、移ったあとも出し続ける（navs：あと何回の移動まで残すか。
    * ログイン画面への道は 2、「投稿し直す」の道は 1。呼ぶ側が draft.save の opts.navs で決める）
    */
-  function keepDisplaced(next: Draft, navs: number) {
+  function keepDisplaced(next: Draft, navs: number, guard: { mayPost: (key: string) => boolean; wrotePost: (key: string) => void }) {
     const flash = deps.flash()
     const MOVING = { navigating: true, navs } as const
     const old = rawDraft.peek()
@@ -65,6 +65,9 @@ export function createStash(deps: StashDeps) {
     if (old.kind === 'new') {
       // 番号札がない預かり（「新しいレシピとして投稿し直す」の引き継ぎ）は、まだ送っていないので新しい札で預ける
       const key = typeof old.idempotencyKey === 'string' && old.idempotencyKey !== '' ? old.idempotencyKey : deps.randomId()
+      // 離れた書き手：移す先の投稿の枠を新しい画面が直していたら、上書きしない（新しい画面のほうが、同じ入力の新しい中身。
+      // 2026-12-01、C-F6 の再レビュー 2 回目の F6-c）。画面にいる書き手は、いつも移す
+      if (!guard.mayPost(key)) return
       const cur = pendingPost.find(key)
       const { arrangeOf, detached, parentRecipeId, parentVersion, parentCopy, parentTitle, revengeOf, revengeDropped } = old
       const { dropped, stored } = pendingPost.upsert({
@@ -80,6 +83,7 @@ export function createStash(deps: StashDeps) {
         ...(revengeOf !== undefined ? { revengeOf } : {}),
         ...(revengeDropped !== undefined ? { revengeDropped } : {}),
       })
+      guard.wrotePost(key)
       if (dropped > 0) flash.show(PENDING_DROPPED, 'notice', MOVING)
       // sessionStorage に書けず、メモリにしか移せなかった：画面を閉じると消えることを伝える
       if (!stored) flash.show(PENDING_NOT_STORED, 'error', MOVING)
@@ -96,7 +100,14 @@ export function createStash(deps: StashDeps) {
   const fpDraft = () => JSON.stringify(rawDraft.peek())
   const fpPost = (key: string) => JSON.stringify(pendingPost.find(key))
   const fpEdit = (recipeId: number) => JSON.stringify(pendingEdit.get(recipeId))
-  const fpCook = (userId: number, recipeId: number) => JSON.stringify(cooks.get(userId, recipeId))
+  // 作ってみたの枠は、記録の部分とコツ（記録の番号ごと）を別の枠として比べる（2026-12-01、4-1 の C-F6 の再レビュー 2 回目の必須 F2：
+  // 人・レシピの 1 つの中身で比べると、新しい画面がほかの部分〔記録のメモ・別の記録へのコツ〕を書いただけで、離れた画面の後始末が止まり、
+  // 送り済みの預かりが残って 2 件になりえた）。置き場の put は渡した部分だけを変え、ほかの部分はそのまま写す（cookStore.ts の put）
+  const cookSlot = (userId: number, recipeId: number, part: string) => `cook:${userId}:${recipeId}:${part}`
+  const fpCookPart = (userId: number, recipeId: number, part: string) => {
+    const e = cooks.get(userId, recipeId)
+    return JSON.stringify((part === 'cook' ? e?.cook : e?.tips?.[Number(part.slice(4))]) ?? null)
+  }
   /** まだ読んでも書いてもいない枠は、「空」を知っていたとみなす（空の枠に書いても、誰の入力も消さない） */
   const EMPTY = JSON.stringify(null)
 
@@ -109,8 +120,11 @@ export function createStash(deps: StashDeps) {
     const saw = (slot: string, fp: string) => {
       if (!left) seen.set(slot, fp)
     }
-    /** 書いてよいか：画面にいる間はいつも。離れたあとは、枠の中身が、自分が最後に読んだ・書いた中身のままのときだけ */
-    const may = (slot: string, fp: string) => !left || (seen.get(slot) ?? EMPTY) === fp
+    /**
+     * 書いてよいか：画面にいる間はいつも。離れたあとは、枠の中身が、自分が最後に読んだ・書いた中身のままのときだけ。
+     * 枠のいまの中身（fp）は、離れたときだけ読む（画面にいる間に毎回読み直さない。読むと壊れた印を付ける副作用もある。再レビュー 2 回目の F6-b）
+     */
+    const may = (slot: string, fp: () => string) => !left || (seen.get(slot) ?? EMPTY) === fp()
     /** 書いた：書いたあとの中身を覚える（離れたあとに続けて書く・外す後始末も、自分の書いた中身として比べる） */
     const wrote = (slot: string, fp: string) => seen.set(slot, fp)
 
@@ -122,14 +136,17 @@ export function createStash(deps: StashDeps) {
       },
       /** 預ける（別の画面の預かりを上書きするときは、前の預かりを一覧の預かりへ移す＝keepDisplaced）。書けなかったら false */
       save(d: Draft, opts?: { navs?: number }): boolean {
-        if (!may('draft', fpDraft())) return true
-        keepDisplaced(d, opts?.navs ?? 2)
+        if (!may('draft', fpDraft)) return true
+        keepDisplaced(d, opts?.navs ?? 2, {
+          mayPost: (key) => may(`post:${key}`, () => fpPost(key)),
+          wrotePost: (key) => wrote(`post:${key}`, fpPost(key)),
+        })
         const ok = rawDraft.save(d)
         wrote('draft', fpDraft())
         return ok
       },
       clear() {
-        if (!may('draft', fpDraft())) return
+        if (!may('draft', fpDraft)) return
         rawDraft.clear()
         wrote('draft', fpDraft())
       },
@@ -156,14 +173,17 @@ export function createStash(deps: StashDeps) {
       /** 預ける（同じ番号札の預かりは差しかえる。上限を超えたら最も古い書きかけを捨てる）。離れたあとで枠が変わっていれば、何もしない */
       upsert(entry: PendingPost): { dropped: number; stored: boolean } {
         const slot = `post:${entry.idempotencyKey}`
-        if (!may(slot, fpPost(entry.idempotencyKey))) return { dropped: 0, stored: true }
+        if (!may(slot, () => fpPost(entry.idempotencyKey))) return { dropped: 0, stored: true }
         const r = pendingPost.upsert(entry)
         wrote(slot, fpPost(entry.idempotencyKey))
+        // 上限（5 件）を超えて、最も古い書きかけを捨てた：黙って捨てない（U14）。一言は受付が出す
+        // （前は呼ぶ側ごとに書き、6 か所のうち 1 か所にしかなかった。2026-12-01、C-F6 の再レビュー 2 回目の F6-a）
+        if (r.dropped > 0) deps.flash().show(PENDING_DROPPED, 'notice')
         return r
       },
       remove(key: string) {
         const slot = `post:${key}`
-        if (!may(slot, fpPost(key))) return
+        if (!may(slot, () => fpPost(key))) return
         pendingPost.remove(key)
         wrote(slot, fpPost(key))
       },
@@ -183,14 +203,14 @@ export function createStash(deps: StashDeps) {
       },
       save(entry: PendingEdit): boolean {
         const slot = `edit:${entry.recipeId}`
-        if (!may(slot, fpEdit(entry.recipeId))) return true
+        if (!may(slot, () => fpEdit(entry.recipeId))) return true
         const ok = pendingEdit.save(entry)
         wrote(slot, fpEdit(entry.recipeId))
         return ok
       },
       remove(recipeId: number) {
         const slot = `edit:${recipeId}`
-        if (!may(slot, fpEdit(recipeId))) return
+        if (!may(slot, () => fpEdit(recipeId))) return
         pendingEdit.remove(recipeId)
         wrote(slot, fpEdit(recipeId))
       },
@@ -199,28 +219,40 @@ export function createStash(deps: StashDeps) {
       discardIfOtherUser: (userId: number) => pendingEdit.discardIfOtherUser(userId),
     }
 
-    /** 作ってみたの枠の書きかえ（守りつき） */
-    function cookWrite<T>(userId: number, recipeId: number, skip: T, fn: () => T): T {
-      const slot = `cook:${userId}:${recipeId}`
-      if (!may(slot, fpCook(userId, recipeId))) return skip
+    /**
+     * 作ってみたの枠の書きかえ（守りつき）。parts＝この書きかえが変える部分（'cook'＝記録・'tip:<記録の番号>'＝そのコツ）。
+     * 離れたあとは、変える部分が全部、自分の最後に読んだ・書いた中身のままのときだけ書く（1 つでもちがえば、何も書かない）
+     */
+    function cookWrite<T>(userId: number, recipeId: number, parts: string[], skip: T, fn: () => T): T {
+      if (!parts.every((p) => may(cookSlot(userId, recipeId, p), () => fpCookPart(userId, recipeId, p)))) return skip
       const r = fn()
-      wrote(slot, fpCook(userId, recipeId))
+      for (const p of parts) wrote(cookSlot(userId, recipeId, p), fpCookPart(userId, recipeId, p))
       return r
     }
+    /** put が変える部分（渡した部分だけ。cookStore.ts の put は、ほかの部分をそのまま写す） */
+    const putParts = (part: { cook?: PendingCookSend | null; tip?: PendingTip; dropTip?: number }) => [
+      ...(part.cook !== undefined ? ['cook'] : []),
+      ...(part.tip ? [`tip:${part.tip.cookId}`] : []),
+      ...(part.dropTip !== undefined ? [`tip:${part.dropTip}`] : []),
+    ]
     const cook = {
       /** 画面の外で持つ旗（送信中・開き直させる回数）。読むだけ */
       live: cooks.live,
       get(userId: number, recipeId: number): PendingCook | null {
         const e = cooks.get(userId, recipeId)
-        saw(`cook:${userId}:${recipeId}`, JSON.stringify(e))
+        // 読んだ部分を覚える（記録の部分は、ないときも「ない」を覚える。コツは、ある記録の番号の分だけ。ないコツは「空」とみなす＝EMPTY）
+        saw(cookSlot(userId, recipeId, 'cook'), JSON.stringify(e?.cook ?? null))
+        for (const [id, body] of Object.entries(e?.tips ?? {})) saw(cookSlot(userId, recipeId, `tip:${id}`), JSON.stringify(body))
         return e
       },
       put: (userId: number, recipeId: number, part: { cook?: PendingCookSend | null; tip?: PendingTip; dropTip?: number }, at: number, opts?: { exactSent?: boolean }) =>
-        cookWrite(userId, recipeId, true, () => cooks.put(userId, recipeId, part, at, opts)),
-      dropPendingCook: (userId: number, recipeId: number, key: string, at: number) => cookWrite(userId, recipeId, undefined, () => cooks.dropPendingCook(userId, recipeId, key, at)),
-      markPendingSent: (userId: number, recipeId: number, key: string, at: number) => cookWrite(userId, recipeId, undefined, () => cooks.markPendingSent(userId, recipeId, key, at)),
+        cookWrite(userId, recipeId, putParts(part), true, () => cooks.put(userId, recipeId, part, at, opts)),
+      dropPendingCook: (userId: number, recipeId: number, key: string, at: number) =>
+        cookWrite(userId, recipeId, ['cook'], undefined, () => cooks.dropPendingCook(userId, recipeId, key, at)),
+      markPendingSent: (userId: number, recipeId: number, key: string, at: number) =>
+        cookWrite(userId, recipeId, ['cook'], undefined, () => cooks.markPendingSent(userId, recipeId, key, at)),
       dropPendingTip: (userId: number, recipeId: number, cookId: number, at: number, bodies?: string[]) =>
-        cookWrite(userId, recipeId, undefined, () => cooks.dropPendingTip(userId, recipeId, cookId, at, bodies)),
+        cookWrite(userId, recipeId, [`tip:${cookId}`], undefined, () => cooks.dropPendingTip(userId, recipeId, cookId, at, bodies)),
       // ここから下はメモリの印（守りの外：離れた画面でも必ず戻す・使う）
       isSending: cooks.isSending,
       setSending: cooks.setSending,

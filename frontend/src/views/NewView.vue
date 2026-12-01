@@ -10,7 +10,6 @@ import { inLogoutWindow } from '../tipsLoadGuard'
 import {
   DRAFT_MISMATCH,
   DRAFT_UNREADABLE,
-  PENDING_DROPPED,
   PENDING_EXPIRED,
   PENDING_NOT_STORED,
   PENDING_RESTORED,
@@ -295,7 +294,7 @@ const currentFields = (): ArrangeFields => screenFieldsOf(parentId, arranging.va
 function writePending(k: string, fields: ArrangeFields = currentFields()) {
   if (ownerId === null) return
   if (heldSince === null) heldSince = cs.now()
-  const { dropped, stored } = st.post.upsert({
+  const { stored } = st.post.upsert({
     userId: ownerId,
     idempotencyKey: k,
     savedAt: heldSince,
@@ -304,8 +303,7 @@ function writePending(k: string, fields: ArrangeFields = currentFields()) {
     // まだ送っていない書きかけだけ印を付ける（いまの札の預かりのときだけ。送った札の後始末で書くときは送ったもの）
     ...(k === key && !heldSent ? { sent: false } : {}),
   })
-  // 上限（5 件）を超えて、最も古い書きかけを捨てた：黙って捨てない（U14）
-  if (dropped > 0) cs.flash.show(PENDING_DROPPED, 'notice')
+  // 上限（5 件）を超えて最も古い書きかけを捨てたときの一言（U14）は、受付（stash.ts の post.upsert）が出す
   // sessionStorage に書けず、この画面のメモリにしか預けられなかった：「預かってあります」と黙って思わせない
   if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
 }
