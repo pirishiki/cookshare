@@ -7,10 +7,15 @@
 //   × 預かりの状態 7（なし・「送っていない」の札 k1・「送った」の札 k1・別の札 k2・コツだけ・記録とコツ・「送った」の札とコツ）
 //   × この画面の heldKey 4（なし・k1・k2・預かりにない k3）× 出来事の札 3（なし・k1・預かりにない k3）× いまの札 3（なし・k1・k2）
 //   × 預かりを書けるか 2（書ける・容量いっぱいで書けない）
+// 注記（3-5 のレビュー 2 回目 R7）：409（fields.idempotencyKey＝番号札の重なり）は、新しい outcome を足さず、既存の 404 と同じ `gone` の計画に当てる
+// （CookSection.vue の isKeyConflict）。計画の形は 404 の行と同じで、この表の軸（計画 × 預かりの状態）にも新しい値はない。
+// 409 から gone へ当てる所は cooks-fail.test.ts の「R7」（fields の有無・離れて返る場面・次の押下が新しい札）が見る。設計書 screen-design-stage3.md の表にも行は足していない
 // 各マスに「不変条件」を当てる。期待の値を 1 マスずつ手で書く代わりに、どのマスでも守るべき決まりを書く
 // （計画の「中身の選び方」は cooks-matrix.test.ts が見る）。どの不変条件も、1 つ以上のマスで本当に効いていること（空振りでないこと）も確かめる。
 import { describe, it, expect } from 'vitest'
-import { applyCookPlan } from './cookExec'
+import { applyCookPlan, type CookRunner } from './cookExec'
+import { applyOp } from './stashOps'
+import type { StashWriter } from './stash'
 import { createCookStore, PENDING_COOK_KEY, type PendingCook } from './cookStore'
 import type { CookPlan } from './cookPlan'
 
@@ -74,6 +79,12 @@ function setup(state: (typeof STORES)[number], current: (typeof CURRENT)[number]
   return { storage, cooks, breakWrites }
 }
 
+// 置き場をそのまま当てはめる口（依頼書を、置き場をつないだ書き手で実行する。受付の守りはここでは見ない＝この表は計画の当てはめだけを見る）
+const runnerOf = (cooks: ReturnType<typeof createCookStore>): CookRunner => ({
+  cook: cooks,
+  run: (o) => applyOp(o, { cook: cooks } as unknown as StashWriter),
+})
+
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v ?? null))
 
 describe('applyCookPlan の全組み合わせ（本物の預かりの置き場で）', () => {
@@ -112,7 +123,7 @@ describe('applyCookPlan の全組み合わせ（本物の預かりの置き場�
               // 書けない置き場は、状態を作ったあとで書けなくする（作る前は書けていた預かりが、書けなくなった）
               if (!writable) breakWrites()
               const name = `${JSON.stringify(plan)} 預かり=${state} held=${held} event=${eventKey} current=${current} 書ける=${writable}`
-              const r = applyCookPlan(cooks, plan, { owner: OWNER, rid: RID, eventKey, heldKey: held, reasons: ['moisture'], note: '新しいメモ', now: NOW })
+              const r = applyCookPlan(runnerOf(cooks), plan, { owner: OWNER, rid: RID, eventKey, heldKey: held, reasons: ['moisture'], note: '新しいメモ', now: NOW })
               const post: PendingCook | null = clone(cooks.get(OWNER, RID))
               const fail = (why: string) => failures.length < 12 && failures.push(`${why}｜${name}`)
 

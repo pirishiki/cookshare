@@ -636,7 +636,7 @@ test_B21_live_db_opened_readonly() {
 
 # 開いたままの接続があるまま、大きめの書き込みを WAL にだけ入れる（-wal が本体より大きくなる）
 _write_wal_filler() { # DB
-  sqlite3 -batch "$1" "PRAGMA wal_autocheckpoint=0; CREATE TABLE wal_filler(id INTEGER PRIMARY KEY, v TEXT); WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<3000) INSERT INTO wal_filler(v) SELECT hex(randomblob(40)) || x FROM c;" > /dev/null
+  sqlite3 -batch "$1" "PRAGMA wal_autocheckpoint=0; CREATE TABLE wal_filler(id INTEGER PRIMARY KEY, v TEXT); WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<12000) INSERT INTO wal_filler(v) SELECT hex(randomblob(40)) || x FROM c;" > /dev/null
 }
 
 test_B22_disk_space_counts_wal() {

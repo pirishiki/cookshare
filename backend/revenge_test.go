@@ -533,10 +533,10 @@ func TestRevenge_RV15_CookDeletedDuringPost(t *testing.T) {
 func TestRevenge_RV16_KindTable(t *testing.T) {
 	e := newRvEnv(t)
 	c1 := e.failCook(t, e.a.access, e.r)
-	plain := asInt(e.arrangeFrom(t, e.b.access, e.r, nil)["id"])        // 普通のアレンジ
-	v := e.mustRevenge(t, e.a.access, e.r, c1)                          // リベンジ版
-	child := asInt(e.arrangeFrom(t, e.b.access, v, nil)["id"])          // リベンジ版の子（普通のアレンジ）
-	placeholder := asInt(e.arrangeFrom(t, e.b.access, e.r, nil)["id"])  // あとで消す（子を持たせて場所取りにする）
+	plain := asInt(e.arrangeFrom(t, e.b.access, e.r, nil)["id"])         // 普通のアレンジ
+	v := e.mustRevenge(t, e.a.access, e.r, c1)                           // リベンジ版
+	child := asInt(e.arrangeFrom(t, e.b.access, v, nil)["id"])           // リベンジ版の子（普通のアレンジ）
+	placeholder := asInt(e.arrangeFrom(t, e.b.access, e.r, nil)["id"])   // あとで消す（子を持たせて場所取りにする）
 	grand := asInt(e.arrangeFrom(t, e.a.access, placeholder, nil)["id"]) // 場所取りの子
 	assertStatus(t, e.deleteRecipe(e.b.access, placeholder), 204)
 	_ = grand

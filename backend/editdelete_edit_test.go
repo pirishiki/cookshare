@@ -160,9 +160,9 @@ func TestE02_Edit_OldRowsAreGone(t *testing.T) {
 
 func TestE03_Edit_OptionalFieldsBecomeEmpty(t *testing.T) {
 	cases := map[string]map[string]any{
-		"欄ごと送らない":     {"description": omit{}, "cookingMinutes": omit{}, "servings": omit{}},
+		"欄ごと送らない":    {"description": omit{}, "cookingMinutes": omit{}, "servings": omit{}},
 		"空の文字と null": {"description": "", "cookingMinutes": nil, "servings": nil},
-		"空白だけの説明":     {"description": "  \n " + zwsp, "cookingMinutes": omit{}, "servings": omit{}},
+		"空白だけの説明":    {"description": "  \n " + zwsp, "cookingMinutes": omit{}, "servings": omit{}},
 	}
 	for name, over := range cases {
 		t.Run(name, func(t *testing.T) {

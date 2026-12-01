@@ -4,6 +4,7 @@ import { focusAfter, takeFocusTicket } from '../focus'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { useDesktop } from '../media'
+import { MINE_HEADER_LINK } from '../mineText'
 
 const { session, flash } = useCookShare()
 const route = useRoute()
@@ -40,6 +41,8 @@ async function logout() {
     <nav v-if="session.state.ready" ref="navEl" class="header-actions">
       <template v-if="user">
         <RouterLink to="/recipes/new" class="btn btn-primary">＋ 投稿</RouterLink>
+        <!-- マイ記録（3-3）：ログイン中だけ。パソコン幅は上の帯、スマホ幅は下のメニューの中（帯を詰めない） -->
+        <RouterLink v-if="desktop" to="/me" class="btn">{{ MINE_HEADER_LINK }}</RouterLink>
         <button v-if="desktop" type="button" class="btn" aria-label="アカウントのメニュー" :aria-expanded="menuOpen" @click="menuOpen = !menuOpen">
           {{ user.displayName }} ▾
         </button>
@@ -52,6 +55,7 @@ async function logout() {
       </template>
     </nav>
     <div v-if="menuOpen" class="menu">
+      <RouterLink v-if="user && !desktop" to="/me" class="btn">{{ MINE_HEADER_LINK }}</RouterLink>
       <button v-if="user" type="button" class="btn" @click="logout">ログアウト</button>
       <RouterLink v-else to="/register" class="btn">登録</RouterLink>
     </div>

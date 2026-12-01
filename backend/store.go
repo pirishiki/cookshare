@@ -198,6 +198,64 @@ const (
 	created_at TEXT NOT NULL,
 	PRIMARY KEY (user_id, recipe_id)
 )`
+	// お気に入り（3-4。docs/api-design-stage3.md の 2 節の表・6 節）。作りたい・定番と同じ作り（1 人 1 回を複合の主キーで守る・
+	// 番号を持たない・利用者とレシピが消えたら行も消える）
+	favoritesTable = `CREATE TABLE IF NOT EXISTS favorites (
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (user_id, recipe_id)
+)`
+	// コメント（3-4）。番号は画面の「消す」と読み進めの目印に出るので AUTOINCREMENT（使い回さない。戻しで番号を進める表。12 節）。
+	// 利用者・レシピが消えたら行も消える（9 節）
+	commentsTable = `CREATE TABLE IF NOT EXISTS comments (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	body       TEXT NOT NULL,
+	created_at TEXT NOT NULL
+)`
+	// コメントの番号札。comment_id には外部キーを付けない（消したコメントを同じ番号札で生き返らせないため、行を残す。Cleanup でも消さない）
+	commentKeysTable = `CREATE TABLE IF NOT EXISTS comment_keys (
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	key        TEXT NOT NULL,
+	comment_id INTEGER NOT NULL,
+	PRIMARY KEY (user_id, key)
+)`
+	// フォロー（3-6。docs/api-design-stage3.md の 2 節・7 節）。1 人 1 回を複合の主キーで守る（2 回押し・2 つのタブでも 1 行）。
+	// 自分自身は CHECK で入らない（API を通さず入れても失敗する）。番号（id）は持たない（戻しで番号を進める表に入らない。12 節）。
+	// どちらの人が消えても行が消える（9 節。数はそのつど数えるので、自動で正しくなる）
+	followsTable = `CREATE TABLE IF NOT EXISTS follows (
+	follower_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	followee_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	created_at  TEXT NOT NULL,
+	PRIMARY KEY (follower_id, followee_id),
+	CHECK (follower_id <> followee_id)
+)`
+	// 写真（3-5。docs/photo-design.md の 2 節）。1 つのレシピに 1 枚（recipe_id が一意）。画像のバイトは入れない（置き場に置く）。
+	// 利用者・レシピが消えたら行も消える（ON DELETE CASCADE。置き場の物は、掃除が 24 時間後に消す＝P10）。
+	// 番号（id）は外に出さない（返事は url・縦横だけ）ので AUTOINCREMENT にしない（戻しで番号を進める表に入らない。12 節）
+	photosTable = `CREATE TABLE IF NOT EXISTS photos (
+	id           INTEGER PRIMARY KEY,
+	user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id    INTEGER NOT NULL UNIQUE REFERENCES recipes(id) ON DELETE CASCADE,
+	key          TEXT NOT NULL,
+	bytes        INTEGER NOT NULL,
+	width        INTEGER NOT NULL,
+	height       INTEGER NOT NULL,
+	content_type TEXT NOT NULL,
+	created_at   TEXT NOT NULL
+)`
+	// 写真の道の番号札（docs/photo-design.md の 4 節の 4）。最初の返事の photo を photo_json に持つ。(user_id, key) で 1 行。
+	// recipe_id には外部キーを付けない（idempotency_keys と同じ：レシピを消しても札の行は残る）。期限は idempotencyKeyTTL（Cleanup が消す）
+	photoKeysTable = `CREATE TABLE IF NOT EXISTS photo_keys (
+	key        TEXT NOT NULL,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL,
+	photo_json TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (user_id, key)
+)`
 )
 
 // cookTableSteps は、migrate が作る表と索引（数える問い合わせを、表を全部読まずに答えるための索引つき）
@@ -233,6 +291,26 @@ var cookTableSteps = []string{
 	staplesTable,
 	"CREATE INDEX IF NOT EXISTS staples_recipe_id ON staples (recipe_id)",
 	"CREATE INDEX IF NOT EXISTS staples_user_created ON staples (user_id, created_at, recipe_id)",
+	// 3-5：写真。write_log の索引より前に作る（移行の最後の文が失敗したとき、この 2 表も残らないように）。
+	// photos_user_id は 1 人の枚数（P14）を表を全部読まずに数える索引（recipe_id は UNIQUE の索引で引く。
+	// key は、ランダム 128 ビットで重ならないので UNIQUE にしない。掃除はキーを全部読むので索引は要らない）
+	photosTable,
+	"CREATE INDEX IF NOT EXISTS photos_user_id ON photos (user_id)",
+	photoKeysTable,
+	// 3-4：お気に入り・コメント。write_log の索引より前に作る（途中で失敗したとき、この 3 表も残らないように）。
+	// favorites_recipe_id は、カードごとの数とレシピの削除の CASCADE、favorites_user_created は自分の一覧の並び、
+	// comments_recipe_id は、レシピごとの一覧（番号の順）・1,000 件の数え・CASCADE を、表を全部読まずに引く
+	favoritesTable,
+	"CREATE INDEX IF NOT EXISTS favorites_recipe_id ON favorites (recipe_id)",
+	"CREATE INDEX IF NOT EXISTS favorites_user_created ON favorites (user_id, created_at, recipe_id)",
+	commentsTable,
+	"CREATE INDEX IF NOT EXISTS comments_recipe_id ON comments (recipe_id, id)",
+	commentKeysTable,
+	// 3-6：フォロー。write_log の索引より前に作る（途中で失敗したとき、この表も残らないように）。
+	// follows_followee_created はフォロワーの一覧・数、follows_follower_created はフォロー中の一覧（数は主キーの範囲で数える）
+	followsTable,
+	"CREATE INDEX IF NOT EXISTS follows_followee_created ON follows (followee_id, created_at, follower_id)",
+	"CREATE INDEX IF NOT EXISTS follows_follower_created ON follows (follower_id, created_at, followee_id)",
 	writeLogTable,
 	"CREATE INDEX IF NOT EXISTS write_log_user_kind_created ON write_log (user_id, kind, created_at)",
 }

@@ -11,6 +11,11 @@ data "aws_s3_bucket" "backup" {
   bucket = var.persist_bucket_name
 }
 
+# 写真用 S3 も persist が作る（ここでは名前で探すだけ。作らない・消さない）
+data "aws_s3_bucket" "photos" {
+  bucket = var.persist_photo_bucket_name
+}
+
 locals {
   region     = "ap-southeast-2"
   account_id = data.aws_caller_identity.current.account_id
@@ -25,6 +30,10 @@ locals {
   # 動かす EC2 の札（SSM Parameter Store。値は EC2 の ID。docs/scenarios-restore.md の 9 節）。restore.sh が書き、backup.sh が読む。
   # Terraform は入れ物を作らない（restore が put-parameter --overwrite で作る）。名前は 2 つの script の既定値と同じ
   active_param_name = "/cookshare/active-instance"
+
+  # CloudFront の URL（SSM Parameter Store。秘密ではない）。Terraform が edge.tf で書き、死活の見張りが毎回読む
+  # （docs/scenarios-terraform.md の「CloudFront を通した見張り」。起動の台本に URL を入れると CloudFront と EC2 が互いを待つ輪になる）
+  edge_param_name = "/cookshare/edge-url"
 
   # CloudFront の管理されたポリシー（AWS が用意したもの）。ID を直接書く。4 つとも 2026-11-15 に aws cloudfront get-…-policy で名前を確かめた（security_headers は最初の写しまちがいで apply が失敗した）
   cf_policy = {

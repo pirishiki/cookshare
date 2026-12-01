@@ -1,6 +1,7 @@
 // 偽のサーバー（api-design-minimum.md の道を、メモリ上で再現する）。
 // `fetch` として画面に渡す。呼び出しの記録・止める・失敗させるしくみつき。
 // 画面の実装は見ずに、API 設計書だけから作ってある。
+import { expect } from 'vitest'
 
 export type FakeUser = {
   id: number
@@ -54,9 +55,22 @@ export type FakeRecipe = {
    * 値が undefined の欄は、返事から欠ける（JSON にすると消える）。並びには使わない（並びは childCount の仕込みだけ）
    */
   listRaw?: Record<string, unknown>
+  /**
+   * 詳細の返事の最上段（recipe の外）に、最後に上書きする欄（3-4。favorites・favoritedByMe の形が外れた値の確かめ用）。
+   * 値が undefined の欄は、返事から欠ける（キーなしの確かめ）
+   */
+  detailTopRaw?: Record<string, unknown>
+  /**
+   * 詳細の返事の recipe.author に、最後に上書きする欄（3-6。author.id の形が外れた値の確かめ用。作者の名前をリンクにしないか）。
+   * 値が undefined の欄は、返事から欠ける（キーなしの確かめ）
+   */
+  authorRaw?: Record<string, unknown>
   /** 一覧の 1 件の `kind`（3-2）。仕込まなければ返事に入れない（listRaw で入れてもよい）。どんな値も入れられる（壊れた値の確かめ用） */
   kind?: unknown
+  /** 3-5 の写真。仕込まなければ返事は null。どんな値も入れられる（壊れた値の確かめ用） */
+  photo?: unknown
 }
+export type FakePhoto = { url: string; width: number; height: number }
 export type FakeRequest = {
   method: string
   path: string
@@ -65,6 +79,8 @@ export type FakeRequest = {
   headers: Record<string, string> // 名前は小文字
   body: any // JSON として読めたときだけ
   rawBody: string | undefined
+  /** 画面が FormData を送ったときだけ（写真の PUT） */
+  form?: FormData
   /** 画面が付けた時間切れ用の AbortSignal（なければ undefined）。hangUntilTimeout が使う */
   signal?: AbortSignal
 }
@@ -139,7 +155,11 @@ export type FakeCook = {
   note: string
   tip: string
   createdAt: string
+  /** 3-3 ②-2：リベンジ待ちを外した日時（dismissed_at）。なし・null＝外していない */
+  dismissedAt?: string | null
 }
+/** 3-3 ②-2：リベンジ版の結びつき（revenge_links。失敗の記録 → リベンジ版 V。V が消えても行は残る）。authorId＝V の作者（消えたあとも判定できるよう写しを持つ） */
+export type FakeRevengeLink = { cookId: number; recipeId: number; authorId: number }
 export const COOK_REASON_CODES = ['taste', 'moisture', 'heat', 'other'] as const
 /** 作ってみたの道（偽のサーバー） */
 export const isCookPost = (r: FakeRequest) => r.method === 'POST' && /^\/api\/recipes\/\d+\/cooks$/.test(r.path)
@@ -154,6 +174,105 @@ export const isReceivedGet = (r: FakeRequest) => r.method === 'GET' && r.path ==
 /** 1 回のコツの一覧・届いたことの大きさ（api-design-stage3.md の 8 節の末尾） */
 export const TIPS_PAGE = 20
 export const RECEIVED_MAX = 50
+// 3-3 ②-1：作りたい・定番の道（api-design-stage3.md の 5 節「定番・作りたいの決まり」・8 節の `collection_limit`）
+export type MineKind = 'want' | 'staple'
+export const MINE_KINDS: readonly MineKind[] = ['want', 'staple']
+/** 1 人の持てる数（作りたい 200・定番 200。別々に数える。api-design-stage3.md の 8 節の表） */
+export const MINE_LIMIT = 200
+/** 一覧は 20 件ずつ（api-design-stage3.md の 5 節・8 節の末尾） */
+export const MINE_PAGE = 20
+/** 429 `collection_limit` の `detail`（api-design-stage3.md の 8 節の表と同じ文言。fakeApi-mine.test.ts が設計書と突き合わせる） */
+export const MINE_LIMIT_DETAIL: Record<MineKind, string> = {
+  want: '作りたいに入れられるレシピは 200 件までです。いらないものを外してから、もう一度入れてください',
+  staple: '定番にできるレシピは 200 件までです。いらないものを外してから、もう一度入れてください',
+}
+// 3-4：♡ お気に入り（api-design-stage3.md の 6 節。付ける・外すの判定の順・返事は作りたい・定番と同じ。上限だけ 1,000）。
+// MineKind（作りたい・定番）は、マイ記録のタブと 1 対 1 なので広げない。行の置き場・付け外しは MarkKind で 3 種類を扱う
+export type MarkKind = MineKind | 'favorite'
+/** 1 人の持てるお気に入りの数（api-design-stage3.md の 8 節の表。作りたい・定番とは別々に数える） */
+export const FAVORITE_LIMIT = 1000
+/** お気に入りの 429 `collection_limit` の `detail`（api-design-stage3.md の 8 節の文言の表と同じ。fakeApi-social.test.ts が設計書と突き合わせる） */
+export const FAVORITE_LIMIT_DETAIL = 'お気に入りに入れられるレシピは 1,000 件までです。いらないものを外してから、もう一度入れてください'
+const markLimit = (kind: MarkKind) => (kind === 'favorite' ? FAVORITE_LIMIT : MINE_LIMIT)
+const markLimitDetail = (kind: MarkKind) => (kind === 'favorite' ? FAVORITE_LIMIT_DETAIL : MINE_LIMIT_DETAIL[kind])
+/** PUT／DELETE /api/recipes/{id}/favorite（method を渡すとその方法だけ） */
+export const isFavoriteChange = (method?: 'PUT' | 'DELETE') => (r: FakeRequest) =>
+  (r.method === 'PUT' || r.method === 'DELETE') && (method === undefined || r.method === method) && /^\/api\/recipes\/[^/]+\/favorite$/.test(r.path)
+/** GET /api/me/favorites */
+export const isFavoritesGet = (r: FakeRequest) => r.method === 'GET' && r.path === '/api/me/favorites'
+// 3-6：フォロー（api-design-stage3.md の 7 節・8 節）。文言は本物（backend/follow.go）と同じ。fakeApi-follow.test.ts が設計書と突き合わせる
+/** 1 人がフォローできる人の数（8 節の表） */
+export const FOLLOW_LIMIT = 500
+/** フォローの 429 `collection_limit` の `detail`（8 節の表の文言） */
+export const FOLLOW_LIMIT_DETAIL = 'フォローできるのは 500 人までです。いらないフォローを外してから、もう一度フォローしてください'
+/** 自分自身のフォローの 400 `invalid` の `detail`（7 節の F12。fields なし） */
+export const FOLLOW_SELF_DETAIL = '自分自身はフォローできません'
+/** 人の一覧の 1 ページの件数（7 節） */
+export const FOLLOW_PAGE = 20
+/** PUT／DELETE /api/users/{id}/follow（method を渡すとその方法だけ。id を渡すとその人への分だけ） */
+export const isFollowChange = (method?: 'PUT' | 'DELETE', id?: number) => (r: FakeRequest) =>
+  (r.method === 'PUT' || r.method === 'DELETE') &&
+  (method === undefined || r.method === method) &&
+  (id === undefined ? /^\/api\/users\/[^/]+\/follow$/.test(r.path) : r.path === `/api/users/${id}/follow`)
+/** GET /api/users/{id}（ユーザーを読む。id を渡すとその人だけ） */
+export const isUserGet = (id?: number) => (r: FakeRequest) => r.method === 'GET' && (id === undefined ? /^\/api\/users\/[^/]+$/.test(r.path) : r.path === `/api/users/${id}`)
+/** GET /api/users/{id}/followers・/following（kind・id を渡すとその分だけ。before があるものだけ・ないものだけは hasBefore） */
+export const isPeopleGet = (kind?: 'followers' | 'following', id?: number, hasBefore?: boolean) => (r: FakeRequest) =>
+  r.method === 'GET' &&
+  (id === undefined ? /^\/api\/users\/[^/]+\/(followers|following)$/.test(r.path) : /^\/api\/users\/[^/]+\/(followers|following)$/.test(r.path) && r.path.startsWith(`/api/users/${id}/`)) &&
+  (kind === undefined || r.path.endsWith(`/${kind}`)) &&
+  (hasBefore === undefined || (r.query.before !== undefined) === hasBefore)
+// 3-4：コメント（api-design-stage3.md の 6 節「コメント」・8 節）。文言は本物（backend/social.go）と同じ。fakeApi-comments.test.ts が設計書と突き合わせる
+/** 1 回の一覧の大きさ（20 件） */
+export const COMMENTS_PAGE = 20
+/** 1 つのレシピのコメントの上限（1,000 件） */
+export const COMMENT_LIMIT = 1000
+export const COMMENT_TEXT = {
+  empty: 'コメントを入れてください',
+  shape: 'コメントの形がちがいます',
+  long: 'コメントは500文字以内で入力してください',
+  other: '自分のコメントだけ消せます',
+  gone: 'このレシピか、前のコメントは削除されています',
+  limit: 'このレシピのコメントは 1,000 件までです。いまは新しいコメントを書けません',
+  // 速さの上限（write_rate）の detail。偽のサーバーは数えないので、画面のテストが replyError で返すときに使う
+  rate: '短い間に、たくさんのコメントが書かれました。1 時間に書けるコメントは 30 件までです。しばらくしてから、もう一度書いてください',
+} as const
+/** 番号札が別のレシピの操作で使われていた 409（本物の writeKeyConflict と同じ。どの書き足す道も同じ返事） */
+export const KEY_CONFLICT_DETAIL = 'この番号札は、別のレシピの操作ですでに使われています。もう一度、やり直してください'
+/** POST /api/recipes/{id}/comments */
+export const isCommentPost = (r: FakeRequest) => r.method === 'POST' && /^\/api\/recipes\/[^/]+\/comments$/.test(r.path)
+/** GET /api/recipes/{id}/comments */
+export const isCommentsGet = (r: FakeRequest) => r.method === 'GET' && /^\/api\/recipes\/[^/]+\/comments$/.test(r.path)
+/** DELETE /api/comments/{id} */
+export const isCommentDelete = (r: FakeRequest) => r.method === 'DELETE' && /^\/api\/comments\/[^/]+$/.test(r.path)
+/** PUT／DELETE /api/recipes/{id}/want・/staple（kind を渡すとその種類だけ。method を渡すとその方法だけ） */
+export const isMineChange = (kind?: MineKind, method?: 'PUT' | 'DELETE') => (r: FakeRequest) =>
+  (r.method === 'PUT' || r.method === 'DELETE') &&
+  (method === undefined || r.method === method) &&
+  new RegExp(`^/api/recipes/[^/]+/${kind ?? '(want|staple)'}$`).test(r.path)
+export const isWantPut = isMineChange('want', 'PUT')
+export const isWantDelete = isMineChange('want', 'DELETE')
+export const isStaplePut = isMineChange('staple', 'PUT')
+export const isStapleDelete = isMineChange('staple', 'DELETE')
+/** GET /api/me/wants・/api/me/staples */
+export const isMineGet = (kind: MineKind) => (r: FakeRequest) => r.method === 'GET' && r.path === (kind === 'want' ? '/api/me/wants' : '/api/me/staples')
+// 3-3 ②-2：リベンジ待ち・物語・もう気にしない（api-design-stage3.md の 3 節「物語を読む」・5 節「リベンジ待ちの決まり」）
+/** GET /api/me/revenge-waiting */
+export const isRevengeGet = (r: FakeRequest) => r.method === 'GET' && r.path === '/api/me/revenge-waiting'
+/** GET /api/me/stories */
+export const isStoriesGet = (r: FakeRequest) => r.method === 'GET' && r.path === '/api/me/stories'
+/** PUT／DELETE /api/cooks/{id}/dismiss（method を渡すとその方法だけ。id を渡すとその記録だけ） */
+export const isDismissChange = (method?: 'PUT' | 'DELETE', id?: number) => (r: FakeRequest) =>
+  (r.method === 'PUT' || r.method === 'DELETE') &&
+  (method === undefined || r.method === method) &&
+  (id === undefined ? /^\/api\/cooks\/[^/]+\/dismiss$/.test(r.path) : r.path === `/api/cooks/${id}/dismiss`)
+/** 一覧は 20 件ずつ（リベンジ待ち・物語。api-design-stage3.md の 3 節・5 節） */
+export const REVENGE_PAGE = 20
+/**
+ * もう気にしない・戻すが 429 になったときの detail（テストが決めたもの）。api-design-stage3.md の 5 節は、dismiss を L1・上限で断らないと書く
+ * ＝この道の 429 は、画面の設計書（2.3 節の B 表「429（戻すだけ）」）だけにある。本物の文言は未定（報告の「設計書との食いちがい」）
+ */
+export const DISMISS_429_DETAIL = '書きこみが多すぎます。しばらく待ってから、もう一度お試しください'
 // 使えない字（U+0000・対でないサロゲート）。本物は validate.go の hasBadText
 const BAD_TEXT_RE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
@@ -184,6 +303,10 @@ export function errorResponse(
   if (fields) body.fields = fields
   return json(status, { ...body, ...(extra ?? {}) })
 }
+// 3-5 写真の道（photo-design.md の 3 節）
+export const isPhotoPut = (r: FakeRequest) => r.method === 'PUT' && /^\/api\/recipes\/\d+\/photo$/.test(r.path)
+export const isPhotoDelete = (r: FakeRequest) => r.method === 'DELETE' && /^\/api\/recipes\/\d+\/photo$/.test(r.path)
+
 /** POST /api/recipes（新しいレシピの投稿。アレンジも同じ道） */
 export const isCreateCall = (r: FakeRequest) => r.method === 'POST' && r.path === '/api/recipes'
 /** GET /api/recipes/<id>（レシピの詳細。親の読み込みも同じ道） */
@@ -283,8 +406,10 @@ export type Gate = {
   /** 止めていた先頭の要求を、ふつうに処理して返事を返す */
   release(): void
   releaseAll(): void
-  /** 止めていた先頭の要求に、決めた返事を返す（サーバーの状態は変えない） */
-  respond(status: number, body?: unknown): void
+  /** 止めていた先頭の要求に、決めた返事を返す（サーバーの状態は変えない）。headers は足すヘッダー（429 の Retry-After など） */
+  respond(status: number, body?: unknown, headers?: Record<string, string>): void
+  /** 止めていた先頭の要求に、本文を文字のまま返す（JSON でない・code のない JSON の 4xx などの「読めない返事」を作る） */
+  respondRaw(status: number, text: string, contentType?: string): void
   /** 止めていた先頭の要求を、ふつうに処理し、返事の JSON を fn で差しかえて返す（待たせた返事の中身を、届ける前に差しかえる）。fn が undefined を返せば、そのまま */
   releaseMapped(fn: (body: any) => any): void
   /** 止めていた要求のうち、いちばん最後に来たものを、ふつうに処理して返事を返す（いちばん新しい送り直しの返事を、先に届ける） */
@@ -294,7 +419,14 @@ export type Gate = {
   remove(): void
 }
 
-export function createFakeApi() {
+/** hold で止めた要求が中止されたときの知らせ。既定は、拾われない例外にしてテストの実行を落とす */
+const failOnHeldAbort = (message: string) =>
+  queueMicrotask(() => {
+    throw new Error(message)
+  })
+
+export function createFakeApi(options: { onHeldAbort?: (message: string) => void } = {}) {
+  const onHeldAbort = options.onHeldAbort ?? failOnHeldAbort
   const users: FakeUser[] = []
   const recipes: FakeRecipe[] = []
   const calls: FakeRequest[] = []
@@ -333,10 +465,11 @@ export function createFakeApi() {
       steps: [...r.steps],
       cookingMinutes: r.cookingMinutes,
       servings: r.servings,
-      author: { id: r.authorId, username: a?.username ?? 'unknown', displayName: a?.displayName ?? '不明' },
+      author: { id: r.authorId, username: a?.username ?? 'unknown', displayName: a?.displayName ?? '不明', ...(r.authorRaw ?? {}) },
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
       version: r.version,
+      photo: r.photo ?? null,
     }
     if (!r.arrange) return base // arrange を持たない仕込み＝第 1 段階までの形
     const arrange: ArrangeInfo = {
@@ -364,6 +497,9 @@ export function createFakeApi() {
     childCount: r.childCount ?? 0,
     isArrangement: r.isArrangement ?? false,
     ...('kind' in r ? { kind: r.kind } : {}),
+    photo: r.photo ?? null,
+    // 3-4：そのつど数えたお気に入りの数（api-design-stage3.md の 6 節。一覧に favoritedByMe は付けない）。listRaw で上書きできる（形が外れた値の場面）
+    favorites: favoritesOf(r.id),
     ...(r.listRaw ?? {}),
   })
   const cursorFor = (sort: 'created' | 'updated' | 'arranged', r: FakeRecipe) =>
@@ -562,7 +698,8 @@ export function createFakeApi() {
       updatedAt: now(),
       version: 1,
       ...v.value,
-      ...(typeof pid === 'number' ? { arrange: { parentRecipeId: pid } } : {}),
+      // 3-3 ②-2：revengeOf（正の整数）つきで作ったレシピは、本物のサーバーと同じく arrange.kind が "revenge"（api-design-stage3.md の 3 節。記録・親の一致の確認はしない）
+      ...(typeof pid === 'number' ? { arrange: { parentRecipeId: pid, ...(Number.isSafeInteger(req.body?.revengeOf) && req.body.revengeOf >= 1 ? { kind: 'revenge' } : {}) } } : {}),
     }
     recipes.push(r)
     tick()
@@ -620,7 +757,7 @@ export function createFakeApi() {
         if (v instanceof Response) return v
         viewer = v
       }
-      return json(200, { recipe: detail(r), ...cookExtras(r, viewer) })
+      return json(200, { recipe: detail(r), ...cookExtras(r, viewer), ...mineExtras(r, viewer), ...(r.detailTopRaw ?? {}) })
     }
     if (req.method !== 'PUT'&& req.method !== 'DELETE') return errorResponse(405, 'method_not_allowed', 'この方法は使えません')
     const u = authed(req)
@@ -905,6 +1042,248 @@ export function createFakeApi() {
     return json(200, { items })
   }
 
+  // ---------- 作りたい・定番（3-3 ②-1。api-design-stage3.md の 5 節「定番・作りたいの決まり」・8 節） ----------
+  // 本物の `wants`・`staples` 表（主キー (user_id, recipe_id)・レシピへ ON DELETE CASCADE）に当たる。付けた日時は秒の単位で比べる（同じ秒は番号の大きい順）。
+  type MineRow = { userId: number; recipeId: number; atMs: number }
+  const mineRows: Record<MarkKind, MineRow[]> = { want: [], staple: [], favorite: [] }
+  /** いま生きている行：レシピが残っているもの（レシピを消すと行も消える＝CASCADE。数にも一覧にも入れない） */
+  const liveMine = (kind: MarkKind, userId: number) => mineRows[kind].filter((m) => m.userId === userId && recipes.some((r) => r.id === m.recipeId))
+  const mineSec = (m: MineRow) => Math.floor(m.atMs / 1000)
+  const mineHasRow = (kind: MarkKind, userId: number, recipeId: number) =>
+    liveMine(kind, userId).some((m) => m.recipeId === recipeId)
+  /** そのレシピのお気に入りの数（全員の分。そのつど数える＝保存した数を足し引きしない） */
+  const favoritesOf = (recipeId: number) => mineRows.favorite.filter((m) => m.recipeId === recipeId).length
+  /**
+   * 詳細の返事の最上段に足す欄：favorites（全員の数。ログインなしでも）と、ログイン中だけ myWant・myStaple・favoritedByMe
+   * （真偽。ログインなしはキーを出さない。ほかの人が付けたかは返さない）。r.detailTopRaw の上書きは、このあとに当てる（呼ぶ側）
+   */
+  const mineExtras = (r: FakeRecipe, viewer: FakeUser | null) => ({
+    favorites: favoritesOf(r.id),
+    ...(viewer
+      ? { myWant: mineHasRow('want', viewer.id, r.id), myStaple: mineHasRow('staple', viewer.id, r.id), favoritedByMe: mineHasRow('favorite', viewer.id, r.id) }
+      : {}),
+  })
+
+  /** GET /api/me/wants・/api/me/staples・/api/me/favorites（判定の順：メソッド 405 → 札 401 → 目印 400） */
+  function listMine(req: FakeRequest, kind: MarkKind): Response {
+    if (req.method !== 'GET') return notAllowed('GET')
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const before = new URLSearchParams(req.search).get('before') // 2 つ付いたら最初の値
+    let cut: { sec: number; id: number } | null = null
+    if (before !== null) {
+      const m = /^(\d+)-([1-9]\d*)$/.exec(before)
+      const MAX64 = 2n ** 63n - 1n
+      if (!m || BigInt(m[1]) > MAX64 || BigInt(m[2]) > MAX64) return errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
+      cut = { sec: Number(m[1]), id: Number(m[2]) }
+    }
+    return json(200, mineBodyFor(kind, u.id, cut))
+  }
+  /** 一覧の返事の本文（20 件ずつ。cut があれば、その目印の「あと」から）。listMine と mineBody（テストが「いまの中身」を控えるための道具）が同じ作りを使う */
+  function mineBodyFor(kind: MarkKind, userId: number, cut: { sec: number; id: number } | null) {
+    let rows = liveMine(kind, userId)
+    rows.sort((a, b) => mineSec(b) - mineSec(a) || b.recipeId - a.recipeId) // 付けた日時（秒）の新しい順・同じ秒は番号の大きい順
+    if (cut) rows = rows.filter((m) => mineSec(m) < cut.sec || (mineSec(m) === cut.sec && m.recipeId < cut.id))
+    const page = rows.slice(0, MINE_PAGE)
+    const items = page.map((m) => ({ ...listItem(recipes.find((r) => r.id === m.recipeId)!), addedAt: isoSec(m.atMs) }))
+    const last = page[page.length - 1]
+    return { items, nextBefore: rows.length > MINE_PAGE && last ? `${mineSec(last)}-${last.recipeId}` : null }
+  }
+
+  /**
+   * PUT／DELETE /api/recipes/{id}/want・/staple。判定の順：メソッド 405（Allow: DELETE, PUT。ただし番号として読めない id は 404）→ 札 401 →
+   * 番号の形・存在 404 → 付け外し 204。新しく付けるときだけ、200 件の上限で 429 `collection_limit`（すでに付いていれば 204。外すは常に通る）
+   */
+  function changeMine(req: FakeRequest, kind: MarkKind, rawId: string): Response {
+    const readable = /^[1-9]\d*$/.test(rawId) && BigInt(rawId) <= 2n ** 63n - 1n
+    if (req.method !== 'PUT' && req.method !== 'DELETE') return readable ? notAllowed('DELETE, PUT') : errorResponse(404, 'not_found', MSG.notFound)
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const recipeId = readable ? Number(rawId) : -1
+    if (!readable || !recipes.some((r) => r.id === recipeId)) return errorResponse(404, 'not_found', MSG.notFound)
+    const rows = mineRows[kind]
+    const have = rows.find((m) => m.userId === u.id && m.recipeId === recipeId)
+    if (req.method === 'DELETE') {
+      if (have) rows.splice(rows.indexOf(have), 1)
+      return json(204)
+    }
+    if (have) return json(204) // すでに付いている：上限に当たっていても 204（2 回押し・別のタブで帯が出ない）。日時は変えない
+    if (liveMine(kind, u.id).length >= markLimit(kind)) return errorResponse(429, 'collection_limit', markLimitDetail(kind))
+    rows.push({ userId: u.id, recipeId, atMs: nowMs })
+    return json(204)
+  }
+
+  // ---------- コメント（3-4。api-design-stage3.md の 6 節。判定の順は本物の backend/social.go と同じ） ----------
+  // 本物の `comments`（レシピへ ON DELETE CASCADE）と `comment_keys`（主キー (user_id, key)。掃除しない）に当たる
+  type FakeComment = { id: number; recipeId: number; userId: number; body: string; createdAt: string }
+  const comments: FakeComment[] = []
+  const commentKeys = new Map<string, number>() // `${userId}:${key}` -> commentId
+  let nextCommentId = 1
+  /** いま生きているコメント：レシピが残っているもの（レシピを消すとコメントも消える＝CASCADE） */
+  const liveComments = () => comments.filter((c) => recipes.some((r) => r.id === c.recipeId))
+  const commentJson = (c: FakeComment, viewer: FakeUser | null) => ({
+    id: c.id,
+    author: { id: c.userId, displayName: users.find((u) => u.id === c.userId)?.displayName ?? '不明' },
+    body: c.body,
+    createdAt: c.createdAt,
+    mine: viewer !== null && c.userId === viewer.id,
+  })
+  /** 番号として読めるか（半角数字・1 以上・int64 の中） */
+  const readableId = (raw: string) => /^[1-9]\d*$/.test(raw) && BigInt(raw) <= 2n ** 63n - 1n
+  /** 本文を読む（本物の readCommentBody と同じ順）。null は「JSON のオブジェクトでない」（fields なしの 400） */
+  function commentBodyOf(b: unknown): { text: string } | { msg: string } | null {
+    if (!b || typeof b !== 'object' || Array.isArray(b)) return null
+    if (!('body' in b) || (b as any).body === null) return { msg: COMMENT_TEXT.empty }
+    const raw = (b as any).body
+    if (typeof raw !== 'string') return { msg: COMMENT_TEXT.shape }
+    if (BAD_TEXT_RE.test(raw)) return { msg: MSG.badChars }
+    const t = cleanOrEmpty(raw)
+    if (t === '') return { msg: COMMENT_TEXT.empty }
+    if (cpLen(t) > 500) return { msg: COMMENT_TEXT.long }
+    return { text: t }
+  }
+  /** 済みの番号札の返事（本物の findDoneComment・writeCommentOutcome と同じ）。済んでいなければ null */
+  function doneCommentReply(u: FakeUser, key: string, recipeId: number): Response | null {
+    const id = commentKeys.get(`${u.id}:${key}`)
+    if (id === undefined) return null
+    const c = liveComments().find((x) => x.id === id)
+    if (!c) return errorResponse(404, 'not_found', COMMENT_TEXT.gone) // 消した・レシピごと消えた（生き返らせない）
+    if (c.recipeId !== recipeId) return errorResponse(409, 'conflict', KEY_CONFLICT_DETAIL, { idempotencyKey: '番号札が別のレシピで使われています' })
+    return json(200, commentJson(c, u))
+  }
+  /**
+   * POST /api/recipes/{id}/comments。判定の順：札 401 → 番号札の形 400 → 番号札が済み（200・404・409）→ 本文 400 →
+   * レシピ 404 → 1 つのレシピの数 429 → 保存 201。速さ・満杯は数えない（画面のテストが replyError で返す）。400・404・429 の札は記録しない
+   */
+  function createComment(req: FakeRequest, recipeId: number): Response {
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const rawKey = req.headers['idempotency-key']
+    const key = rawKey === undefined ? '' : rawKey.trim()
+    if (new TextEncoder().encode(key).length > 255) return errorResponse(400, 'invalid', MSG.invalid, { idempotencyKey: '番号札が長すぎます' })
+    if (key) {
+      const done = doneCommentReply(u, key, recipeId)
+      if (done) return done
+    }
+    const bad415 = unsupportedMedia(req)
+    if (bad415) return bad415
+    const body = commentBodyOf(req.body)
+    if (body === null) return errorResponse(400, 'invalid', '送られてきた内容を読み取れませんでした')
+    if ('msg' in body) return errorResponse(400, 'invalid', MSG.invalid, { body: body.msg })
+    if (!recipes.some((r) => r.id === recipeId)) return errorResponse(404, 'not_found', COMMENT_TEXT.gone)
+    if (liveComments().filter((c) => c.recipeId === recipeId).length >= COMMENT_LIMIT) return errorResponse(429, 'collection_limit', COMMENT_TEXT.limit)
+    const c: FakeComment = { id: nextCommentId++, recipeId, userId: u.id, body: body.text, createdAt: isoSec(nowMs) }
+    comments.push(c)
+    if (key) commentKeys.set(`${u.id}:${key}`, c.id)
+    tick()
+    return json(201, commentJson(c, u))
+  }
+  /** GET /api/recipes/{id}/comments。判定の順：札 401（札なしは読める）→ ? の値が読めない 400 → before の形 400 → レシピ 404 */
+  function listComments(req: FakeRequest, recipeId: number): Response {
+    const viewer = optionalViewer(req)
+    if (viewer instanceof Response) return viewer
+    try {
+      decodeURIComponent(req.search)
+    } catch {
+      return errorResponse(400, 'invalid', MSG.invalid) // ? の値が URL として読めない（fields なし）
+    }
+    const before = new URLSearchParams(req.search).get('before')
+    if (before !== null && !readableId(before)) return errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
+    if (!recipes.some((r) => r.id === recipeId)) return errorResponse(404, 'not_found', MSG.notFound)
+    let rows = liveComments().filter((c) => c.recipeId === recipeId)
+    rows.sort((a, b) => b.id - a.id) // 新しい順（番号の大きい順。時計が戻っても入れかわらない）
+    if (before !== null) rows = rows.filter((c) => c.id < Number(before))
+    const page = rows.slice(0, COMMENTS_PAGE)
+    const last = page[page.length - 1]
+    return json(200, { items: page.map((c) => commentJson(c, viewer)), nextBefore: rows.length > COMMENTS_PAGE && last ? last.id : null })
+  }
+  /** DELETE /api/comments/{id}。判定の順：札 401 → コメントがあるか 404 → 自分のものか 403 → 204。上限・満杯では断らない */
+  function deleteComment(req: FakeRequest, id: number): Response {
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const c = liveComments().find((x) => x.id === id)
+    if (!c) return errorResponse(404, 'not_found', MSG.notFound)
+    if (c.userId !== u.id) return errorResponse(403, 'forbidden', COMMENT_TEXT.other)
+    comments.splice(comments.indexOf(c), 1)
+    return json(204)
+  }
+
+  // ---------- リベンジ待ち・物語・もう気にしない（3-3 ②-2。api-design-stage3.md の 3 節「物語を読む」・5 節「リベンジ待ちの決まり」） ----------
+  const revengeLinks: FakeRevengeLink[] = []
+  const isLive = (recipeId: number) => recipes.some((r) => r.id === recipeId)
+  const recipeRef = (c: FakeCook) => ({ id: c.recipeId, title: isLive(c.recipeId) ? recipes.find((r) => r.id === c.recipeId)!.title : c.recipeTitle, deleted: !isLive(c.recipeId) })
+  const failJson = (c: FakeCook) => ({ id: c.id, reasons: [...c.reasons], ...(c.note ? { note: c.note } : {}), createdAt: c.createdAt })
+  /** 物語が成立しているか：リンクの失敗の記録が自分の fail で、V の作者が自分で、自分が V に付けた最初の good がある。成立していれば goodCook を返す */
+  function goodOfLink(l: FakeRevengeLink, userId: number): FakeCook | null {
+    const fail = cooks.find((c) => c.id === l.cookId)
+    if (!fail || fail.userId !== userId || fail.result !== 'fail' || l.authorId !== userId) return null
+    return cooks.filter((c) => c.userId === userId && c.recipeId === l.recipeId && c.result === 'good').sort((a, b) => a.id - b.id)[0] ?? null
+  }
+  const storyFormed = (c: FakeCook) => revengeLinks.some((l) => l.cookId === c.id && goodOfLink(l, c.userId) !== null)
+  /** リベンジ待ち：自分の fail をレシピごとに最新 1 件に絞り、その 1 件が外されておらず、物語が成立していないもの。cook.id の大きい順 */
+  function waitingCooks(userId: number): FakeCook[] {
+    const latest = new Map<number, FakeCook>()
+    for (const c of cooks) if (c.userId === userId && c.result === 'fail' && (latest.get(c.recipeId)?.id ?? 0) < c.id) latest.set(c.recipeId, c)
+    return [...latest.values()].filter((c) => !c.dismissedAt && !storyFormed(c)).sort((a, b) => b.id - a.id)
+  }
+  type Story = { link: FakeRevengeLink; fail: FakeCook; good: FakeCook }
+  /** 物語：V ごとに 1 件。goodCook.id の大きい順 */
+  function storiesOf(userId: number): Story[] {
+    const out: Story[] = []
+    for (const link of revengeLinks) {
+      const good = goodOfLink(link, userId)
+      if (good && !out.some((s) => s.link.recipeId === link.recipeId)) out.push({ link, fail: cooks.find((c) => c.id === link.cookId)!, good })
+    }
+    return out.sort((a, b) => b.good.id - a.good.id)
+  }
+  /** before は半角数字だけで 1 以上（int64 まで）。なければ null、形がちがえば 'bad' */
+  function readBeforeNumber(req: FakeRequest): number | null | 'bad' {
+    const raw = new URLSearchParams(req.search).get('before') // 2 つ付いたら最初の値
+    if (raw === null) return null
+    if (!/^[1-9]\d*$/.test(raw) || BigInt(raw) > 2n ** 63n - 1n) return 'bad'
+    return Number(raw)
+  }
+  const badBefore = () => errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
+  function revengeBodyFor(userId: number, before: number | null) {
+    let rows = waitingCooks(userId)
+    if (before !== null) rows = rows.filter((c) => c.id < before)
+    const page = rows.slice(0, REVENGE_PAGE)
+    const items = page.map((c) => ({ recipe: recipeRef(c), cook: failJson(c), canRevenge: isLive(c.recipeId) }))
+    return { items, nextBefore: rows.length > REVENGE_PAGE && page.length > 0 ? page[page.length - 1].id : null }
+  }
+  function storiesBodyFor(userId: number, before: number | null) {
+    let rows = storiesOf(userId)
+    if (before !== null) rows = rows.filter((s) => s.good.id < before)
+    const page = rows.slice(0, REVENGE_PAGE)
+    const items = page.map((s) => ({
+      recipe: recipeRef(s.fail),
+      failCook: failJson(s.fail),
+      goodCook: { id: s.good.id, recipeId: s.good.recipeId, createdAt: s.good.createdAt },
+      diffRecipeId: isLive(s.link.recipeId) ? s.link.recipeId : null,
+    }))
+    return { items, nextBefore: rows.length > REVENGE_PAGE && page.length > 0 ? page[page.length - 1].good.id : null }
+  }
+  /** GET /api/me/revenge-waiting・/api/me/stories（判定の順：メソッド 405 → 札 401 → 目印 400） */
+  function listCooksOf(req: FakeRequest, which: 'revenge' | 'stories'): Response {
+    if (req.method !== 'GET') return notAllowed('GET')
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const before = readBeforeNumber(req)
+    if (before === 'bad') return badBefore()
+    return json(200, which === 'revenge' ? revengeBodyFor(u.id, before) : storiesBodyFor(u.id, before))
+  }
+  /** PUT／DELETE /api/cooks/{id}/dismiss：札 401 → 番号の形・自分の fail の記録 404（他人・good・ない）→ 204。読めない id は、どのメソッドでも 404 */
+  function changeDismiss(req: FakeRequest, rawId: string): Response {
+    const readable = /^[1-9]\d*$/.test(rawId) && BigInt(rawId) <= 2n ** 63n - 1n
+    if (req.method !== 'PUT' && req.method !== 'DELETE') return readable ? notAllowed('DELETE, PUT') : errorResponse(404, 'not_found', MSG.notFound)
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const c = readable ? cooks.find((x) => x.id === Number(rawId) && x.userId === u.id && x.result === 'fail') : undefined
+    if (!c) return errorResponse(404, 'not_found', MSG.notFound)
+    c.dismissedAt = req.method === 'PUT' ? now() : null
+    return json(204)
+  }
+
   // 差分・家系図：返事の中身はテストが仕込む（計算しない）。レシピがない・仕込みがない（＝親のないレシピ）は 404
   const diffs = new Map<number, unknown>()
   const families = new Map<number, unknown>()
@@ -914,6 +1293,133 @@ export function createFakeApi() {
     const store = kind === 'diff' ? diffs : families
     if (!r || !store.has(id)) return errorResponse(404, 'not_found', MSG.notFound)
     return json(200, { [kind]: store.get(id) })
+  }
+
+  // ---------- 写真（3-5。photo-design.md の 3 節・9 節の P12・10 節の P24） ----------
+  // 形式・縦横・メタ情報の検査は本物のサーバーの担当（backend の photos のテスト）。ここは判定の順と返事の形だけをまねる
+  const photoKeys = new Map<string, { recipeId: number; photo: FakePhoto }>() // `${userId}:${key}`
+  let photoSeq = 0
+  function photoRoute(req: FakeRequest, id: number): Response {
+    const u = authed(req)
+    if (u instanceof Response) return u
+    const r = recipes.find((x) => x.id === id)
+    if (!r) return errorResponse(404, 'not_found', MSG.notFound)
+    if (r.authorId !== u.id) return errorResponse(403, 'forbidden', MSG.forbidden)
+    if (req.method === 'DELETE') {
+      r.photo = null
+      return json(204)
+    }
+    if (req.method !== 'PUT') return errorResponse(405, 'method_not_allowed', 'この方法は使えません')
+    const key = req.headers['idempotency-key'] ?? ''
+    if (key === '') return errorResponse(400, 'invalid', MSG.invalid, { idempotencyKey: '番号札を付けてください' })
+    const done = photoKeys.get(`${u.id}:${key}`)
+    if (done) {
+      if (done.recipeId !== id) return errorResponse(409, 'conflict', '番号札が別のレシピで使われています')
+      return json(200, { photo: { ...done.photo } })
+    }
+    const files = req.form?.getAll('file') ?? []
+    if (files.length !== 1) return errorResponse(400, 'invalid', MSG.invalid, { file: '写真を 1 枚選んでください' })
+    photoSeq++
+    const photo: FakePhoto = { url: `/photos/fake${photoSeq}.jpg`, width: 1600, height: 1200 }
+    const had = !!r.photo
+    r.photo = photo
+    photoKeys.set(`${u.id}:${key}`, { recipeId: id, photo })
+    return json(had ? 200 : 201, { photo: { ...photo } })
+  }
+
+  // ---------- フォロー（3-6。api-design-stage3.md の 7 節。判定の順は本物の backend/follow.go と同じ） ----------
+  // 本物の `follows`（主キー (follower_id, followee_id)・両方の利用者へ ON DELETE CASCADE・自分自身の行は作れない）に当たる。
+  // 数は保存せず、そのつど数える（足し引きしない）。並びの日時は秒の単位で比べる（同じ秒は相手の番号の大きい順）
+  type FollowRow = { followerId: number; followeeId: number; atMs: number }
+  const followRows: FollowRow[] = []
+  /** いま生きている行：両方の利用者が残っているもの（利用者を消すと行も消える＝CASCADE。数にも一覧にも入れない） */
+  const liveFollows = () => followRows.filter((f) => users.some((u) => u.id === f.followerId) && users.some((u) => u.id === f.followeeId))
+  const followersOf = (id: number) => liveFollows().filter((f) => f.followeeId === id).length
+  const followingOf = (id: number) => liveFollows().filter((f) => f.followerId === id).length
+  const followHas = (followerId: number, followeeId: number) => liveFollows().some((f) => f.followerId === followerId && f.followeeId === followeeId)
+  /** ユーザーを読む返事の最上段に、最後に上書きする欄（形が外れた値の確かめ用。値が undefined の欄は返事から欠ける） */
+  const userRaw = new Map<number, Record<string, unknown>>()
+  /** 読む人：札なしは null（読める）・札が付いているのに正しくないときは 401（7 節の F1） */
+  function viewerOrNull(req: FakeRequest): FakeUser | null | Response {
+    if (req.headers['authorization'] === undefined) return null
+    return authed(req)
+  }
+  /** /api/users/{id} の下。判定の順：番号として読めない（404。メソッドによらず）→ メソッド（405）→ 札 → それぞれの道 */
+  function userRoute(req: FakeRequest, rawId: string, sub: string | undefined): Response {
+    if (!readableId(rawId)) return errorResponse(404, 'not_found', MSG.notFound)
+    const id = Number(rawId)
+    if (sub === 'follow') return changeFollow(req, id)
+    if (req.method !== 'GET') return notAllowed('GET')
+    return sub === undefined ? readUser(req, id) : listFollowPeople(req, id, sub as 'followers' | 'following')
+  }
+  /** GET /api/users/{id}：札 401（付いているのに正しくない）→ その人がいない 404 → 200 `{id, displayName, followers, following}` ＋ ログイン中だけ followedByMe */
+  function readUser(req: FakeRequest, id: number): Response {
+    const viewer = viewerOrNull(req)
+    if (viewer instanceof Response) return viewer
+    const u = users.find((x) => x.id === id)
+    if (!u) return errorResponse(404, 'not_found', MSG.notFound)
+    const body: Record<string, unknown> = {
+      id: u.id,
+      displayName: u.displayName,
+      followers: followersOf(id),
+      following: followingOf(id),
+      // 自分自身を見たときは false（自分自身の行は作れない）。ログインなしはキーごと出さない
+      ...(viewer ? { followedByMe: viewer.id !== id && followHas(viewer.id, id) } : {}),
+    }
+    for (const [k, v] of Object.entries(userRaw.get(id) ?? {})) {
+      if (v === undefined) delete body[k]
+      else body[k] = v
+    }
+    return json(200, body)
+  }
+  /**
+   * PUT／DELETE /api/users/{id}/follow。判定の順（7 節）：メソッド 405（Allow: DELETE, PUT）→ 札 401 → 相手がいない 404 →
+   * 自分自身 400（PUT・DELETE のどちらも）→ DELETE は行を消して 204（無くても 204）／PUT はもう付いていれば 204（上限に当たっていても）→
+   * 500 人 429 `collection_limit` → 行を入れて 204。呼ぶ人が札の確認のあとに消える場合（F8）は、偽のサーバーでは作らない（札の確認と保存が同じ瞬間）
+   */
+  function changeFollow(req: FakeRequest, target: number): Response {
+    if (req.method !== 'PUT' && req.method !== 'DELETE') return notAllowed('DELETE, PUT')
+    const u = authed(req)
+    if (u instanceof Response) return u
+    if (!users.some((x) => x.id === target)) return errorResponse(404, 'not_found', MSG.notFound)
+    if (u.id === target) return errorResponse(400, 'invalid', FOLLOW_SELF_DETAIL) // fields なし（F12）
+    const i = followRows.findIndex((f) => f.followerId === u.id && f.followeeId === target)
+    if (req.method === 'DELETE') {
+      if (i >= 0) followRows.splice(i, 1)
+      return json(204)
+    }
+    if (followHas(u.id, target)) return json(204) // すでに付いている：上限に当たっていても 204。日時は変えない
+    if (followingOf(u.id) >= FOLLOW_LIMIT) return errorResponse(429, 'collection_limit', FOLLOW_LIMIT_DETAIL)
+    followRows.push({ followerId: u.id, followeeId: target, atMs: nowMs })
+    return json(204)
+  }
+  /** 人の一覧の本文（20 件ずつ。cut があれば、その目印の「あと」から） */
+  function followPeopleBody(id: number, kind: 'followers' | 'following', cut: { sec: number; id: number } | null) {
+    const sec = (f: FollowRow) => Math.floor(f.atMs / 1000)
+    const mine = kind === 'followers' ? (f: FollowRow) => f.followeeId === id : (f: FollowRow) => f.followerId === id
+    const otherOf = (f: FollowRow) => (kind === 'followers' ? f.followerId : f.followeeId)
+    let rows = liveFollows().filter(mine)
+    rows.sort((a, b) => sec(b) - sec(a) || otherOf(b) - otherOf(a)) // フォローした日時（秒）の新しい順・同じ秒は相手の番号の大きい順
+    if (cut) rows = rows.filter((f) => sec(f) < cut.sec || (sec(f) === cut.sec && otherOf(f) < cut.id))
+    const page = rows.slice(0, FOLLOW_PAGE)
+    const items = page.map((f) => ({ id: otherOf(f), displayName: users.find((x) => x.id === otherOf(f))!.displayName, followedAt: isoSec(f.atMs) }))
+    const last = page[page.length - 1]
+    return { items, nextBefore: rows.length > FOLLOW_PAGE && last ? `${sec(last)}-${otherOf(last)}` : null }
+  }
+  /** GET /api/users/{id}/followers・/following。判定の順（7 節）：札 401 → before の形 400 `fields.before` → その人がいない 404 → 200（`?` の値が URL として読めない 400 は、偽のサーバーでは作らない） */
+  function listFollowPeople(req: FakeRequest, id: number, kind: 'followers' | 'following'): Response {
+    const viewer = viewerOrNull(req)
+    if (viewer instanceof Response) return viewer
+    const before = new URLSearchParams(req.search).get('before') // 2 つ付いたら最初の値
+    let cut: { sec: number; id: number } | null = null
+    if (before !== null) {
+      const m = /^(\d+)-([1-9]\d*)$/.exec(before)
+      const MAX64 = 2n ** 63n - 1n
+      if (!m || BigInt(m[1]) > MAX64 || BigInt(m[2]) > MAX64) return errorResponse(400, 'invalid', MSG.invalid, { before: '続きの位置が正しくありません' })
+      cut = { sec: Number(m[1]), id: Number(m[2]) }
+    }
+    if (!users.some((x) => x.id === id)) return errorResponse(404, 'not_found', MSG.notFound)
+    return json(200, followPeopleBody(id, kind, cut))
   }
 
   async function handle(req: FakeRequest): Promise<Response> {
@@ -935,6 +1441,8 @@ export function createFakeApi() {
     }
     const m = /^\/api\/recipes\/([1-9]\d*)$/.exec(path)
     if (m) return recipeRoute(req, Number(m[1]))
+    const photoPath = /^\/api\/recipes\/([1-9]\d*)\/photo$/.exec(path)
+    if (photoPath) return photoRoute(req, Number(photoPath[1]))
     const cookPost = /^\/api\/recipes\/([1-9]\d*)\/cooks$/.exec(path)
     if (cookPost) return only('POST', () => createCook(req, Number(cookPost[1])))
     const tipPut = /^\/api\/cooks\/([1-9]\d*)\/tip$/.exec(path)
@@ -948,6 +1456,31 @@ export function createFakeApi() {
     const thanksRoute = /^\/api\/tips\/([1-9]\d*)\/thanks$/.exec(path)
     if (thanksRoute) return changeThanks(req, Number(thanksRoute[1]))
     if (path === '/api/me/received') return listReceived(req)
+    if (path === '/api/me/wants') return listMine(req, 'want')
+    if (path === '/api/me/staples') return listMine(req, 'staple')
+    if (path === '/api/me/favorites') return listMine(req, 'favorite')
+    if (path === '/api/me/revenge-waiting') return listCooksOf(req, 'revenge')
+    if (path === '/api/me/stories') return listCooksOf(req, 'stories')
+    const dismissRoute = /^\/api\/cooks\/([^/]+)\/dismiss$/.exec(path)
+    if (dismissRoute) return changeDismiss(req, dismissRoute[1])
+    // コメント（3-4）：番号として読めない id は、メソッドと札によらず 404・ほかのメソッドは 405
+    const commentsPath = /^\/api\/recipes\/([^/]+)\/comments$/.exec(path)
+    if (commentsPath) {
+      if (!readableId(commentsPath[1])) return errorResponse(404, 'not_found', MSG.notFound)
+      if (method === 'POST') return createComment(req, Number(commentsPath[1]))
+      if (method === 'GET') return listComments(req, Number(commentsPath[1]))
+      return notAllowed('GET, POST')
+    }
+    const commentPath = /^\/api\/comments\/([^/]+)$/.exec(path)
+    if (commentPath) {
+      if (!readableId(commentPath[1])) return errorResponse(404, 'not_found', MSG.notFound)
+      return method === 'DELETE' ? deleteComment(req, Number(commentPath[1])) : notAllowed('DELETE')
+    }
+    // フォロー（3-6）：/api/users/{id} と、その下の follow・followers・following。番号として読めない id は、メソッドと札によらず 404
+    const userPath = /^\/api\/users\/([^/]+)(?:\/(follow|followers|following))?$/.exec(path)
+    if (userPath) return userRoute(req, userPath[1], userPath[2])
+    const mineRoute = /^\/api\/recipes\/([^/]+)\/(want|staple|favorite)$/.exec(path)
+    if (mineRoute) return changeMine(req, mineRoute[2] as MarkKind, mineRoute[1])
     const sub = /^\/api\/recipes\/([1-9]\d*)\/(diff|family)$/.exec(path)
     if (sub) return readOnlyRoute(req, Number(sub[1]), sub[2] as 'diff' | 'family')
     return errorResponse(404, 'not_found', MSG.notFound)
@@ -989,6 +1522,7 @@ export function createFakeApi() {
       headers,
       body,
       rawBody,
+      ...(init?.body instanceof FormData ? { form: init.body } : {}),
       signal: init?.signal ?? undefined,
     }
     calls.push(req)
@@ -1018,14 +1552,16 @@ export function createFakeApi() {
     }
   }
 
-  function hold(match: Matcher, opts: { times?: number } = {}): Gate {
+  /** 要求を止める。mayAbort は、止めた要求が中止されてもよいとき（置きかわった古い要求など）だけ真にし、呼ぶ所に理由を書く */
+  function hold(match: Matcher, opts: { times?: number; mayAbort?: boolean } = {}): Gate {
+    const heldIn = expect.getState().currentTestName ?? '（テストの外）' // 知らせに、どのテストの hold かを書く
     type P = { req: FakeRequest; run: () => void; runMapped: (fn: (body: any) => any) => void; respond: (r: Response) => void; fail: () => void }
     const pending: P[] = []
     const ic = intercept(
       match,
       (req, next) =>
         new Promise<Response | undefined>((resolve, reject) => {
-          pending.push({
+          const entry: P = {
             req,
             run: () => next().then(resolve, reject),
             runMapped: (fn) =>
@@ -1035,7 +1571,21 @@ export function createFakeApi() {
               }, reject),
             respond: (r) => resolve(r),
             fail: () => reject(new TypeError('Failed to fetch')),
-          })
+          }
+          pending.push(entry)
+          // hold は中止を受けない（返事は止まったまま）。時間切れの場面をこれで作ると時間切れが起きないので、知らせる
+          req.signal?.addEventListener(
+            'abort',
+            () => {
+              if (opts.mayAbort || !pending.includes(entry)) return // 呼ぶ側が中止を見込んでいる・もう返事を返した
+              // 置いたテストが終わったあとの中止（止めたままの要求が、本物の時計で時間切れになった）は、結果に響かないので知らせない
+              if ((expect.getState().currentTestName ?? '（テストの外）') !== heldIn) return
+              onHeldAbort(
+                `hold で止めた要求（${req.method} ${req.path}）が中止されました。hold は中止を受けないので、画面の時間切れは起きません。時間切れの場面は hangUntilTimeout を使ってください。hold を置いたテスト：${heldIn}`,
+              )
+            },
+            { once: true },
+          )
         }),
       { times: opts.times ?? 1 },
     )
@@ -1050,7 +1600,13 @@ export function createFakeApi() {
       releaseAll: () => {
         while (pending.length) pending.shift()!.run()
       },
-      respond: (status, body) => pending.shift()?.respond(json(status, body)),
+      respond: (status, body, headers) => {
+        const r = json(status, body)
+        for (const [k, v] of Object.entries(headers ?? {})) r.headers.set(k, v)
+        pending.shift()?.respond(r)
+      },
+      respondRaw: (status, text, contentType) =>
+        pending.shift()?.respond(new Response(text, { status, headers: { 'Content-Type': contentType ?? 'application/json; charset=utf-8' } })),
       releaseMapped: (fn) => pending.shift()?.runMapped(fn),
       releaseLast: () => pending.pop()?.run(),
       fail: () => pending.shift()?.fail(),
@@ -1215,6 +1771,7 @@ export function createFakeApi() {
       ...(p.childCount !== undefined ? { childCount: p.childCount } : {}),
       ...(p.isArrangement !== undefined ? { isArrangement: p.isArrangement } : {}),
       ...('kind' in p ? { kind: p.kind } : {}),
+      ...('photo' in p ? { photo: p.photo } : {}),
     }
     recipes.push(r)
     return r
@@ -1393,6 +1950,153 @@ export function createFakeApi() {
     thankedBy: (tipId: number) => [...thanks].filter((k) => k.startsWith(`${tipId}:`)).map((k) => Number(k.split(':')[1])),
     /** いまのコツの番号（記録に付く。なければ null）。記録の c.tip を直接変えても追いつく */
     tipIdOf,
+    // ---- 作りたい・定番（3-3 ②-1）----
+    /** PUT／DELETE /api/recipes/:id/want・/staple の呼び出し（kind を渡すとその種類だけ） */
+    mineCalls: (kind?: MineKind) => calls.filter(isMineChange(kind)),
+    /** GET /api/me/wants・/api/me/staples の呼び出し */
+    mineGets: (kind: MineKind) => calls.filter(isMineGet(kind)),
+    // ---- ♡ お気に入り（3-4）。行の中身は mineHas・mineCount・seedMine などに 'favorite' を渡して読む ----
+    /** PUT／DELETE /api/recipes/:id/favorite の呼び出し */
+    favoriteCalls: (method?: 'PUT' | 'DELETE') => calls.filter(isFavoriteChange(method)),
+    /** GET /api/me/favorites の呼び出し */
+    favoritesGets: () => calls.filter(isFavoritesGet),
+    /** そのレシピのお気に入りの数（全員の分。詳細・一覧の favorites と同じ数え方） */
+    favoritesOf: (recipe: FakeRecipe) => favoritesOf(recipe.id),
+    // ---- コメント（3-4）----
+    /** POST・GET /api/recipes/:id/comments と DELETE /api/comments/:id の呼び出し */
+    commentPosts: () => calls.filter(isCommentPost),
+    commentGets: () => calls.filter(isCommentsGet),
+    commentDeletes: () => calls.filter(isCommentDelete),
+    /** そのレシピのいまのコメントの数・番号（新しい順） */
+    commentCount: (recipe: FakeRecipe) => liveComments().filter((c) => c.recipeId === recipe.id).length,
+    commentIds: (recipe: FakeRecipe) =>
+      liveComments()
+        .filter((c) => c.recipeId === recipe.id)
+        .map((c) => c.id)
+        .sort((a, b) => b - a),
+    /** 前からあったコメントを作る（上限・確認はしない）。番号を返す。呼ぶたびに時計を 1 秒進める */
+    seedComment(recipe: FakeRecipe, user: FakeUser, body: string): number {
+      const c: FakeComment = { id: nextCommentId++, recipeId: recipe.id, userId: user.id, body, createdAt: isoSec(nowMs) }
+      comments.push(c)
+      tick()
+      return c.id
+    },
+    /** 別のタブ（本人）が消した状態を作る */
+    removeCommentBehindTheScenes(id: number) {
+      const i = comments.findIndex((c) => c.id === id)
+      if (i >= 0) comments.splice(i, 1)
+    },
+    /** その人がそのレシピに付けているか（偽のサーバーの中身。画面が「付いたのは 1 行」を確かめるのに使う。レシピが消えていれば偽） */
+    mineHas: (kind: MarkKind, user: FakeUser, recipe: FakeRecipe) => mineHasRow(kind, user.id, recipe.id),
+    /** その人が付けている数（レシピが残っているものだけ。上限の数え方と同じ） */
+    mineCount: (kind: MarkKind, user: FakeUser) => liveMine(kind, user.id).length,
+    /**
+     * いまの時点で、その人の一覧（GET /api/me/wants・/staples）が返す本文（{ items, nextBefore }）。before は前の返事の nextBefore。
+     * 呼び出しの記録には残らない・札は要らない。「成功より古い中身」の返事を、あとで届けるために控えるのに使う（形の合わない before は例外）
+     */
+    mineBody: (kind: MarkKind, user: FakeUser, before?: string) => {
+      const m = before === undefined ? null : /^(\d+)-([1-9]\d*)$/.exec(before)
+      if (before !== undefined && !m) throw new Error(`目印の形がちがう：${before}`)
+      return mineBodyFor(kind, user.id, m ? { sec: Number(m[1]), id: Number(m[2]) } : null)
+    },
+    /**
+     * その人の全件のレシピの番号を、一覧（GET /api/me/wants・/staples）が返す順（付けた日時＝秒の新しい順・同じ秒は番号の大きい順）で返す。
+     * 画面の一覧と「いまのサーバーの正しい並び」を比べるのに使う（呼び出しの記録には残らない・札は要らない）
+     */
+    mineIds: (kind: MarkKind, user: FakeUser) =>
+      liveMine(kind, user.id)
+        .sort((a, b) => mineSec(b) - mineSec(a) || b.recipeId - a.recipeId)
+        .map((m) => m.recipeId),
+    /**
+     * 前から付いていた状態を作る（別のタブ・前の画面の出来事。上限・確認はしない）。付けた日時は atMs（既定はいまの時計）。
+     * 同じ組がすでにあれば何もしない。呼ぶたびに時計を 1 秒進める（続けて仕込んだ行の日時が、秒で別になる）
+     */
+    seedMine(kind: MarkKind, user: FakeUser, recipe: FakeRecipe, p: { atMs?: number } = {}) {
+      if (!mineRows[kind].some((m) => m.userId === user.id && m.recipeId === recipe.id)) {
+        mineRows[kind].push({ userId: user.id, recipeId: recipe.id, atMs: p.atMs ?? nowMs })
+      }
+      tick()
+    },
+    // ---- フォロー（3-6） ----
+    /** PUT／DELETE /api/users/:id/follow の呼び出し */
+    followCalls: (method?: 'PUT' | 'DELETE') => calls.filter(isFollowChange(method)),
+    /** GET /api/users/:id の呼び出し */
+    userGets: (id?: number) => calls.filter(isUserGet(id)),
+    /** GET /api/users/:id/followers・/following の呼び出し */
+    peopleGets: (kind?: 'followers' | 'following') => calls.filter(isPeopleGet(kind)),
+    /** その人をフォローしている人の数・その人がフォローしている人の数（そのつど数える。ユーザーを読む返事の followers・following と同じ数え方） */
+    followersOf: (user: FakeUser) => followersOf(user.id),
+    followingOf: (user: FakeUser) => followingOf(user.id),
+    /** follower が followee をフォローしているか */
+    isFollowing: (follower: FakeUser, followee: FakeUser) => followHas(follower.id, followee.id),
+    /** 前からフォローしていた状態を作る（別のタブ・前の画面の出来事。上限・自分自身の確認はしない）。日時は atMs（既定はいまの時計）。同じ組があれば何もしない。呼ぶたびに時計を 1 秒進める */
+    seedFollow(follower: FakeUser, followee: FakeUser, p: { atMs?: number } = {}) {
+      if (!followRows.some((f) => f.followerId === follower.id && f.followeeId === followee.id)) {
+        followRows.push({ followerId: follower.id, followeeId: followee.id, atMs: p.atMs ?? nowMs })
+      }
+      tick()
+    },
+    /** 別のタブ（本人）が外した状態を作る */
+    removeFollowBehindTheScenes(follower: FakeUser, followee: FakeUser) {
+      const i = followRows.findIndex((f) => f.followerId === follower.id && f.followeeId === followee.id)
+      if (i >= 0) followRows.splice(i, 1)
+    },
+    /** 利用者が消えた状態を作る（その人の行も消える＝CASCADE。その人の札は 401。レシピは残す） */
+    removeUserBehindTheScenes(user: FakeUser) {
+      const i = users.findIndex((u) => u.id === user.id)
+      if (i >= 0) users.splice(i, 1)
+    },
+    /** ユーザーを読む返事の最上段に、最後に上書きする欄（値が undefined の欄は返事から欠ける＝キーなし）。形が外れた値の確かめ用 */
+    setUserRaw(user: FakeUser, raw: Record<string, unknown>) {
+      userRaw.set(user.id, raw)
+    },
+    /** いまの時点の人の一覧の本文（呼び出しの記録に残らない・札は要らない）。before は前の返事の nextBefore */
+    peopleBody: (user: FakeUser, kind: 'followers' | 'following', before?: string | null) => {
+      const m = before ? /^(\d+)-(\d+)$/.exec(before) : null
+      return followPeopleBody(user.id, kind, m ? { sec: Number(m[1]), id: Number(m[2]) } : null)
+    },
+    /** 別のタブ（本人）が外した状態を作る */
+    removeMineBehindTheScenes(kind: MarkKind, user: FakeUser, recipe: FakeRecipe) {
+      const i = mineRows[kind].findIndex((m) => m.userId === user.id && m.recipeId === recipe.id)
+      if (i >= 0) mineRows[kind].splice(i, 1)
+    },
+    // ---- リベンジ待ち・物語・もう気にしない（3-3 ②-2）----
+    /** GET /api/me/revenge-waiting・/api/me/stories の呼び出し */
+    revengeGets: () => calls.filter(isRevengeGet),
+    storiesGets: () => calls.filter(isStoriesGet),
+    /** PUT／DELETE /api/cooks/:id/dismiss の呼び出し（method・id を渡すとその分だけ） */
+    dismissCalls: (method?: 'PUT' | 'DELETE', id?: number) => calls.filter(isDismissChange(method, id)),
+    /** いまの時点の一覧の本文（{ items, nextBefore }）。呼び出しの記録に残らない・札は要らない。「成功より古い中身」を控えるのに使う。before は前の返事の nextBefore（数）か、その文字 */
+    revengeBody: (user: FakeUser, before?: string | number | null) => revengeBodyFor(user.id, before === undefined || before === null ? null : Number(before)),
+    storiesBody: (user: FakeUser, before?: string | number | null) => storiesBodyFor(user.id, before === undefined || before === null ? null : Number(before)),
+    /** 一覧が返す順の番号（リベンジ待ち＝cook.id・物語＝goodCook.id）。画面の「いまのサーバーの正しい並び」と比べる */
+    revengeIds: (user: FakeUser) => waitingCooks(user.id).map((c) => c.id),
+    storyIds: (user: FakeUser) => storiesOf(user.id).map((s) => s.good.id),
+    /** その記録を外しているか（dismissed_at があるか） */
+    isDismissed: (cookId: number) => !!cooks.find((c) => c.id === cookId)?.dismissedAt,
+    /** 別のタブ（本人）が外した・戻した状態を作る */
+    dismissBehindTheScenes(cookId: number, on = true) {
+      const c = cooks.find((x) => x.id === cookId)
+      if (!c) throw new Error(`cook ${cookId} がない`)
+      c.dismissedAt = on ? now() : null
+    },
+    /** 別のタブ（本人）が記録そのものを消した状態を作る（外す・戻すは 404。物語は good を消すと成立しなくなる） */
+    removeCookBehindTheScenes(cookId: number) {
+      const i = cooks.findIndex((x) => x.id === cookId)
+      if (i >= 0) cooks.splice(i, 1)
+    },
+    /** 失敗の記録 → リベンジ版 V の結びつき（V の作者を写しとして持つ） */
+    seedRevengeLink(p: { failCook: FakeCook; version: FakeRecipe }) {
+      revengeLinks.push({ cookId: p.failCook.id, recipeId: p.version.id, authorId: p.version.authorId })
+    },
+    /** 物語を 1 件仕込む：R への自分の失敗 → リベンジ版 V（自分の作）→ V への自分の最初の good */
+    seedStory(p: { user: FakeUser; recipe: FakeRecipe; versionTitle?: string; reasons?: string[]; note?: string }) {
+      const failCook = this.seedCook({ user: p.user, recipe: p.recipe, result: 'fail', reasons: p.reasons ?? ['moisture'], note: p.note })
+      const version = seedRecipe({ author: p.user, title: p.versionTitle ?? `${p.recipe.title}のリベンジ版` })
+      this.seedRevengeLink({ failCook, version })
+      const goodCook = this.seedCook({ user: p.user, recipe: version, result: 'good' })
+      return { failCook, version, goodCook }
+    },
     /** 別のタブ（別の人）がなるほどを付けた・外した状態を作る（番号の確認はしない。コツがあれば足す） */
     thankBehindTheScenes(tipId: number, user: FakeUser, on = true) {
       if (on) thanks.add(`${tipId}:${user.id}`)

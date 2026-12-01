@@ -362,7 +362,7 @@ NFKC は Go の標準ライブラリにない。**`golang.org/x/text/unicode/nor
 | `isArrangement` | 真偽。**アレンジ版か**（`parent_recipe_id` が NULL でなく、**かつ自分の番号でない**行＝真。自分の番号の行＝輪は、2.5 節のとおり元のレシピ扱いで偽）。**親が削除されていても、アレンジ版のまま真**（`parent_recipe_id` に外部キーがなく、親の削除で子の列は変わらない。2.1 節）。元のレシピは偽。`root_recipe_id` が NULL で親だけある行（2.5 節）は、アレンジ版として真 |
 | `kind` | （第 3 段階 3-2 の PR ②で足した。2026-11-22 にユーザーが決定）`"arrange"`・`"revenge"`・`null`。決まりの本体は [api-design-stage3.md](api-design-stage3.md) の 3 節「arrange.kind（詳細）と枝の kind（家系図）」の箇条（ここに書き写さない）。どの並びでも入る |
 
-今ある欄（`id`・`title`・`authorDisplayName`・`ingredientCount`・`createdAt`・`updatedAt`）は変えない。api-design-minimum.md の「一覧の 1 件」の説明と道の表にも、`sort=arranged` と 2 欄を足す。
+今ある欄（`id`・`title`・`authorDisplayName`・`ingredientCount`・`createdAt`・`updatedAt`）は変えない（このあと第 3 段階で足した `photo`・`favorites` は、api-design-minimum.md の「一覧の 1 件」のとおり）。api-design-minimum.md の「一覧の 1 件」の説明と道の表にも、`sort=arranged` と 2 欄を足す。
 
 **呼び出す側への影響**：`sort=created`・`sort=updated` の目印・並び・400 の決まりは変わらない（`childCount`・`isArrangement` が増えるだけ）。移行（8 節）で足す列・表はない（`recipes_parent_id` 索引はすでにある）。
 

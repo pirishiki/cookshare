@@ -196,7 +196,18 @@ done
 # ---------------------------------------------------------------- T2：設計図に秘密を書かない
 echo "== T2 秘密 =="
 absent "T2 アクセスキー（AKIA...）が設計図にない" 'AKIA[0-9A-Z]{16}' "${ALL_SRC[@]}"
-absent "T2 SSM のパラメータ・Secrets Manager を resource で作らない（D5。値が tfstate に入る）" '^(resource|data)[[:space:]]+"(aws_ssm_parameter|aws_secretsmanager_secret[a-z_]*)"' "${ALL_TF[@]}"
+absent "T2 Secrets Manager を resource・data で作らない／SSM のパラメータを data で読まない（D5。値が tfstate に入る）" '^(resource|data)[[:space:]]+"aws_secretsmanager_secret[a-z_]*"|^data[[:space:]]+"aws_ssm_parameter"' "${ALL_TF[@]}"
+# SSM のパラメータを resource で作ってよいのは、秘密でない String の edge_url（CloudFront の URL）だけ（2026-11-29、4-1 の見直しの R2。
+# 値は CloudFront の資源として、もともと tfstate にある。決まりは docs/scenarios-terraform.md の「CloudFront を通した見張り」）
+ssm_others="$(grep -nEH '^resource[[:space:]]+"aws_ssm_parameter"' "${ALL_TF[@]}" 2>/dev/null | grep -vE ':[0-9]+:resource[[:space:]]+"aws_ssm_parameter"[[:space:]]+"edge_url"[[:space:]]*[{]')"
+if [ -n "$ssm_others" ]; then
+  fail "T2 SSM のパラメータを resource で作るのは edge_url だけ（秘密の値は作らない。D5）"
+  printf '%s\n' "$ssm_others" | head -n 5 | indent
+else
+  pass "T2 SSM のパラメータを resource で作るのは edge_url だけ（秘密の値は作らない。D5）"
+fi
+edge_param_block="$(block 'resource "aws_ssm_parameter" "edge_url" {' "${APP_TF[@]}" | grep -v '^[[:space:]]*#')"
+text_has "T2 edge_url は type = \"String\"（秘密を入れる SecureString にしない）" "$edge_param_block" '(^|[[:space:]])type[[:space:]]*=[[:space:]]*"String"'
 absent_i "T2 パスワード・秘密の値を文字で直接書かない（大文字・小文字を問わない）" '(password|secret_access_key|secret_key|jwt_secret)[[:space:]]*=[[:space:]]*"[^"$]+"' "${ALL_TF[@]}"
 absent "T2 JWT_SECRET= のあとに値が直接ある" "JWT_SECRET=['\"]?[A-Za-z0-9+/_=-]{16,}" "${ALL_SRC[@]}"
 absent "T2 乱数で秘密を作る resource（random_password など）がない（値が tfstate に入る）" '^resource[[:space:]]+"random_' "${ALL_TF[@]}"
@@ -256,7 +267,19 @@ text_has "P3 バックアップ用バケットに prevent_destroy = true" "$back
 versioning_block="$(block 'resource "aws_s3_bucket_versioning" "backup" {' "${PERSIST_TF[@]}")"
 text_has "P3 バックアップ用のバージョン管理にも prevent_destroy = true" "$versioning_block" 'prevent_destroy[[:space:]]*=[[:space:]]*true'
 # 削除マーカーを掃除すると、「消された」跡がなくなり、戻しが最初のデプロイと取り違える（PR⑩ レビュー #3）
-absent "P2 削除マーカーの掃除（expired_object_delete_marker）を書かない" 'expired_object_delete_marker' "${PERSIST_TF[@]}"
+backup_lifecycle="$(block 'resource "aws_s3_bucket_lifecycle_configuration" "backup" {' "${PERSIST_TF[@]}" | grep -v '^[[:space:]]*#')"
+text_lacks "P2 バックアップ用で、削除マーカーの掃除（expired_object_delete_marker）を書かない" "$backup_lifecycle" 'expired_object_delete_marker'
+# 写真（3-5）：写真用だけは削除の印を片づける。設定全体で 1 行（バックアップ用に別の形で足されないように、数でも縛る）
+n="$(cat "${PERSIST_TF[@]}" | grep -vE '^[[:space:]]*(#|//)' | grep -cE 'expired_object_delete_marker')"
+if [ "$n" = 1 ]; then pass "P2 削除マーカーの掃除は persist 全体で 1 行（写真用）"; else fail "P2 削除マーカーの掃除が persist に $n 行ある（写真用の 1 行だけ）"; fi
+# 写真用バケット：利用者の写真は作り直せないので destroy を止める（terraform test は lifecycle を見られない）
+photos_block="$(block 'resource "aws_s3_bucket" "photos" {' "${PERSIST_TF[@]}")"
+text_has "PH9 写真用バケットに prevent_destroy = true" "$photos_block" 'prevent_destroy[[:space:]]*=[[:space:]]*true'
+photos_versioning="$(block 'resource "aws_s3_bucket_versioning" "photos" {' "${PERSIST_TF[@]}")"
+text_has "PH9 写真用のバージョン管理にも prevent_destroy = true" "$photos_versioning" 'prevent_destroy[[:space:]]*=[[:space:]]*true'
+# 写真用のポリシーは app 側（1 つのバケットにポリシーは 1 つだけ。2 か所で書くと上書きし合う）
+n="$(cat "${PERSIST_TF[@]}" | grep -cE '^resource[[:space:]]+"aws_s3_bucket_policy"')"
+if [ "$n" = 1 ]; then pass "PH9 persist のバケットポリシーはバックアップ用の 1 つだけ"; else fail "PH9 persist のバケットポリシーが $n 個（写真用のポリシーは infra/app が付ける）"; fi
 present "P5 persist が output \"bucket_name\" を出す" '^output[[:space:]]+"bucket_name"' "${PERSIST_TF[@]}"
 absent "P6 バージョン管理を Suspended・Disabled にする設定がない" 'status[[:space:]]*=[[:space:]]*"(Suspended|Disabled)"' "${PERSIST_TF[@]}"
 absent "P6 毎回ちがう値を出すもの（timestamp・uuid・random_・plantimestamp）がない（persist と app）" '(timestamp|plantimestamp|uuid|uuidv5)\(|random_' "${ALL_TF[@]}"
@@ -297,7 +320,9 @@ text_lacks "E2 aws_instance.app に key_name（キーペア）がない（SSH �
 # 1-5（2026-11-15）で分かった：使われている VPC オリジンは更新できない。EC2 の作り直しで、新しい VPC オリジンを先に作る
 vpco_block="$(block 'resource "aws_cloudfront_vpc_origin" "app" {' "${APP_TF[@]}" | grep -v '^[[:space:]]*#')"  # コメント行は数えない（コメントに書いただけで通らないように）
 text_has "E4b VPC オリジンに create_before_destroy = true（新しいものを先に作り、CloudFront を付けかえてから古いものを消す）" "$vpco_block" 'create_before_destroy[[:space:]]*=[[:space:]]*true'
-text_has "E4b VPC オリジンが EC2 の作り直しで一緒に作り直される（replace_triggered_by に aws_instance.app）" "$vpco_block" 'replace_triggered_by[[:space:]]*=[[:space:]]*\[[^]]*aws_instance[.]app'
+# 資源全体（aws_instance.app）を指すと、EC2 のその場の更新（タグなど）でも作り直し、名前（EC2 の ID 入り）が重なる。
+# ID（作り直したときだけ変わる）を指す（2026-12-01、4-1 のインフラの小さい S2）
+text_has "E4b VPC オリジンが EC2 の作り直しで一緒に作り直される（replace_triggered_by に aws_instance.app.id）" "$vpco_block" 'replace_triggered_by[[:space:]]*=[[:space:]]*\[[^]]*aws_instance[.]app[.]id[]]'
 absent "E2 aws_key_pair の資源がない" '^resource[[:space:]]+"aws_key_pair"' "${APP_TF[@]}"
 
 # ---------------------------------------------------------------- E5〜E7：門番と作る順番
@@ -437,6 +462,27 @@ else
   # 1 周期を 120 秒未満に保つ前提：起動の前の確かめの SSM の取得は 20 秒以下で打ち切る
   present "U4 cookshare-write-env の SSM の取得は 20 秒以下で打ち切る（timeout -k <1 桁> <10〜20>）" '^v=\$\(timeout -k [0-9] (1[0-9]|20) aws ssm get-parameter ' "$ud_file"
   present "U13 見張りの timer（cookshare-health.timer）を書き出している" "cat > /etc/systemd/system/cookshare-health\\.timer <<'UNIT'" "$ud_file"
+  # U15 戻しの印（.restore-done）は、root で動く戻しの unit が作る root の持ち物。文書の直し方で `sudo -u cookshare` を付けて書くと
+  # Permission denied で通らない（2026-12-01、C-F6 の再レビュー 3 回目の必須：写真の掃除の直し方に書いていた）
+  # 2026-12-01、再レビュー 4 回目の小さい S-4：前は docs の直下の .md と `sudo -u cookshare` の形だけを見ていた。
+  # 見る所を docs の下全部・README・本番の script・設計図の雛形に、形を sudo -u・--user・-u=・runuser -u に広げ、「ある」の対（正しい直し方の sudo touch）も見る
+  u15_files=()
+  while IFS= read -r f; do u15_files+=("$f"); done < <(find "$ROOT/docs" -name '*.md' -type f; printf '%s\n' "$ROOT/README.md"; find "$ROOT/scripts" -maxdepth 1 -name '*.sh' -type f; find "$ROOT/infra" -name '*.tftpl' -type f)
+  # わざと：grep の正規表現の中で、文書のコードの囲み「`」を字として探す（展開しない一重の引用符が正しい。2026-12-02、/infra-check でユーザーと決定）
+  # shellcheck disable=SC2016
+  absent "U15 文書・script の命令で、root の戻しの印に cookshare の人で書かない（sudo -u・--user・runuser -u）" \
+    '(sudo[^`]*(-u|--user)[ =]*cookshare|runuser[^`]*-u[ =]*cookshare)[^`]*\.restore-done' "${u15_files[@]}"
+  present "U15 対：写真の掃除の直し方は、root の印を sudo touch で作り直す（docs/photo-design.md）" 'sudo touch /var/lib/cookshare/\.restore-done' "$ROOT"/docs/photo-design.md
+  # U14 外へ出る命令（aws・dnf・curl・CloudWatch エージェントの起動）には、どれも時間切れを付ける（詰まると、起動の準備が終わらず、
+  # 知らせの行も出ない。D3。2026-12-01、4-1 のインフラの小さい S7：エージェントの起動だけ時間切れがなかった）。
+  # 許す形：timeout -k <秒> <秒> で包む・curl は --max-time <秒>。コメントの行は見ない
+  ud_untimed="$(grep -nEH '(^|[^-[:alnum:]_/.])(aws [a-z0-9-]+ [a-z-]+|dnf [a-z]|curl )|amazon-cloudwatch-agent-ctl ' "$ud_file" \
+    | grep -vE ':[0-9]+:[[:space:]]*#' | grep -vE 'timeout -k [0-9]+ [0-9]+ |curl [^|;&]*--max-time [0-9]+' || true)"
+  if [ -z "$ud_untimed" ]; then
+    pass "U14 user_data の外へ出る命令は、どれも時間切れつき（timeout -k・curl --max-time）"
+  else
+    fail "U14 user_data の外へ出る命令に、時間切れのないものがある：$ud_untimed"
+  fi
 fi
 
 # ---------------------------------------------------------------- M4：ロググループは EC2 より先

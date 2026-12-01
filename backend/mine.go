@@ -17,6 +17,7 @@ import (
 //   - PUT・DELETE /api/cooks/{id}/dismiss       「もう気にしない」（dismissed_at を入れる・戻す）
 //   - GET /api/me/staples・/api/me/wants        自分の定番・作りたい
 //   - PUT・DELETE /api/recipes/{id}/staple・want  付ける・外す
+// 3-4 のお気に入り（favorite。GET /api/me/favorites・PUT・DELETE /api/recipes/{id}/favorite）も、この同じ部品を使う（markFavorite）
 // 付ける・外す・dismiss は、満杯（L1）・速さの上限で断らない（行は 1 人 200 件までの上限の中でしか増えない。8 節）。write_log にも足さない。
 
 // maxMarksPerUser は、1 人が持てる定番・作りたいの数（8 節の表。定番と作りたいは別々に数える）。
@@ -31,18 +32,21 @@ const (
 	textStapleLimit = "定番にできるレシピは 200 件までです。いらないものを外してから、もう一度入れてください"
 )
 
-// markKind は、定番と作りたいの違い。決まりは同じなので、同じ関数に流す
+// markKind は、定番・作りたい・お気に入りの違い。決まりは同じなので、同じ関数に流す
 type markKind struct {
 	table string // 表の名前。一覧の道（/api/me/<table>）の名前でもある
 	op    string // runBeforeTxHook の名前（PUT の、数えて入れるトランザクションの前で呼ぶ）。道の末尾（/staple・/want）でもある
 	route string // アクセスログの道の名前
 	text  string // 上限に当たったときの detail
 	what  string // ログの文
+	max   *int   // 1 人が持てる数（テストが差しかえられるよう、変数を指す）
 }
 
 var (
-	markStaple = &markKind{table: "staples", op: "staple", route: "/api/recipes/{id}/staple", text: textStapleLimit, what: "定番"}
-	markWant   = &markKind{table: "wants", op: "want", route: "/api/recipes/{id}/want", text: textWantLimit, what: "作りたい"}
+	markStaple = &markKind{table: "staples", op: "staple", route: "/api/recipes/{id}/staple", text: textStapleLimit, what: "定番", max: &maxMarksPerUser}
+	markWant   = &markKind{table: "wants", op: "want", route: "/api/recipes/{id}/want", text: textWantLimit, what: "作りたい", max: &maxMarksPerUser}
+	// お気に入り（3-4）。付ける・外す・一覧の決まりは定番・作りたいと同じで、上限の数と文言だけがちがう（6 節・8 節）
+	markFavorite = &markKind{table: "favorites", op: "favorite", route: "/api/recipes/{id}/favorite", text: textFavoriteLimit, what: "お気に入り", max: &maxFavoritesPerUser}
 )
 
 // recipeMarkRoute は、/api/recipes/{id}/staple・/api/recipes/{id}/want の道か調べる。この形でなければ ok=false。
@@ -52,7 +56,7 @@ func recipeMarkRoute(path string) (k *markKind, id int64, ok bool) {
 	if !found {
 		return nil, 0, false
 	}
-	for _, c := range []*markKind{markStaple, markWant} {
+	for _, c := range []*markKind{markStaple, markWant, markFavorite} {
 		idPart, hit := strings.CutSuffix(rest, "/"+c.op)
 		if !hit {
 			continue
@@ -149,6 +153,9 @@ func (a *App) addMark(k *markKind, userID, recipeID int64) (markOutcome, error) 
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 札の確認のあとに消えた人は 401（F8。確かめないと外部キーの失敗で 500）
+		return 0, err
+	}
 
 	var one int
 	err = tx.QueryRow("SELECT 1 FROM recipes WHERE id = ?", recipeID).Scan(&one)
@@ -170,7 +177,7 @@ func (a *App) addMark(k *markKind, userID, recipeID int64) (markOutcome, error) 
 	if err := tx.QueryRow("SELECT COUNT(*) FROM "+k.table+" WHERE user_id = ?", userID).Scan(&n); err != nil {
 		return 0, err
 	}
-	if n >= maxMarksPerUser {
+	if n >= *k.max {
 		return markLimit, nil
 	}
 	if _, err := tx.Exec("INSERT INTO "+k.table+" (user_id, recipe_id, created_at) VALUES (?, ?, ?)",
@@ -203,11 +210,15 @@ func (a *App) deleteMark(w http.ResponseWriter, r *http.Request, k *markKind, re
 
 // removeMark は、レシピがあるかを確かめて、自分の行を消す（付いていなければ何もしない。上限・満杯では断らない）
 func (a *App) removeMark(k *markKind, userID, recipeID int64) (markOutcome, error) {
+	a.runBeforeTxHook(k.op + "-delete") // テスト用の差しこみ口（本番では何もしない）
 	tx, err := a.store.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 消えた人の行は一緒に消えていて黙った 204 になるので、先に 401（F8・G14）
+		return 0, err
+	}
 	var one int
 	err = tx.QueryRow("SELECT 1 FROM recipes WHERE id = ?", recipeID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -267,26 +278,9 @@ func (a *App) listMarked(w http.ResponseWriter, r *http.Request, k *markKind) {
 		}
 		hasBefore, beforeTS, beforeID = 1, formatTS(time.Unix(sec, 0)), id
 	}
-	rows, err := a.store.db.Query(fmt.Sprintf(markedListQuery, k.table), user.ID, hasBefore, beforeTS, beforeID, pageSize+1)
+	items, err := a.readMarked(k, user.ID, hasBefore, beforeTS, beforeID)
 	if err != nil {
 		serverError(w, k.what+"の一覧の読み出しに失敗", err)
-		return
-	}
-	defer rows.Close()
-	items := []markedItemJSON{} // 空でも null にせず []
-	for rows.Next() {
-		var it markedItemJSON
-		var revenge bool
-		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
-			&it.ChildCount, &it.IsArrangement, &revenge, &it.AddedAt); err != nil {
-			serverError(w, k.what+"の一覧の行の読み出しに失敗", err)
-			return
-		}
-		it.Kind = arrangeKind(it.IsArrangement, revenge)
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
-		serverError(w, k.what+"の一覧の途中でエラー", err)
 		return
 	}
 	// 21 件目があれば続きがある。目印は、最後の行の「<付けた秒>-<レシピ番号>」
@@ -348,11 +342,15 @@ func (a *App) handleDismissRoute(w http.ResponseWriter, r *http.Request, id int6
 // （確認のあと書くまでの間に記録が消されても、先に消えていれば 404）。他人の記録・good の記録・ない記録・消した記録は found=false
 // （他人の記録があるかを教えない）。すでにその状態なら何も書かない（2 回目の PUT で日時を書きかえない）
 func (a *App) setDismissed(userID, cookID int64, put bool) (found bool, err error) {
+	a.runBeforeTxHook("dismiss") // テスト用の差しこみ口（本番では何もしない）
 	tx, err := a.store.db.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 消えた人の記録は一緒に消えていて 404 に見えるので、先に 401（F8・G14）
+		return false, err
+	}
 	var owner int64
 	var result string
 	err = tx.QueryRow("SELECT user_id, result FROM cooks WHERE id = ?", cookID).Scan(&owner, &result)
@@ -529,15 +527,7 @@ func (a *App) listRevengeWaiting(w http.ResponseWriter, r *http.Request) {
 		}
 		before = id
 	}
-	// 窓の数・歩く形・全部集計する形は、同じ時点の DB を見る（1 つの読み取りのトランザクション。途中で別の人が書いても、1 ページの中でずれない）。
-	// 接続は 1 本なので、tx の中の問い合わせは、前の rows を閉じてから次を流す（readWaiting が閉じる）
-	tx, err := a.store.db.Begin()
-	if err != nil {
-		serverError(w, "リベンジ待ちの読み出しに失敗", err)
-		return
-	}
-	defer tx.Rollback() //nolint:errcheck // 読み取りだけ。Rollback の失敗は結果に影響しない
-	items, err := readWaitingPage(tx, user.ID, before, pageSize+1)
+	items, err := a.readWaitingSnapshot(user.ID, before, pageSize+1)
 	if err != nil {
 		serverError(w, "リベンジ待ちの読み出しに失敗", err)
 		return
@@ -548,4 +538,40 @@ func (a *App) listRevengeWaiting(w http.ResponseWriter, r *http.Request) {
 		next = items[len(items)-1].Cook.ID
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextBefore": next})
+}
+
+// readWaitingSnapshot は、窓の数・歩く形・全部集計する形が同じ時点の DB を見るように、1 つの読み取りのトランザクションで読む
+// （途中で別の人が書いても、1 ページの中でずれない）。接続は 1 本なので、tx の中の問い合わせは、前の rows を閉じてから次を流す
+// （readWaiting が閉じる）。この関数を抜けた時点で接続は返っている（接続を持ったまま返事を書かない）
+func (a *App) readWaitingSnapshot(userID, before int64, limit int) ([]waitingJSON, error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck // 読み取りだけ。Rollback の失敗は結果に影響しない
+	return readWaitingPage(tx, userID, before, limit)
+}
+
+// readMarked は、定番・作りたい・お気に入りの 1 ページ（21 件まで）を読む。この関数を抜けた時点で接続は返っている
+// （接続を持ったまま返事を書かない）
+func (a *App) readMarked(k *markKind, userID int64, hasBefore int, beforeTS string, beforeID int64) ([]markedItemJSON, error) {
+	rows, err := a.store.db.Query(fmt.Sprintf(markedListQuery, k.table), userID, hasBefore, beforeTS, beforeID, pageSize+1)
+	if err != nil {
+		return nil, stageErr("一覧の問い合わせ", err)
+	}
+	defer rows.Close()
+	items := []markedItemJSON{} // 空でも null にせず []
+	for rows.Next() {
+		var it markedItemJSON
+		var revenge bool
+		var ph listPhoto
+		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
+			&it.ChildCount, &it.IsArrangement, &revenge, &it.Favorites, &ph.key, &ph.w, &ph.h, &it.AddedAt); err != nil {
+			return nil, fmt.Errorf("行の読み出し：%w", err)
+		}
+		it.Photo = ph.json() // 一覧のカードと同じ欄（MR18。3-5 の写真も）
+		it.Kind = arrangeKind(it.IsArrangement, revenge)
+		items = append(items, it)
+	}
+	return items, stageErr("途中でエラー", rows.Err())
 }

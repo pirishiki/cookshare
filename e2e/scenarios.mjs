@@ -19,7 +19,7 @@ const contrastFn = `(sel) => {
 }`
 
 // ページ内の文字を全部調べ、コントラスト 4.5 未満のものを（最大 6 件）返す
-const lowContrast = (page) => page.evaluate(() => {
+export const lowContrast = (page) => page.evaluate(() => {
   const parse = (c) => { const m = c.match(/[\d.]+/g).map(Number); return { r: m[0], g: m[1], b: m[2], a: m[3] ?? 1 } }
   const lum = ({ r, g, b }) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b) }
   const bgOf = (el) => { let n = el; while (n) { const c = parse(getComputedStyle(n).backgroundColor); if (c.a > 0.5) return c; n = n.parentElement } return { r: 255, g: 255, b: 255 } }
@@ -39,8 +39,8 @@ const lowContrast = (page) => page.evaluate(() => {
   }
   return bad.slice(0, 6)
 })
-const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)
-const boxes = (page) => page.evaluate(() => [...document.querySelectorAll('button, a.btn, input, textarea, summary')].filter((e) => e.offsetParent !== null).map((e) => {
+export const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)
+export const boxes = (page) => page.evaluate(() => [...document.querySelectorAll('button, a.btn, input, textarea, summary')].filter((e) => e.offsetParent !== null).map((e) => {
   const r = e.getBoundingClientRect(); const cs = getComputedStyle(e)
   return { tag: e.tagName, text: (e.innerText || e.getAttribute('aria-label') || e.id || '').slice(0, 24), h: Math.round(r.height), w: Math.round(r.width), fs: parseFloat(cs.fontSize) }
 }))
@@ -52,7 +52,23 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
   const key = () => 'k-' + Math.random().toString(36).slice(2) + Date.now()
   const shot = (page, name) => page.screenshot({ path: path.join(OUT, name + '.png'), fullPage: true })
 
+  // 登録した人の、いまの札（札 → 人）。サーバーはログインの札を 1 人 10 本までにし、消えたログインの札は 401 にする（4-1 の B-F5a・B-F5c。
+  // 決まりの本体は api-design-limits.md）。この通しは画面でのログインを何度もするので、最初に API で取った札が途中で消える。
+  // その札の 401 だけは、同じ人で API のログインをし直して、1 回だけ送り直す（2026-11-30。E5・SC93 の準備が 401 になっていた）。
+  // 登録していない札・ログインし直しても 401 のときは、そのまま返す（札切れを確かめる場面を隠さない）
+  const people = new Map()
   async function api(method, p, body, token, extra = {}) {
+    const r = await rawApi(method, p, body, token, extra)
+    const u = token ? people.get(token) : undefined
+    if (r.status !== 401 || !u) return r
+    const l = await rawApi('POST', '/api/auth/login', { email: u.email, password: PASS })
+    if (l.status >= 300 || typeof l.json?.accessToken !== 'string') return r
+    people.delete(token)
+    u.token = l.json.accessToken
+    people.set(u.token, u)
+    return rawApi(method, p, body, u.token, extra)
+  }
+  async function rawApi(method, p, body, token, extra = {}) {
     const res = await fetch(API + p, {
       method,
       headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}), ...extra },
@@ -68,7 +84,9 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
     if (r.status >= 300) throw new Error('register ' + r.status + ' ' + JSON.stringify(r.json))
     const l = await api('POST', '/api/auth/login', { email, password: PASS })
     if (l.status >= 300) throw new Error('login ' + l.status + ' ' + JSON.stringify(l.json))
-    return { email, token: l.json.accessToken, id: l.json.user?.id }
+    const u = { email, token: l.json.accessToken, id: l.json.user?.id }
+    people.set(u.token, u)
+    return u
   }
   async function createRecipe(token, title, extra = {}) {
     const r = await api('POST', '/api/recipes', {
@@ -785,6 +803,184 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
               await shot(page, `s12-sc93-revenge-family-${tag}`)
             } catch (e) { log(`${T} SC93 文字 ${scale} リベンジの印 実行`, false, String(e).slice(0, 300)) }
             await ctx.close()
+          }
+        }
+      }
+      // ---- SC123（3-4。docs/screen-design-stage3.md 6 節の SC123）：♡・お気に入り一覧・一覧のカードの数・コメントの欄を、暗い色・360px・文字 100%／150%／200% で。
+      //      横スクロールなし・コントラスト 4.5 以上・ボタン 44px 以上・入力欄の文字 16px 以上・押した ♡ が色以外（✓ の字・太字）でも分かる・
+      //      長い英数字 200 字のコメントが折り返される（横にはみ出さない）・削除の確認の箱も同じ
+      {
+        const socialTarget = await createRecipe(owner.token, `筑前煮コメント${rand}`)
+        const commenter = await register('commenter')
+        const post = (token, body, n) => api('POST', `/api/recipes/${socialTarget.id}/comments`, { body }, token, { 'Idempotency-Key': `e2e-sc123-${rand}-${n}` })
+        const c1 = await post(commenter.token, 'c'.repeat(200), 'long') // コメントの上限は 500 字。200 字の長い英数字で折り返しを見る
+        const c2 = await post(maker.token, '弱火で煮ると、味がしみました', 'mine')
+        const fav = await api('PUT', `/api/recipes/${socialTarget.id}/favorite`, null, maker.token)
+        if (c1.status !== 201 || c2.status !== 201 || fav.status !== 204) throw new Error(`SC123 の準備（コメント・お気に入り）: ${c1.status} ${c2.status} ${fav.status}`)
+        for (const scale of ['100%', '150%', '200%']) {
+          const tag = scale.replace('%', '')
+          const big = async (page) => { if (scale !== '100%') await page.addStyleTag({ content: `html{font-size:${scale} !important}` }) }
+          // 詳細（maker から見る：押した ♡・書く欄・自分のコメントの「削除」・長い英数字のコメント）
+          {
+            const { ctx, page } = await newCtx(SCHEME)
+            try {
+              await loginUi(page, maker.email)
+              await page.goto(`${WEB}/recipes/${socialTarget.id}`)
+              await page.locator('[data-testid^="comment-delete-"]').first().waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC123 文字 ${scale} 詳細の ♡ とコメントの欄（長い英数字 200 字のコメントつき）`)
+              const favPressed = await page.evaluate(() => [...document.querySelectorAll('button[aria-pressed="true"]')].filter((b) => b.textContent.includes('お気に入り')).map((b) => {
+                const before = getComputedStyle(b, '::before').content
+                return before.includes('✓') && Number(getComputedStyle(b).fontWeight) >= 600
+              }))
+              log(`${T} SC123 文字 ${scale}：押した ♡ は ✓ の字と太字でも分かる（色だけに頼らない）`, favPressed.length === 1 && favPressed.every(Boolean), JSON.stringify(favPressed))
+              const wrapped = await page.evaluate(() => {
+                const el = [...document.querySelectorAll('[data-testid^="comment-body-"]')].find((e) => e.textContent.includes('cccc'))
+                return !!el && el.scrollWidth <= el.clientWidth + 1 && getComputedStyle(el).overflowWrap === 'anywhere'
+              })
+              log(`${T} SC123 文字 ${scale}：長い英数字 200 字のコメントが、枠の中で折り返される`, wrapped)
+              await shot(page, `s13-sc123-comments-${tag}`)
+              // 削除の確認の箱（行の中）も、はみ出さず・44px・読める
+              await page.locator('[data-testid^="comment-delete-"]').first().click()
+              await page.locator('[data-testid^="comment-confirm-yes-"]').first().waitFor({ timeout: 8000 })
+              await measure(page, `SC123 文字 ${scale} コメントの削除の確認`)
+              await shot(page, `s13-sc123-confirm-${tag}`)
+              await page.locator('[data-testid^="comment-confirm-no-"]').first().click()
+            } catch (e) { log(`${T} SC123 文字 ${scale} 詳細の ♡ とコメント 実行`, false, String(e).slice(0, 300)) }
+            await ctx.close()
+          }
+          // お気に入りの一覧（/me/favorites）と、一覧のカードの「♡ {n}」
+          {
+            const { ctx, page } = await newCtx(SCHEME)
+            try {
+              await loginUi(page, maker.email)
+              await page.goto(`${WEB}/me/favorites`)
+              await page.locator('[data-testid^="mine-row-favorites-"]').first().waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC123 文字 ${scale} お気に入りの一覧`)
+              await shot(page, `s13-sc123-favorites-${tag}`)
+              // マイ記録の上のリンク「お気に入りしたレシピ」（2026-11-28 の R4：/me を測っていなかった）
+              await page.goto(`${WEB}/me`)
+              await page.locator('.mine-favorites-link a').first().waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC123 文字 ${scale} マイ記録の上のリンク「お気に入りしたレシピ」`)
+              await shot(page, `s13-sc123-me-${tag}`)
+              await page.goto(`${WEB}/`)
+              await page.locator('.card-favorites').first().waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC123 文字 ${scale} 一覧のカードの ♡ の数`)
+              await shot(page, `s13-sc123-cards-${tag}`)
+            } catch (e) { log(`${T} SC123 文字 ${scale} お気に入りの一覧・カード 実行`, false, String(e).slice(0, 300)) }
+            await ctx.close()
+          }
+          // ログインなしの詳細：書く欄の代わりのリンク「ログインするとコメントできます」
+          {
+            const { ctx, page } = await newCtx(SCHEME)
+            try {
+              await page.goto(`${WEB}/recipes/${socialTarget.id}`)
+              await page.locator('[data-testid="comment-login"]').waitFor({ timeout: 8000 })
+              await big(page)
+              await measure(page, `SC123 文字 ${scale} ログインなしのコメントの欄`)
+              await shot(page, `s13-sc123-anon-${tag}`)
+            } catch (e) { log(`${T} SC123 文字 ${scale} ログインなしのコメント 実行`, false, String(e).slice(0, 300)) }
+            await ctx.close()
+          }
+        }
+      }
+      // ---- SC127（3-6。docs/screen-design-stage3.md 6 節の SC127）：ユーザーの画面（押したフォロー・自分自身の画面・帯・確認中・数の一言・見つかりません）・
+      //      人の一覧（続きの失敗をふくむ）を（作者の名前のリンクは、詳細・コメントの画面を測る SC123 などの中で測られる）、
+      //      暗い色・360px・文字 100%／150%／200% で。横スクロールなし・コントラスト 4.5 以上・ボタンとリンク 44px 以上・
+      //      押したフォローが色以外（「✓ フォロー中」の字・太字）でも分かり、✓ が 2 つにならない
+      {
+        const followed = await register('followed')
+        const fans = [maker, owner]
+        for (const f of fans) {
+          const r = await api('PUT', `/api/users/${followed.id}/follow`, null, f.token)
+          if (r.status !== 204) throw new Error(`SC127 の準備（フォロー）: ${r.status}`)
+        }
+        for (const scale of ['100%', '150%', '200%']) {
+          const tag = scale.replace('%', '')
+          const big = async (page) => { if (scale !== '100%') await page.addStyleTag({ content: `html{font-size:${scale} !important}` }) }
+          const { ctx, page } = await newCtx(SCHEME)
+          try {
+            await loginUi(page, maker.email)
+            // 他人の画面（押したフォロー）
+            await page.goto(`${WEB}/users/${followed.id}`)
+            await page.locator('button[aria-label="フォロー"]').waitFor({ timeout: 8000 })
+            await big(page)
+            await measure(page, `SC127 文字 ${scale} ユーザーの画面（押したフォロー）`)
+            const mark = await page.evaluate(() => {
+              const b = document.querySelector('button[aria-label="フォロー"]')
+              if (!b || b.getAttribute('aria-pressed') !== 'true') return 'not-pressed'
+              const before = getComputedStyle(b, '::before').content
+              const checks = (b.textContent.match(/✓/g) ?? []).length + (before.includes('✓') ? 1 : 0)
+              return b.textContent.includes('✓ フォロー中') && checks === 1 && Number(getComputedStyle(b).fontWeight) >= 600 ? 'ok' : `checks=${checks} text=${b.textContent.trim()}`
+            })
+            log(`${T} SC127 文字 ${scale}：押したフォローは「✓ フォロー中」の字と太字でも分かる（✓ は 1 つ）`, mark === 'ok', mark)
+            await shot(page, `s14-sc127-user-${tag}`)
+            // 人の一覧（フォロワー）
+            await page.goto(`${WEB}/users/${followed.id}/followers`)
+            await page.locator('.people-list a').first().waitFor({ timeout: 8000 })
+            await big(page)
+            await measure(page, `SC127 文字 ${scale} フォロワーの一覧`)
+            await shot(page, `s14-sc127-followers-${tag}`)
+            // 自分自身の画面（フォローのボタンなし・お気に入りしたレシピのリンク）
+            await page.goto(`${WEB}/users/${maker.id}`)
+            await page.locator('.mine-favorites-link a').waitFor({ timeout: 8000 })
+            await big(page)
+            await measure(page, `SC127 文字 ${scale} 自分自身のユーザーの画面`)
+            log(`${T} SC127 文字 ${scale}：自分自身の画面にフォローのボタンはない`, (await page.locator('button[aria-label="フォロー"]').count()) === 0)
+            await shot(page, `s14-sc127-self-${tag}`)
+          } catch (e) { log(`${T} SC127 文字 ${scale} ユーザーの画面・人の一覧 実行`, false, String(e).slice(0, 300)) }
+          await ctx.close()
+          // 一言・帯・画面の置きかえの場面（2026-11-29、最初のレビューの R5：暗い色の全場面）。サーバーの動きは Go のテストで確かめ済みなので、
+          // 返事を差しかえて（page.route）見た目だけを測る。「確認中」は、同じ画面のまま別の人になる道（製品にない道）でしか出ないので測らない
+          const scenes = [
+            { name: '429 の帯', put: { status: 429, body: { code: 'collection_limit', detail: 'フォローできるのは 500 人までです。いらないフォローを外してから、もう一度フォローしてください' } }, wait: '[role="alert"]' },
+            { name: '結果が分からない帯', put: 'abort', wait: '[role="alert"]' },
+            { name: '数を更新できませんでした', reread: 'abort', wait: '.mine-count-note' },
+            { name: 'このユーザーは見つかりません', put: { status: 404, body: { code: 'not_found', detail: '見つかりません' } }, wait: 'p[tabindex="-1"]' },
+          ]
+          for (const sc of scenes) {
+            const { ctx: c2, page: p2 } = await newCtx(SCHEME)
+            try {
+              await loginUi(p2, owner.email)
+              // 相手は、上で作った followed を使い回す（新しく登録すると、登録の速さの上限〔全体で 1 時間 20 人〕に当たる。2026-11-29 の e2e で 429 になった）。
+              // 押すと PUT か DELETE になるが、返事は page.route で差しかえる（「数を更新できませんでした」の場面だけ本物の 204 のあと、読み直しを通信切れにする）
+              const target = followed
+              await p2.goto(`${WEB}/users/${target.id}`)
+              await p2.locator('button[aria-label="フォロー"]').waitFor({ timeout: 8000 })
+              if (sc.put) {
+                await p2.route(`**/api/users/${target.id}/follow`, (route) =>
+                  sc.put === 'abort' ? route.abort() : route.fulfill({ status: sc.put.status, contentType: 'application/json', body: JSON.stringify(sc.put.body) }))
+              }
+              if (sc.reread) await p2.route(`**/api/users/${target.id}`, (route) => (route.request().method() === 'GET' ? route.abort() : route.continue()))
+              await p2.locator('button[aria-label="フォロー"]').click()
+              await p2.locator(sc.wait).first().waitFor({ timeout: 8000 })
+              await big(p2)
+              await measure(p2, `SC127 文字 ${scale} ユーザーの画面の${sc.name}`)
+              await shot(p2, `s14-sc127-scene${scenes.indexOf(sc)}-${tag}`)
+            } catch (e) { log(`${T} SC127 文字 ${scale} ${sc.name} 実行`, false, String(e).slice(0, 300)) }
+            await c2.close()
+          }
+          // 人の一覧の続きの失敗（1 ページ目は本物の 2 人に、続きがある印を足して返し、続きの読み込みを通信切れにする）
+          {
+            const { ctx: c3, page: p3 } = await newCtx(SCHEME)
+            try {
+              await p3.route(`**/api/users/${followed.id}/followers*`, async (route) => {
+                if (route.request().url().includes('before=')) return route.abort()
+                const res = await route.fetch()
+                const body = await res.json()
+                return route.fulfill({ response: res, body: JSON.stringify({ ...body, nextBefore: '1764000000-1' }) })
+              })
+              await p3.goto(`${WEB}/users/${followed.id}/followers`)
+              await p3.getByRole('button', { name: 'もっと見る' }).click()
+              await p3.getByText('つづきを読み込めませんでした').waitFor({ timeout: 8000 })
+              await big(p3)
+              await measure(p3, `SC127 文字 ${scale} 人の一覧の続きの失敗`)
+              await shot(p3, `s14-sc127-more-fail-${tag}`)
+            } catch (e) { log(`${T} SC127 文字 ${scale} 人の一覧の続きの失敗 実行`, false, String(e).slice(0, 300)) }
+            await c3.close()
           }
         }
       }

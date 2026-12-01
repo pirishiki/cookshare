@@ -74,6 +74,8 @@ type recipeJSON struct {
 	UpdatedAt      string           `json:"updatedAt"`
 	Version        int64            `json:"version"`
 	Arrange        arrangeJSON      `json:"arrange"` // アレンジの情報（docs/api-design-arrange.md 4 節）。一覧の 1 件には入れない
+	// 写真（3-5。docs/photo-design.md の 3 節）。なければ null。詳細・作成・編集の返事で同じ形（D12）
+	Photo *photoJSON `json:"photo"`
 
 	// 壊れた行（親の番号が自分の番号）を読んだ印。返事の JSON には出さない（小文字で始まる欄は JSON に入らない）。
 	// 詳細などの道が、ERROR のログを 1 行出すために使う（api-design-arrange.md 2.5 節）
@@ -94,11 +96,19 @@ type recipeListItem struct {
 	// 詳細の arrange.kind と同じ決まりの kind（"arrange"・"revenge"・null。arrangeKind が決める）。
 	// 一覧の 1 件にも入れる（2026-11-22 にユーザーが決定。docs/api-design-stage3.md の 3 節「`arrange.kind`（詳細）と枝の `kind`（家系図）」）
 	Kind *string `json:"kind"`
+	// お気に入りの数（3-4。そのつど数える）。見ている人がお気に入りにしたかは、一覧には付けない（6 節）
+	Favorites int64 `json:"favorites"`
+	// 写真（3-5）。一覧のカードにも出す。なければ null
+	Photo *photoJSON `json:"photo"`
 }
 
 // listRevengeCol は、一覧の 1 件が revenge_links に行を持つか（0/1）。行ごとに主キー（recipe_id）で 1 行だけ見るので、
 // revenge_links を全部は読まない（TestRevenge_ListKindPlanUsesPrimaryKey が計画を確かめる。別名 rl はそのテストが見分けに使う）
 const listRevengeCol = `EXISTS (SELECT 1 FROM revenge_links rl WHERE rl.recipe_id = r.id)`
+
+// listFavoritesCol は、一覧の 1 件のお気に入りの数（3-4）。行ごとに索引 favorites_recipe_id だけで数える。
+// recipeCardColumns と、アレンジが多い順（arrangedListQuery。列を別に書いている）の両方で使う
+const listFavoritesCol = `(SELECT COUNT(*) FROM favorites f WHERE f.recipe_id = r.id)`
 
 // recipeCardColumns は、一覧の 1 件（recipeListItem）の列。レシピの一覧（listRecipes）と、定番・作りたいの一覧（mine.go）が同じ列を使う
 // （別々に書くと、欄が食いちがう。MR18 が「カードと同じ欄＋addedAt」を確かめる）。FROM は `recipes r JOIN users u ON u.id = r.user_id` が前提。
@@ -109,7 +119,27 @@ const recipeCardColumns = `r.id, r.title, u.display_name,
 		                     (SELECT COUNT(*) FROM recipe_ingredients i WHERE i.recipe_id = r.id), r.created_at, r.updated_at,
 		                     (SELECT COUNT(*) FROM recipes k WHERE k.parent_recipe_id = r.id AND k.id <> r.id),
 		                     (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id),
-		                     ` + listRevengeCol
+		                     ` + listRevengeCol + `,
+		                     ` + listFavoritesCol + `,
+		                     ` + listPhotoCols
+
+// listPhotoCols は、一覧の 1 件の写真（キー・幅・高さ。なければ NULL）。行ごとに photos の recipe_id の一意の索引で 1 行だけ引く
+const listPhotoCols = `(SELECT p.key FROM photos p WHERE p.recipe_id = r.id),
+		                     (SELECT p.width FROM photos p WHERE p.recipe_id = r.id),
+		                     (SELECT p.height FROM photos p WHERE p.recipe_id = r.id)`
+
+// listPhoto は、一覧の 1 件・詳細の写真の列を、返事の photo にする（キーがなければ nil＝null）
+type listPhoto struct {
+	key  sql.NullString
+	w, h sql.NullInt64
+}
+
+func (p listPhoto) json() *photoJSON {
+	if !p.key.Valid {
+		return nil
+	}
+	return photoOf(p.key.String, int(p.w.Int64), int(p.h.Int64))
+}
 
 // queryer は、問い合わせができるもの（*sql.DB と *sql.Tx の両方が当てはまる）。
 // トランザクションの中では tx を渡す（接続が 1 本なので、中で db を使うと止まる）
@@ -498,7 +528,10 @@ func (a *App) insertRecipe(userID int64, key string, c cleanRecipe, arr *arrange
 	if err != nil {
 		return insertResult{}, err
 	}
-	defer tx.Rollback() // コミットしたあとは何も起きない。途中で失敗したら、全部なかったことになる
+	defer tx.Rollback()                             // コミットしたあとは何も起きない。途中で失敗したら、全部なかったことになる
+	if err := checkCaller(tx, userID); err != nil { // 札の確認のあとに消えた人は 401（F8・G7。番号札より先）
+		return insertResult{}, err
+	}
 
 	// トランザクションの中で、もう一度キーを確かめる（接続が 1 本なので、同時の送信はここで順番になる）。
 	// 中では tx だけを使う（db を使うと、接続の順番待ちで止まる）。
@@ -685,9 +718,13 @@ func (a *App) updateRecipe(w http.ResponseWriter, r *http.Request) {
 	}
 	// 持ち主の確認は、本文を読む前に、トランザクションの外で行う（読むのが遅い相手に、接続を持たせたままにしない）。
 	// このあと消されても、トランザクションの中でもう一度確かめるので、まちがって書くことはない
+	a.runBeforeTxHook("edit-precheck") // テスト用の差しこみ口（本番では何もしない）
 	owner, found, err := recipeOwner(a.store.db, id)
+	if err == nil && (!found || owner != user.ID) {
+		err = checkCaller(a.store.db, user.ID) // 呼ぶ人が消えた（自分のレシピも消えた）なら、404・403 でなく 401（F4・G7）
+	}
 	if err != nil {
-		serverError(w, "レシピの持ち主の確認に失敗", err)
+		serverError(w, "レシピの持ち主の確認に失敗", err) // errCallerGone なら serverError が 401 にする
 		return
 	}
 	if !found {
@@ -758,7 +795,10 @@ func (a *App) saveEdit(id, userID, version int64, c cleanRecipe) (changeResult, 
 	if err != nil {
 		return 0, recipeJSON{}, err
 	}
-	defer tx.Rollback() // コミットしたあとは何も起きない。途中で失敗したら、全部なかったことになる
+	defer tx.Rollback()                             // コミットしたあとは何も起きない。途中で失敗したら、全部なかったことになる
+	if err := checkCaller(tx, userID); err != nil { // 消えた人のレシピは一緒に消えて 404 に見えるので、先に 401 にする（F8・G7）
+		return 0, recipeJSON{}, err
+	}
 
 	// 中では tx だけを使う（接続が 1 本なので、db を使うと、自分の終わりを待って止まる）
 	res, err := tx.Exec(
@@ -856,6 +896,9 @@ func (a *App) removeRecipe(id, userID int64) (changeResult, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 消えた人は 401（F8・G7）
+		return 0, err
+	}
 
 	owner, found, err := recipeOwner(tx, id)
 	switch {
@@ -963,7 +1006,9 @@ const arrangedListQuery = `SELECT r.id, r.title, u.display_name,
        (SELECT COUNT(*) FROM recipe_ingredients i WHERE i.recipe_id = r.id), r.created_at, r.updated_at,
        s.cnt,
        (r.parent_recipe_id IS NOT NULL AND r.parent_recipe_id <> r.id),
-       ` + listRevengeCol + `
+       ` + listRevengeCol + `,
+       ` + listFavoritesCol + `,
+       ` + listPhotoCols + `
   FROM (
     SELECT * FROM (
       SELECT p.id AS id, c.cnt AS cnt
@@ -1031,8 +1076,8 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 	// 親が NULL のとき「偽 AND NULL」は偽になるので、値は 0 か 1 で NULL にならない
 	const cols = `SELECT ` + recipeCardColumns + `
 	                FROM recipes r JOIN users u ON u.id = r.user_id`
-	var rows *sql.Rows
-	var err error
+	var query string
+	var args []any
 	switch {
 	case byArranged:
 		// アレンジが多い順の目印は「子の数-id」。数字だけの目印（作成順の形）は、形が合わないので 400
@@ -1046,7 +1091,7 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 			hasBefore, beforeCount, beforeID = 1, c, id
 		}
 		// ?1〜?4（arrangedListQuery の説明）。①は（子の数, id）が目印より前、②は目印の子の数が 0 のときだけ id で絞る
-		rows, err = a.store.db.Query(arrangedListQuery, hasBefore, beforeCount, beforeID, pageSize+1)
+		query, args = arrangedListQuery, []any{hasBefore, beforeCount, beforeID, pageSize + 1}
 	case byUpdated:
 		// 更新順の目印は「秒-id」。数字だけの目印（作成順の形）・表せる最後の秒より先は、形が合わないので 400
 		hasBefore, beforeTS, beforeID := 0, "", int64(0)
@@ -1060,46 +1105,30 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 		}
 		// (updated_at, id) の組で「目印より前」を選ぶ。同じ秒が何件あっても、id で続きが決まるので、
 		// 飛ばし・重複が出ない。updated_at は決まった形の文字（UTC・秒まで）なので、文字の大小が時刻の大小と同じ
-		rows, err = a.store.db.Query(cols+`
+		query, args = cols+`
 		  WHERE (? = 0 OR (r.updated_at, r.id) < (?, ?))
 		  ORDER BY r.updated_at DESC, r.id DESC
-		  LIMIT ?`, hasBefore, beforeTS, beforeID, pageSize+1)
+		  LIMIT ?`, []any{hasBefore, beforeTS, beforeID, pageSize + 1}
 	default:
 		var before int64
 		if found {
-			n, err := strconv.ParseInt(val, 10, 64)
-			if err != nil || n <= 0 {
+			// 作成順の目印はレシピの番号と同じ形（parseRecipeID：半角数字だけ・1 以上。符号「+5」・空白・小数・桁あふれは 400）。
+			// strconv.ParseInt だけだと「+5」を 5 と読んで通していた（2026-12-01、4-1 のサーバーの小さい F10）
+			n, valid := parseRecipeID(val)
+			if !valid {
 				badBefore()
 				return
 			}
 			before = n
 		}
-		rows, err = a.store.db.Query(cols+`
+		query, args = cols+`
 		  WHERE (? = 0 OR r.id < ?)
 		  ORDER BY r.id DESC
-		  LIMIT ?`, before, before, pageSize+1)
+		  LIMIT ?`, []any{before, before, pageSize + 1}
 	}
+	items, err := a.readRecipeList(query, args...)
 	if err != nil {
 		serverError(w, "一覧の読み出しに失敗", err)
-		return
-	}
-	defer rows.Close()
-
-	items := []recipeListItem{} // nil ではなく空の配列にして、JSON で null でなく [] にする
-	for rows.Next() {
-		var it recipeListItem
-		var revenge bool
-		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
-			&it.ChildCount, &it.IsArrangement, &revenge); err != nil {
-			serverError(w, "一覧の行の読み出しに失敗", err)
-			return
-		}
-		// アレンジ版か（isArrangement。親が自分の壊れた行は偽）は、詳細の「親があるか」と同じ決め方なので、そのまま使う
-		it.Kind = arrangeKind(it.IsArrangement, revenge)
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
-		serverError(w, "一覧の途中でエラー", err)
 		return
 	}
 
@@ -1124,6 +1153,30 @@ func (a *App) listRecipes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextBefore": next})
 }
 
+// readRecipeList は、一覧を問い合わせて全部読む。この関数を抜けた時点で接続は返っている（接続を持ったまま返事を書かない）
+func (a *App) readRecipeList(query string, args ...any) ([]recipeListItem, error) {
+	rows, err := a.store.db.Query(query, args...)
+	if err != nil {
+		return nil, stageErr("一覧の問い合わせ", err)
+	}
+	defer rows.Close()
+	items := []recipeListItem{} // nil ではなく空の配列にして、JSON で null でなく [] にする
+	for rows.Next() {
+		var it recipeListItem
+		var revenge bool
+		var ph listPhoto
+		if err := rows.Scan(&it.ID, &it.Title, &it.AuthorDisplayName, &it.IngredientCount, &it.CreatedAt, &it.UpdatedAt,
+			&it.ChildCount, &it.IsArrangement, &revenge, &it.Favorites, &ph.key, &ph.w, &ph.h); err != nil {
+			return nil, stageErr("行の読み出し", err)
+		}
+		it.Photo = ph.json()
+		// アレンジ版か（isArrangement。親が自分の壊れた行は偽）は、詳細の「親があるか」と同じ決め方なので、そのまま使う
+		it.Kind = arrangeKind(it.IsArrangement, revenge)
+		items = append(items, it)
+	}
+	return items, stageErr("途中でエラー", rows.Err())
+}
+
 // ---------------------------------------------------------------------------
 // 詳細
 // ---------------------------------------------------------------------------
@@ -1136,34 +1189,79 @@ func (a *App) getRecipe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
 		return
 	}
-	recipe, found, err := a.loadRecipe(id)
+	// 見ている人（作ってみたの欄に使う）は、読み取りのトランザクションの前に確かめる（札の確認も DB を読むので、
+	// 接続 1 本の tx の中では呼べない）。返事はまだ書かず、返事の順番（ない＝404 が札のまちがいより先）は今までどおり
+	viewer, vok, verr := a.viewerOf(r)
+	d, err := a.loadDetail(id, viewer, vok && verr == nil)
 	if err != nil {
-		serverError(w, "レシピの読み出しに失敗", err)
+		if d.extrasFailed {
+			serverError(w, "作ってみたの読み出しに失敗", err)
+		} else {
+			serverError(w, "レシピの読み出しに失敗", err)
+		}
 		return
 	}
-	if !found {
+	if !d.found {
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
 		return
 	}
-	logBrokenArrange(w, recipe)
-	// 作ってみたの欄（cookers・failReasons・myLast）。見ている人は札から読む（札がなくても読める）
-	viewer, ok := a.detailViewer(w, r)
-	if !ok {
+	logBrokenArrange(w, d.recipe)
+	if verr != nil {
+		serverError(w, "札の確認に失敗", verr)
 		return
 	}
-	extras, err := a.cookDetailExtras(recipe, viewer)
-	if err != nil {
-		serverError(w, "作ってみたの読み出しに失敗", err)
+	if !vok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", textRelogin, nil)
 		return
 	}
-	extras["recipe"] = recipe
-	writeJSON(w, http.StatusOK, extras)
+	d.extras["recipe"] = d.recipe
+	writeJSON(w, http.StatusOK, d.extras)
 }
 
-// loadRecipe は、レシピ 1 件を読む（トランザクションの外で使う）
-func (a *App) loadRecipe(id int64) (recipeJSON, bool, error) {
-	return loadRecipeFrom(a.store.db, id)
+// recipeDetail は、詳細の返事の中身（loadDetail が 1 つの読み取りで読んだもの）
+type recipeDetail struct {
+	recipe       recipeJSON
+	extras       map[string]any // 作ってみた・お気に入りなどの欄（withExtras が false なら nil）
+	found        bool
+	extrasFailed bool // err が欄の読み出しの失敗か（ログの文を分ける）
 }
+
+// loadDetail は、レシピ 1 件と、詳細の欄（cookDetailExtras）を、1 つの読み取りのトランザクションで読む。
+// 別々に読むと、間の編集・削除で、版の混ざった中身（題は古く材料は新しい・材料 0 件の 200）を返す
+// （4-1 の見直しのサーバーの F2。家系図・差分の loadDiff・loadFamily と同じ形）。
+// 返事もログも書かない（接続を持つ関数。抜けてから呼び出し元が書く）
+func (a *App) loadDetail(id, viewer int64, withExtras bool) (recipeDetail, error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return recipeDetail{}, err
+	}
+	defer tx.Rollback() // 読むだけなので、いつも Rollback で終える
+	recipe, found, err := loadRecipeFrom(tx, id)
+	if err != nil || !found {
+		return recipeDetail{found: found}, err
+	}
+	d := recipeDetail{recipe: recipe, found: true}
+	if withExtras {
+		if d.extras, err = cookDetailExtras(tx, recipe, viewer); err != nil {
+			return recipeDetail{found: true, extrasFailed: true}, err
+		}
+	}
+	return d, nil
+}
+
+// loadRecipe は、レシピ 1 件を、1 つの読み取りのトランザクションで読む（トランザクションの外で使う。
+// 本体・材料・手順・arrange を別々に読むと、間の編集・削除で中身が混ざる。4-1 の見直しの F2）
+func (a *App) loadRecipe(id int64) (recipeJSON, bool, error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return recipeJSON{}, false, err
+	}
+	defer tx.Rollback() // 読むだけなので、いつも Rollback で終える
+	return loadRecipeFrom(tx, id)
+}
+
+// recipeReadHook は、テスト用の差しこみ口（本番では nil）。loadRecipeFrom が本体の行を読んだ直後に呼ぶ
+var recipeReadHook func()
 
 // loadRecipeFrom は、レシピ 1 件を、材料・手順（入れた順）・アレンジの情報（arrange）といっしょに q から読む。
 // 問い合わせは 4 回で、件数に関係しない（子の数・家族の数は、1 回の問い合わせの中で数える）。
@@ -1172,13 +1270,18 @@ func loadRecipeFrom(q queryer, id int64) (recipeJSON, bool, error) {
 	var rc recipeJSON
 	var minutes, servings sql.NullInt64
 	row := arrangeRow{}
+	var ph listPhoto
+	// 写真（3-5）は同じ 1 回の問い合わせで読む（LEFT JOIN。recipe_id は一意なので行は増えない）
 	err := q.QueryRow(
 		`SELECT r.id, r.title, r.description, r.cooking_minutes, r.servings, r.created_at, r.updated_at, r.version,
-		        u.id, u.username, u.display_name, r.parent_recipe_id, r.root_recipe_id, r.generation
+		        u.id, u.username, u.display_name, r.parent_recipe_id, r.root_recipe_id, r.generation,
+		        p.key, p.width, p.height
 		   FROM recipes r JOIN users u ON u.id = r.user_id
+		   LEFT JOIN photos p ON p.recipe_id = r.id
 		  WHERE r.id = ?`, id).
 		Scan(&rc.ID, &rc.Title, &rc.Description, &minutes, &servings, &rc.CreatedAt, &rc.UpdatedAt, &rc.Version,
-			&rc.Author.ID, &rc.Author.Username, &rc.Author.DisplayName, &row.parent, &row.root, &row.generation)
+			&rc.Author.ID, &rc.Author.Username, &rc.Author.DisplayName, &row.parent, &row.root, &row.generation,
+			&ph.key, &ph.w, &ph.h)
 	if errors.Is(err, sql.ErrNoRows) {
 		return recipeJSON{}, false, nil
 	}
@@ -1186,6 +1289,10 @@ func loadRecipeFrom(q queryer, id int64) (recipeJSON, bool, error) {
 		return recipeJSON{}, false, err
 	}
 	row.id = rc.ID
+	if recipeReadHook != nil {
+		recipeReadHook() // テスト用：本体を読んだ直後（間に別の要求を入れる。detail_snapshot_test.go）
+	}
+	rc.Photo = ph.json()
 	if minutes.Valid {
 		v := int(minutes.Int64)
 		rc.CookingMinutes = &v

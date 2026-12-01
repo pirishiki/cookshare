@@ -1,5 +1,5 @@
 # infra/app/ の落ちるテスト その 4：見守り（ロググループ・メトリクスフィルター・アラーム・SNS）
-# 場面は docs/scenarios-terraform.md の M1〜M6・U9（ロググループ）。M4 の「EC2 より先に作る」は infra-static.sh も確かめる。
+# 場面は docs/scenarios-terraform.md の M1〜M10・U9（ロググループ）。M4 の「EC2 より先に作る」は infra-static.sh も確かめる。
 #
 # 資源の名前の約束（この名前で作る）
 #   aws_cloudwatch_log_group.app                    name = "/cookshare/app"・retention_in_days = 30
@@ -9,7 +9,7 @@
 #   aws_cloudwatch_metric_alarm.restore_failed      1 件でも鳴る・1 分
 #   aws_cloudwatch_log_metric_filter.server_failed  pattern に "server failed"（PR⑩ レビュー #1 で追加）
 #   aws_cloudwatch_metric_alarm.server_failed       1 件でも鳴る・1 分
-#   3 つの pattern はどれも、行の頭が日時の縛り %^[0-9]{4}-[0-9]{2}-[0-9]{2}T… で始まる 1 つの正規表現（引用符つきの言葉とは並べられない）
+#   4 つの pattern はどれも、行の頭が日時の縛り %^[0-9]{4}-[0-9]{2}-[0-9]{2}T… で始まる 1 つの正規表現（引用符つきの言葉とは並べられない）
 #   aws_sns_topic.alerts／aws_sns_topic_subscription.email（protocol = "email"・endpoint = var.alert_email）
 # 入力の変数名：persist_bucket_name・alert_email・ami_id（既定値なし）
 #
@@ -48,6 +48,27 @@ mock_provider "aws" {
       bucket_domain_name = "cookshare-backup-test.s3.amazonaws.com"
     }
   }
+  # 写真用バケット（data が 2 つになったので、写真のほうは別の値にする。同じ値だと IAM の確かめが混ざる）
+  override_data {
+    target = data.aws_s3_bucket.photos
+    values = {
+      id                          = "cookshare-photos-test"
+      arn                         = "arn:aws:s3:::cookshare-photos-test"
+      bucket_regional_domain_name = "cookshare-photos-test.s3.ap-southeast-2.amazonaws.com"
+    }
+  }
+  override_data {
+    target = data.aws_resourcegroupstaggingapi_resources.photos_role
+    values = {
+      resource_tag_mapping_list = [{ resource_arn = "arn:aws:s3:::cookshare-photos-test" }]
+    }
+  }
+  # 役割の目印（タグ）でバケットを探す返事。偽の data のバックアップ用・写真用の arn に合わせる
+  mock_data "aws_resourcegroupstaggingapi_resources" {
+    defaults = {
+      resource_tag_mapping_list = [{ resource_arn = "arn:aws:s3:::cookshare-backup-test" }]
+    }
+  }
   mock_data "aws_caller_identity" {
     defaults = {
       account_id = "123456789012"
@@ -79,9 +100,10 @@ mock_provider "aws" {
 }
 
 variables {
-  persist_bucket_name = "cookshare-backup-test"
-  alert_email         = "alerts@example.invalid"
-  ami_id              = "ami-0123456789abcdef0"
+  persist_bucket_name       = "cookshare-backup-test"
+  persist_photo_bucket_name = "cookshare-photos-test"
+  alert_email               = "alerts@example.invalid"
+  ami_id                    = "ami-0123456789abcdef0"
 }
 
 # M4・U9：ロググループ /cookshare/app・30 日（EC2 より先に作ることは infra-static.sh）
@@ -190,14 +212,14 @@ run "M1_M2_M5_patterns_need_timestamp_at_line_start" {
   command = apply
 
   assert {
-    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern] : startswith(p, "%^[0-9]{4}-[0-9]{2}-[0-9]{2}T")])
+    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern, aws_cloudwatch_log_metric_filter.backup_failed.pattern, aws_cloudwatch_log_metric_filter.edge_failed.pattern] : startswith(p, "%^[0-9]{4}-[0-9]{2}-[0-9]{2}T")])
     error_message = "メトリクスフィルターの pattern が、行の頭が日時であることの縛り（%^[0-9]{4}-[0-9]{2}-[0-9]{2}T…）で始まっていないものがある"
   }
 
   # 1-5 で本物の AWS に試して分かった（2026-11-15）：引用符つきの言葉（"backup ok"）と正規表現（%…%）は 1 つの pattern に並べて書けない
   # （aws logs test-metric-filter が「Invalid character(s) in term '%'」で断る）。だから、日時の縛りと言葉を 1 つの正規表現（%…%）にまとめる
   assert {
-    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern] : !strcontains(p, "\"") && endswith(p, "%") && length(regexall("%", p)) == 2])
+    condition     = alltrue([for p in [aws_cloudwatch_log_metric_filter.backup_ok.pattern, aws_cloudwatch_log_metric_filter.restore_failed.pattern, aws_cloudwatch_log_metric_filter.server_failed.pattern, aws_cloudwatch_log_metric_filter.backup_failed.pattern, aws_cloudwatch_log_metric_filter.edge_failed.pattern] : !strcontains(p, "\"") && endswith(p, "%") && length(regexall("%", p)) == 2])
     error_message = "メトリクスフィルターの pattern は、引用符を含まない 1 つの正規表現（%…%）にしてください（引用符つきの言葉と正規表現は 1 つの pattern に並べられません）"
   }
 }
@@ -242,6 +264,42 @@ run "M5_server_failed_alarm" {
   }
 }
 
+# M10：CloudFront を通した道（4-1 全体の見直しのインフラの R2。決まりは docs/scenarios-terraform.md の「CloudFront を通した見張り」）。
+# 見張りが書く edge failed が 1 件でもあれば、すぐ鳴る。URL は SSM に Terraform が書き、EC2 は読むだけ
+run "M10_edge_failed_alarm_and_url" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.edge_failed.log_group_name == aws_cloudwatch_log_group.app.name && strcontains(aws_cloudwatch_log_metric_filter.edge_failed.pattern, "edge failed")
+    error_message = "metric filter が、/cookshare/app の「edge failed」の行を数える形になっていない"
+  }
+
+  assert {
+    condition     = length(aws_cloudwatch_log_metric_filter.edge_failed.metric_transformation) == 1 && one(aws_cloudwatch_log_metric_filter.edge_failed.metric_transformation).value == "1" && aws_cloudwatch_metric_alarm.edge_failed.metric_name == one(aws_cloudwatch_log_metric_filter.edge_failed.metric_transformation).name && aws_cloudwatch_metric_alarm.edge_failed.namespace == one(aws_cloudwatch_log_metric_filter.edge_failed.metric_transformation).namespace
+    error_message = "edge_failed アラームが見ているメトリクスが、edge failed のフィルターが出すもの（1 行につき 1）と違う"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.edge_failed.treat_missing_data == "notBreaching" && aws_cloudwatch_metric_alarm.edge_failed.period == 60 && aws_cloudwatch_metric_alarm.edge_failed.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.edge_failed.statistic == "Sum" && aws_cloudwatch_metric_alarm.edge_failed.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.edge_failed.threshold == 1
+    error_message = "edge_failed アラームが、データなし＝鳴らさない・1 分で合計 1 以上で鳴る形になっていない"
+  }
+
+  assert {
+    condition     = contains(aws_cloudwatch_metric_alarm.edge_failed.alarm_actions, aws_sns_topic.alerts.arn) && strcontains(aws_cloudwatch_metric_alarm.edge_failed.alarm_description, "5.4")
+    error_message = "edge_failed アラームの alarm_actions に SNS がない・説明に回復の手順の場所（infrastructure.md の 5.4）がない"
+  }
+
+  assert {
+    condition     = aws_ssm_parameter.edge_url.name == "/cookshare/edge-url" && aws_ssm_parameter.edge_url.type == "String" && startswith(aws_ssm_parameter.edge_url.value, "https://")
+    error_message = "CloudFront の URL の SSM パラメータが、/cookshare/edge-url・String・https:// の形になっていない"
+  }
+
+  assert {
+    condition     = strcontains(aws_iam_role_policy.app.policy, "parameter/cookshare/edge-url") && strcontains(local.user_data, "--name /cookshare/edge-url")
+    error_message = "EC2 のロールに /cookshare/edge-url を読む許可がない、か、見張りがその名前を読んでいない"
+  }
+}
+
 # M3：知らせの先。SNS → メール。メールアドレスは変数
 run "M3_sns_email_subscription" {
   command = apply
@@ -259,5 +317,87 @@ run "M3_sns_email_subscription" {
   assert {
     condition     = aws_sns_topic_subscription.email.topic_arn == aws_sns_topic.alerts.arn
     error_message = "SNS の購読が、aws_sns_topic.alerts に付いていない"
+  }
+}
+
+# M6：バックアップの失敗の行は、1 件でも知らせる（作り直しが途中で止まると、新しい EC2 の backup ok で M1 が黙るため。2026-11-27）
+run "M6_backup_failed_alarm" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.backup_failed.log_group_name == aws_cloudwatch_log_group.app.name && aws_cloudwatch_log_metric_filter.backup_failed.pattern == "%^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]* backup failed%" && one(aws_cloudwatch_log_metric_filter.backup_failed.metric_transformation).value == "1"
+    error_message = "「backup failed」の行（頭が日時）を 1 行 1 で数えるフィルターがない"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.backup_failed.metric_name == one(aws_cloudwatch_log_metric_filter.backup_failed.metric_transformation).name && aws_cloudwatch_metric_alarm.backup_failed.namespace == one(aws_cloudwatch_log_metric_filter.backup_failed.metric_transformation).namespace
+    error_message = "アラームが、backup failed のフィルターのメトリクスを見ていない"
+  }
+
+  # 毎時の失敗が続く間は鳴ったままにする（1 時間ごとに戻っては鳴ると、メールが毎時届く）ので、見る長さは 2 時間
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.backup_failed.statistic == "Sum" && aws_cloudwatch_metric_alarm.backup_failed.period == 7200 && aws_cloudwatch_metric_alarm.backup_failed.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.backup_failed.threshold == 1 && aws_cloudwatch_metric_alarm.backup_failed.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.backup_failed.treat_missing_data == "notBreaching" && join(",", tolist(aws_cloudwatch_metric_alarm.backup_failed.alarm_actions)) == aws_sns_topic.alerts.arn
+    error_message = "backup failed のアラームが「2 時間に 1 件以上で鳴る・データなしは鳴らさない・SNS へ」ではない"
+  }
+}
+
+# M7：DB にある写真が置き場にないという掃除の行（アプリの JSON のログ）を数える。msg の欄で比べる（利用者が URL に同じ言葉を書いても数えない）。
+# サーバーの文と同じことは backend の TestPhotos_Missing_AlarmFilterMatchesMessage
+run "M7_photo_missing_alarm" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.photo_missing.log_group_name == aws_cloudwatch_log_group.app.name && aws_cloudwatch_log_metric_filter.photo_missing.pattern == "{ $.msg = \"DB にある写真が置き場にありません\" }" && one(aws_cloudwatch_log_metric_filter.photo_missing.metric_transformation).value == "1"
+    error_message = "写真が足りない行を、msg の欄で数えるフィルターがない"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.photo_missing.metric_name == one(aws_cloudwatch_log_metric_filter.photo_missing.metric_transformation).name && aws_cloudwatch_metric_alarm.photo_missing.namespace == one(aws_cloudwatch_log_metric_filter.photo_missing.metric_transformation).namespace && aws_cloudwatch_metric_alarm.photo_missing.statistic == "Sum" && aws_cloudwatch_metric_alarm.photo_missing.period == 7200 && aws_cloudwatch_metric_alarm.photo_missing.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.photo_missing.threshold == 1 && aws_cloudwatch_metric_alarm.photo_missing.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.photo_missing.treat_missing_data == "notBreaching" && join(",", tolist(aws_cloudwatch_metric_alarm.photo_missing.alarm_actions)) == aws_sns_topic.alerts.arn
+    error_message = "写真が足りないアラームが「2 時間に 1 件以上で鳴る・データなしは鳴らさない・SNS へ」ではない"
+  }
+}
+
+# M8：写真の掃除を途中でやめた行で、1 回で鳴る。サーバーの文と同じことは backend の TestPhotos_SweepAborted_AlarmFilterMatchesMessage
+run "M8_photo_sweep_aborted_alarm" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.photo_sweep_aborted.log_group_name == aws_cloudwatch_log_group.app.name && aws_cloudwatch_log_metric_filter.photo_sweep_aborted.pattern == "{ $.msg = \"写真の掃除をやめた\" }" && one(aws_cloudwatch_log_metric_filter.photo_sweep_aborted.metric_transformation).value == "1"
+    error_message = "掃除をやめた行を、msg の欄で数えるフィルターがない"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.photo_sweep_aborted.metric_name == one(aws_cloudwatch_log_metric_filter.photo_sweep_aborted.metric_transformation).name && aws_cloudwatch_metric_alarm.photo_sweep_aborted.namespace == one(aws_cloudwatch_log_metric_filter.photo_sweep_aborted.metric_transformation).namespace && aws_cloudwatch_metric_alarm.photo_sweep_aborted.statistic == "Sum" && aws_cloudwatch_metric_alarm.photo_sweep_aborted.period == 7200 && aws_cloudwatch_metric_alarm.photo_sweep_aborted.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.photo_sweep_aborted.threshold == 1 && aws_cloudwatch_metric_alarm.photo_sweep_aborted.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.photo_sweep_aborted.treat_missing_data == "notBreaching" && join(",", tolist(aws_cloudwatch_metric_alarm.photo_sweep_aborted.alarm_actions)) == aws_sns_topic.alerts.arn
+    error_message = "掃除をやめたアラームが「1 件で鳴る・データなしは鳴らさない・SNS へ」ではない"
+  }
+}
+
+# M9：写真の掃除で孤児を消せなかった行で、1 回で鳴る。サーバーの文と同じことは backend の TestPhotos_SweepDelete_AlarmFilterMatchesMessage
+run "M9_photo_delete_failed_alarm" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.photo_delete_failed.log_group_name == aws_cloudwatch_log_group.app.name && aws_cloudwatch_log_metric_filter.photo_delete_failed.pattern == "{ $.msg = \"写真の掃除で、消せない孤児があった\" }" && one(aws_cloudwatch_log_metric_filter.photo_delete_failed.metric_transformation).value == "1"
+    error_message = "孤児を消せなかった行を、msg の欄で数えるフィルターがない"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.photo_delete_failed.metric_name == one(aws_cloudwatch_log_metric_filter.photo_delete_failed.metric_transformation).name && aws_cloudwatch_metric_alarm.photo_delete_failed.namespace == one(aws_cloudwatch_log_metric_filter.photo_delete_failed.metric_transformation).namespace && aws_cloudwatch_metric_alarm.photo_delete_failed.statistic == "Sum" && aws_cloudwatch_metric_alarm.photo_delete_failed.period == 7200 && aws_cloudwatch_metric_alarm.photo_delete_failed.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.photo_delete_failed.threshold == 1 && aws_cloudwatch_metric_alarm.photo_delete_failed.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.photo_delete_failed.treat_missing_data == "notBreaching" && join(",", tolist(aws_cloudwatch_metric_alarm.photo_delete_failed.alarm_actions)) == aws_sns_topic.alerts.arn
+    error_message = "孤児を消せなかったアラームが「1 件で鳴る・データなしは鳴らさない・SNS へ」ではない"
+  }
+}
+
+# M11：写真を置き場に置けなかった回（4-1 全体の見直しのインフラの R3。docs/photo-design.md の 4 節「置けなかった回の知らせ」）
+run "M11_photo_put_failed_alarm" {
+  command = apply
+
+  assert {
+    condition     = aws_cloudwatch_log_metric_filter.photo_put_failed.log_group_name == aws_cloudwatch_log_group.app.name && aws_cloudwatch_log_metric_filter.photo_put_failed.pattern == "{ $.msg = \"写真を置き場に置けない\" }" && one(aws_cloudwatch_log_metric_filter.photo_put_failed.metric_transformation).value == "1"
+    error_message = "写真を置けなかった行を、msg の欄で数えるフィルターがない"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.photo_put_failed.metric_name == one(aws_cloudwatch_log_metric_filter.photo_put_failed.metric_transformation).name && aws_cloudwatch_metric_alarm.photo_put_failed.namespace == one(aws_cloudwatch_log_metric_filter.photo_put_failed.metric_transformation).namespace && aws_cloudwatch_metric_alarm.photo_put_failed.statistic == "Sum" && aws_cloudwatch_metric_alarm.photo_put_failed.period == 300 && aws_cloudwatch_metric_alarm.photo_put_failed.evaluation_periods == 1 && aws_cloudwatch_metric_alarm.photo_put_failed.threshold == 1 && aws_cloudwatch_metric_alarm.photo_put_failed.comparison_operator == "GreaterThanOrEqualToThreshold" && aws_cloudwatch_metric_alarm.photo_put_failed.treat_missing_data == "notBreaching" && join(",", tolist(aws_cloudwatch_metric_alarm.photo_put_failed.alarm_actions)) == aws_sns_topic.alerts.arn
+    error_message = "写真を置けなかったアラームが「5 分に 1 件で鳴る・データなしは鳴らさない・SNS へ」ではない"
   }
 }

@@ -8,9 +8,9 @@
 // 付ける・外すの失敗を「結果が分からない」と「確かな失敗」で分けず、同じ一言・同じ戻し方にする。コード付きの 4xx で意味があるのは 401・403・404 だけで、
 // それぞれ全マスの表（tips-matrix.test.ts）と tips-thanks.test.ts が確かめる。
 import { click, isDisabled, mountAt } from './testing/harness'
-import { isThanksPut, isThanksDelete, isTipDelete, MSG } from './testing/fakeApi'
+import { isThanksPut, isThanksDelete, isTipDelete, isTipsGet, MSG } from './testing/fakeApi'
 import { alertText, switchUser } from './testing/cooksScenes'
-import { tipsWorld, needThanksBtn, needDeleteBtn, isPressed, thanksCountOf, urlOf, type TipsWorld } from './testing/tipsScenes'
+import { tipsWorld, needThanksBtn, needDeleteBtn, thanksBtn, deleteBtn, tipRow, isPressed, thanksCountOf, urlOf, type TipsWorld } from './testing/tipsScenes'
 import { describeStandardScenes, type World } from './testing/standardScenes'
 import { thanksUnsure, TIP_DELETE_UNSURE, TIP_DELETED } from './tipText'
 
@@ -23,6 +23,33 @@ const leave = {
   back: async (w: W) => {
     await w.ctx.router.push(urlOf(w.x.r1))
   },
+}
+
+// 人が変わった直後の窓（3 つの操作で共通）：前の人（me）が押した「なるほど」・自分のコツの「消す」が、別の人（作者 O）に変わった直後、
+// その人のコツ一覧の読み直し（GET /api/recipes/{id}/tips）の返事が届く前に、画面に見えない・押せない。
+// seed＝前の人の痕跡が出る状態を作る（押した状態か、自分のコツの消すボタン）
+function switchWindowFor(seed: (x: TipsWorld) => { tipId: number; cook: { id: number } }) {
+  return {
+    async open(): Promise<W> {
+      const x = tipsWorld()
+      const t = seed(x)
+      const ctx = await mountAt(urlOf(x.r1), { api: x.api, user: x.me })
+      return { api: x.api, ctx, x, tipId: t.tipId, cookId: t.cook.id }
+    },
+    async switchHeld(w: W) {
+      const gate = w.api.hold(isTipsGet)
+      await switchUser(w.ctx, w.x.owner, urlOf(w.x.r1))
+      return async () => {
+        gate.releaseAll()
+      }
+    },
+    traces: (w: W) => [
+      ...(thanksBtn(w.ctx, w.tipId)?.getAttribute('aria-pressed') === 'true' ? ['前の人が押した「なるほど」'] : []),
+      ...(deleteBtn(w.ctx, w.tipId) !== null ? ['前の人のコツの「消す」'] : []),
+    ],
+    // 対：返事が届けば、別の人の画面に同じコツの行が出る（何も出ない画面で窓の確かめが通っただけ、を防ぐ）
+    newUserShows: (w: W) => tipRow(w.ctx, w.tipId) !== null,
+  }
 }
 
 // ---------------------------------------------------------------- なるほどを付ける
@@ -54,6 +81,7 @@ describeStandardScenes<W>({
     // 対：別の人にならなければ、同じ返事で、押した状態になる
     sameUserShows: (w) => isPressed(w.ctx, w.tipId),
   },
+  switchWindow: switchWindowFor((x) => x.api.seedTip({ user: x.other, recipe: x.r1, body: 'コツ', thankedBy: [x.third, x.me] })),
   notApplicable: {
     certain: '付ける・外すの失敗は、結果が分からないものと、確かな失敗（code のある 4xx）で分けない（設計書 2.1 節の「失敗の扱い」・SC85）。意味のある 401・403・404 は全マスの表（tips-matrix.test.ts）が確かめる',
   },
@@ -88,6 +116,7 @@ describeStandardScenes<W>({
     // 対：別の人にならなければ、同じ返事で、外れて数が 1 になる
     sameUserShows: (w) => !isPressed(w.ctx, w.tipId) && thanksCountOf(w.ctx, w.tipId) === 1,
   },
+  switchWindow: switchWindowFor((x) => x.api.seedTip({ user: x.other, recipe: x.r1, body: 'コツ', thankedBy: [x.third, x.me] })),
   notApplicable: {
     certain: '付ける・外すの失敗は、結果が分からないものと、確かな失敗（code のある 4xx）で分けない（設計書 2.1 節の「失敗の扱い」・SC85）。意味のある 401・404 は全マスの表（tips-matrix.test.ts）が確かめる',
   },
@@ -120,6 +149,7 @@ describeStandardScenes<W>({
     // 対：別の人にならなければ、同じ返事で「コツを消しました」が出る
     sameUserShows: (w) => w.ctx.has(TIP_DELETED),
   },
+  switchWindow: switchWindowFor((x) => x.api.seedTip({ user: x.me, recipe: x.r1, body: '自分のコツ', thankedBy: [x.other] })),
   notApplicable: {
     certain: 'サーバーが確かな失敗として返すのは 404（すでに消えていた）だけで、画面は「すでに消えていました」と、成功と同じ状態に落ち着く（SC89。tips-delete.test.ts）。code のある別の 4xx を返す道がない',
   },

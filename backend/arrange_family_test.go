@@ -15,9 +15,9 @@ import (
 
 // famFix は、元 R（作者 u1）・子 C1 と C2（u2）・孫 G（u3。C1 の子）の家族。
 type famFix struct {
-	e              *testEnv
-	u1, u2, u3     session
-	r, c1, c2, g   int64
+	e            *testEnv
+	u1, u2, u3   session
+	r, c1, c2, g int64
 }
 
 func newFam(t *testing.T) famFix {

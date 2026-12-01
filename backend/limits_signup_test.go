@@ -107,7 +107,7 @@ func TestLimits_LM19_BadShapeBeforeLimit(t *testing.T) {
 
 // LM20：19 人登録済み。同時に 2 本（別のメール）登録 → 201 が 1 本・429 が 1 本。ユーザーは 20 人。
 // 前確認だけだと 21 人になる。2 本が、前確認（L1 → L4）と bcrypt を終えて、トランザクションを開く前（beforeTxHook の "register"）に
-// そろってから、先へ進める（合図で重ねる）。そろえる位置は、api-design-limits.md 4 節の「トランザクションを開き、中で数え直す」の直前
+// そろってから、先へ進める（合図で重ねる）。そろえる位置は、api-design-limits.md の 4 節「順番（本体）」の「トランザクションを開き、中で L1 → L4 をもう一度確かめて」の直前
 func TestLimits_LM20_ConcurrentLastSlot(t *testing.T) {
 	e, app := hookEnv(t)
 	registerMany(t, e, 19)

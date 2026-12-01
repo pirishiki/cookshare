@@ -4,9 +4,9 @@
 // 決まりの本体は docs/screen-design-stage3.md の 2.1 節「読み直しの返事と、なるほど・消すの成功の順番」「読み進め」「人が変わったとき」。
 // 画面なしで、悪い例（古い世代・成功のあと・人が変わった・離れた・札切れ・A→B→A）と良い例を表で確かめる。
 import { describe, it, expect } from 'vitest'
-import { takeLoadTicket, judgeReply, LOAD_KINDS, VERDICTS, type LoadKind, type LoadNow, type Verdict } from './tipsLoadGuard'
+import { takeLoadTicket, judgeReply, judgeExpiry, inLogoutWindow, LOAD_KINDS, VERDICTS, type LoadKind, type LoadNow, type Verdict } from './tipsLoadGuard'
 
-const base: LoadNow = { alive: true, listGen: 3, successSeq: 5, user: 7 }
+const base: LoadNow = { alive: true, listGen: 3, successSeq: 5, user: 7, logoutSeq: 2 }
 type Case = { name: string; kind: LoadKind; now: Partial<LoadNow>; expired?: boolean; want: Verdict }
 
 // 表：読み込みの種類 4 つ × 札を取ったあとに起きたこと。期待は、種類ごとの意味（先頭・続きは一覧の世代と成功の順番を見る。
@@ -39,6 +39,14 @@ const CASES: Case[] = [
   { name: 'head：札切れで、成功のあと', kind: 'head', now: { user: null, successSeq: 6 }, expired: true, want: 'use' },
   { name: 'head：札切れでも、古い世代なら捨てる', kind: 'head', now: { user: null, listGen: 4 }, expired: true, want: 'superseded' },
   { name: 'head：札切れでも、離れたら捨てる', kind: 'head', now: { user: null, alive: false }, expired: true, want: 'left' },
+  // ログアウトの窓（2026-11-25 の最初のレビューの必須 1）：ログアウトを押したあと（明示のログアウトの通し番号が進んだ）に届いた札切れの 401 は、
+  // 札切れとして扱わない（ログイン画面へ飛ばない）＝人が変わった・離れた扱い。本物の札切れ（通し番号が同じ）だけ、今までどおり
+  ...(['head', 'more'] as const).flatMap((kind) => [
+    { name: `${kind}：札切れでも、ログアウトを押したあと（通し番号が進んだ）は人が変わった扱い`, kind, now: { user: null, logoutSeq: 3 }, expired: true, want: 'userChanged' as Verdict },
+    { name: `${kind}：札切れでも、ログアウトを押したあとに離れたら、人が変わったほうを先に言う`, kind, now: { user: null, logoutSeq: 3, alive: false }, expired: true, want: 'userChanged' as Verdict },
+    { name: `${kind}：札切れでなくても、ログアウトを押したあと（人がいない）は人が変わった`, kind, now: { user: null, logoutSeq: 3 }, expired: false, want: 'userChanged' as Verdict },
+    { name: `${kind}：対：通し番号が同じ札切れ（本物）は、成功のあとでも使う`, kind, now: { user: null, successSeq: 6 }, expired: true, want: 'use' as Verdict },
+  ]),
 ]
 
 describe('judgeReply：遅れた返事の札の判定（表）', () => {
@@ -66,18 +74,43 @@ describe('judgeReply：ログインなしで札を取り、返事のときに別
   })
 })
 
+// ログアウトの窓（ログアウトを押してから通信が終わるまで）と、同じ人が残る札切れの悪い例。judgeExpiry（札切れの行き先）・inLogoutWindow（窓の中か）
+describe('judgeExpiry・inLogoutWindow：悪い例の表（ログアウトの窓・同じ人が残る）', () => {
+  const t = { user: 7, logoutSeq: 2 }
+  it.each([
+    ['人がいない・通し番号が同じ（本物の札切れ）', { user: null, logoutSeq: 2 }, 'login', false],
+    ['同じ人が残る・通し番号が同じ', { user: 7, logoutSeq: 2 }, 'unsure', false],
+    ['別の人・通し番号が同じ', { user: 8, logoutSeq: 2 }, 'ignore', false],
+    ['人がいない・通し番号が進んだ（ログアウトの窓）', { user: null, logoutSeq: 3 }, 'ignore', true],
+    ['同じ人が入り直した・通し番号が進んだ', { user: 7, logoutSeq: 3 }, 'ignore', false],
+    ['別の人・通し番号が進んだ', { user: 8, logoutSeq: 3 }, 'ignore', false],
+  ] as const)('%s → %s（窓の中＝%s）', (_n, now, verdict, inWindow) => {
+    expect(judgeExpiry(t, now)).toBe(verdict)
+    expect(inLogoutWindow(t.logoutSeq, now)).toBe(inWindow)
+  })
+  it('judgeReply：札切れでも、ログアウトの窓（通し番号が進んだ）なら人が変わった扱い。同じ通し番号なら札切れ（本物）として使う', () => {
+    const b: LoadNow = { alive: true, listGen: 1, successSeq: 1, user: 7, logoutSeq: 2 }
+    for (const kind of ['head', 'more'] as const) {
+      const ticket = takeLoadTicket(kind, b)
+      expect(judgeReply(ticket, { ...b, user: null, logoutSeq: 3 }, { expired: true })).toBe('userChanged')
+      expect(judgeReply(ticket, { ...b, user: null }, { expired: true })).toBe('use')
+    }
+  })
+})
+
 describe('takeLoadTicket：札は、取った時点の値を控える（あとで今の値が変わっても、札は変わらない）', () => {
-  it('種類と、世代・成功の通し番号・人を写す。画面にいるか（alive）は控えない（返事のときの今の値だけを見る）', () => {
+  it('種類と、世代・成功の通し番号・人・明示のログアウトの通し番号を写す。画面にいるか（alive）は控えない（返事のときの今の値だけを見る）', () => {
     const now = { ...base }
     const t = takeLoadTicket('more', now)
-    expect(t).toEqual({ kind: 'more', listGen: 3, successSeq: 5, user: 7 })
+    expect(t).toEqual({ kind: 'more', listGen: 3, successSeq: 5, user: 7, logoutSeq: 2 })
     now.listGen = 9
     now.successSeq = 9
     now.user = 9
-    expect(t).toEqual({ kind: 'more', listGen: 3, successSeq: 5, user: 7 })
+    now.logoutSeq = 9
+    expect(t).toEqual({ kind: 'more', listGen: 3, successSeq: 5, user: 7, logoutSeq: 2 })
   })
   it('対：札を取り直せば、今の値で「使ってよい」になる', () => {
-    const later: LoadNow = { alive: true, listGen: 4, successSeq: 6, user: 8 }
+    const later: LoadNow = { alive: true, listGen: 4, successSeq: 6, user: 8, logoutSeq: 3 }
     expect(judgeReply(takeLoadTicket('head', base), later)).toBe('userChanged')
     expect(judgeReply(takeLoadTicket('head', later), later)).toBe('use')
   })

@@ -432,7 +432,8 @@ describe('LS22: 読み直し中・読み込み中に合図が来る（K3。ア�
     const { ctx } = await inFlightArrangePost(api, me, 21, ARR.url, {
       timeout: true,
       beforeLeave: () => {
-        g = api.hold(isHeadOf('arranged'), { times: 20 })
+        // 中止されてよい：下で時計を 30 秒より先に進めるので、置きかわった古い読み込みは時間切れになる（その返事は使わないことを確かめる）
+        g = api.hold(isHeadOf('arranged'), { times: 20, mayAbort: true })
       },
     })
     expect(headCount(api, 'arranged'), '一覧を開いた時点の先頭の要求').toBe(1)
@@ -684,7 +685,8 @@ describe('LS36: 読み直し中・読み込み中に合図（K3。新しい順�
     api.hangUntilTimeout(isCreateCall, { processAfterMs: 1000 })
     await ctx.press('投稿する')
     // 一覧を開く直前に仕込む（ログインのあとの一覧の読み込みを巻き込まない）
-    const g = api.hold(isHeadOf('created'), { times: 20 })
+    // 中止されてよい：下で時計を 30 秒より先に進めるので、置きかわった古い読み込みは時間切れになる（その返事は使わないことを確かめる）
+    const g = api.hold(isHeadOf('created'), { times: 20, mayAbort: true })
     await goTo(ctx, '/')
     expect(headCount(api, 'created'), '一覧を開いた時点の先頭の要求').toBe(1)
     expect(g.pending, '最初の読み込みを待っている').toBe(1)

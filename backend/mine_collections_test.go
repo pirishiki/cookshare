@@ -43,6 +43,10 @@ var mrKinds = []mrKind{
 	{label: "作りたい", one: "want", many: "wants", msg: mrMsgWant},
 }
 
+// mrListKinds は、一覧の形・並び・目印・同時の削除・失敗の扱いが定番・作りたいと同じもの（3-4 でお気に入りを足した。FV7）。
+// 上限の数がちがうので、上限の場面（MR11・MR12）は mrKinds のまま（お気に入りの上限は social_matrix_test.go が確かめる）
+var mrListKinds = append(append([]mrKind{}, mrKinds...), mrKind{label: "お気に入り", one: "favorite", many: "favorites", msg: textFavoriteLimit})
+
 // ---------------------------------------------------------------------------
 // 道具
 // ---------------------------------------------------------------------------
@@ -247,7 +251,7 @@ func TestMine_MR6_DeleteRecipeRemovesRows(t *testing.T) {
 // 外してまた付けると日時が新しくなり、先頭に移る
 func TestMine_MR7_PagingAndOrder(t *testing.T) {
 	isCursor := regexp.MustCompile(`^[0-9]+-[0-9]+$`)
-	for _, k := range mrKinds {
+	for _, k := range mrListKinds {
 		t.Run(k.label, func(t *testing.T) {
 			e := newRvEnv(t)
 			ids := e.seedRecipes(t, e.o.access, 45, "並び")
@@ -393,7 +397,7 @@ func TestMine_MR12_ConcurrentPutAtLimit(t *testing.T) {
 // MR13：付ける間にレシピが削除される（両方の順）。削除が先（確認と保存の間）なら 404（500 にしない・行は残らない）。
 // 付けるが先なら 204 で、削除のあと行も消える。行だけが残って詳細のない形にならない
 func TestMine_MR13_PutVersusRecipeDelete(t *testing.T) {
-	for _, k := range mrKinds {
+	for _, k := range mrListKinds {
 		t.Run(k.label+"：削除が先", func(t *testing.T) {
 			e, app := newMrHookEnv(t)
 			fired := false
@@ -440,7 +444,7 @@ func TestMine_MR13_PutVersusRecipeDelete(t *testing.T) {
 // MR14：存在しない・読めない・削除された id へ PUT／DELETE は 404。札なし・正しくない札は 401（番号の形より先）。
 // メソッドちがいは 405（Allow は DELETE,PUT）。別の道は 404。何も増えない
 func TestMine_MR14_MarkRoutes(t *testing.T) {
-	for _, k := range mrKinds {
+	for _, k := range mrListKinds {
 		t.Run(k.label, func(t *testing.T) {
 			e := newRvEnv(t)
 			gone := asInt(e.mustRecipe(t, e.o.access, validRecipe())["id"])
@@ -566,7 +570,7 @@ func TestMine_MR15_DetailFlags(t *testing.T) {
 // MR17：before は「<付けた秒>-<レシピ番号>」の形だけ。ほかの形は 400（形は fields.before、URL として読めない値は fields なし）。札が先（401）。
 // 「ある」の対：本物の nextBefore を使うと続きが出る（25 件を同じ秒に付けて、2 ページ目の 5 件）。2 つ付いたら最初の値
 func TestMine_MR17_MarkListBeforeShapes(t *testing.T) {
-	for _, k := range mrKinds {
+	for _, k := range mrListKinds {
 		t.Run(k.label, func(t *testing.T) {
 			e := newRvEnv(t)
 			ids := mrFiller(t, e, 25)
@@ -606,7 +610,7 @@ func TestMine_MR17_MarkListBeforeShapes(t *testing.T) {
 // MR18：一覧の 1 件は、レシピの一覧のカードと同じ欄に addedAt を足したもの（欄の名前ちょうど）。作者名は今の表示名。
 // addedAt は付けた日時。メール・ほかの人の行・ほかの人の note は返らない
 func TestMine_MR18_RowFields(t *testing.T) {
-	for _, k := range mrKinds {
+	for _, k := range mrListKinds {
 		t.Run(k.label, func(t *testing.T) {
 			e := newRvEnv(t)
 			e.failCook(t, e.b.access, e.r, map[string]any{"note": "Bのひみつのメモ"})
@@ -649,7 +653,7 @@ func TestMine_MR18_RowFields(t *testing.T) {
 
 // MR19：付けたレシピを作者が編集 → 一覧に今の題が出る（保存した写しを出さない）
 func TestMine_MR19_ListShowsCurrentTitle(t *testing.T) {
-	for _, k := range mrKinds {
+	for _, k := range mrListKinds {
 		t.Run(k.label, func(t *testing.T) {
 			e := newRvEnv(t)
 			mrNoBody(t, e.mrMark(k, "PUT", e.a.access, e.r))
@@ -668,7 +672,7 @@ func TestMine_MR19_ListShowsCurrentTitle(t *testing.T) {
 
 // MR23：付ける書き込みが失敗 → 500（JSON）。行が残らない。外す書き込みが失敗しても、行は残ったまま。「ある」の対：失敗の元を外すと 204
 func TestMine_MR23_WriteFailureLeavesNothing(t *testing.T) {
-	for _, k := range mrKinds {
+	for _, k := range mrListKinds {
 		t.Run(k.label, func(t *testing.T) {
 			e := newRvEnv(t)
 			e.exec(t, "CREATE TRIGGER mr23_ins BEFORE INSERT ON "+k.many+" BEGIN SELECT RAISE(ABORT, 'mr23'); END")
@@ -708,7 +712,11 @@ func TestMine_MR24_FullStorageDoesNotBlockMarks(t *testing.T) {
 			if ids, _, _, _ := e.mrReadAll(t, k, e.a.access); !idsEqual(ids, []int64{e.r}) {
 				t.Errorf("満杯のとき、付けたものを読めない（%v）", ids)
 			}
-			mrNoBody(t, e.mrMark(k, "DELETE", e.a.access, e.r))
+			del := e.mrMark(k, "DELETE", e.a.access, e.r)
+			if del.Code == 429 { // 画面の表の「外すの 429 は返らない」の確かめ（mine-remove-matrix.test.ts）。満杯でも上限で断らない
+				t.Errorf("満杯のとき、外すが 429 になった")
+			}
+			mrNoBody(t, del)
 			if e.mrRows(t, k, e.a.id) != 0 {
 				t.Errorf("満杯のとき、外せない")
 			}

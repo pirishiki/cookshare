@@ -13,6 +13,9 @@
 #      6-2：1 から始まらない範囲（「SC21〜SC38」など）も含め、LM・LF・SC・CK・TP・RV の範囲の終わりが、場面の表の最大より大きければ NG
 #      （探す所：README.md・docs・backend/*_test.go・frontend/src/*.ts・frontend/src/testing/*.ts・frontend/src/components/*.vue・frontend/src/views/*.vue・e2e/*.mjs）
 #   7. 同じ行に「本体はここだけ」と別の「本体は」が同居していない（決まりの本体が 2 か所になる形）
+#   8. コードのコメントと文書の「X.md の N 節「題」」の題が、参照先の N 節の中にある（scripts/check-doc-refs.mjs。node が要る）
+#   9. 手順書の段の表（scripts/check-runbook.mjs）
+#  10. 「おすすめで決めた分」の範囲「S1〜Sn」「P1〜Pn」が、設計書の箇条の最大と同じ（scripts/check-decision-ranges.mjs）
 #   （上限の数・返事の文言が設計書とコードで同じかは、backend/limits_docs_test.go が確かめる）
 set -euo pipefail
 
@@ -148,7 +151,9 @@ done
 #    2026-11-20（3-1 の画面の PR）：第 3 段階の場面（screen-design-stage3.md の SC・scenarios-stage3.md の CK・TP）も足した
 #    （SC21〜 を足したとき、README の表の「SC1〜SC20」が古いままになる形を止める）
 #    2026-11-22（3-2 の PR ②のレビュー）：scenarios-stage3.md の RV も足した（設計書の 14 節が「RV1〜RV7 と RV8 以降」と古い形だったため）
-for pair in docs/scenarios-limits.md:LM docs/scenarios-limits.md:LF docs/screen-design-stage3.md:SC docs/scenarios-stage3.md:CK docs/scenarios-stage3.md:TP docs/scenarios-stage3.md:RV docs/scenarios-stage3.md:MR; do
+#    2026-11-27（3-4）：CM・FV・FL も足した（CM16・CM17 を足したのに、設計書の 14 節が「CM1〜CM15」のままだったため）。
+#    GL は足さない：backend/cooks_test.go が「このファイルで扱う分」として「GL1〜GL8」と一部を指すため
+for pair in docs/scenarios-limits.md:LM docs/scenarios-limits.md:LF docs/screen-design-stage3.md:SC docs/scenarios-stage3.md:CK docs/scenarios-stage3.md:TP docs/scenarios-stage3.md:RV docs/scenarios-stage3.md:MR docs/scenarios-stage3.md:CM docs/scenarios-stage3.md:FV docs/scenarios-stage3.md:FL; do
   table=${pair%%:*}
   pfx=${pair##*:}
   # 場面の行が 1 つもないとき（grep が失敗するとき）も、無言で止まらず、次の接頭辞へ進む
@@ -184,6 +189,50 @@ for src in README.md "${docs[@]}"; do
     done <<<"$hits"
   fi
 done
+
+# 8. 「X.md の N 節「題」」の題が、参照先の **N 節の中** にあるか（コードのコメントと文書の本文）。
+#    5 は文書のどこかにあれば通るので、節の番号の書きまちがいを止められない（2026-11-26：「早い返事」を 3 節でなく 5 節と書いた）。
+#    検査の部品は scripts/check-doc-refs.mjs。先に、わざと壊した例で部品が止まることを確かめる
+if ! command -v node >/dev/null 2>&1; then
+  echo "NG: node がないので、節の中の題の検査ができません"
+  status=1
+else
+  if ! out=$(node --test scripts/check-doc-refs.test.mjs 2>&1); then
+    echo "NG: 節の中の題の検査の部品が、悪い例の表を通りません"
+    echo "$out" | tail -30
+    status=1
+  fi
+  node scripts/check-doc-refs.mjs || status=1
+fi
+
+# 9. 手順書の段の表（infrastructure.md の 5.0：段ごとの稼働・自動起動・やめるときの戻し方）。「手順の順番が自動で動くものと食いちがう」指摘が
+#    5 回出たので機械にした（2026-11-27）。部品は scripts/check-runbook.mjs。先に、わざと壊した例で部品が止まることを確かめる
+if command -v node >/dev/null 2>&1; then
+  if ! out=$(node --test scripts/check-runbook.test.mjs 2>&1); then
+    echo "NG: 手順書の検査の部品が、悪い例の表を通りません"
+    echo "$out" | tail -30
+    status=1
+  fi
+  node scripts/check-runbook.mjs || status=1
+else
+  echo "NG: node がないので、手順書の検査ができません"
+  status=1
+fi
+
+# 10. 「おすすめで決めた分」（PR のときにユーザーが A/B で確認する箇条 S・P）の範囲「S1〜Sn」が、箇条の最大と同じか。
+#     古いと、足した箇条が PR の確認から漏れる（2026-11-28、3-4 の画面のレビュー M4：S1〜S28 のまま、箇条は S34 まで）。
+#     部品は scripts/check-decision-ranges.mjs。先に、わざと壊した例で部品が止まることを確かめる
+if command -v node >/dev/null 2>&1; then
+  if ! out=$(node --test scripts/check-decision-ranges.test.mjs 2>&1); then
+    echo "NG: おすすめで決めた分の範囲の検査の部品が、悪い例の表を通りません"
+    echo "$out" | tail -30
+    status=1
+  fi
+  node scripts/check-decision-ranges.mjs || status=1
+else
+  echo "NG: node がないので、おすすめで決めた分の範囲の検査ができません"
+  status=1
+fi
 
 if [ "$status" -eq 0 ]; then
   echo "OK: 文書の一覧とリンクに食いちがいはありません"

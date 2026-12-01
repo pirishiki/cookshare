@@ -42,6 +42,9 @@ jobs:
           # go.mod の「go 1.27.4」と同じ版を使う（版が二重に書かれて食いちがわないように）
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
+      # Go のファイルが gofmt 済みか（手元の scripts/precheck.sh と同じ台本。整っていないファイルの一覧を出して落ちる）
+      - name: gofmt
+        run: bash ../scripts/check-gofmt.sh
       # 普通のテスト。-count=1 は前回の結果の使い回し（キャッシュ）をさせない指定
       - name: go test
         run: go test -count=1 ./...
@@ -54,7 +57,7 @@ jobs:
     name: backend-race-groups（go test -race・${{ matrix.group }}）
     if: ${{ github.event_name == 'pull_request' }}  # main への push では動かさない（上の説明）
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35 # go test の -timeout 28m（scripts/race-groups.sh の GO_TIMEOUT）より長く。2026-12-02、PR #49（CI の機械の速さが 1.5 倍ほど揺れる）
     # 1 つが失敗しても、ほかのグループは最後まで動かす（失敗の全体が 1 回で分かる）
     strategy:
       fail-fast: false
@@ -101,7 +104,7 @@ jobs:
   frontend:
     name: frontend（ビルド・npm test）
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35 # 画面のテストが 26,000 件を超え、遅い機械では 16 分かかった（速さが 1.5 倍ほど揺れる。2026-12-02、PR #49）
     defaults:
       run:
         working-directory: frontend
@@ -226,7 +229,7 @@ jobs:
   # 戻し・バックアップの script（scripts/restore.sh・backup.sh）のテスト（docs/scenarios-restore.md）と、
   # go test -race を分ける script（scripts/race-groups.sh）のテスト（場面 G1〜G12。docs/scenarios-race-groups.md。偽の go を使う）。
   # job 名は変えない（人が PR で見る印の名前を保つため。ルールセットは効かないが、作る・有料にしたときに登録できるよう名前を変えない）。
-  # 偽の aws コマンドを使うので、AWS には何もしない。終了コードは 0＝全部 PASS／1＝FAIL／2＝道具がなくて飛ばした
+  # 偽の aws コマンドを使うので、AWS には何もしない。終了コードは 0＝全部 PASS で最後まで走った／1＝FAIL か、テストが走らないまま終わりそう／2＝道具がなくて飛ばした（本体は scripts/test/run.sh の冒頭）
   # （2 も失敗として扱う。黙って通さない）。sqlite3・flock・shellcheck（S1。ubuntu の画像に入っている）が要る
   scripts-test:
     name: scripts-test（戻し・バックアップ script のテスト）
@@ -249,7 +252,7 @@ jobs:
       - name: bash scripts/test/run.sh（root・SKIP なし）
         run: sudo env COOKSHARE_TEST_REQUIRE_NO_SKIP=1 GITHUB_ACTIONS=true bash scripts/test/run.sh
 
-  # 文書の機械的な食いちがい（scripts/check-docs.sh）：docs/*.md と CLAUDE.md が README の一覧表に載っているか、相対リンクの先があるか、コードの枠が閉じているか、行番号で文書の中を指す参照がないか、「X.md の N 節「題」」の題が参照先にあるか、「LM1〜LMn」の範囲が場面の表と合うか、同じ行に本体の言い切りが 2 つないか。
+  # 文書の機械的な食いちがい（scripts/check-docs.sh）：docs/*.md と CLAUDE.md が README の一覧表に載っているか、相対リンクの先があるか、コードの枠が閉じているか、行番号で文書の中を指す参照がないか、「X.md の N 節「題」」の題が参照先にあるか・書かれた N 節の中にあるか（コードのコメントも。node を使う）、「LM1〜LMn」の範囲が場面の表と合うか、同じ行に本体の言い切りが 2 つないか。
   # 数の入った例・同じ決まりの書き残し全般は、機械では確かめきれないので、docs/checklist-before-writing.md の「A 文書」で人が確かめる
   docs:
     name: docs（文書の一覧・リンク）

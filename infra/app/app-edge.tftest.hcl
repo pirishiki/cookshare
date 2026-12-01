@@ -57,6 +57,27 @@ mock_provider "aws" {
       bucket_domain_name = "cookshare-backup-test.s3.amazonaws.com"
     }
   }
+  # 写真用バケット（data が 2 つになったので、写真のほうは別の値にする。同じ値だと IAM の確かめが混ざる）
+  override_data {
+    target = data.aws_s3_bucket.photos
+    values = {
+      id                          = "cookshare-photos-test"
+      arn                         = "arn:aws:s3:::cookshare-photos-test"
+      bucket_regional_domain_name = "cookshare-photos-test.s3.ap-southeast-2.amazonaws.com"
+    }
+  }
+  override_data {
+    target = data.aws_resourcegroupstaggingapi_resources.photos_role
+    values = {
+      resource_tag_mapping_list = [{ resource_arn = "arn:aws:s3:::cookshare-photos-test" }]
+    }
+  }
+  # 役割の目印（タグ）でバケットを探す返事。偽の data のバックアップ用・写真用の arn に合わせる
+  mock_data "aws_resourcegroupstaggingapi_resources" {
+    defaults = {
+      resource_tag_mapping_list = [{ resource_arn = "arn:aws:s3:::cookshare-backup-test" }]
+    }
+  }
   mock_data "aws_caller_identity" {
     defaults = {
       account_id = "123456789012"
@@ -88,9 +109,10 @@ mock_provider "aws" {
 }
 
 variables {
-  persist_bucket_name = "cookshare-backup-test"
-  alert_email         = "alerts@example.invalid"
-  ami_id              = "ami-0123456789abcdef0"
+  persist_bucket_name       = "cookshare-backup-test"
+  persist_photo_bucket_name = "cookshare-photos-test"
+  alert_email               = "alerts@example.invalid"
+  ami_id                    = "ami-0123456789abcdef0"
 }
 
 # A1：/api/* の allowed_methods は 7 つ全部、cached_methods は GET・HEAD
@@ -275,8 +297,8 @@ run "A7_vpc_origin" {
   }
 
   assert {
-    condition     = length(aws_cloudfront_distribution.main.origin) == 1 && alltrue([for b in aws_cloudfront_distribution.main.ordered_cache_behavior : b.target_origin_id == one(aws_cloudfront_distribution.main.origin).origin_id]) && one(aws_cloudfront_distribution.main.default_cache_behavior).target_origin_id == one(aws_cloudfront_distribution.main.origin).origin_id
-    error_message = "origin が 1 つだけで、3 つの振る舞いがそれを target_origin_id にしている形になっていない"
+    condition     = join(",", sort([for o in aws_cloudfront_distribution.main.origin : o.origin_id])) == "app,photos" && alltrue([for b in aws_cloudfront_distribution.main.ordered_cache_behavior : b.target_origin_id == (b.path_pattern == "/photos/*" ? "photos" : "app")]) && one(aws_cloudfront_distribution.main.default_cache_behavior).target_origin_id == "app" && alltrue([for o in aws_cloudfront_distribution.main.origin : length(o.vpc_origin_config) == (o.origin_id == "app" ? 1 : 0)])
+    error_message = "origin がアプリ（VPC オリジン）と写真の 2 つで、/photos/* だけが写真・ほかの道はアプリを向く形になっていない"
   }
 }
 

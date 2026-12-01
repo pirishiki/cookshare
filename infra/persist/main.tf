@@ -8,6 +8,9 @@
 resource "aws_s3_bucket" "backup" {
   bucket = var.bucket_name
 
+  # 役割の目印。infra/app が plan のときにこのタグで探し、app に書いた名前の入れちがえを止める（キーと値は app/storage.tf と同じ）
+  tags = { "cookshare:role" = "backup" }
+
   # 消すと、最大 14 日ぶんのバックアップがすべて消える。destroy は止める（4 節。消すかどうかはユーザーが手で決める。5.1 の 7）
   lifecycle {
     prevent_destroy = true
@@ -102,4 +105,93 @@ resource "aws_s3_bucket_policy" "backup" {
 
   # 公開ブロックを先に付けてから、ポリシーを付ける
   depends_on = [aws_s3_bucket_public_access_block.backup]
+}
+
+# ---------------------------------------------------------------- 写真用（photos/）
+# 決まりは docs/photo-design.md の 6 節と docs/infrastructure.md の 3 節「S3（写真用・別の Terraform）」。
+# DB のバックアップが写真のキーを指すので、バックアップ用と同じく app を destroy しても残す。
+# バケットポリシーはここに作らない：CloudFront にだけ読ませる文には配信の番号が要るので、infra/app が付ける
+# （1 つのバケットにポリシーは 1 つだけ。「HTTP を断る」文も app 側の同じポリシーに入れる）
+# Trivy の指摘のうち「わざと」のもの（理由）
+#   AVD-AWS-0089（アクセスのログなし）：読むのは CloudFront だけで、CloudFront のログを取っている。ログ用のバケットが増えるため取らない
+#trivy:ignore:AVD-AWS-0089
+resource "aws_s3_bucket" "photos" {
+  bucket = var.photo_bucket_name
+
+  tags = { "cookshare:role" = "photos" } # 役割の目印（上のバックアップ用と同じ使い方）
+
+  # 利用者の写真は、手元のビルドからは作り直せない。destroy は止める（消すかどうかはユーザーが手で決める。5.1）
+  lifecycle {
+    prevent_destroy = true
+
+    precondition {
+      condition     = var.photo_bucket_name != var.bucket_name
+      error_message = "photo_bucket_name が bucket_name と同じです。写真用には別の名前を書いてください。"
+    }
+  }
+}
+
+# バージョン管理あり：サーバーの掃除は「自分の DB にない、24 時間より古い物」を消す。DB が古いサーバー
+# （作り直しが途中で止まった・古い版へ手で戻した）が動くと、使っている写真まで消すので、消した写真を 7 日は戻せるようにする
+resource "aws_s3_bucket_versioning" "photos" {
+  bucket = aws_s3_bucket.photos.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+
+  # この部品だけを消すと、AWS 側は Suspended になり、消した写真が戻せなくなる。destroy は止める
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# Trivy の指摘のうち「わざと」のもの（理由）
+#   AVD-AWS-0132（自分の KMS キーなし）：SSE-S3 で保存時の暗号化はある。自分のキーは月 1 USD と、CloudFront が読むための鍵の権限が要る
+#trivy:ignore:AVD-AWS-0132
+resource "aws_s3_bucket_server_side_encryption_configuration" "photos" {
+  bucket = aws_s3_bucket.photos.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "photos" {
+  bucket = aws_s3_bucket.photos.id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+# 消した写真（古い版）は、消されてから 7 日で完全に消す（2026-11-27 にユーザーが決定。DB の古い版の 14 日より短い）。
+# 今の版を日数で消す設定（days・date）は書かない（使っている写真が消える）。
+# バックアップ用とちがい、中身がなくなった削除の印は片づける（写真には「版が 1 つもない＝最初のデプロイ」の判定がない）
+resource "aws_s3_bucket_lifecycle_configuration" "photos" {
+  bucket = aws_s3_bucket.photos.id
+
+  rule {
+    id     = "expire-deleted-photos"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = 7
+    }
+
+    expiration {
+      expired_object_delete_marker = true
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.photos]
 }

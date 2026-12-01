@@ -1,18 +1,30 @@
 <script setup lang="ts">
 // 詳細（画面設計書 4 節）：材料・手順の表示、本人だけの「編集する」「削除する」、削除の確認の枠
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { focusAfter, focusQuietly, takeFocusTicket } from '../focus'
 import type { FocusTicket } from '../focus'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, RefreshUnavailableError, SessionExpiredError } from '../session'
+import { inLogoutWindow } from '../tipsLoadGuard'
 import { localDate } from '../format'
 import { parseRecipeId } from '../recipeId'
 import { isUncertain } from '../saveError'
 import CookSection from '../components/CookSection.vue'
 import TipsSection from '../components/TipsSection.vue'
+import CommentsSection from '../components/CommentsSection.vue'
 import ReceivedSection from '../components/ReceivedSection.vue'
 import UserText from '../components/UserText.vue'
+import MineToggle from '../components/MineToggle.vue'
+import RecipePhoto from '../components/RecipePhoto.vue'
+import PhotoSection from '../components/PhotoSection.vue'
+import { validPhoto, type Photo } from '../photo'
+import { createPhotoLedger } from '../photoLedger'
+import { createPhotoRetry } from '../photoRetry'
+import { freshSignalIds } from '../listSignal'
+import { createMineToggle, refreshable, toggleStamp, type MineToggle as MineToggleState } from '../mineToggle'
+import { emitChange, outcomeOf, useChangeReread, write } from '../changeLedger'
+import { famFromDetail, roadKeys, screenKeys, type Fam } from '../changeKeys'
 import { KIND_REVENGE_MARK, kindOf } from '../tipText'
 import { COOK_REASONS } from '../cookStore'
 import { DETAIL_MINE_UNSURE, REASON_NAMES, lastLine } from '../cookText'
@@ -29,6 +41,8 @@ type Recipe = {
   createdAt: string
   updatedAt: string
   version: number
+  /** 写真（3-5）。壊れた値も来うるので unknown（表示の部品が形を確かめる） */
+  photo?: unknown
   /** アレンジの情報（api-design-arrange.md 4 節）。第 1 段階までの形の返事には無い */
   arrange?: Arrange
 }
@@ -41,6 +55,20 @@ type Arrange = {
   familyAuthorCount: number | null
   /** 3-2：`"arrange"`・`"revenge"`・null（api-design-stage3.md の 3 節）。壊れた値も来うるので unknown（validArrange では見ない） */
   kind?: unknown
+  /** 家族の元のレシピの番号（api-design-arrange.md 4 節。元自身は自分の番号）。台帳の鍵にだけ使う。壊れた値も来うるので unknown */
+  rootRecipeId?: unknown
+}
+/** 詳細の GET の返事（読み込みと静かな読み直しで同じ） */
+type DetailReply = {
+  recipe: Recipe
+  cookers?: unknown
+  failReasons?: unknown
+  myLast?: unknown
+  myWant?: unknown
+  myStaple?: unknown
+  // 3-4：お気に入りの数（ログインなしでも）と、ログイン中だけの favoritedByMe（形は読んで確かめる。api-design-stage3.md の 6 節）
+  favorites?: unknown
+  favoritedByMe?: unknown
 }
 
 /** 削除の結果が分からない失敗の帯（画面設計書 4 節の表・2.2 節） */
@@ -68,17 +96,38 @@ const banner = ref('')
  * 作ってみた（3-1）の、詳細の返事の最上段の欄（api-design-stage3.md の 3 節「詳細の返事の形」）。
  * viewerId：札を付けて読んだ人（ログインなしなら null）。いまの人とちがえば、その人向けの欄（前回の一言・メモ・失敗の理由のまとめ）を出さない
  */
-const cookExtras = ref<{ cookers: number | null; failReasons: unknown; myLast: unknown; viewerId: number | null }>({
+const cookExtras = ref<{ cookers: number | null; failReasons: unknown; myLast: unknown; myStaple: unknown; viewerId: number | null; loadedAt: number }>({
   cookers: null,
   failReasons: undefined,
   myLast: undefined,
+  myStaple: undefined,
   viewerId: null,
+  loadedAt: 0, // 読む前は 0（読めたら GET を送る直前の番号に置きかわる。CookSection は読めたあとにだけ出る）
 })
+/**
+ * 「📌 作りたい」の状態と動き（3-3 の ②-1。src/mineToggle.ts）。レシピを読むたびに作り直す（読み直しで、前の押した状態を引き継がない）。
+ * 別のレシピへ移る・画面を離れるときは dispose する（送っている間に離れたあとの返事は、移った先に一言だけ出す）。
+ * 「⭐ 定番にする」は成功の画面の中なので、CookSection が自分で持つ
+ */
+const wantToggle = shallowRef<MineToggleState | null>(null)
+/** 「♡ お気に入り」と数（3-4。docs/screen-design-social.md の 1 節）。作りたいと同じく、レシピを読むたびに作り直し、離れるときに dispose する */
+const favoriteToggle = shallowRef<MineToggleState | null>(null)
+function dropWantToggle() {
+  wantToggle.value?.dispose()
+  wantToggle.value = null
+  favoriteToggle.value?.dispose()
+  favoriteToggle.value = null
+}
 
 // 返事が来たとき「いま開いているレシピの番号と同じか」を確かめるための番号。
 // 番号を変えて続けて開いたとき、前のレシピの内容を別のレシピの画面に入れない
 let loadId = 0
 let alive = true
+// 詳細の読み込み中に「写真が変わった」の合図が来た：読めたあとに、もう一度写真を確かめる（返事が合図の前の中身かもしれない）。
+// watch(immediate) の読み込みより前に置く
+let photoPending = false
+// 写真の台帳（photoLedger.ts。photo-design.md の 5.4）：出す写真は、送った順がいちばん後の、成功した返事のもの
+const photos = createPhotoLedger()
 // 読み直しごとの札（押すたびに作る。2 回押しを弾く）。別のレシピへ移ったとき（番号が変わったとき）は null に戻す
 // （古い読み直しが残っていても、戻った先の「もう一度読み込む」を弾かないため）。watch(immediate) が先に動くので、ここに置く
 let retryToken: object | null = null
@@ -86,15 +135,24 @@ let retryToken: object | null = null
 // 閉じたとき、この控えで「印が枠の中にあり、そのあと別の場所を押していない」ときだけ、元の「削除する」へ戻す（focus.ts）。
 // 開いたときにすぐ読み込み（load）が動くので、load より前に置く
 let closeTicket: FocusTicket | null = null
+// 変わったものの台帳の読み手（docs/change-ledger.md の 5.2 節）。鍵は読めた中身から決める（親・元は読むまで分からない）。
+// 読み込み（load）が始めと終わりを知らせるので、watch(immediate) の読み込みより前に置く
+const reader = useChangeReread({
+  cs,
+  keys: () => (recipe.value ? screenKeys({ screen: 'detail', recipe: famOf(recipe.value) }) : []),
+  reread: quietReload,
+})
 onBeforeUnmount(() => {
   alive = false
   loadId++
+  dropWantToggle()
 })
 
 async function load() {
   const id = ++loadId
   const wanted = idParam.value
   recipe.value = null
+  dropWantToggle()
   freshChildCount.value = null
   knownChildCount.value = null
   topRowKept.value = false
@@ -102,9 +160,12 @@ async function load() {
   confirming.value = false
   deleting.value = false
   banner.value = ''
+  photoPending = false // このあと出す GET は合図より新しい
+  reader.started() // 台帳の合図も同じ（ためた鍵を捨てる・前の静かな読み直しは使わない）
   // 番号として読めないもの（abc・0・符号つき・桁あふれ）は、サーバーに聞かずに「見つからない」（編集の画面と同じ判定）
   if (parseRecipeId(wanted) === null) {
     phase.value = 'notfound'
+    reader.loaded(false)
     return
   }
   phase.value = 'loading'
@@ -114,9 +175,14 @@ async function load() {
     await cs.session.whenReady()
     if (!alive || id !== loadId || wanted !== idParam.value) return
     const viewerId = cs.session.state.user?.id ?? null
-    type DetailReply = { recipe: Recipe; cookers?: unknown; failReasons?: unknown; myLast?: unknown }
+    const seq0 = cs.session.state.logoutSeq // 読み始めた時点の明示のログアウトの通し番号（ログアウトを押したあとの札切れに「ログインしてください」を出さない）
     let res: { data: DetailReply }
     let readAs = viewerId
+    const photoStamp = photos.stamp()
+    // 付け外しの最初の状態のための番号（GET を送る直前。このあとに終わった付け外しの結果は、この GET の中身より正しい。mineToggle.ts の judgeToggleStart）
+    // 札なしで読み直す 2 本目の GET（下）でも、この番号のまま使う：2 本目は 1 本目よりあとに送るので、この番号で比べると「自分の操作の結果を使う」側に
+    // 寄るだけで、その結果は操作の直後のサーバーの中身と同じ（2026-11-28、再レビュー 1 回目の F10：取り直しの 1 行は、確かめられる形でなかったので外した）
+    const loadedAt = toggleStamp(cs)
     try {
       res = await cs.session.call<DetailReply>('GET', `/api/recipes/${wanted}`, { auth: true })
     } catch (e) {
@@ -130,28 +196,127 @@ async function load() {
       if (alive && id === loadId && wanted === idParam.value) {
         // 自分向けの欄が出ない理由を黙らない：札が切れた＝ログインし直し、確かめられなかった＝通信を確かめて開き直す
         if (e instanceof SessionExpiredError) {
-          if (viewerId !== null && cs.session.state.user === null) cs.flash.show('もう一度ログインしてください', 'notice')
+          if (viewerId !== null && cs.session.state.user === null && !inLogoutWindow(seq0, cs.session.state)) cs.flash.show('もう一度ログインしてください', 'notice')
         } else cs.flash.show(DETAIL_MINE_UNSURE, 'notice')
       }
     }
     const { data } = res
+    // 読めた返事の写真は、このあと返事を捨てる場合も、まず台帳に入れる（photo-design.md の 5.4）
+    if (data?.recipe) photos.learn(data.recipe.id, photoStamp, data.recipe.photo ?? null)
     if (!alive || id !== loadId || wanted !== idParam.value) return // 古い返事は捨てる
     // 読んでいる間に人が変わった（ログアウト・別の人のログイン）：前の人向けの欄は使わない
     if ((cs.session.state.user?.id ?? null) !== readAs) readAs = null
-    const c = data.cookers
-    cookExtras.value = {
-      // 形が外れた値（整数でない・負）は「なし」として扱い、画面を壊さない（arrange の validArrange と同じ考え方）
-      cookers: typeof c === 'number' && Number.isInteger(c) && c >= 0 ? c : null,
-      failReasons: readAs !== null ? data.failReasons : undefined,
-      myLast: readAs !== null ? data.myLast : undefined,
-      viewerId: readAs,
-    }
-    recipe.value = data.recipe
+    applyDetail(data, readAs, loadedAt, false)
     phase.value = 'ready'
+    reader.loaded(true)
+    if (photoPending) {
+      photoPending = false
+      photoRetry.start(data.recipe.id)
+    }
   } catch (e) {
     if (!alive || id !== loadId || wanted !== idParam.value) return
     phase.value = e instanceof ApiError && e.status === 404 ? 'notfound' : 'error'
+    reader.loaded(false)
   }
+}
+
+/**
+ * 読めた詳細の返事を画面に入れる（読み込みと静かな読み直しで同じ）。readAs＝その人向けの欄を使う人（使わないなら null）。
+ * quiet（静かな読み直し）のときは、作りたい・♡ の部品を、送っていない・一言を出していないときだけ作り直す
+ * （送っている最中・帯を出している部品は、そのまま残す。docs/change-ledger.md の 6 節）
+ */
+function applyDetail(data: DetailReply, readAs: number | null, loadedAt: number, quiet: boolean) {
+  const c = data.cookers
+  cookExtras.value = {
+    // 形が外れた値（整数でない・負）は「なし」として扱い、画面を壊さない（arrange の validArrange と同じ考え方）
+    cookers: typeof c === 'number' && Number.isInteger(c) && c >= 0 ? c : null,
+    failReasons: readAs !== null ? data.failReasons : undefined,
+    myLast: readAs !== null ? data.myLast : undefined,
+    myStaple: readAs !== null ? data.myStaple : undefined,
+    viewerId: readAs,
+    loadedAt,
+  }
+  // 最初の状態は、詳細の myWant がちょうど true のときだけ「押している」（false・null・文字・数・配列・キーなしは「押していない」）。
+  // 詳細を読んだ人がいまもログインしている人のときだけ使う（readAs が null なら使わない）
+  if (!quiet || (wantToggle.value && refreshable(wantToggle.value))) {
+    wantToggle.value?.dispose()
+    wantToggle.value = createMineToggle({
+      cs,
+      recipeId: data.recipe.id,
+      title: data.recipe.title,
+      kind: 'want',
+      viewerId: readAs,
+      loadedOn: readAs !== null && data.myWant === true,
+      loadedAt,
+      readerToken: reader.token,
+    })
+  }
+  // ♡：最初の状態は favoritedByMe がちょうど true のときだけ。数は favorites（形が外れた値は出さない。204 のあとに読み直す）
+  if (!quiet || (favoriteToggle.value && refreshable(favoriteToggle.value))) {
+    favoriteToggle.value?.dispose()
+    favoriteToggle.value = createMineToggle({
+      cs,
+      recipeId: data.recipe.id,
+      title: data.recipe.title,
+      kind: 'favorite',
+      viewerId: readAs,
+      loadedOn: readAs !== null && data.favoritedByMe === true,
+      loadedAt,
+      count: { initial: data.favorites },
+      readerToken: reader.token,
+    })
+  }
+  recipe.value = { ...data.recipe, photo: photos.latest(data.recipe.id, data.recipe.photo ?? null) as Recipe['photo'] }
+  // 静かな読み直しで子の数が分かった：削除の確認の枠が閉じていれば、次に開いたときの「開いた時点の数」にする（開いている枠の数は、
+  // 枠を開いたときの読み直しのまま＝件数の行を増減させない。2026-11-30、再レビュー 1 回目の S3）
+  if (quiet && !confirming.value) {
+    const n = validArrange(data.recipe.arrange)?.childCount
+    if (typeof n === 'number') knownChildCount.value = n
+  }
+}
+
+// ---- 変わったものの台帳（docs/change-ledger.md の 5.2 節・6 節） ----
+/** 詳細のレシピの家族の位置（台帳の鍵にだけ使う。読み方は編集・アレンジの投稿と同じ changeKeys.ts の famFromDetail） */
+function famOf(r: Recipe): Fam {
+  return famFromDetail(r) ?? { id: r.id, parent: null, root: r.id }
+}
+/**
+ * 静かな読み直し 1 回（5.2 節）。帯・「読み込んでいます」を出さず、印を動かさない。確認の枠・帯・送っている最中の部品・書きかけは触らない。
+ * 札切れ・確かめられないときは札なしで読み直し、その人向けの欄は使わない（一言も出さない）。404 は削除の合図
+ */
+async function quietReload(seq: number): Promise<'done' | 'failed'> {
+  const r = recipe.value
+  if (!alive || !r || phase.value !== 'ready') return 'done'
+  const myLoad = loadId
+  const rid = r.id
+  let readAs = cs.session.state.user?.id ?? null
+  const photoStamp = photos.stamp()
+  const loadedAt = toggleStamp(cs)
+  let data: DetailReply
+  try {
+    try {
+      data = (await cs.session.call<DetailReply>('GET', `/api/recipes/${rid}`, { auth: true })).data
+    } catch (e) {
+      // 札を確かめられない（取り直しの通信切れ・500。人はログインのまま）：札なしで読むと、その人向けの欄（押した状態・前回の一言・
+      // 失敗の理由のまとめ）が一言なしで消えるので、今の表示を保ってやり直す（2026-11-30、再レビュー 1 回目の R2）。
+      // 札切れ（もうログインしていない）は、札なしで読んで反映する（その人向けの欄は出さない）
+      if (e instanceof RefreshUnavailableError) return 'failed'
+      if (!(e instanceof SessionExpiredError)) throw e
+      readAs = null
+      data = (await cs.session.call<DetailReply>('GET', `/api/recipes/${rid}`)).data
+    }
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 404)) return 'failed'
+    if (alive && myLoad === loadId) announceGone(rid)
+    return 'done'
+  }
+  if (data?.recipe?.id === rid) photos.learn(rid, photoStamp, data.recipe.photo ?? null)
+  if (!alive || myLoad !== loadId || recipe.value?.id !== rid) return 'done'
+  if (data?.recipe?.id !== rid) return 'failed'
+  if (!reader.accept(seq)) return 'done' // あとに送った読み直しが、もう使われた
+  if ((cs.session.state.user?.id ?? null) !== readAs) readAs = null
+  applyDetail(data, readAs, loadedAt, true)
+  return 'done'
 }
 watch(
   idParam,
@@ -227,7 +392,8 @@ async function refreshChildCount() {
       knownChildCount.value = n // 閉じて開き直したとき、開いた時点の数にする
     }
   } catch {
-    // 読み直せなくても、いまの数のまま（黙って枠を壊さない。帯も出さない）
+    // 札切れ：読み直しが札切れ（SessionExpiredError）でも、いまの数のまま（黙って枠を壊さない。帯も出さない。ログイン画面へも動かさない。削除そのものは送っていない）
+    // 読み直せなくても、いまの数のまま
   }
 }
 function closeConfirm() {
@@ -247,6 +413,54 @@ function announceGone(id: number) {
   if (cs.gone.ids.length > 50) cs.gone.ids.splice(0, cs.gone.ids.length - 50)
   cs.gone.n++
 }
+// ---- 写真（3-5。photo-design.md の 5 節） ----
+function setPhoto(photo: Photo | null) {
+  if (!recipe.value) return
+  photos.learn(recipe.value.id, photos.stamp(), photo) // 結果が分かった時点の番号：これより前に送った読み直しは負ける（PG2）
+  recipe.value.photo = photo
+}
+/** 押した時点の画面を控える。返事が届いたとき「まだこの画面か」を確かめる関数を返す */
+function takeScreen() {
+  const myLoad = loadId
+  return () => alive && myLoad === loadId
+}
+/** その番号のレシピを「削除された」と知らせる関数（押した時点の番号を持つ） */
+const goneAnnouncer = (id: number) => () => announceGone(id)
+
+// 「写真が変わったかもしれない」の合図（5.4）：開いている同じレシピなら、写真だけを読み直す（材料・手順・写真の欄の状態は変えない）
+let seenPhoto = cs.photoSignal.total
+watch(
+  () => cs.photoSignal.n,
+  () => {
+    const { ids, lost } = freshSignalIds(cs.photoSignal, seenPhoto)
+    seenPhoto = cs.photoSignal.total
+    if (!lost && !ids.some((id) => String(id) === idParam.value)) return
+    if (recipe.value) photoRetry.start(recipe.value.id)
+    else photoPending = true
+  },
+)
+async function rereadPhoto(id: number): Promise<'done' | 'failed'> {
+  if (!alive || recipe.value?.id !== id) return 'done' // PG3：別のレシピへ移った・離れた（やり直しもしない）
+  const stamp = photos.stamp()
+  const myLoad = loadId
+  try {
+    // 札なしで読む（写真はだれにでも同じ。札切れでログイン画面へ動かさない）
+    const { data } = await cs.session.call<{ recipe?: Recipe }>('GET', `/api/recipes/${id}`)
+    if (!alive || recipe.value?.id !== id) return 'done'
+    if (data?.recipe?.id !== id) return 'failed'
+    const photo = data.recipe.photo ?? null
+    if (photos.learn(id, stamp, photo)) recipe.value.photo = photo // PG1。古ければ捨てる（PG2）
+    return 'done'
+  } catch (e) {
+    // 今の表示のまま（PG5。少しあとにやり直す）。404 は削除の合図（PG4）で、やり直さない
+    if (!(e instanceof ApiError && e.status === 404)) return 'failed'
+    if (alive && myLoad === loadId) announceGone(id)
+    return 'done'
+  }
+}
+const photoRetry = createPhotoRetry(rereadPhoto)
+onBeforeUnmount(() => photoRetry.dispose())
+
 watch(
   () => cs.gone.n,
   (now, before) => {
@@ -270,14 +484,22 @@ async function remove() {
   // 返事が来たとき「まだこの画面か」を確かめ、ちがえば、移動・赤の帯など画面を動かすことはしない
   const myLoad = loadId
   const same = () => alive && myLoad === loadId
-  // 一覧への合図に付ける番号（子の数が変わったかもしれないレシピ＝消したレシピの親）。押した時点の詳細で決める。
-  // 親が削除済みなら付けない（一覧に出ないため。screen-design-arrange.md 9 節の「合図の番号」）
+  const seq0 = cs.session.state.logoutSeq // 押した時点の明示のログアウトの通し番号（ログアウトを押したあとの窓の札切れを、本物の札切れと見分ける）
+  // 台帳の道（押した時点の詳細の家族の位置）。一覧への合図の番号（子の数が変わったかもしれない親）は、親が削除済みなら付けない
+  // （一覧に出ないため。screen-design-arrange.md 9 節の「合図の番号」）ので、そのときは親を外す（削除済みの親を映す画面もない）
   const a = arrange.value
-  const changedIds = a && a.parentRecipeId !== null && !a.parentDeleted ? [a.parentRecipeId] : []
+  const fam = famOf(r)
+  const road = { road: 'deleteRecipe', recipe: a?.parentDeleted ? { ...fam, parent: null } : fam } as const
+  // 台帳の合図（一覧・親と元の詳細・子の詳細のアレンジ元・家系図・マイ記録）。削除の合図（announceGone）と同じ瞬間に出す
+  // （一覧が 2 つの合図をまとめて受け、読み進めた分から消えた行を外すため。前の notifyList と同じ順。2026-11-30、一覧のテスト 43 件で分かった）。
+  // この画面がまだあるなら、この画面は合図を受けない（このあと一覧へ移る）。emitChange を呼んでよい所（src/change-ledger-static.test.ts）
+  const owner = () => (same() ? reader.token : null)
+  // 5 秒・15 秒の出し直しには当てた読み手が付かない（emitChange の決まり。write と同じ＝再レビュー 1 回目の R1）
+  const signal = (outcome: 'changed' | 'unsure', e?: unknown) => emitChange(cs, roadKeys(road), outcome, e, owner())
   try {
-    await cs.session.call('DELETE', `/api/recipes/${r.id}`, { auth: true })
-    // 消えたので、一覧が開いていても古くならないよう、読み直させる
-    cs.notifyList(changedIds)
+    // 台帳を通して送る（合図は上の signal で出す＝manual）
+    await write(cs, road, 'DELETE', `/api/recipes/${r.id}`, { auth: true }, owner, 'manual')
+    signal('changed')
     announceGone(r.id)
     if (same()) {
       cs.flash.show('削除しました', 'done', { navigating: true })
@@ -286,13 +508,17 @@ async function remove() {
       cs.flash.show('削除しました', 'done') // いま開いている画面の上に出す（引き戻さない）
     }
   } catch (e) {
+    // 結果が分からない（済んでいたかもしれない）：台帳の合図（一覧の読み直し。時間切れなら 5 秒・15 秒にも）。確かな失敗・札切れは出さない
+    if (outcomeOf({ ok: false, error: e }) === 'unsure') signal('unsure', e)
     if (e instanceof SessionExpiredError) {
-      if (same()) await cs.goLogin()
+      if (inLogoutWindow(seq0, cs.session.state)) {
+        // ログアウトを押したあとの窓（まだだれもログインし直していない）に届いた札切れ：ログイン画面へ動かさず、一言も出さない（削除は送られていない。人は、ログアウトしたと分かっている）
+      } else if (same()) await cs.goLogin()
       else if (cs.session.state.user) cs.flash.show('ログインが切りかわったため、削除は送られませんでした。もう一度お試しください', 'error')
       else cs.flash.show('もう一度ログインしてください', 'notice')
     } else if (e instanceof ApiError && e.status === 404) {
       // 別のタブで先に削除されていた：削除が成功したときと同じ扱い
-      cs.notifyList(changedIds)
+      signal('changed')
       announceGone(r.id)
       if (same()) {
         cs.flash.show('すでに削除されています', 'notice', { navigating: true })
@@ -305,8 +531,7 @@ async function remove() {
       if (e instanceof ApiError && e.status === 403) cs.flash.show(`「${r.title}」は削除できません`, 'error') // 何度やっても失敗するので「もう一度」とは言わない
       else if (isUncertain(e)) {
         // 通信切れ・時間切れ・5xx・読めない返事（サーバーが断ったと確かでないもの全部）：サーバーでは削除が済んでいて、返事だけが消えたことがある。「失敗しました」とは言わず、
-        // いまの一覧を読み直させて（済んでいたなら一覧から消える）、一覧で確かめてもらう。時間切れなら少しあとにも読み直す
-        cs.rereadListAfter(e, changedIds)
+        // 一覧で確かめてもらう（一覧の読み直しは台帳が頼んだ。済んでいたなら一覧から消える。時間切れなら少しあとにも）
         cs.flash.show(`「${r.title}」は削除できたか確かめられませんでした。一覧で確かめてください`, 'error')
       } else cs.flash.show(`「${r.title}」の削除に失敗しました。もう一度お試しください`, 'error')
     } else if (e instanceof ApiError && e.status === 403) {
@@ -315,9 +540,7 @@ async function remove() {
     } else if (isUncertain(e)) {
       // 通信切れ・時間切れ・5xx・読めない返事（サーバーが断ったと確かでないもの全部。U11）：削除が済んでいて返事だけが消えたことがあるので、
       // 「できませんでした」と言い切らない。レシピは詳細に残し、もう一度「削除する」を押せる（済んでいれば 404 で「すでに削除されています」）
-      banner.value = DELETE_UNSURE
-      // 済んでいたなら一覧から消えるよう、一覧にも読み直させる（時間切れなら少しあとにも）
-      cs.rereadListAfter(e, changedIds)
+      banner.value = DELETE_UNSURE // 済んでいたなら一覧から消えるよう、一覧の読み直しは台帳が頼んだ（時間切れなら少しあとにも）
     } else {
       // サーバーが断ったと確かな失敗（403 以外の 4xx）：レシピは詳細に残し、もう一度「削除する」を押せる
       banner.value = '削除できませんでした。もう一度お試しください'
@@ -327,13 +550,19 @@ async function remove() {
   }
 }
 
-const meta = computed(() => {
+// 作者名のあとに続く「／○ 分／○ 人分」（作者名は、ユーザーの画面へのリンクにするので別に出す。3-6）
+const metaRest = computed(() => {
   const r = recipe.value
   if (!r) return ''
-  const parts = [r.author.displayName]
+  const parts: string[] = []
   if (r.cookingMinutes != null) parts.push(`${r.cookingMinutes} 分`)
   if (r.servings != null) parts.push(`${r.servings} 人分`)
-  return parts.join('／')
+  return parts.map((p) => `／${p}`).join('')
+})
+/** 作者の名前を /users/{id} へのリンクにする番号（1 以上の整数でなければ null＝リンクにしない。何もない道を指さない） */
+const authorLinkId = computed(() => {
+  const id = (recipe.value?.author as { id?: unknown } | undefined)?.id
+  return typeof id === 'number' && Number.isSafeInteger(id) && id >= 1 ? id : null
 })
 const edited = computed(() => !!recipe.value && recipe.value.updatedAt !== recipe.value.createdAt)
 
@@ -373,8 +602,6 @@ function validArrange(a: unknown): Arrange | null {
 const arrange = computed(() => validArrange(recipe.value?.arrange))
 /** リベンジ版の印（3-2）：詳細は kind がちょうど "revenge" のときだけ「🔁 リベンジ版」（"arrange" の詳細には今までどおり印を足さない。2.1 節「リベンジの印」） */
 const isRevenge = computed(() => kindOf(arrange.value?.kind) === 'revenge')
-/** みんなのコツを先頭から読み直させる合図（「作ってみた」の成功の画面からコツを送って 204 になったとき。SC90） */
-const tipsReload = ref(0)
 /** 子（親がいるレシピ）か。親が削除済みでも子 */
 const isChild = computed(() => arrange.value?.parentRecipeId != null)
 /** 親が削除済み（または、タイトルが分からない）なら、リンクなしの「削除されたレシピ」 */
@@ -426,10 +653,31 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
     <RouterLink to="/">← 一覧へ</RouterLink>
     <!-- tabindex="-1"：「もう一度読み込む」が消えたあと、印をここへ移せるように（Tab の順には入れない） -->
     <h1 ref="heading" tabindex="-1">{{ recipe.title }}</h1>
-    <p class="muted">{{ meta }}</p>
+    <!-- 写真（3-5）：タイトルの下。だれにでも見える。作者の操作は、その下の欄 -->
+    <RecipePhoto :photo="recipe.photo" :title="recipe.title" />
+    <!-- 作者の写真の欄：レシピと人ごとに作り直す（別のレシピ・別の人の選んだ写真や状態を混ぜない） -->
+    <PhotoSection
+      v-if="isOwner"
+      :key="`${recipe.id}:${cs.session.state.user?.id}`"
+      :recipe-id="recipe.id"
+      :title="recipe.title"
+      :has-photo="validPhoto(recipe.photo) !== null"
+      :set-photo="setPhoto"
+      :take-screen="takeScreen"
+      :announce-gone="goneAnnouncer(recipe.id)"
+    />
+    <p class="muted">
+      <RouterLink v-if="authorLinkId !== null" :to="`/users/${authorLinkId}`" class="author-link"><UserText tag="span" :text="recipe.author.displayName" /></RouterLink>
+      <UserText v-else tag="span" :text="recipe.author.displayName" />{{ metaRest }}
+    </p>
     <p class="muted">
       投稿日 {{ localDate(recipe.createdAt) }}<template v-if="edited">／更新日 {{ localDate(recipe.updatedAt) }}</template>
     </p>
+    <!-- 上の段（3-3）：「📌 作りたい」。本文より上・「作ってみた」の欄の外。ログインなしでも出す（押すとログイン画面へ） -->
+    <div v-if="wantToggle" class="detail-top-actions">
+      <MineToggle kind="want" :toggle="wantToggle" />
+      <MineToggle v-if="favoriteToggle" kind="favorite" :toggle="favoriteToggle" />
+    </div>
     <!-- 元の作者本人にだけ。通知で急かさない（開いたとき静かに出るだけ）ので、赤の alert にはしない -->
     <p v-if="arrangeAuthors !== null" class="arrange-band" role="status">{{ arrangeAuthors }} 人がアレンジしました</p>
     <!-- 前回の一言：静かに 1 行（強調・色の帯・role にしない）。メモは本人にだけ、閉じた折りたたみで -->
@@ -477,10 +725,15 @@ const keptBottomText = computed(() => (!topRowKept.value && currentChildCount.va
       :fail-reasons="cookExtras.failReasons"
       :viewer-id="cookExtras.viewerId"
       :my-last-id="myLast?.id ?? null"
-      @tip-sent="tipsReload++"
+      :my-staple="cookExtras.myStaple === true"
+      :loaded-at="cookExtras.loadedAt"
+      :reader-token="reader.token"
     />
     <!-- みんなのコツ（3-2）：「作ってみた」の下。レシピごとに作り直す（別のレシピの返事を混ぜない） -->
-    <TipsSection :key="recipe.id" :recipe="recipe" :reload="tipsReload" />
+    <!-- コツを送った・なるほど・消すのあとの読み直しは、台帳の合図で欄が自分でする（docs/change-ledger.md の 6 節） -->
+    <TipsSection :key="recipe.id" :recipe="recipe" />
+    <!-- コメント（3-4）：「みんなのコツ」の下。レシピごとに作り直す（別のレシピの返事を混ぜない） -->
+    <CommentsSection :key="recipe.id" :recipe="recipe" />
     <!-- 届いたこと（作者本人だけ。見出し「作ってくれた人」。0 件・作者でない人・ログインなしには出さない） -->
     <ReceivedSection :key="recipe.id" :recipe="recipe" />
 

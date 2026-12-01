@@ -247,6 +247,8 @@ type cookOutcome struct {
 	gone      bool      // existing で、その記録が消されていた（生き返らせない＝404）
 	noRecipe  bool      // レシピがない（404）
 	limit     *limitHit // 上限で断った（何も保存していない）
+	// existing で、その記録が別のレシピのものだった（同じ番号札を別のレシピに使った。409。前の記録を返さない）
+	keyConflict bool
 }
 
 func (a *App) createCook(w http.ResponseWriter, r *http.Request, recipeID int64) {
@@ -261,7 +263,7 @@ func (a *App) createCook(w http.ResponseWriter, r *http.Request, recipeID int64)
 		return
 	}
 	if key != "" {
-		if !a.replayCookIfDone(w, user.ID, key) {
+		if !a.replayCookIfDone(w, user.ID, recipeID, key) {
 			return
 		}
 	}
@@ -272,7 +274,7 @@ func (a *App) createCook(w http.ResponseWriter, r *http.Request, recipeID int64)
 			return // 待っている間に相手が切断した。何も保存しない
 		}
 		defer func() { <-slot }()
-		if !a.replayCookIfDone(w, user.ID, key) {
+		if !a.replayCookIfDone(w, user.ID, recipeID, key) {
 			return
 		}
 	}
@@ -297,6 +299,8 @@ func (a *App) createCook(w http.ResponseWriter, r *http.Request, recipeID int64)
 		return
 	}
 	switch {
+	case out.keyConflict:
+		writeKeyConflict(w) // 同じ番号札を別のレシピに使った（前の記録を返さない）
 	case out.noRecipe:
 		writeError(w, http.StatusNotFound, "not_found", textCookGone, nil)
 	case out.limit != nil:
@@ -314,8 +318,9 @@ func writeCook(w http.ResponseWriter, status int, out cookOutcome) {
 	writeJSON(w, status, map[string]any{"cook": out.cook, "cookers": out.cookers, "firstTime": out.firstTime})
 }
 
-// replayCookIfDone は、番号札が済んでいれば、最初の記録を 200 で返す（false＝返事を書いた）。消されていれば 404
-func (a *App) replayCookIfDone(w http.ResponseWriter, userID int64, key string) (notDone bool) {
+// replayCookIfDone は、番号札が済んでいれば、最初の記録を 200 で返す（false＝返事を書いた）。消されていれば 404。
+// 記録が別のレシピのものなら、前の記録を返さず 409（writeKeyConflict）
+func (a *App) replayCookIfDone(w http.ResponseWriter, userID, recipeID int64, key string) (notDone bool) {
 	var cookID int64
 	err := a.store.db.QueryRow("SELECT cook_id FROM cook_keys WHERE user_id = ? AND key = ?", userID, key).Scan(&cookID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -332,6 +337,10 @@ func (a *App) replayCookIfDone(w http.ResponseWriter, userID int64, key string) 
 	}
 	if out.gone {
 		writeError(w, http.StatusNotFound, "not_found", textCookGone, nil)
+		return false
+	}
+	if out.cook.RecipeID != recipeID {
+		writeKeyConflict(w)
 		return false
 	}
 	writeCook(w, http.StatusOK, out)
@@ -413,12 +422,19 @@ func (a *App) insertCook(userID int64, key string, recipeID int64, req cookReque
 		return cookOutcome{}, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 札の確認のあとに消えた人は 401（F8）
+		return cookOutcome{}, err
+	}
 
 	if key != "" {
 		var prev int64
 		err := tx.QueryRow("SELECT cook_id FROM cook_keys WHERE user_id = ? AND key = ?", userID, key).Scan(&prev)
 		if err == nil {
-			return loadExistingCookFrom(tx, userID, prev)
+			out, err := loadExistingCookFrom(tx, userID, prev)
+			if err == nil && !out.gone && out.cook.RecipeID != recipeID {
+				return cookOutcome{keyConflict: true}, nil // 別のレシピの記録の札。何も書かない
+			}
+			return out, err
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return cookOutcome{}, err
@@ -507,11 +523,20 @@ func (a *App) listMyCooks(w http.ResponseWriter, r *http.Request, recipeID int64
 		serverError(w, "レシピの確認に失敗", err)
 		return
 	}
-	rows, err := a.store.db.Query(`SELECT id, recipe_id, result, reasons, note, created_at FROM cooks
-		WHERE user_id = ? AND recipe_id = ? ORDER BY id DESC LIMIT ?`, user.ID, recipeID, maxCooksMine)
+	list, err := a.readMyCooks(user.ID, recipeID)
 	if err != nil {
 		serverError(w, "記録の読み出しに失敗", err)
 		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cooks": list})
+}
+
+// readMyCooks は、自分のこのレシピの記録を読む。この関数を抜けた時点で接続は返っている（接続を持ったまま返事を書かない）
+func (a *App) readMyCooks(userID, recipeID int64) ([]cookJSON, error) {
+	rows, err := a.store.db.Query(`SELECT id, recipe_id, result, reasons, note, created_at FROM cooks
+		WHERE user_id = ? AND recipe_id = ? ORDER BY id DESC LIMIT ?`, userID, recipeID, maxCooksMine)
+	if err != nil {
+		return nil, stageErr("一覧の問い合わせ", err)
 	}
 	defer rows.Close()
 	list := []cookJSON{}
@@ -519,17 +544,12 @@ func (a *App) listMyCooks(w http.ResponseWriter, r *http.Request, recipeID int64
 		var c cookJSON
 		var reasons string
 		if err := rows.Scan(&c.ID, &c.RecipeID, &c.Result, &reasons, &c.Note, &c.CreatedAt); err != nil {
-			serverError(w, "記録の読み出しに失敗", err)
-			return
+			return nil, stageErr("行の読み出し", err)
 		}
 		c.Reasons = splitReasons(reasons)
 		list = append(list, c)
 	}
-	if err := rows.Err(); err != nil {
-		serverError(w, "記録の読み出しに失敗", err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"cooks": list})
+	return list, stageErr("途中でエラー", rows.Err())
 }
 
 // deleteCook は、本人の記録を消す。ほかの人の記録・ない記録は 404（あるかを教えない）。
@@ -545,14 +565,9 @@ func (a *App) deleteCook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.runBeforeTxHook("cook-delete")
-	res, err := a.store.db.Exec("DELETE FROM cooks WHERE id = ? AND user_id = ?", id, user.ID)
+	n, err := a.removeOwnCook(id, user.ID)
 	if err != nil {
-		serverError(w, "記録の削除に失敗", err)
-		return
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		serverError(w, "記録の削除に失敗", err)
+		serverError(w, "記録の削除に失敗", err) // 呼ぶ人が途中で消えたときは、serverError が 401 にする（F8・G7）
 		return
 	}
 	if n == 0 {
@@ -560,6 +575,28 @@ func (a *App) deleteCook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// removeOwnCook は、本人の記録を消し、消した行の数を返す（0 なら、ない・他人の記録）。
+// 呼ぶ人がまだいるかの確認と削除を、1 つのトランザクションで行う（消えた人の記録は一緒に消えているので、確かめないと 404 に見える。F8・G7）
+func (a *App) removeOwnCook(id, userID int64) (int64, error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec("DELETE FROM cooks WHERE id = ? AND user_id = ?", id, userID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
 }
 
 // ---------------------------------------------------------------------------
@@ -646,6 +683,9 @@ func (a *App) replaceTip(userID, cookID int64, tip string, fields map[string]str
 		return tipPutOutcome{}, err
 	}
 	defer tx.Rollback()
+	if err := checkCaller(tx, userID); err != nil { // 消えた人の記録は一緒に消えて 404 に見えるので、先に 401（F8・G7）
+		return tipPutOutcome{}, err
+	}
 
 	var recipeID int64
 	var result string
@@ -699,10 +739,7 @@ func (a *App) replaceTip(userID, cookID int64, tip string, fields map[string]str
 //     本人の myLast が、理由の知らせなしに消える（札は 15 分で切れる）。画面は 401 で札を取り直して 1 回やり直す
 //   - 札の確認中の DB の失敗：500
 func (a *App) detailViewer(w http.ResponseWriter, r *http.Request) (int64, bool) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		return 0, true
-	}
-	user, ok, err := a.authenticate(r)
+	viewer, ok, err := a.viewerOf(r)
 	if err != nil {
 		serverError(w, "札の確認に失敗", err)
 		return 0, false
@@ -711,33 +748,56 @@ func (a *App) detailViewer(w http.ResponseWriter, r *http.Request) (int64, bool)
 		writeError(w, http.StatusUnauthorized, "unauthorized", textRelogin, nil)
 		return 0, false
 	}
+	return viewer, true
+}
+
+// viewerOf は、detailViewer の中身で、返事を書かない形（返事の順番を呼び出し元が決める詳細の道が使う）。
+// 札なしは (0, true, nil)。札が正しくなければ (0, false, nil)。確認の失敗は err
+func (a *App) viewerOf(r *http.Request) (int64, bool, error) {
+	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+		return 0, true, nil
+	}
+	user, ok, err := a.authenticate(r)
+	if err != nil {
+		return 0, false, err
+	}
+	if !ok {
+		return 0, false, nil
+	}
 	setLogUser(r, user.ID)
-	return user.ID, true
+	return user.ID, true, nil
 }
 
 // cookDetailExtras は、詳細の返事の最上段に足す欄：cookers（全員）・failReasons（作者本人だけ。理由ごとの人の数）・
-// myLast（ログイン中の本人の直近の記録。note も含む）。人の名前・ほかの人の一言は返さない
-func (a *App) cookDetailExtras(recipe recipeJSON, viewer int64) (map[string]any, error) {
+// myLast（ログイン中の本人の直近の記録。note も含む）。人の名前・ほかの人の一言は返さない。
+// q は、レシピの本体と同じ読み取りのトランザクション（loadDetail。中身の時点をそろえる）
+func cookDetailExtras(q queryer, recipe recipeJSON, viewer int64) (map[string]any, error) {
 	extras := map[string]any{}
-	cookers, err := countCookers(a.store.db, recipe.ID)
+	cookers, err := countCookers(q, recipe.ID)
 	if err != nil {
 		return nil, err
 	}
 	extras["cookers"] = cookers
+	// お気に入りの数（3-4。そのつど数える。ログインなしでも付ける）
+	favorites, err := countFavorites(q, recipe.ID)
+	if err != nil {
+		return nil, err
+	}
+	extras["favorites"] = favorites
 	if viewer == 0 {
 		return extras, nil
 	}
 	if viewer == recipe.Author.ID {
-		fr, err := failReasonCounts(a.store.db, recipe.ID)
+		fr, err := failReasonCounts(q, recipe.ID)
 		if err != nil {
 			return nil, err
 		}
 		extras["failReasons"] = fr
 	}
 	// 自分が作りたい・定番にしているか（3-3。ログイン中だけ。ほかの人が付けたかは返さない。5 節「定番・作りたいの決まり」）
-	for _, m := range []struct{ key, table string }{{"myWant", "wants"}, {"myStaple", "staples"}} {
+	for _, m := range []struct{ key, table string }{{"myWant", "wants"}, {"myStaple", "staples"}, {"favoritedByMe", "favorites"}} {
 		var one int
-		err := a.store.db.QueryRow("SELECT 1 FROM "+m.table+" WHERE user_id = ? AND recipe_id = ?", viewer, recipe.ID).Scan(&one)
+		err := q.QueryRow("SELECT 1 FROM "+m.table+" WHERE user_id = ? AND recipe_id = ?", viewer, recipe.ID).Scan(&one)
 		switch {
 		case err == nil:
 			extras[m.key] = true
@@ -748,9 +808,9 @@ func (a *App) cookDetailExtras(recipe recipeJSON, viewer int64) (map[string]any,
 		}
 	}
 	var id int64
-	err = a.store.db.QueryRow("SELECT id FROM cooks WHERE user_id = ? AND recipe_id = ? ORDER BY id DESC LIMIT 1", viewer, recipe.ID).Scan(&id)
+	err = q.QueryRow("SELECT id FROM cooks WHERE user_id = ? AND recipe_id = ? ORDER BY id DESC LIMIT 1", viewer, recipe.ID).Scan(&id)
 	if err == nil {
-		if c, found, err := loadCook(a.store.db, id, viewer, true); err != nil {
+		if c, found, err := loadCook(q, id, viewer, true); err != nil {
 			return nil, err
 		} else if found {
 			extras["myLast"] = c
@@ -761,13 +821,17 @@ func (a *App) cookDetailExtras(recipe recipeJSON, viewer int64) (map[string]any,
 	return extras, nil
 }
 
+// failReasonsSQL は、failReasonCounts の問い合わせ（レシピの失敗の記録を全部読む。索引 cooks_recipe_result で引き、表を全部はなめない。
+// 速さと限界は docs/requirements.md の 6 節「全部を読む問い合わせ」。計画は big_queries_test.go が確かめる）
+const failReasonsSQL = "SELECT DISTINCT user_id, reasons FROM cooks WHERE recipe_id = ? AND result = 'fail' AND reasons <> ''"
+
 // failReasonCounts は、fail の記録で、その理由を選んだ人の数（同じ人は 1 人）。4 つのキーを必ず返す
 func failReasonCounts(q queryer, recipeID int64) (map[string]int64, error) {
 	out := map[string]int64{}
 	for _, c := range cookReasonCodes {
 		out[c] = 0
 	}
-	rows, err := q.Query("SELECT DISTINCT user_id, reasons FROM cooks WHERE recipe_id = ? AND result = 'fail' AND reasons <> ''", recipeID)
+	rows, err := q.Query(failReasonsSQL, recipeID)
 	if err != nil {
 		return nil, err
 	}

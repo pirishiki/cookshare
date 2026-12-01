@@ -111,11 +111,15 @@ export function readParentFields(x: unknown, id: number): ParentInfo | null {
  * - arranging：アレンジとして送る画面か（false＝「新しいレシピとして投稿する」でふつうの投稿にした。detached を付け、親の欄は入れない）
  * - p：持っている親の情報（まだ読めていなければ null。印だけ入れる＝読み込みの途中で預けても、別の画面の預かりと取りちがえない）
  */
-export function screenFieldsOf(urlParent: number | null, arranging: boolean, p: ParentInfo | null): ArrangeFields {
+export function screenFieldsOf(urlParent: number | null, arranging: boolean, p: ParentInfo | null, revengeOf: number | null = null, revengeDropped: number | null = null): ArrangeFields {
+  // revengeOf（3-3 ②-2）は、親の欄と同じ組として預かる：アレンジとして送る画面のときだけ。親の欄がまだ読めていなくても、持っている印は捨てない
+  const rev = revengeOf !== null && arranging ? { revengeOf } : {}
   if (urlParent === null) return {}
-  if (!arranging) return { arrangeOf: urlParent, detached: true }
-  if (!p) return { arrangeOf: urlParent }
-  return { arrangeOf: urlParent, parentRecipeId: p.id, parentVersion: p.version, parentCopy: copyOf(p), parentTitle: p.title }
+  // 自分で外した記録の番号（revengeOf が外れているときだけ。「新しいレシピとして」のあと〔detached〕にも付ける）
+  const dropped = revengeDropped !== null && revengeOf === null ? { revengeDropped } : {}
+  if (!arranging) return { arrangeOf: urlParent, detached: true, ...dropped }
+  if (!p) return { arrangeOf: urlParent, ...rev, ...dropped }
+  return { arrangeOf: urlParent, parentRecipeId: p.id, parentVersion: p.version, parentCopy: copyOf(p), parentTitle: p.title, ...rev, ...dropped }
 }
 
 /**
@@ -129,6 +133,37 @@ export function screenOf(x: unknown): { target: number | null; detached: boolean
   const target = isPosInt(o.arrangeOf) ? o.arrangeOf : isPosInt(o.parentRecipeId) ? o.parentRecipeId : null
   return { target, detached: target !== null && o.detached === true }
 }
+
+/**
+ * 預かりの revengeOf（リベンジ版の投稿が付ける、失敗の記録の番号）を読む。正の整数のときだけ使い、
+ * ない・形がちがうものは null（リベンジ版でない投稿として戻す。黙って変な値を送らない）
+ */
+export function readRevengeOf(x: unknown): number | null {
+  if (!x || typeof x !== 'object') return null
+  const v = (x as Record<string, unknown>).revengeOf
+  return isPosInt(v) ? v : null
+}
+
+/** 預かりの revengeDropped（自分で外した記録の番号）を読む。正の整数のときだけ使い、ない・形がちがうものは null（外していないものとして扱う＝一言を出す側に倒す） */
+export function readRevengeDropped(x: unknown): number | null {
+  if (!x || typeof x !== 'object') return null
+  const v = (x as Record<string, unknown>).revengeDropped
+  return isPosInt(v) ? v : null
+}
+
+/** リベンジ版を作る入口（?parent=&revenge=。screen-design-stage3.md の 2.3 節）の文言 */
+export const REVENGE_MSG = {
+  /** revenge を使えなかったとき（parent がない・読めない）に、画面の上に出す一言（G4） */
+  ignored: 'リベンジ版としては開いていません',
+  /** 預かりに revengeOf があり、URL に別の番号の revenge があるとき、預かりのまま戻したことを伝える一言（G9。決め＝A） */
+  draftOther: '前に書いていた内容を、別の失敗の記録のリベンジ版として戻しました',
+  /** 預かりに revengeOf があり、URL に revenge がない・読めないとき、預かりのまま戻したことを伝える一言（G9。比べる番号がないので「別の」と言わない。再レビュー 2 回目の推奨 3・決め＝A） */
+  draftRestored: '前に書いていた内容を、リベンジ版として戻しました',
+  /** 400／404 の fields.revengeOf の赤の帯（G5。サーバーの文言はその下にそのまま出す） */
+  band: 'この失敗の記録からは、リベンジ版を作れません',
+  /** 帯のボタン：revengeOf を外して送る（入力と親の欄は残す） */
+  asArrange: 'アレンジ版として投稿する',
+} as const
 
 /** 投稿の本文に足す 3 つの欄（世代・元の番号・写しの別名は送らない。サーバーが決める） */
 export function bodyParentFields(p: ParentInfo): { parentRecipeId: number; parentVersion: number; parentCopy: ParentCopy } {

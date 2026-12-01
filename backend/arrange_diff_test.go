@@ -376,8 +376,8 @@ func TestArrange_DF14_DF15_DF18_NotFoundAndMethods(t *testing.T) {
 		d.e.mustDiff(t, cid)
 	})
 	for name, target := range map[string]string{
-		"DF14 元のレシピ（親なし）":  rid(pid) + "/diff",
-		"DF14 存在しない id":     "/api/recipes/99999/diff",
+		"DF14 元のレシピ（親なし）":    rid(pid) + "/diff",
+		"DF14 存在しない id":      "/api/recipes/99999/diff",
 		"DF14 abc":           "/api/recipes/abc/diff",
 		"DF14 桁あふれ":          "/api/recipes/99999999999999999999/diff",
 		"DF14 0":             "/api/recipes/0/diff",
@@ -402,12 +402,12 @@ func TestArrange_DF14_DF15_DF18_NotFoundAndMethods(t *testing.T) {
 // DF16：DB を直接直して base_snapshot を壊す。差分は 500、詳細・家系図は 200。ログに ERROR（レシピの番号）
 func TestArrange_DF16_BrokenSnapshot(t *testing.T) {
 	cases := map[string]string{
-		"読めない JSON":              `{"ingredients":`,
-		"ingredients がない":         `{"steps":["切る"]}`,
-		"steps がない":               `{"ingredients":[{"name":"塩","amount":""}]}`,
-		"配列でなくオブジェクトでもない":       `[]`,
-		"ingredients が null":      `{"ingredients":null,"steps":["切る"]}`,
-		"空の文字":                    ``,
+		"読めない JSON":          `{"ingredients":`,
+		"ingredients がない":    `{"steps":["切る"]}`,
+		"steps がない":          `{"ingredients":[{"name":"塩","amount":""}]}`,
+		"配列でなくオブジェクトでもない":    `[]`,
+		"ingredients が null": `{"ingredients":null,"steps":["切る"]}`,
+		"空の文字":               ``,
 	}
 	for name, snap := range cases {
 		t.Run(name, func(t *testing.T) {

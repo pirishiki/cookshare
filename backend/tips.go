@@ -148,6 +148,10 @@ func (a *App) changeThanks(tipID, userID int64, put bool) (thanksOutcome, error)
 		return 0, err
 	}
 	defer tx.Rollback()
+	// 呼ぶ人が途中で消えたら 401（付けるのは外部キーの失敗の 500、外すのは何もしない 204 になるため。F8・G7）
+	if err := checkCaller(tx, userID); err != nil {
+		return 0, err
+	}
 
 	var author int64
 	err = tx.QueryRow("SELECT user_id FROM tips WHERE id = ?", tipID).Scan(&author)
@@ -204,7 +208,16 @@ func (a *App) deleteCookTip(w http.ResponseWriter, r *http.Request, cookID int64
 // 本人の記録かは、DELETE の条件の中の副問い合わせで確かめる（1 つの文なので、確かめてから消すまでの間に別の操作が入らない）
 func (a *App) removeCookTip(cookID, userID int64) (found bool, err error) {
 	a.runBeforeTxHook("tip-delete")
-	res, err := a.store.db.Exec(`DELETE FROM tips WHERE cook_id = ?
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	// 呼ぶ人が途中で消えたら 401（消えた人の記録とコツは一緒に消えているので、確かめないと 404 に見える。F8・G7）
+	if err := checkCaller(tx, userID); err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`DELETE FROM tips WHERE cook_id = ?
 		AND EXISTS (SELECT 1 FROM cooks WHERE id = ? AND user_id = ?)`, cookID, cookID, userID)
 	if err != nil {
 		return false, err
@@ -213,7 +226,7 @@ func (a *App) removeCookTip(cookID, userID int64) (found bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	return n > 0, nil
+	return n > 0, tx.Commit()
 }
 
 // ---------------------------------------------------------------------------
@@ -276,47 +289,13 @@ func (a *App) listTips(w http.ResponseWriter, r *http.Request, recipeID int64) {
 		}
 		hasBefore, beforeN, beforeID = 1, n, id
 	}
-	// レシピがあるかの確認と一覧の読み出しを、1 つの読むトランザクションで行う
-	// （分けると、その間にレシピが消されたとき、404 ではなく「コツ 0 件」の 200 を返してしまう）。中では tx だけを使う（接続は 1 本）
-	tx, err := a.store.db.Begin()
+	items, recipeFound, err := a.readTips(recipeID, viewer, hasBefore, beforeN, beforeID)
 	if err != nil {
 		serverError(w, "コツの一覧の読み出しに失敗", err)
 		return
 	}
-	defer tx.Rollback()
-	var one int
-	err = tx.QueryRow("SELECT 1 FROM recipes WHERE id = ?", recipeID).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
+	if !recipeFound {
 		writeError(w, http.StatusNotFound, "not_found", textNotFound, nil)
-		return
-	}
-	if err != nil {
-		serverError(w, "レシピの確認に失敗", err)
-		return
-	}
-	rows, err := tx.Query(tipListQuery, recipeID, viewer, hasBefore, beforeN, beforeID, pageSize+1)
-	if err != nil {
-		serverError(w, "コツの一覧の読み出しに失敗", err)
-		return
-	}
-	defer rows.Close()
-	items := []tipItemJSON{} // 空でも null にせず []
-	for rows.Next() {
-		var it tipItemJSON
-		var cookID int64
-		if err := rows.Scan(&it.ID, &it.Author.ID, &it.Author.DisplayName, &it.Body, &it.Thanks, &it.ThankedByMe, &cookID); err != nil {
-			serverError(w, "コツの一覧の行の読み出しに失敗", err)
-			return
-		}
-		it.Mine = viewer != 0 && it.Author.ID == viewer
-		// 記録の番号は、本人の行にだけ付ける（他人の記録の番号は返さない。他人の行は 0 のまま＝キーを出さない）
-		if it.Mine {
-			it.CookID = cookID
-		}
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
-		serverError(w, "コツの一覧の途中でエラー", err)
 		return
 	}
 	// 21 件目があれば続きがある（ちょうど 20 件で終わるときは null）。目印は、並べたのと同じ問い合わせで数えた値
@@ -327,6 +306,45 @@ func (a *App) listTips(w http.ResponseWriter, r *http.Request, recipeID int64) {
 		next = fmt.Sprintf("%d-%d", last.Thanks, last.ID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextBefore": next})
+}
+
+// readTips は、レシピがあるかの確認と一覧の読み出しを、1 つの読むトランザクションで行う
+// （分けると、その間にレシピが消されたとき、404 ではなく「コツ 0 件」の 200 を返してしまう）。中では tx だけを使う（接続は 1 本）。
+// この関数を抜けた時点で接続は返っている（接続を持ったまま返事を書かない）
+func (a *App) readTips(recipeID, viewer int64, hasBefore int, beforeN, beforeID int64) (items []tipItemJSON, recipeFound bool, err error) {
+	tx, err := a.store.db.Begin()
+	if err != nil {
+		return nil, false, stageErr("読み取りの開始", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // 読み取りだけ。Rollback の失敗は結果に影響しない
+	var one int
+	err = tx.QueryRow("SELECT 1 FROM recipes WHERE id = ?", recipeID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("レシピの確認：%w", err)
+	}
+	rows, err := tx.Query(tipListQuery, recipeID, viewer, hasBefore, beforeN, beforeID, pageSize+1)
+	if err != nil {
+		return nil, false, fmt.Errorf("一覧の問い合わせ：%w", err)
+	}
+	defer rows.Close()
+	items = []tipItemJSON{} // 空でも null にせず []
+	for rows.Next() {
+		var it tipItemJSON
+		var cookID int64
+		if err := rows.Scan(&it.ID, &it.Author.ID, &it.Author.DisplayName, &it.Body, &it.Thanks, &it.ThankedByMe, &cookID); err != nil {
+			return nil, false, fmt.Errorf("行の読み出し：%w", err)
+		}
+		it.Mine = viewer != 0 && it.Author.ID == viewer
+		// 記録の番号は、本人の行にだけ付ける（他人の記録の番号は返さない。他人の行は 0 のまま＝キーを出さない）
+		if it.Mine {
+			it.CookID = cookID
+		}
+		items = append(items, it)
+	}
+	return items, true, stageErr("途中でエラー", rows.Err())
 }
 
 // ---------------------------------------------------------------------------
@@ -398,24 +416,28 @@ func (a *App) listReceived(w http.ResponseWriter, r *http.Request) {
 		}
 		query, args = receivedOneQuery, []any{user.ID, maxReceived, id}
 	}
-	rows, err := a.store.db.Query(query, args...)
+	items, err := a.readReceived(query, args...)
 	if err != nil {
 		serverError(w, "届いたことの読み出しに失敗", err)
 		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// readReceived は、届いたことを読む。この関数を抜けた時点で接続は返っている（接続を持ったまま返事を書かない）
+func (a *App) readReceived(query string, args ...any) ([]receivedItemJSON, error) {
+	rows, err := a.store.db.Query(query, args...)
+	if err != nil {
+		return nil, stageErr("一覧の問い合わせ", err)
 	}
 	defer rows.Close()
 	items := []receivedItemJSON{}
 	for rows.Next() {
 		var it receivedItemJSON
 		if err := rows.Scan(&it.CookID, &it.RecipeID, &it.RecipeTitle, &it.Cooker.ID, &it.Cooker.DisplayName, &it.CreatedAt); err != nil {
-			serverError(w, "届いたことの行の読み出しに失敗", err)
-			return
+			return nil, fmt.Errorf("行の読み出し：%w", err)
 		}
 		items = append(items, it)
 	}
-	if err := rows.Err(); err != nil {
-		serverError(w, "届いたことの途中でエラー", err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	return items, stageErr("途中でエラー", rows.Err())
 }

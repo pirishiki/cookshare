@@ -242,7 +242,8 @@ func TestArrange_DT9_DT10_ShapeOfResponses(t *testing.T) {
 	cid := asInt(posted["id"])
 	put := e.mustPut(t, b.access, cid, editBody(1, map[string]any{"title": "編集後"}))
 	got := e.getRecipe(t, cid)
-	wantTop := []string{"arrange", "author", "cookingMinutes", "createdAt", "description", "id", "ingredients", "servings", "steps", "title", "updatedAt", "version"}
+	// photo は 3-5 で足した欄（docs/photo-design.md の 3 節。作成・編集の返事にも付ける＝photos_helpers_test.go の D12）
+	wantTop := []string{"arrange", "author", "cookingMinutes", "createdAt", "description", "id", "ingredients", "photo", "servings", "steps", "title", "updatedAt", "version"}
 	for name, r := range map[string]map[string]any{"投稿の返事": posted, "編集の返事": put, "詳細": got} {
 		if keys := sortedKeys(r); strings.Join(keys, ",") != strings.Join(wantTop, ",") {
 			t.Errorf("%s の recipe のキー = %v、期待 %v（今ある欄は変えず arrange だけ足す）", name, keys, wantTop)

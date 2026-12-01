@@ -54,7 +54,7 @@ TMP_DIR="$STATE_DIR/backup-tmp"
 # 「必須の名前がすべてある」で確かめ、数の「ちょうど」では比べない
 REQUIRED_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
 # shellcheck disable=SC2034  # 確かめには使わない。表の分け方の一覧として、テストが読む
-ADDED_LATER_TABLES=(deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples)
+ADDED_LATER_TABLES=(deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples photos photo_keys favorites comments comment_keys follows)
 
 # ---------------------------------------------------------------------------
 # ログ
@@ -64,7 +64,8 @@ ERR_INFO=""
 
 # 1 行を、標準出力（$2 が err なら標準エラー）とログファイルに出す。
 # ログのファイルに書けなかったとき（ディレクトリがない・権限・ディスク満杯）は、失敗の行を
-# logger（あれば）にも出す。ログに書けないと、失敗の知らせ（アラームが数える行）が誰にも届かないため。
+# logger（あれば）にも出す。logger の行は journal に残るだけで、CloudWatch には届かない（エージェントが送るのはログのファイルだけ）。
+# アラームは鳴らないので、人が journalctl で理由を読むための控え（知らせは、3 時間 backup ok がないことで届く＝backup-missing）。
 log_line() { # 文 [err]
   local line wrote=1
   line="$(date -u +%Y-%m-%dT%H:%M:%SZ) $1"

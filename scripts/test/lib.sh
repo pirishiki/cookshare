@@ -19,12 +19,12 @@ STORE_GO="$REPO_ROOT/backend/store.go"
 BASH_BIN="$(command -v bash)"
 ORIG_PATH="$PATH"
 
-# アプリの表 18 こ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes・post_log・cooks・cook_keys・tips・write_log・tip_thanks・revenge_links・wants・staples は migrate が作る）。
+# アプリの表 24 こ（C2）。backend/store.go の CREATE TABLE と同じ（deleted_recipes・post_log・cooks・cook_keys・tips・write_log・tip_thanks・revenge_links・wants・staples・photos・photo_keys・favorites・comments・comment_keys・follows は migrate が作る）。
 # 増えたら ここ・APP_SCHEMA・script の ADDED_LATER_TABLES を直す（infrastructure.md 4.5）
 # （S3 のテストが store.go と照らして、足し忘れを見つける）
-APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples)
+APP_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples photos photo_keys favorites comments comment_keys follows)
 # 中身を比べる表（refresh_tokens は revoked が変わるので別に比べる）
-PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples)
+PLAIN_TABLES=(users revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples photos photo_keys favorites comments comment_keys follows)
 
 # 戻した DB の持ち主（C4）。root（Docker）で動くときは nobody にして、持ち主を変える処理が本当に効いたかを見る
 if [ "$(id -u)" = 0 ] && id nobody >/dev/null 2>&1; then
@@ -159,6 +159,51 @@ CREATE TABLE IF NOT EXISTS staples (
 	created_at TEXT NOT NULL,
 	PRIMARY KEY (user_id, recipe_id)
 );
+CREATE TABLE IF NOT EXISTS favorites (
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (user_id, recipe_id)
+);
+CREATE TABLE IF NOT EXISTS comments (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	recipe_id  INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	body       TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS comment_keys (
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	key        TEXT NOT NULL,
+	comment_id INTEGER NOT NULL,
+	PRIMARY KEY (user_id, key)
+);
+CREATE TABLE IF NOT EXISTS follows (
+	follower_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	followee_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	created_at  TEXT NOT NULL,
+	PRIMARY KEY (follower_id, followee_id),
+	CHECK (follower_id <> followee_id)
+);
+CREATE TABLE IF NOT EXISTS photos (
+	id           INTEGER PRIMARY KEY,
+	user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id    INTEGER NOT NULL UNIQUE REFERENCES recipes(id) ON DELETE CASCADE,
+	key          TEXT NOT NULL,
+	bytes        INTEGER NOT NULL,
+	width        INTEGER NOT NULL,
+	height       INTEGER NOT NULL,
+	content_type TEXT NOT NULL,
+	created_at   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS photo_keys (
+	key        TEXT NOT NULL,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	recipe_id  INTEGER NOT NULL,
+	photo_json TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (user_id, key)
+);
 "
 
 # ---------------------------------------------------------------------------
@@ -171,6 +216,8 @@ FAILED_NAMES=()
 SKIPPED_NAMES=()
 CUR_FAILS=0
 CUR_SKIP=0
+CUR_CHECKS=0  # そのテストで確かめた回数（assert_* と fail と checked が数える。0 のまま終わったら FAIL）
+RAN_NAMES=()  # 動かしたテストの名前（run.sh が、定義した名前と 1 つずつ突き合わせる）
 CTX=""
 T=""
 HOLDER_FD=""
@@ -183,12 +230,19 @@ describe() {
 
 # 期待が満たされなかったとき。理由つきで FAIL を出し、そのテストの失敗として数える（テストは続ける）
 fail() {
+  CUR_CHECKS=$((CUR_CHECKS + 1))
   CUR_FAILS=$((CUR_FAILS + 1))
   if [ -n "$CTX" ]; then
     printf '    FAIL: [%s] %s\n' "$CTX" "$1"
   else
     printf '    FAIL: %s\n' "$1"
   fi
+}
+
+# 確かめを 1 回したしるし。assert_* が呼ぶ。if と fail で自分で確かめるテストは、確かめる所で呼ぶ
+# （何も確かめないテストが PASS にならないように。run_test が、PASS のときに 1 回以上あるかを見る）
+checked() {
+  CUR_CHECKS=$((CUR_CHECKS + 1))
 }
 
 # 道具が足りないなどで確かめられないとき
@@ -202,10 +256,16 @@ run_test() {
   local fn=$1
   CUR_FAILS=0
   CUR_SKIP=0
+  CUR_CHECKS=0
   CTX=""
+  RAN_NAMES+=("$fn")
   printf '[%s]\n' "$fn"
   "$fn"
   teardown_ws
+  # 失敗も SKIP もないのに、確かめが 1 回もない＝何も確かめていない。PASS にしない
+  if [ "$CUR_FAILS" -eq 0 ] && [ "$CUR_SKIP" -eq 0 ] && [ "$CUR_CHECKS" -eq 0 ]; then
+    fail "何も確かめていない（assert_* も checked も呼んでいない）"
+  fi
   if [ "$CUR_FAILS" -gt 0 ]; then
     FAIL_N=$((FAIL_N + 1))
     FAILED_NAMES+=("$fn")
@@ -359,16 +419,25 @@ ver() { printf '{"Key":"%s","VersionId":"%s","IsLatest":%s,"Size":100,"StorageCl
 dm() { printf '{"Key":"%s","VersionId":"%s","IsLatest":%s,"LastModified":"2026-11-13T00:00:00+00:00"}' "$1" "$2" "$3"; }
 
 do_list() {
-  local bucket="" prefix="" output=""
+  local bucket="" prefix="" output="" maxkeys="" nopage=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --bucket) [ $# -ge 2 ] || unexpected "list: --bucket の値がない"; bucket=$2; shift 2 ;;
       --prefix) [ $# -ge 2 ] || unexpected "list: --prefix の値がない"; prefix=$2; shift 2 ;;
       --output) [ $# -ge 2 ] || unexpected "list: --output の値がない"; output=$2; shift 2 ;;
+      --max-keys) [ $# -ge 2 ] || unexpected "list: --max-keys の値がない"; maxkeys=$2; shift 2 ;;
+      --no-paginate) nopage=1; shift ;;
       *) unexpected "list-object-versions に約束外の引数: $1" ;;
     esac
   done
   [ "$bucket" = "$EXP_BUCKET" ] || unexpected "list: バケットが違う: [$bucket]"
+  # prefix なし＝「バケットが完全に空か」の確かめ（空の DB で始める前。1 件だけ・ページを続けない）
+  if [ -z "$prefix" ]; then
+    [ "$maxkeys" = 1 ] && [ "$nopage" = 1 ] && [ "$output" = "json" ] || unexpected "list（全体）: --no-paginate --max-keys 1 --output json でない"
+    do_list_all
+    return
+  fi
+  [ -z "$maxkeys" ] && [ "$nopage" = 0 ] || unexpected "list（キー）: 版を数える一覧を 1 件で打ち切ってはいけない"
   [ "$prefix" = "$EXP_KEY" ] || unexpected "list: prefix が違う: [$prefix]"
   [ "$output" = "json" ] || unexpected "list: --output json がない: [$output]"
   event LIST
@@ -407,6 +476,23 @@ do_list() {
     fail_network)
       errmsg "Could not connect to the endpoint URL: \"https://s3.ap-southeast-2.amazonaws.com/\""; exit 255 ;;
     *) unexpected "FAKE_LIST_MODE が知らない値: ${FAKE_LIST_MODE:-}" ;;
+  esac
+}
+
+# バケット全体の返事（FAKE_LIST_ALL_MODE。既定は空）
+do_list_all() {
+  event LIST_ALL
+  case "${FAKE_LIST_ALL_MODE:-none_empty}" in
+    none_empty) : ;;
+    none_braces) echo '{}' ;;
+    none_meta) printf '{"Name":"%s","MaxKeys":1,"IsTruncated":false}\n' "$EXP_BUCKET" ;;
+    none_truncated) printf '{"IsTruncated":true}\n' ;; # 0 件なのに続きがある（空とは言えない）
+    one_version) printf '{"Versions":[%s],"IsTruncated":true}\n' "$(ver photos/abc.jpg p1 true)" ;;
+    one_marker) printf '{"DeleteMarkers":[%s]}\n' "$(dm photos/abc.jpg pm1 true)" ;;
+    broken_json) printf '{"Versions":[{"Key":"x","Versi' ;;
+    not_object) echo '[]' ;;
+    fail_denied) errmsg "An error occurred (AccessDenied) when calling the ListObjectVersions operation: Access Denied"; exit 254 ;;
+    *) unexpected "FAKE_LIST_ALL_MODE が知らない値: ${FAKE_LIST_ALL_MODE:-}" ;;
   esac
 }
 
@@ -978,18 +1064,21 @@ iso_to_epoch() {
 # 検査の道具
 # ---------------------------------------------------------------------------
 assert_eq() { # 実際 期待 説明
+  checked
   if [ "$1" != "$2" ]; then
     fail "${3:-}（期待: [$2] 実際: [$1]）"
   fi
 }
 
 assert_rc() { # 期待する終了コード
+  checked
   if [ "$RC" -ne "$1" ]; then
     fail "終了コードが $1 のはずが $RC（stderr の先頭: $(head -c 300 "$RUN_ERR" 2>/dev/null | tr '\n' ' ')）"
   fi
 }
 
 assert_rc_nonzero() {
+  checked
   if [ "$RC" -eq 0 ]; then
     fail "失敗の終了コード（0 以外）のはずが 0"
   elif [ "$RC" -eq 124 ] || [ "$RC" -eq 137 ]; then
@@ -998,10 +1087,12 @@ assert_rc_nonzero() {
 }
 
 assert_exists() { # パス 説明
+  checked
   if [ ! -e "$1" ]; then fail "$2（ない: $1）"; fi
 }
 
 assert_absent() { # パス 説明
+  checked
   if [ -e "$1" ]; then fail "$2（ある: $1）"; fi
 }
 
@@ -1017,12 +1108,14 @@ count_in_file() { # 文字列 ファイル
 }
 
 assert_file_has() { # ファイル 文字列 説明
+  checked
   if [ "$(count_in_file "$2" "$1")" -eq 0 ]; then
     fail "$3（$(basename "$1") に「$2」がない）"
   fi
 }
 
 assert_file_lacks() { # ファイル 文字列 説明
+  checked
   if [ "$(count_in_file "$2" "$1")" -ne 0 ]; then
     fail "$3（$(basename "$1") に「$2」がある）"
   fi
@@ -1030,6 +1123,7 @@ assert_file_lacks() { # ファイル 文字列 説明
 
 # ディレクトリがない、または空であること（一時ファイルが残っていない）
 assert_dir_empty_or_absent() { # ディレクトリ 説明
+  checked
   local left
   if [ -d "$1" ]; then
     left="$(find "$1" -mindepth 1 -maxdepth 1 -printf '%f ')"
@@ -1081,6 +1175,12 @@ INSERT INTO tip_thanks(tip_id,user_id) VALUES (1,1);
 INSERT INTO revenge_links(recipe_id,cook_id) VALUES (2,2);
 INSERT INTO wants(user_id,recipe_id,created_at) VALUES (2,1,'2026-11-07T00:00:00Z');
 INSERT INTO staples(user_id,recipe_id,created_at) VALUES (1,2,'2026-11-07T00:00:00Z');
+INSERT INTO photos(id,user_id,recipe_id,key,bytes,width,height,content_type,created_at) VALUES (1,1,1,'photos/0123456789abcdef0123456789abcdef.jpg',1234,640,480,'image/jpeg','2026-11-07T00:00:00Z');
+INSERT INTO photo_keys(key,user_id,recipe_id,photo_json,created_at) VALUES ('pk-$tag',1,1,'{"url":"/photos/0123456789abcdef0123456789abcdef.jpg","width":640,"height":480}','2026-11-07T00:00:00Z');
+INSERT INTO favorites(user_id,recipe_id,created_at) VALUES (2,1,'2026-11-07T00:00:00Z');
+INSERT INTO comments(id,recipe_id,user_id,body,created_at) VALUES (1,1,2,'コメント-$tag','2026-11-07T00:00:00Z');
+INSERT INTO comment_keys(user_id,key,comment_id) VALUES (2,'cm-$tag',1);
+INSERT INTO follows(follower_id,followee_id,created_at) VALUES (2,1,'2026-11-07T00:00:00Z');
 INSERT INTO write_log(user_id,kind,created_at) VALUES (2,'cook','2026-11-07T00:00:00Z'),(2,'tip','2026-11-07T00:00:00Z');
 SQL
 }
@@ -1169,6 +1269,7 @@ tables_diff() { # DB1 DB2
 }
 
 assert_same_content() { # DB1 DB2 説明
+  checked
   local d
   d="$(tables_diff "$1" "$2")"
   if [ -n "$d" ]; then fail "$3（中身がちがう表: $d）"; fi
@@ -1181,6 +1282,7 @@ assert_all_revoked() { # DB 期待する行数
 }
 
 assert_has_all_tables() { # DB 説明
+  checked
   local t missing=""
   for t in "${APP_TABLES[@]}"; do
     if [ "$(db_sql "$1" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='$t';")" != 1 ]; then

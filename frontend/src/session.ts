@@ -46,13 +46,22 @@ export const REFRESH_KEY = 'cookshare.refreshToken'
 export const REQUEST_TIMEOUT_MS = 30_000
 
 type Raw = { status: number; data: any }
-export type CallOptions = { body?: unknown; headers?: Record<string, string>; auth?: boolean }
+/** body：FormData はそのまま送る（写真）。ほかは JSON にする。timeoutMs：30 秒より長く待つ要求だけ指定する */
+export type CallOptions = { body?: unknown; headers?: Record<string, string>; auth?: boolean; timeoutMs?: number }
 
-export type SessionDeps = { fetch: typeof fetch; localStorage: Storage }
+/**
+ * onLogin：ログインして人が決まった直後に呼ぶ（login・loginIf の 2 か所。取り直し〔restore〕では呼ばない）。
+ * createCookShare が、ここで預かりの片づけ（別の人の預かりを捨てる）をする（2026-12-02、再レビュー 7 回目の推奨 1・ユーザー決定「ログインの処理の中に移す」：
+ * 前は画面が片づけを呼び、どの画面からでも好きな番号で呼べた）
+ */
+export type SessionDeps = { fetch: typeof fetch; localStorage: Storage; onLogin?: () => void }
 
 export function createSession(deps: SessionDeps) {
   // restoreFailed … 開いたとき、通信切れ・500 でログインの状態を確かめられなかった（札は捨てていない）
-  const state = reactive({ user: null as User | null, ready: false, restoreFailed: false })
+  // logoutSeq … 明示のログアウト（logout()）のたびに増やす通し番号。札切れ（取り直しもだめ）・ログインでは増やさない。
+  //   画面は、要求を出した時点の値を控え（tipsLoadGuard.ts の札）、返事が札切れの 401 だったとき、いまの値と同じときだけ「本物の札切れ」として扱う。
+  //   ヘッダーのログアウトは、通信の前に人を空にし、ホームへ移るのは通信のあと。その窓に、すでに出ていた要求の 401 が届いても、ログイン画面へ飛ばさないため
+  const state = reactive({ user: null as User | null, ready: false, restoreFailed: false, logoutSeq: 0 })
   let accessToken: string | null = null
   // この画面が「自分のもの」と知っているリフレッシュトークン。
   // 別のタブでログインし直されて localStorage の中身が変わったとき、気づかず別の人として動かないために覚えておく
@@ -73,16 +82,18 @@ export function createSession(deps: SessionDeps) {
   }
 
   /** 1 回の通信。通信切れ・時間切れは NetworkError にする。返事の本文は JSON として読む（読めなければ null） */
-  async function raw(method: string, path: string, body: unknown, headers: Record<string, string>, token: string | null): Promise<Raw> {
+  async function raw(method: string, path: string, body: unknown, headers: Record<string, string>, token: string | null, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Raw> {
     const h: Record<string, string> = { ...headers }
-    if (body !== undefined) h['Content-Type'] = 'application/json'
+    // FormData の Content-Type はブラウザに任せる（区切りの文字列が要るため、こちらで書くとサーバーが読めない）
+    const form = body instanceof FormData ? body : null
+    if (body !== undefined && !form) h['Content-Type'] = 'application/json'
     if (token) h['Authorization'] = `Bearer ${token}`
     const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS)
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs)
     try {
       let res: Response
       try {
-        res = await deps.fetch(path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), signal: ctrl.signal })
+        res = await deps.fetch(path, { method, headers: h, body: body === undefined ? undefined : (form ?? JSON.stringify(body)), signal: ctrl.signal })
       } catch {
         // 中止の合図が出ていれば、こちらの時間切れ（ほかは通信切れ）
         throw new NetworkError(undefined, ctrl.signal.aborted)
@@ -201,7 +212,7 @@ export function createSession(deps: SessionDeps) {
     // この操作を始めたときの世代。待っている間にログアウト・別の人のログインがあったら、この操作は続けない
     // （別の人の札で取り直して、この人が書いた内容を別の人の名前で送ってしまわないため）
     const gen = generation
-    const send = () => raw(method, path, opts.body, headers, opts.auth ? accessToken : null)
+    const send = () => raw(method, path, opts.body, headers, opts.auth ? accessToken : null, opts.timeoutMs)
     let r = await send()
     if (opts.auth && r.status === 401 && r.data?.code === 'unauthorized') {
       if (gen !== generation) throw new SessionExpiredError()
@@ -224,6 +235,19 @@ export function createSession(deps: SessionDeps) {
     // そのときは、サーバーに届いたかも分からないので「成功」にせず、結果が分からない失敗（通信切れと同じ）にする
     if (r.status !== 204 && (r.data === null || typeof r.data !== 'object')) throw new NetworkError('サーバーの返事を読めませんでした')
     return { status: r.status, data: r.data as T }
+  }
+
+  /**
+   * ログインの受け口（onLogin）を呼ぶ。受け口が例外を投げても、ログインそのものは成功のまま返す（人はもう決まっている。
+   * 失敗で返すと、画面が「ログインできませんでした」と出し、人と画面が食いちがう。2026-12-02、再レビュー 8 回目の推奨 1）。
+   * 受け口の失敗を利用者に伝えるのは、受け口の側（createCookShare が片づけの結果を「読み取れなかった」にする）
+   */
+  function notifyLogin() {
+    try {
+      deps.onLogin?.()
+    } catch {
+      // 上の説明のとおり、ここでは止めない
+    }
   }
 
   function setSession(tokens: { accessToken: string; refreshToken: string; user: User }) {
@@ -252,6 +276,7 @@ export function createSession(deps: SessionDeps) {
   async function login(email: string, password: string): Promise<User> {
     const { data } = await call<{ accessToken: string; refreshToken: string; user: User }>('POST', '/api/auth/login', { body: { email, password } })
     setSession(data)
+    notifyLogin()
     return data.user
   }
 
@@ -262,14 +287,24 @@ export function createSession(deps: SessionDeps) {
    * ログインの送信そのものは login と同じなので、ログインのロックの回数の数え方は変わらない
    */
   async function loginIfNone(email: string, password: string): Promise<User | null> {
+    return loginIf(email, password, () => !state.user)
+  }
+
+  /**
+   * ログインを送り、返事が戻った時点で use() が真のときだけ、その札でログインする（ログイン画面：docs/screen-design.md の 6 節
+   * 「ログインを送っている間に画面を離れたとき」）。偽なら、いまの人を切りかえず、受け取った札はサーバーでも使えなくして null を返す
+   * （7 日間使える札を残さない）。use() は返事のあとに呼ぶ（待っている間に変わった画面・人を見るため）
+   */
+  async function loginIf(email: string, password: string, use: () => boolean): Promise<User | null> {
     const { data } = await call<{ accessToken: string; refreshToken: string; user: User }>('POST', '/api/auth/login', { body: { email, password } })
-    if (state.user) {
+    if (!use()) {
       raw('POST', '/api/auth/logout', { refreshToken: data.refreshToken }, {}, data.accessToken).catch(() => {
         // 伝えられなくても、7 日で使えなくなる
       })
       return null
     }
     setSession(data)
+    notifyLogin()
     return data.user
   }
 
@@ -323,6 +358,7 @@ export function createSession(deps: SessionDeps) {
   async function logout(): Promise<boolean> {
     const rt = ownRefresh
     const at = accessToken
+    state.logoutSeq++ // 明示のログアウト（人がいなくても進める）。expire() の中の世代とは別（札切れでは進まない）
     expire()
     if (!rt) return true
     try {
@@ -337,5 +373,5 @@ export function createSession(deps: SessionDeps) {
   let started: Promise<void> | null = null
   const whenReady = () => (started ??= restore())
 
-  return { state, call, login, loginIfNone, register, whenReady, verify, logout }
+  return { state, call, login, loginIf, loginIfNone, register, whenReady, verify, logout }
 }

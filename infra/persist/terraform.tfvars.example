@@ -1,3 +1,6 @@
 # これを terraform.tfvars に写して、本物の値を書く（terraform.tfvars は Git に入らない）。
 # 名前は世界で 1 つ。アカウント番号などを付けて重ならないようにする（番号は Git に書かない）。
 bucket_name = "cookshare-backup-CHANGE-ME"
+
+# 写真用 S3 の名前（バックアップ用とは別の名前）
+photo_bucket_name = "cookshare-photos-CHANGE-ME"

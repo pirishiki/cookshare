@@ -63,6 +63,40 @@ func setLogUser(r *http.Request, userID int64) {
 	}
 }
 
+// stageErr は、失敗した段の名前を付ける（500 のログで、始める前の失敗か、読んでいる途中の失敗かを分けられるように）。
+// err が nil なら nil のまま返す（nil を %w で包むと、nil でないエラーになる）
+func stageErr(stage string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s：%w", stage, err)
+}
+
+// heldLogs は、DB の接続を持つ関数が「あとで出す ERROR の行」をためる入れ物。接続を持つ関数はログを書かない
+// （ログの行き先が詰まると、1 本しかない接続を持ったまま待ち、全部の要求が止まる。決まりは conn_held_static_test.go）。
+// 呼び出し元は、読む関数を抜けて（接続が返って）から、成功でも失敗でも flush する。
+// **flush は defer でも呼ぶ**（途中で panic すると、すぐ後ろの flush まで来ず、ためた行が消える。conn_held_static_test.go が止める）。
+// すぐ後ろの flush も残す（ほかの行との順番を変えないため）。flush は出したあと空にするので、defer の分は 2 回目を出さない
+type heldLogs []heldLog
+
+type heldLog struct {
+	msg   string
+	attrs []any
+}
+
+func (l *heldLogs) add(msg string, attrs ...any) {
+	*l = append(*l, heldLog{msg: msg, attrs: attrs})
+}
+
+// flush はポインタで受ける（値で受けると、`defer logs.flush(w)` が defer を書いた時点の空の一覧を出してしまう）
+func (l *heldLogs) flush(w http.ResponseWriter) {
+	pending := *l
+	*l = nil // 先に空にする（出している途中で panic しても、defer の分が同じ行をもう一度出さない）
+	for _, e := range pending {
+		reqLogger(w).Error(e.msg, e.attrs...)
+	}
+}
+
 // reqLogger は、ResponseWriter から、そのリクエストの logger を取り出す。
 // serverError・writeJSON は r を受け取らないので、包んだ ResponseWriter のほうから探す。
 // ミドルウェアを通っていない（テストが a.serve を直接呼ぶ等）ときは、全体の既定を使う
@@ -223,11 +257,16 @@ func withAccessLogRoute(logger *slog.Logger, next http.HandlerFunc, route func(s
 				}
 			}
 			status := lw.status
+			// 相手が先に切断して、handler が何も書かずに戻った（鍵の待ち・healthz の待ちで諦めた）。
+			// net/http は 200 を書くことになるが、相手はもういないので、何も送っていない＝0 と記録する。
+			// 200・INFO のままだと、保存していないのに成功に見える（X13。4-1 の見直しのサーバーの F1）。
+			// ここで呼ぶ defer は ServeHTTP から戻る前なので、r.Context() が終わっているのは相手の切断のときだけ
+			clientGone := !lw.wrote && !panicked && !aborted && r.Context().Err() != nil
 			if !lw.wrote {
 				// 何も書き出さずに終わったら、net/http は 200 を返す。panic で切るときは 500 扱い
 				status = http.StatusOK
-				if aborted {
-					// わざと切ったときは、相手に何も送っていない（200 と書くと事実とちがう）ので 0
+				if aborted || clientGone {
+					// わざと切った・相手が切断したときは、相手に何も送っていない（200 と書くと事実とちがう）ので 0
 					status = 0
 				}
 				if panicked {
@@ -237,8 +276,8 @@ func withAccessLogRoute(logger *slog.Logger, next http.HandlerFunc, route func(s
 			level := slog.LevelInfo
 			if status >= 500 || panicked {
 				level = slog.LevelError
-			} else if aborted {
-				// わざとの中断は ERROR ではなく WARN（panic ではないが、普通の完了でもない）
+			} else if aborted || clientGone {
+				// わざとの中断・相手の切断は ERROR ではなく WARN（panic ではないが、普通の完了でもない）
 				level = slog.LevelWarn
 			}
 			attrs := []slog.Attr{
@@ -257,6 +296,9 @@ func withAccessLogRoute(logger *slog.Logger, next http.HandlerFunc, route func(s
 			if aborted {
 				attrs = append(attrs, slog.Bool("aborted", true))
 			}
+			if clientGone {
+				attrs = append(attrs, slog.Bool("client_gone", true))
+			}
 			st.logger.LogAttrs(context.Background(), level, accessLogMsg, attrs...)
 			if abort {
 				// 行を出したあと、http.ErrAbortHandler にして上へ投げ直す（接続は切られる）。
@@ -273,11 +315,23 @@ func withAccessLogRoute(logger *slog.Logger, next http.HandlerFunc, route func(s
 func routeOf(path string) string {
 	switch path {
 	case "/api/auth/register", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout", "/api/auth/me", "/api/recipes", "/api/me/received", "/api/me/stories",
-		"/api/me/revenge-waiting", "/api/me/staples", "/api/me/wants":
+		"/api/me/revenge-waiting", "/api/me/staples", "/api/me/wants", "/api/me/favorites":
 		return path
 	}
+	if name := userRouteName(path); name != "" {
+		return name // /api/users/{id}・/follow・/followers・/following（3-6）
+	}
+	if id, ok := recipeCommentsID(path); ok && id != 0 {
+		return routeRecipeComments
+	}
+	if _, ok := commentItemID(path); ok {
+		return routeComment
+	}
+	if id, ok := recipePhotoID(path); ok && id != 0 {
+		return routePhoto // /api/recipes/{id}/photo
+	}
 	if k, id, ok := recipeMarkRoute(path); ok && id != 0 {
-		return k.route // /api/recipes/{id}/staple・/api/recipes/{id}/want
+		return k.route // /api/recipes/{id}/staple・want・favorite
 	}
 	if id, ok := cookDismissID(path); ok && id != 0 {
 		return "/api/cooks/{id}/dismiss"

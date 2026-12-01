@@ -67,6 +67,9 @@ type bsRoute struct {
 	source []string
 	// body は、正しい本文（nil なら本文を読まない道）
 	body func(c *bsCtx) map[string]any
+	// multipart は、JSON でない正しい本文（写真の道。3-5）。本文・Content-Type を返す。JSON の本文を壊す場所（plBody・plField・plCT）は
+	// 流さない（body が nil なので bsCells が飛ばす）。壊れた multipart・形式・大きさは photos_input_test.go と全マスの表（photos_matrix_test.go）が見る
+	multipart func(c *bsCtx) (body, ctype string)
 	// user は札の持ち主（"A"・"B"・"C"。空なら札なし）。readsAuth が true なら、札の確認がある道
 	user      string
 	readsAuth bool
@@ -88,11 +91,13 @@ type bsCtx struct {
 	tip     int64          // B の記録 ck のコツ（なるほどの道の番号。作者は B なので、C が付けられる）
 	ar      int64          // r のアレンジ（子。差分の道はアレンジにだけある）
 	fail    int64          // A の r への fail の記録（アレンジの投稿の revengeOf に入れる。3-2 の PR ②・RV32）
+	comment int64          // B の r へのコメント（消す道の相手。3-4）
 	parent  map[string]any // アレンジの投稿に使う、親（r）の詳細（版 1 のとき）
 }
 
 func newBsCtx(t *testing.T) *bsCtx {
 	t.Helper()
+	t.Setenv(envPhotoDir, t.TempDir()) // 写真の道（3-5）の置き場。newApp が読む（photo_store.go）
 	e, buf := lgEnv(t)
 	c := &bsCtx{testEnv: e, buf: buf}
 	c.a, c.b, c.c = e.signup(t, 1), e.signup(t, 2), e.signup(t, 3)
@@ -112,6 +117,11 @@ func newBsCtx(t *testing.T) *bsCtx {
 	// B の記録にコツを付ける（なるほどの道の相手。ここは今ある道＝PUT /api/cooks/{id}/tip）
 	assertStatus(t, e.call("PUT", fmt.Sprintf("/api/cooks/%d/tip", c.ck), map[string]any{"body": "土台のコツ"}, c.b.access), 204)
 	c.tip = int64(e.count(t, "SELECT id FROM tips WHERE cook_id = ?", c.ck))
+	// B のコメント（コメントを消す道の相手）
+	mc := okMap(t, e.call("POST", fmt.Sprintf("/api/recipes/%d/comments", c.r), map[string]any{"body": "土台のコメント"}, c.b.access, "Idempotency-Key", "bs-seed-comment"), 201)
+	if c.comment = asInt(mc["id"]); c.comment <= 0 {
+		t.Fatalf("コメントの返事に id がない: %v", mc)
+	}
 	return c
 }
 
@@ -137,8 +147,12 @@ func (c *bsCtx) idFor(r *bsRoute) string {
 		return fmt.Sprint(c.ar)
 	case "t":
 		return fmt.Sprint(c.tip)
+	case "m":
+		return fmt.Sprint(c.comment) // B のコメント（3-4。消す道の相手）
 	case "f":
 		return fmt.Sprint(c.fail) // A の fail の記録（3-3 の dismiss の相手。本人の fail の記録だけが相手になる）
+	case "u":
+		return fmt.Sprint(c.b.id) // B（3-6 のフォローの相手。A が B をフォローする）
 	}
 	return ""
 }
@@ -169,7 +183,14 @@ func bsCookGood(c *bsCtx) map[string]any {
 func bsCookFail(c *bsCtx) map[string]any {
 	return map[string]any{"result": "fail", "reasons": []string{"taste"}, "note": "しょっぱかった"}
 }
-func bsTip(c *bsCtx) map[string]any { return map[string]any{"body": "弱火でじっくり"} }
+func bsTip(c *bsCtx) map[string]any     { return map[string]any{"body": "弱火でじっくり"} }
+func bsComment(c *bsCtx) map[string]any { return map[string]any{"body": "おいしそうです"} }
+
+// 写真（3-5）：欄 file に、本物の小さな JPEG を 1 枚
+func bsPhoto(c *bsCtx) (string, string) {
+	b, ct := phBody(phAuto(phJPEG(16, 16)))
+	return string(b), ct
+}
 
 // bsRoutes は、道の全部（表の本体。道を足したら、ここに足す）。並びは「正しい入力」を順に通せる順（壊す前に DELETE が来ない）。
 var bsRoutes = []*bsRoute{
@@ -205,10 +226,28 @@ var bsRoutes = []*bsRoute{
 	{name: "my wants", method: "GET", tmpl: "/api/me/wants", source: []string{"/api/me/wants"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
 	{name: "delete staple", method: "DELETE", tmpl: "/api/recipes/{id}/staple", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
 	{name: "delete want", method: "DELETE", tmpl: "/api/recipes/{id}/want", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
+	// 3-4：お気に入りとコメント（決まりの本体は api-design-stage3.md の 6 節）。並びは、付ける→読む→外す・書く→読む→消す（レシピ r は最後に消すので、その前）
+	{name: "put favorite", method: "PUT", tmpl: "/api/recipes/{id}/favorite", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
+	{name: "my favorites", method: "GET", tmpl: "/api/me/favorites", source: []string{"/api/me/favorites"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
+	{name: "delete favorite", method: "DELETE", tmpl: "/api/recipes/{id}/favorite", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
+	{name: "post comment", method: "POST", tmpl: "/api/recipes/{id}/comments", idOf: "r", source: []string{"/api/recipes/"}, body: bsComment, user: "B", readsAuth: true, keyed: true, want: 201},
+	{name: "list comments", method: "GET", tmpl: "/api/recipes/{id}/comments", idOf: "r", source: []string{"/api/recipes/"}, queries: []string{"before"}, user: "B", readsAuth: true, want: 200},
+	{name: "delete comment", method: "DELETE", tmpl: "/api/comments/{id}", idOf: "m", source: []string{"/api/comments/"}, user: "B", readsAuth: true, want: 204},
+	// 3-6：フォロー（決まりの本体は api-design-stage3.md の 7 節。FL19）。A が B をフォローする。並びは、付ける→読む→外す。
+	// ユーザーと人の一覧は札なしでも読める（readsAuth＝札が付いていて正しくないときは 401）。before は「<フォローした秒>-<番号>」
+	{name: "put follow", method: "PUT", tmpl: "/api/users/{id}/follow", idOf: "u", source: []string{"/api/users/"}, user: "A", readsAuth: true, want: 204},
+	{name: "user", method: "GET", tmpl: "/api/users/{id}", idOf: "u", source: []string{"/api/users/"}, user: "A", readsAuth: true, want: 200},
+	{name: "followers", method: "GET", tmpl: "/api/users/{id}/followers", idOf: "u", source: []string{"/api/users/"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
+	{name: "following", method: "GET", tmpl: "/api/users/{id}/following", idOf: "u", source: []string{"/api/users/"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
+	{name: "delete follow", method: "DELETE", tmpl: "/api/users/{id}/follow", idOf: "u", source: []string{"/api/users/"}, user: "A", readsAuth: true, want: 204},
 	{name: "revenge waiting", method: "GET", tmpl: "/api/me/revenge-waiting", source: []string{"/api/me/revenge-waiting"}, queries: []string{"before"}, user: "A", readsAuth: true, want: 200},
 	{name: "put dismiss", method: "PUT", tmpl: "/api/cooks/{id}/dismiss", idOf: "f", source: []string{"/api/cooks/"}, user: "A", readsAuth: true, want: 204},
 	{name: "delete dismiss", method: "DELETE", tmpl: "/api/cooks/{id}/dismiss", idOf: "f", source: []string{"/api/cooks/"}, user: "A", readsAuth: true, want: 204},
 	{name: "delete tip", method: "DELETE", tmpl: "/api/cooks/{id}/tip", idOf: "c", source: []string{"/api/cooks/"}, user: "B", readsAuth: true, want: 204},
+	// 3-5：写真を付ける・消す（決まりの本体は docs/photo-design.md の 3 節。判定の順は P12：読めない番号 404 → 札 401 → … → 番号札 400）。
+	// 付けるは番号札が要る（keyed）。消すは番号札を読まない。並びは付ける→消す（レシピ r は最後に消すので、その前）
+	{name: "put photo", method: "PUT", tmpl: "/api/recipes/{id}/photo", idOf: "r", source: []string{"/api/recipes/"}, multipart: bsPhoto, user: "A", readsAuth: true, keyed: true, want: 201},
+	{name: "delete photo", method: "DELETE", tmpl: "/api/recipes/{id}/photo", idOf: "r", source: []string{"/api/recipes/"}, user: "A", readsAuth: true, want: 204},
 	{name: "logout", method: "POST", tmpl: "/api/auth/logout", source: []string{"/api/auth/logout"}, body: bsRefresh, want: 204,
 		tolerant: "logout は、知らない札・読めない札・文字でない値でも 204 にする決まり（2 回押しでも 204。api-design-minimum.md の logout の行）"},
 	{name: "delete cook", method: "DELETE", tmpl: "/api/cooks/{id}", idOf: "c", source: []string{"/api/cooks/"}, user: "B", readsAuth: true, want: 204},
@@ -219,13 +258,14 @@ var bsRoutes = []*bsRoute{
 // /cooks・/cooks/mine（cooks.go の cookRoute）、/api/cooks/{id}/tip（cooks.go の cookTipID）、
 // /api/recipes/{id}/tips（tips.go の recipeTipsID）、/api/tips/{id}/thanks（tips.go の tipThanksID）、
 // /api/recipes/{id}/staple・want（mine.go の recipeMarkRoute。2 つの末尾を 1 つの繰り返しで読むので、呼び出しは 1 つ）、
-// /api/cooks/{id}/dismiss（mine.go の cookDismissID）の 7 つ。
+// /api/cooks/{id}/dismiss（mine.go の cookDismissID）、/api/recipes/{id}/photo（photos.go の recipePhotoID。3-5）、
+// /api/recipes/{id}/comments（social.go の recipeCommentsID。3-4。お気に入りは recipeMarkRoute）の 9 つ。
 // 増えたら、道の読み分けが増えたということなので、bsRoutes に足してこの数を直す
-const routeSuffixCalls = 7
+const routeSuffixCalls = 9
 
 // routeReaderFuncs は、道の後ろの部分・番号を読み分ける関数（それぞれ宣言は 1 つ）。
 // 新しい読み分けの関数が足されたら、bsRoutes と一緒にここへ足す（宣言の数は、足した名前だけ確かめる）
-var routeReaderFuncs = []string{"recipeSubPath", "cookRoute", "cookItemID", "cookTipID", "recipeTipsID", "tipThanksID", "recipeMarkRoute", "cookDismissID", "parseRecipeID"}
+var routeReaderFuncs = []string{"recipeSubPath", "cookRoute", "cookItemID", "cookTipID", "recipeTipsID", "tipThanksID", "recipeMarkRoute", "cookDismissID", "recipePhotoID", "recipeCommentsID", "commentItemID", "parseRecipeID"}
 
 // nonRouteLiterals は、"/api…" の文字列のうち、道ではないもの（画面の道かどうかの判定に使う接頭辞）
 var nonRouteLiterals = map[string]string{
@@ -236,6 +276,14 @@ var nonRouteLiterals = map[string]string{
 	"/api/cooks/{id}/dismiss":      "logging.go のログ用の道の名前（3-3 の ①）",
 	"/api/recipes/{id}/staple":     "mine.go の markStaple.route（ログ用の道の名前。3-3 の ①）",
 	"/api/recipes/{id}/want":       "mine.go の markWant.route（ログ用の道の名前。3-3 の ①）",
+	"/api/recipes/{id}/photo":      "photos.go の routePhoto（ログ用の道の名前。3-5）",
+	"/api/recipes/{id}/favorite":   "mine.go の markFavorite.route（ログ用の道の名前。3-4）",
+	"/api/recipes/{id}/comments":   "social.go の routeRecipeComments（ログ用の道の名前。3-4）",
+	"/api/comments/{id}":           "social.go の routeComment（ログ用の道の名前。3-4）",
+	"/api/users/{id}":              "ログ用の道の名前（3-6 のフォロー。ユーザーを読む）",
+	"/api/users/{id}/follow":       "ログ用の道の名前（3-6 のフォロー。付ける・外す）",
+	"/api/users/{id}/followers":    "ログ用の道の名前（3-6 のフォロー。フォロワーの一覧）",
+	"/api/users/{id}/following":    "ログ用の道の名前（3-6 のフォロー。フォロー中の一覧）",
 	"/api/tips/{id}/thanks":        "logging.go のログ用の道の名前",
 	"/api/recipes/{id}/tips":       "logging.go のログ用の道の名前",
 	"/api/cooks/{id}":              "logging.go のログ用の道の名前",
@@ -396,6 +444,13 @@ func (c *bsCtx) base(r *bsRoute) bsReq {
 	if r.body != nil {
 		buf, _ := json.Marshal(r.body(c))
 		req.body = string(buf)
+	}
+	if r.multipart != nil {
+		// 写真の道は、multipart の本文と、番号札（ないと 400）を付ける。壊す場所が hdr を置きかえると、両方とも外れる
+		// （そのマスは、札・番号札・道の確認で、本文より先に断られる）
+		b, ct := r.multipart(c)
+		req.body = b
+		req.hdr = []string{"Content-Type", ct, "Idempotency-Key", "bs-photo"}
 	}
 	return req
 }
@@ -960,6 +1015,11 @@ var bsUnknownPaths = []string{
 	"/api/recipes/1/staple/", "/api/recipes/1/staples", "/api/recipes/1/Staple", "/api/recipes/1/staple/x", "/api/recipes/%00/staple", "/api/recipes/%FF/staple",
 	"/api/recipes/1/want/", "/api/recipes/1/wants", "/api/recipes/1/Want", "/api/recipes/1/want/x", "/api/recipes/%00/want", "/api/recipes/%FF/want",
 	"/api/cooks/1/dismiss/", "/api/cooks/1/dismissed", "/api/cooks/1/Dismiss", "/api/cooks/1/dismiss/x", "/api/cooks/%00/dismiss", "/api/cooks/%FF/dismiss",
+	// 3-5：写真
+	"/api/recipes/1/photo/", "/api/recipes/1/photos", "/api/recipes/1/Photo", "/api/recipes/1/photo/x", "/api/recipes/%00/photo", "/api/recipes/%FF/photo", "/api/recipes/1/cooks/photo",
+	// 3-6：フォロー（FL19）
+	"/api/users", "/api/users/", "/api/users/1/", "/api/users/1/x", "/api/users/1/follow/", "/api/users/1/Follow", "/api/users/1/follows", "/api/users/1/followers/",
+	"/api/users/1/following/x", "/api/users/1/follow/x", "/api/users/%00/follow", "/api/users/%FF", "/api/users/%FF/followers", "/api/Users/1", "/api/me/follow",
 	"/api/%00", "/api/%FF", "/api/%ED%A0%80", "/api/recipes/%FF/cooks/mine", "/api/cooks/%00/tip",
 	"/api/" + strings.Repeat("a", 100000),
 }
@@ -1165,14 +1225,15 @@ func TestBrokenSweep_LogoutRefreshTokenForms(t *testing.T) {
 		}
 		assertErr(t, c.call("POST", "/api/auth/refresh", body, ""), 401, "unauthorized")
 	}
-	// A が、有効なアクセストークンを付けて、使えない札で logout：204。A のアクセストークンは使えなくなる（決まり）が、
-	// A の取り直しの札・ほかの人（B）の札は巻き込まれない
+	// A が、有効なアクセストークンを付けて、使えない札で logout：204。A のアクセストークンを作ったログイン（端末）が終わる
+	// （決まり。4-1 の見直しの F5 で、ログアウトは「そのログインの札の行を取り消す」になった）ので、同じログインの
+	// 取り直しの札も 401。ほかの人（B）の札は巻き込まれない
 	if rec := c.call("POST", "/api/auth/logout", `{"refreshToken":1e999}`, c.a.access); rec.Code != 204 {
 		t.Errorf("A のアクセストークンつきの logout が %d（204 のはず）", rec.Code)
 	}
 	c.assertUnauthorized(t, c.a.access)
-	if rec := c.refresh(c.a.refresh); rec.Code != 200 {
-		t.Errorf("使えない札の logout で、A 本人の取り直しの札まで失効した（%d。200 のはず）", rec.Code)
+	if rec := c.refresh(c.a.refresh); rec.Code != 401 {
+		t.Errorf("A のアクセストークンつきの logout のあと、同じログインの取り直しの札がまだ使える（%d。401 のはず）", rec.Code)
 	}
 	// ほかの人（B）の札が、生きている
 	c.assertMeOK(t, c.b.access, c.b.id)

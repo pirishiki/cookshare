@@ -3,10 +3,14 @@
 // 悪い例で「必ず止まる」こと、良い例で「止まらない」こと（「ある」の対）を、ESLint を本物で動かして確かめる。
 // 規則を設定から消したり、効かない書き方に変えたりすると、ここが落ちる。
 // さらに、規則を黙らせる disable コメントが「理由つき・決まった件数」だけであることを、全ファイルを読んで確かめる。
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { ESLint } from 'eslint'
 import tseslint from 'typescript-eslint'
 import { readFileSync, readdirSync } from 'node:fs'
+
+// このファイルのテストは、中で ESLint を何度も動かすので、1 件の上限を 30 秒にする（ほかのファイルは 5 秒のまま。
+// 2026-12-02、PR #49 の CI：遅い機械で「src の全ファイルの eslint 設定コメント」が 5 秒を超えた。ユーザー決定）
+vi.setConfig({ testTimeout: 30_000 })
 
 // frontend/ の直下（eslint.config.js がある場所）。__dirname は src/testing/（node の型は node-fs.d.ts のとおり、入れずに済ませている）
 const root = `${__dirname}/../..`
@@ -89,6 +93,23 @@ describe('テスト品質の lint：悪い例は止まる', () => {
     expect(await ruleIdsOf(head + `it.skip('x', () => { ${ok} })`, 'src/testing/__fixture__.ts')).toContain('vitest/no-disabled-tests')
     expect(await ruleIdsOf(head + `it.only('x', () => { ${ok} })`, 'src/testing/__fixture__.ts')).toContain('vitest/no-focused-tests')
   })
+
+  // 2026-11-28、再レビュー 5 回目の推奨 1：ソースを読む見張り（src/source-readers.test.ts）が数えられない読み方を、lint で止める
+  it.each([
+    ['名前空間の import（fs.readFileSync）', "import * as fs from 'node:fs'\nvoid fs.readFileSync('a.ts', 'utf8')"],
+    ['既定の import（fs.readFileSync）', "import fs from 'fs'\nvoid fs.readFileSync('a.ts', 'utf8')"],
+    ['readFileSync の別名', "import { readFileSync as rf } from 'node:fs'\nvoid rf('a.ts', 'utf8')"],
+    ['fs/promises の readFile', "import { readFile } from 'node:fs/promises'\nvoid readFile('a.ts', 'utf8')"],
+    ['Vite の ?raw の取り込み', "import src from './x.ts?raw'\nvoid src"],
+    ['import.meta.glob', "void import.meta.glob('./*.ts', { query: '?raw' })"],
+    ['require', "void require('node:fs')"],
+  ])('ソースを読む見張りが数えられない読み方：%s は止まる（テストのファイルと、テストの部品の両方）', async (_n, code) => {
+    expect(await ruleIdsOf(head + code)).toContain('no-restricted-syntax')
+    expect(await ruleIdsOf(head + code, 'src/testing/__fixture__.ts')).toContain('no-restricted-syntax')
+  })
+  it('対：readFileSync を名前のまま import して読むのは止めない', async () => {
+    expect(await ruleIdsOf(head + `import { readFileSync, readdirSync } from 'node:fs'\nit('x', () => { void readFileSync('a.md', 'utf8'); void readdirSync('.'); ${ok} })`)).toEqual([])
+  })
 })
 
 describe('テスト品質の lint：良い例は止まらない（「ある」の対）', () => {
@@ -158,6 +179,190 @@ function walk(dir: string): string[] {
   }
   return out
 }
+
+// 本体の「変える道は台帳を通る」の lint（2026-11-30、C-F3・F4 の再レビュー 1 回目の R3・ユーザー決定 A。決まりの本体は docs/change-ledger.md の 8 節）。
+// 構文解析の見張り（src/change-ledger-static.test.ts）がすり抜けた形（別名・分割代入・展開・fetch）を、参照そのもので止める
+describe('本体の lint：変える道は台帳（write）を通る', () => {
+  const vue = (s: string) => `<script setup lang="ts">\n${s}\n</script>\n<template><p>x</p></template>\n`
+  it.each([
+    ['session を別名に入れる', 'const s = cs.session\nvoid s'],
+    ['session.call の分割代入', 'const { call } = cs.session\nvoid call'],
+    ['session を代入', 'let s: unknown\ns = cs.session'],
+    ['session.call を呼ばずに取り出す', 'const c = cs.session.call\nvoid c'],
+    ['session.call を bind で取り出す', 'const c = cs.session.call.bind(cs.session)\nvoid c'],
+    ['session.call を GET 以外で呼ぶ', "void cs.session.call('PUT', '/api/x')"],
+    ['session.call のメソッドを式で決める', "const m = 'POST'\nvoid cs.session.call(m, '/api/x')"],
+    ['fetch を直接', "void fetch('/api/x', { method: 'POST' })"],
+    ['window.fetch', "void window.fetch('/api/x')"],
+    ['sendBeacon', "navigator.sendBeacon('/api/x', 'a')"],
+    ['XMLHttpRequest', 'const x = new XMLHttpRequest()\nvoid x'],
+    ['write を展開で呼ぶ', 'const a: never[] = []\nvoid write(...a)'],
+    ['同じ名前で取り出した session.call を GET 以外で', "const { session } = useCookShare()\nvoid session.call('DELETE', '/api/x')"],
+    ['同じ名前で取り出した session.call を取り出す', 'const { session } = useCookShare()\nconst c = session.call\nvoid c'],
+    ['別の名前で取り出す（{ session: s }）', 'const { session: s } = useCookShare()\nvoid s'],
+    ['session から call を分割代入', 'const { session } = useCookShare()\nconst { call } = session\nvoid call'],
+    // 2026-11-30、再レビュー 2 回目の推奨 4（許す形の一覧にした）：前の「止める形」ではすり抜けた書き方
+    ['as で包む', 'const s = cs.session as unknown\nvoid s'],
+    ['非 null で包む', "void cs.session!.call('PUT', '/api/x')"],
+    ['三項', 'const s = ok ? cs.session : null\nvoid s'],
+    ['関数の引数', 'helper(cs.session)'],
+    ['オブジェクトの値', 'const o = { s: cs.session }\nvoid o'],
+    ['return', 'function f() { return cs.session }\nvoid f'],
+    ['配列', 'const a = [cs.session]\nvoid a'],
+    ['?. で GET 以外', "void cs.session?.call('PUT', '/api/x')"],
+    ['決めていない名前を読む', 'void cs.session.refresh'],
+    ['取り出した session を引数に', 'const { session } = useCookShare()\nhelper(session)'],
+    ['テンプレートの GET', 'void cs.session.call(`GET`, "/api/x")'],
+    // 2026-11-30、再レビュー 3 回目の R-3：添え字の変数の名前が許す名前と同じだと、名前の比べをすり抜けた
+    ['添え字に、許す名前と同じ名前の変数', "const state = 'call'\nvoid cs.session[state]('PUT', '/api/x')"],
+    ['添え字に文字', "void cs.session['call']('PUT', '/api/x')"],
+    ['取り出した session に添え字', "const { session } = useCookShare()\nconst call = 'call'\nvoid session[call]('PUT', '/api/x')"],
+  ])('%s：.ts でも .vue でも止まる', async (_n, code) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts'), '.ts').toContain('no-restricted-syntax')
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain('no-restricted-syntax')
+  })
+  it.each([
+    ['GET を直接', "void cs.session.call('GET', '/api/x')"],
+    ['session の状態を読む', 'const u = cs.session.state.user\nvoid u'],
+    ['ログインの取り直しを待つ', 'void cs.session.whenReady()'],
+    ['write で送る', "void write(cs, { road: 'putTip', id: 1 }, 'PUT', '/api/x')"],
+    ['同じ名前で取り出してログアウト・状態（AppHeader の形）', "const { session, flash } = useCookShare()\nvoid session.logout()\nvoid session.state.user\nvoid flash\nvoid session.call('GET', '/api/x')"],
+    ['ログイン・登録（session の中で送る道）', "void cs.session.loginIf(a, b)\nvoid cs.session.loginIfNone(a)\nvoid cs.session.register(r)"],
+    ['?. で状態を読む', 'void cs.session?.state.user'],
+    ['型の中の名前（context.ts の形）', 'export type C = { session: ReturnType<typeof createSession> }'],
+  ])('良い例：%s は止まらない', async (_n, code) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts')).toEqual([])
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue')).toEqual([])
+  })
+  it('通信の部品・台帳・組み立ての所（session.ts・changeLedger.ts・createCookShare.ts・main.ts）は止めない', async () => {
+    for (const f of ['src/session.ts', 'src/changeLedger.ts', 'src/createCookShare.ts', 'src/main.ts']) {
+      // 対象外のファイルは、規則の名前のない「対象外」の知らせだけが出る（変える道の規則は出ない）
+      expect(await ruleIdsOf("void fetch('/x')\nvoid cs.session.call('PUT', '/x')", f), f).not.toContain('no-restricted-syntax')
+    }
+  })
+})
+
+// 本体の「預かりは受付を通す」の lint（2026-12-01、4-1 の C-F6 の再レビュー 1 回目の推奨 1・ユーザー決定 A。決まりの本体は docs/screen-design.md の 2.4 節
+// 「預かりの受付（離れた画面の後始末）」）。置き場は CookShare の型にないので、画面が預かりの枠に触る残りの道は、Storage を直接読むことだけ
+describe('本体の lint：sessionStorage・localStorage を直接読まない', () => {
+  const vue = (s: string) => `<script setup lang="ts">\n${s}\n</script>\n<template><p>x</p></template>\n`
+  it.each([
+    ['sessionStorage を直接', "sessionStorage.setItem('cookshare.pendingPost', '[]')", 'no-restricted-globals'],
+    ['localStorage を直接', "void localStorage.getItem('x')", 'no-restricted-globals'],
+    ['別名に入れる', 'const s = sessionStorage\nvoid s', 'no-restricted-globals'],
+    ['引数に渡す', 'helper(sessionStorage)', 'no-restricted-globals'],
+    ['window.sessionStorage', "window.sessionStorage.removeItem('x')", 'no-restricted-properties'],
+    ["globalThis['localStorage']", "void globalThis['localStorage']", 'no-restricted-properties'],
+    ['window からの分割代入', 'const { sessionStorage: s } = window\nvoid s', 'no-restricted-properties'],
+    // 2026-12-01、再レビュー 5 回目の推奨 1・ユーザー決定「名前そのものを止める」：前は入れ物の名前（window・document など）の字面だけを見ていた
+    ['window.top から', "window.top!.sessionStorage.setItem('cookshare.pendingEdit', '{}')", 'no-restricted-syntax'],
+    ['document.defaultView から', 'void document.defaultView!.sessionStorage', 'no-restricted-syntax'],
+    ['出来事の view から', 'export function f(e: Event) { void (e as UIEvent).view!.localStorage }', 'no-restricted-syntax'],
+    ['添え字の文字', "void window['sessionStorage']", 'no-restricted-syntax'],
+    ['添え字のテンプレート', 'void window[`localStorage`]', 'no-restricted-syntax'],
+    ['分割代入（入れ物が別の名前）', 'export function f(w: Window) { const { sessionStorage } = w; void sessionStorage }', 'no-restricted-syntax'],
+  ])('%s：.ts でも .vue でも止まる', async (_n, code, rule) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts'), '.ts').toContain(rule)
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain(rule)
+  })
+  it.each([
+    ['型の中の名前（Deps の形）', 'export type D = { sessionStorage: Storage; localStorage: Storage }'],
+    ['受け取った storage の setItem（draft.ts の形）', "export function f(storage: Storage) { storage.setItem('k', 'v') }"],
+  ])('良い例：%s は止まらない', async (_n, code) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts')).toEqual([])
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue')).toEqual([])
+  })
+  // 2026-12-02、再レビュー 6 回目の推奨 R4・ユーザー決定「決めたファイルの引数の deps だけ許す」：前は deps という名前なら、どのファイルでも
+  // 何でも通した（const deps: any = window; deps.sessionStorage）。deps の欄を許すのは、受け取った deps を渡す 3 つのファイルだけ
+  // （その 3 つでも deps が関数の引数であることは src/stash-imports-static.test.ts が確かめる）
+  const DEPS_CODE = 'export function f(deps: { sessionStorage: Storage }) { return createStash({ sessionStorage: deps.sessionStorage }) }'
+  it('deps の欄は、決めたファイル（stash.ts・createCookShare.ts・session.ts）では止まらない', async () => {
+    for (const f of ['src/stash.ts', 'src/createCookShare.ts', 'src/session.ts']) expect(await ruleIdsOf(DEPS_CODE, f), f).not.toContain('no-restricted-syntax')
+  })
+  it.each([
+    ['ほかのファイルの deps の欄', DEPS_CODE],
+    ['deps という名前の別名（window）', 'const deps: any = window\nexport const s = deps.sessionStorage'],
+    ['deps という名前の別名（window.top）', 'const deps: any = window.top\nexport const s = deps.localStorage'],
+  ])('止まる：%s（決めたファイルの外）', async (_n, code) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts'), '.ts').toContain('no-restricted-syntax')
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain('no-restricted-syntax')
+  })
+  it('組み立て・通信の部品（台帳の決まりの外のファイル）でも、名前そのものの決まりは効く', async () => {
+    for (const f of ['src/createCookShare.ts', 'src/session.ts', 'src/changeLedger.ts'])
+      expect(await ruleIdsOf('void window.top!.sessionStorage', f), f).toContain('no-restricted-syntax')
+  })
+  it('Storage を選ぶ所（main.ts）とテストは止めない', async () => {
+    for (const f of ['src/main.ts', 'src/__fixture__.test.ts', 'src/testing/__fixture__.ts']) {
+      const ids = await ruleIdsOf("void window.sessionStorage\nvoid localStorage.getItem('x')", f)
+      expect(ids, f).not.toContain('no-restricted-globals')
+      expect(ids, f).not.toContain('no-restricted-properties')
+    }
+  })
+})
+
+// 本体の「画面に鍵を渡さない」の lint（2026-12-01、4-1 の C-F6 の再レビュー 4 回目・ユーザー決定「鍵を渡さない形にする」。決まりの本体は
+// docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」）。画面の口に書く口はないので、残る道は、受付の中身を引く口
+// （createStash・frontOf・applyOp・useScreenStash）を import することと、読む先が式で決まる動的な import だけ。どれも import の形なので、ESLint の既製の決まりで全部止める
+describe('本体の lint：受付の中身（書き手）を引く口を import しない', () => {
+  const vue = (s: string) => `<script setup lang="ts">\n${s}\n</script>\n<template><p>x</p></template>\n`
+  it.each([
+    ['useScreenStash（離れる印を自分で付けない）', "import { useScreenStash } from './stash'\nvoid useScreenStash", 'no-restricted-imports'],
+    ['createStash', "import { createStash } from '../stash'\nvoid createStash", 'no-restricted-imports'],
+    ['frontOf', "import { frontOf } from './stash'\nvoid frontOf", 'no-restricted-imports'],
+    ['applyOp', "import { applyOp } from '../stashOps'\nvoid applyOp", 'no-restricted-imports'],
+    ['別名の import', "import { createStash as s } from './stash'\nvoid s", 'no-restricted-imports'],
+    // 2026-12-01、再レビュー 5 回目の必須：拡張子・? つきの綴り（前の group: ['**/stash'] では通った。本体の判定は src/stash-imports-static.test.ts）
+    ['拡張子つき（.js）', "import { frontOf } from './stash.js'\nvoid frontOf", 'no-restricted-imports'],
+    ['拡張子つき（.ts）', "import { createStash } from '../stash.ts'\nvoid createStash", 'no-restricted-imports'],
+    ['拡張子つきの依頼書の部品', "import { applyOp } from '../stashOps.js'\nvoid applyOp", 'no-restricted-imports'],
+    ['? つき', "import { frontOf } from './stash?x'\nvoid frontOf", 'no-restricted-imports'],
+    ['名前空間の import', "import * as s from './stash'\nvoid s", 'no-restricted-imports'],
+    ['名前空間の import（依頼書の部品）', "import * as o from './stashOps'\nvoid o", 'no-restricted-imports'],
+    ['書き出しで中継する', "export { createStash } from './stash'", 'no-restricted-imports'],
+    ['動的な import（文字）', "void import('./stash')", 'no-restricted-syntax'],
+    ['動的な import（式）', 'const p = "./st" + "ash"\nvoid import(p)', 'no-restricted-syntax'],
+    // 2026-12-02、再レビュー 6 回目の必須：Vite のまとめて読み込む書き方と require（前は本体では止まらなかった）
+    ['import.meta.glob', "const m = import.meta.glob('../stash.ts', { eager: true })\nvoid m", 'no-restricted-syntax'],
+    ['require', "const x = require('../stash')\nvoid x", 'no-restricted-syntax'],
+    // 2026-12-02、再レビュー 7 回目の推奨 2・小さい 4：import x = require・import.meta の別の形（許す形は import.meta.env だけ）・字を実行する道
+    ['import x = require', "import s = require('../stash')\nvoid s", 'no-restricted-syntax'],
+    ['import.meta の分割代入', 'const { glob } = import.meta as any\nvoid glob', 'no-restricted-syntax'],
+    ['import.meta の添え字', "void (import.meta as any)['glob']('../stash.ts')", 'no-restricted-syntax'],
+    ['import.meta の ?.', "void (import.meta as any)?.glob('../stash.ts')", 'no-restricted-syntax'],
+    ['import.meta そのものを渡す', 'export const m = import.meta', 'no-restricted-syntax'],
+    ['eval', "void eval(\"import('/src/stash.ts')\")", 'no-eval'],
+    ['new Function', "void new Function('return import(\"/src/stash.ts\")')", 'no-new-func'],
+    ['setTimeout に字', "setTimeout(\"import('/src/stash.ts')\", 0)", 'no-implied-eval'],
+  ])('%s：.ts でも .vue でも止まる', async (_n, code, rule) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts'), '.ts').toContain(rule)
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain(rule)
+  })
+  it.each([
+    ['画面の口の型と useStash（画面の形）', "import type { ScreenStash } from '../stash'\nimport { useStash } from '../context'\nconst st: ScreenStash = useStash()\nvoid st"],
+    ['依頼書の op（画面の形）', "import { op } from '../stashOps'\nimport { useStash } from '../context'\nconst st = useStash()\nst.run(op.postRemove('k'))"],
+    ['import.meta.env（許す形）', 'export const dev = import.meta.env.DEV'],
+  ])('良い例：%s は止まらない', async (_n, code) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts')).toEqual([])
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue')).toEqual([])
+  })
+  it('組み立て（createCookShare.ts）は createStash・frontOf だけ使える（applyOp・useScreenStash は止める）', async () => {
+    expect(await ruleIdsOf("import { createStash, frontOf } from './stash'\nvoid createStash\nvoid frontOf", 'src/createCookShare.ts')).not.toContain('no-restricted-imports')
+    expect(await ruleIdsOf("import { useScreenStash } from './stash'\nvoid useScreenStash", 'src/createCookShare.ts')).toContain('no-restricted-imports')
+    expect(await ruleIdsOf("import { applyOp } from './stashOps'\nvoid applyOp", 'src/createCookShare.ts')).toContain('no-restricted-imports')
+  })
+  it('画面の口をもらう所（context.ts）は useScreenStash だけ使える（createStash は止める）', async () => {
+    expect(await ruleIdsOf("import { useScreenStash } from './stash'\nvoid useScreenStash", 'src/context.ts')).not.toContain('no-restricted-imports')
+    expect(await ruleIdsOf("import { createStash } from './stash'\nvoid createStash", 'src/context.ts')).toContain('no-restricted-imports')
+  })
+  it('受付（stash.ts）は applyOp を使える。テストは createStash を使える', async () => {
+    expect(await ruleIdsOf("import { applyOp } from './stashOps'\nvoid applyOp", 'src/stash.ts')).not.toContain('no-restricted-imports')
+    for (const f of ['src/__fixture__.test.ts', 'src/testing/__fixture__.ts'])
+      expect(await ruleIdsOf("import { createStash } from './stash'\nvoid createStash", f), f).not.toContain('no-restricted-imports')
+  })
+  it('入れ子の testing フォルダ（src/views/testing/）は本体として見る（lint が除くのは src/testing/ だけ）', async () => {
+    expect(await ruleIdsOf("import { createStash } from '../../stash'\nvoid createStash", 'src/views/testing/__Fixture__.ts')).toContain('no-restricted-imports')
+  })
+})
 
 describe('eslint-disable は、理由つき・決まった件数だけ', () => {
   describe('拾う形（悪い例は拾う・良い例は許す）', () => {

@@ -1568,17 +1568,22 @@ test_R43_sequences_jumped() {
 }
 
 test_R43d_cooks_tips_sequences_jumped() {
-  describe "R43d（第 3 段階 3-1。api-design-stage3.md の 12 節）: 戻す DB の cooks・tips の番号も 10 億進める。行がある版は最大の番号から、足す前に取った古いバックアップ（表がない）でも 10 億から始める（戻す前に付いた記録の番号を使い回さない）"
+  describe "R43d（第 3 段階 3-1。api-design-stage3.md の 12 節）: 戻す DB の cooks・tips・comments の番号も 10 億進める。行がある版は最大の番号から、足す前に取った古いバックアップ（表がない）でも 10 億から始める（戻す前に付いた記録の番号を使い回さない）"
   new_ws
   need_script restore || return 0
-  CTX="cooks・tips に行がある（最大の番号 5・3）"
+  CTX="cooks・tips・comments に行がある（最大の番号 5・3・4）"
   prep_object
   db_sql "$FAKE_OBJECT" "INSERT INTO cooks (id, user_id, recipe_id, recipe_title, result, created_at) VALUES (5, 1, 1, 't', 'good', '2026-11-19T00:00:00Z');
-INSERT INTO tips (id, cook_id, recipe_id, user_id, body, created_at) VALUES (3, 5, 1, 1, 'コツ', '2026-11-19T00:00:00Z');"
+INSERT INTO tips (id, cook_id, recipe_id, user_id, body, created_at) VALUES (3, 5, 1, 1, 'コツ', '2026-11-19T00:00:00Z');
+INSERT INTO comments (id, recipe_id, user_id, body, created_at) VALUES (4, 1, 1, 'コメント', '2026-11-27T00:00:00Z');"
   run_script restore
   assert_restore_success "$FAKE_DB"
   assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000005" "cooks の番号"
   assert_eq "$(seq_of "$FAKE_DB" tips)" "1000000003" "tips の番号"
+  assert_eq "$(seq_of "$FAKE_DB" comments)" "1000000004" "comments の番号（第 3 段階 3-4）"
+  assert_eq "$(seq_of "$FAKE_DB" favorites)" "なし" "番号を持たない favorites の番号の行ができた"
+  assert_eq "$(seq_of "$FAKE_DB" comment_keys)" "なし" "番号を持たない comment_keys の番号の行ができた"
+  assert_eq "$(seq_of "$FAKE_DB" follows)" "なし" "番号を持たない follows の番号の行ができた（第 3 段階 3-6。FL18）"
   assert_eq "$(seq_of "$FAKE_DB" recipes)" "1000000002" "recipes の番号（今までどおり）"
   assert_eq "$(seq_of "$FAKE_OBJECT" cooks)" "5" "S3 の版の cooks の番号が変わった"
 
@@ -1603,17 +1608,19 @@ DELETE FROM sqlite_sequence WHERE name = 'cooks';"
   assert_restore_success "$FAKE_DB"
   assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000007" "行がなかった cooks の番号"
 
-  CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log・tip_thanks・revenge_links・wants・staples の表がない）"
+  CTX="足す前に取った古いバックアップ（cooks・cook_keys・tips・write_log・tip_thanks・revenge_links・wants・staples・favorites・comments・comment_keys・follows の表がない）"
   reset_restore_state
   reset_fake_logs
   prep_object
-  db_sql "$FAKE_OBJECT" "DROP TABLE revenge_links; DROP TABLE tip_thanks; DROP TABLE tips; DROP TABLE cook_keys; DROP TABLE cooks; DROP TABLE write_log; DROP TABLE wants; DROP TABLE staples;"
+  db_sql "$FAKE_OBJECT" "DROP TABLE revenge_links; DROP TABLE tip_thanks; DROP TABLE tips; DROP TABLE cook_keys; DROP TABLE cooks; DROP TABLE write_log; DROP TABLE wants; DROP TABLE staples; DROP TABLE favorites; DROP TABLE comments; DROP TABLE comment_keys; DROP TABLE follows;"
   assert_eq "$(seq_of "$FAKE_OBJECT" cooks)" "なし" "（準備）cooks の行が消えていない"
+  assert_eq "$(seq_of "$FAKE_OBJECT" comments)" "なし" "（準備）comments の行が消えていない"
   run_script restore
   assert_rc 0
   assert_exists "$FAKE_DB" "DB が本物の場所に置かれている"
   assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000000" "表がなかった cooks の番号"
   assert_eq "$(seq_of "$FAKE_DB" tips)" "1000000000" "表がなかった tips の番号"
+  assert_eq "$(seq_of "$FAKE_DB" comments)" "1000000000" "表がなかった comments の番号"
   assert_eq "$(seq_of "$FAKE_DB" recipes)" "1000000002" "recipes の番号（今までどおり）"
 }
 
@@ -1671,6 +1678,33 @@ test_R43f_wants_staples_old_and_new_backup() {
   assert_eq "$(seq_of "$FAKE_DB" staples)" "なし" "番号を持たない staples の番号の行ができた"
 }
 
+test_R43g_photos_old_and_new_backup() {
+  describe "R43g（第 3 段階 3-5。docs/photo-design.md の 9 節）: 古いバックアップに photos・photo_keys の表がなくても戻せる。表がある版は行もそのまま戻る。どちらも番号を進める表にはない（photos は AUTOINCREMENT でない・photo_keys は主キーが (user_id, key)。sqlite_sequence に行ができない）"
+  new_ws
+  need_script restore || return 0
+  CTX="photos・photo_keys の表がない古いバックアップ"
+  prep_object
+  db_sql "$FAKE_OBJECT" "DROP TABLE photos; DROP TABLE photo_keys;"
+  assert_eq "$(db_sql "$FAKE_OBJECT" "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('photos', 'photo_keys');")" "0" "（準備）photos・photo_keys の表が消えていない"
+  run_script restore
+  # 表がない版は、アプリの表の全部（assert_restore_success の確かめ）がそろわないので、R43f と同じ形で確かめる
+  assert_rc 0
+  assert_exists "$FAKE_DB" "DB が本物の場所に置かれている"
+  assert_eq "$(db_sql "$FAKE_DB" "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('photos', 'photo_keys');")" "0" "表がない版を戻したのに photos・photo_keys ができた（サーバーが起動で作る）"
+  assert_eq "$(seq_of "$FAKE_DB" cooks)" "1000000002" "cooks の番号（今までどおり進める）"
+
+  CTX="photos・photo_keys の表に行がある版（make_db の 1 行ずつが、そのまま戻る）"
+  reset_restore_state
+  reset_fake_logs
+  prep_object
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_eq "$(db_sql "$FAKE_DB" "SELECT group_concat(recipe_id || ':' || key || ':' || bytes, ',') FROM photos;")" "1:photos/0123456789abcdef0123456789abcdef.jpg:1234" "photos の行"
+  assert_eq "$(db_sql "$FAKE_DB" "SELECT COUNT(*) FROM photo_keys WHERE user_id = 1 AND recipe_id = 1;")" "1" "photo_keys の行"
+  assert_eq "$(seq_of "$FAKE_DB" photos)" "なし" "番号を進めない photos の番号の行ができた"
+  assert_eq "$(seq_of "$FAKE_DB" photo_keys)" "なし" "番号を持たない photo_keys の番号の行ができた"
+}
+
 test_R43b_sequence_jump_failures() {
   describe "R43b: 番号を進めると 64 ビットの上限を超える・進める更新が失敗する、のどちらでも、本物に置かず止まる（印も DB も作らない・鍵も作り直さない）"
   new_ws
@@ -1704,14 +1738,54 @@ test_R43c_sequence_not_advanced_with_big_seq() {
   install_fake_sqlite3
   export FAKE_SQLITE_MODE=seq_noop
   prep_object
-  # cooks・tips も 10 億以上にそろえる（行がない表は 0 のままだと、確かめが「10 億以上」に戻っても、その表の行で止まって緑のままになる）
+  # cooks・tips・comments も 10 億以上にそろえる（行がない表は 0 のままだと、確かめが「10 億以上」に戻っても、その表の行で止まって緑のままになる）
   db_sql "$FAKE_OBJECT" "UPDATE sqlite_sequence SET seq = 1000000002 WHERE name IN ('recipes', 'users');
-DELETE FROM sqlite_sequence WHERE name IN ('cooks', 'tips');
-INSERT INTO sqlite_sequence (name, seq) VALUES ('cooks', 1000000002), ('tips', 1000000002);"
+DELETE FROM sqlite_sequence WHERE name IN ('cooks', 'tips', 'comments');
+INSERT INTO sqlite_sequence (name, seq) VALUES ('cooks', 1000000002), ('tips', 1000000002), ('comments', 1000000002);"
   run_script restore
   assert_file_has "$FAKE_DIR/sqlite3.log" "UPDATE sqlite_sequence" "（準備）script が番号の更新を呼んでいない"
   assert_restore_stopped
   assert_events PUT 0
   assert_file_has "$RUN_LOG" "進んでいません" "理由が出ていない"
   assert_dir_empty_or_absent "$FAKE_STATE_DIR/restore-tmp" "restore-tmp/ に一時ファイルが残っている"
+}
+
+# R60（2026-11-27）：空の DB で始めるのは、バケットが完全に空のときだけ。写真用バケットも版の管理が有効なので、
+# バックアップ用と写真用の名前を入れちがえると「backups/cookshare.db の版が 0・版の管理は有効」を通ってしまう
+test_R60_empty_start_only_when_bucket_is_empty() {
+  describe "R60: backups/cookshare.db の版が 0 でも、バケットに何か 1 つでもある（版・削除の印）か、確かめられない（失敗・読めない返事）なら止まる（DB・印なし・鍵も札も書かない）。完全に空なら空の DB で始める。版があるときは全体を調べない"
+  new_ws
+  need_script restore || return 0
+  local mode
+  for mode in one_version one_marker none_truncated broken_json not_object fail_denied; do
+    CTX="$mode"
+    reset_restore_state
+    reset_fake_logs
+    export FAKE_LIST_MODE=none_empty FAKE_LIST_ALL_MODE=$mode
+    run_script restore
+    assert_rc_nonzero
+    assert_no_db
+    assert_absent "$FAKE_STATE_DIR/.restore-done" "印ができている"
+    assert_events LIST_ALL 1
+    assert_events PUT 0
+    assert_events ACTIVE_PUT 0
+    assert_eq "$(count_in_file 'restore failed:' "$RUN_LOG")" "1" "restore failed の行数"
+  done
+  for mode in none_empty none_braces none_meta; do
+    CTX="$mode"
+    reset_restore_state
+    reset_fake_logs
+    export FAKE_LIST_MODE=none_empty FAKE_LIST_ALL_MODE=$mode
+    run_script restore
+    assert_empty_start
+    assert_events LIST_ALL 1
+  done
+  CTX="版がある"
+  reset_restore_state
+  reset_fake_logs
+  export FAKE_LIST_MODE=ok FAKE_LIST_ALL_MODE=one_version
+  prep_object
+  run_script restore
+  assert_restore_success "$FAKE_DB"
+  assert_events LIST_ALL 0
 }

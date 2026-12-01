@@ -65,7 +65,7 @@ TMP_DIR="$STATE_DIR/restore-tmp"
 # 一致は scripts/test の S3 と backend の TestScriptTableListsMatchStore が確かめる（backup.sh も同じ一覧）
 REQUIRED_TABLES=(users refresh_tokens revoked_tokens login_attempts recipes recipe_ingredients recipe_steps idempotency_keys)
 # shellcheck disable=SC2034  # 確かめには使わない。表の分け方の一覧として、テストが読む
-ADDED_LATER_TABLES=(deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples)
+ADDED_LATER_TABLES=(deleted_recipes post_log cooks cook_keys tips write_log tip_thanks revenge_links wants staples photos photo_keys favorites comments comment_keys follows)
 
 # ---------------------------------------------------------------------------
 # ログ
@@ -75,7 +75,8 @@ ERR_INFO=""
 
 # 1 行を、標準出力（$2 が err なら標準エラー）とログファイルに出す。
 # ログのファイルに書けなかったとき（ディレクトリがない・権限・ディスク満杯。A3）は、失敗の行を
-# logger（あれば）にも出す。ログに書けないと、失敗の知らせ（アラームが数える行）が誰にも届かないため。
+# logger（あれば）にも出す。logger の行は journal に残るだけで、CloudWatch には届かない（エージェントが送るのはログのファイルだけ）。
+# アラームは鳴らないので、人が journalctl で理由を読むための控え（ログに書けない間は backup ok も書けないので、知らせは 3 時間後の backup-missing）。
 log_line() { # 文 [err]
   local line wrote=1
   line="$(date -u +%Y-%m-%dT%H:%M:%SZ) $1"
@@ -257,11 +258,13 @@ revoke_all_tokens() { # ファイル 呼び名
 # 64 ビットの上限（9223372036854775807）を超えるなら、置かずに止まる（何回戻しても、黙って桁あふれしない）
 SEQ_JUMP=1000000000
 SEQ_LIMIT=9223372036854775807
-# 進める表（recipes・users のほか、第 3 段階 3-1 で足した cooks・tips。docs/api-design-stage3.md の 12 節）。
-# cooks・tips は、足す前に取った古いバックアップには表がない。表がなければ「今の最大の番号」は 0 として、同じように 10 億進めた行を書く
+# 進める表（recipes・users のほか、第 3 段階 3-1 で足した cooks・tips と、3-4 で足した comments。docs/api-design-stage3.md の 12 節）。
+# cooks・tips・comments は、足す前に取った古いバックアップには表がない。表がなければ「今の最大の番号」は 0 として、同じように 10 億進めた行を書く
 # （サーバーが起動のときに表を作ると、番号はこの行の値から始まる。戻す前に付いていた番号を使い回さない）
-# 3-2 で足した tip_thanks・revenge_links、3-3 で足した wants・staples は番号を持たない（主キーが (tip_id, user_id)・recipe_id・(user_id, recipe_id)）ので、ここには入れない
-SEQ_TABLES=(recipes users cooks tips)
+# 3-2 で足した tip_thanks・revenge_links、3-3 で足した wants・staples は番号を持たない（主キーが (tip_id, user_id)・recipe_id・(user_id, recipe_id)）ので、ここには入れない。
+# 3-5 で足した photos は番号を外に出さない（返事は url と縦横だけ。AUTOINCREMENT にしない）、photo_keys は主キーが (user_id, key) なので、どちらも入れない
+# 3-4 で足した comments は番号が画面に出るので入れる。favorites・comment_keys は番号を持たないので入れない
+SEQ_TABLES=(recipes users cooks tips comments)
 bump_sequences() { # ファイル 呼び名
   local f=$1 t cur after exists max_id want_cond="" want_n=0 seq_sql=""
   for t in "${SEQ_TABLES[@]}"; do
@@ -566,6 +569,19 @@ if [ "$N_ANY" -eq 0 ]; then
     || die "バケットのバージョン管理の返事を読めませんでした"
   if [ "$VSTATUS" != "Enabled" ]; then
     die "版が 1 つもありませんが、バケットのバージョン管理が Enabled ではありません（状態: ${VSTATUS:-なし}）。データが消えた状態を「最初のデプロイ」と取り違えないため、空の DB では始めません"
+  fi
+  # バケットが完全に空かも確かめる。写真用バケットも版の管理が有効なので、バックアップ用と写真用の名前を
+  # 入れちがえると、ここまで全部通って空の DB で始まってしまう。このバケットに入るのは backups/ だけなので、
+  # 最初のデプロイなら版も削除マーカーも 1 つもない（1 件だけ調べる）。0 件でも「続きがある」（IsTruncated）なら、空とは言えないので数に足す
+  run_aws "$AWS_TIMEOUT" s3api list-object-versions --bucket "$BUCKET" --no-paginate --max-keys 1 --output json \
+    || die "バケット全体の一覧を取れませんでした（空かを確かめられないので、空の DB では始めません）$(aws_reason)"
+  if [ -n "${AWS_OUT//[[:space:]]/}" ]; then
+    N_ALL="$(sq :memory: "WITH s(j) AS (SELECT '$(sql_quote "$AWS_OUT")') SELECT CASE WHEN NOT json_valid(j) THEN 'invalid' WHEN json_type(j) <> 'object' THEN 'invalid' ELSE coalesce(json_array_length(j, '\$.Versions'), 0) + coalesce(json_array_length(j, '\$.DeleteMarkers'), 0) + (coalesce(json_extract(j, '\$.IsTruncated'), 0) <> 0) END FROM s;")" \
+      || die "バケット全体の一覧を読めませんでした"
+    is_number "${N_ALL:-}" || die "バケット全体の一覧を JSON として読めませんでした（空かを確かめられないので、空の DB では始めません）"
+    if [ "$N_ALL" -ne 0 ]; then
+      die "$KEY の版はありませんが、バケット（$BUCKET）は空ではありません。バックアップ用バケットの名前がまちがっていないかを確かめてください（写真用と入れちがえていないか）。空の DB では始めません"
+    fi
   fi
   # 0 バイトの DB を置く（サーバーの unit は DB のファイルがあるときだけ起動する。表はサーバーが作る）。
   # 0 バイトの DB には refresh_tokens の表がないので、置いたあとの「全員ログアウト」の確かめは対象外（7.1）

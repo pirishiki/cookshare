@@ -46,6 +46,27 @@ mock_provider "aws" {
       bucket_domain_name = "cookshare-backup-test.s3.amazonaws.com"
     }
   }
+  # 写真用バケット（data が 2 つになったので、写真のほうは別の値にする。同じ値だと IAM の確かめが混ざる）
+  override_data {
+    target = data.aws_s3_bucket.photos
+    values = {
+      id                          = "cookshare-photos-test"
+      arn                         = "arn:aws:s3:::cookshare-photos-test"
+      bucket_regional_domain_name = "cookshare-photos-test.s3.ap-southeast-2.amazonaws.com"
+    }
+  }
+  override_data {
+    target = data.aws_resourcegroupstaggingapi_resources.photos_role
+    values = {
+      resource_tag_mapping_list = [{ resource_arn = "arn:aws:s3:::cookshare-photos-test" }]
+    }
+  }
+  # 役割の目印（タグ）でバケットを探す返事。偽の data のバックアップ用・写真用の arn に合わせる
+  mock_data "aws_resourcegroupstaggingapi_resources" {
+    defaults = {
+      resource_tag_mapping_list = [{ resource_arn = "arn:aws:s3:::cookshare-backup-test" }]
+    }
+  }
   mock_data "aws_caller_identity" {
     defaults = {
       account_id = "123456789012"
@@ -77,9 +98,10 @@ mock_provider "aws" {
 }
 
 variables {
-  persist_bucket_name = "cookshare-backup-test"
-  alert_email         = "alerts@example.invalid"
-  ami_id              = "ami-0123456789abcdef0"
+  persist_bucket_name       = "cookshare-backup-test"
+  persist_photo_bucket_name = "cookshare-photos-test"
+  alert_email               = "alerts@example.invalid"
+  ami_id                    = "ami-0123456789abcdef0"
 }
 
 # E1：EC2 の型と CPU クレジット
@@ -266,7 +288,7 @@ run "E9_iam_s3_list_and_versioning" {
   }
 
   assert {
-    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : contains(flatten([s.Action]), "s3:ListBucketVersions") && can(regex("\"StringLike(IfExists)?\"", jsonencode(s.Condition))) && can(regex("\"s3:prefix\"", jsonencode(s.Condition))) if contains(flatten([s.Action]), "s3:ListBucket")])
+    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : contains(flatten([s.Action]), "s3:ListBucketVersions") && can(regex("\"StringLike(IfExists)?\"", jsonencode(s.Condition))) && can(regex("\"s3:prefix\"", jsonencode(s.Condition))) if contains(flatten([s.Action]), "s3:ListBucket") && !contains(flatten([s.Resource]), "arn:aws:s3:::cookshare-photos-test")])
     error_message = "s3:ListBucket の Statement に、ListBucketVersions がない、または s3:prefix の StringLike の条件がない"
   }
 
@@ -286,13 +308,14 @@ run "E9_iam_s3_list_and_versioning" {
   }
 
   assert {
-    condition     = length([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s if contains(flatten([s.Action]), "s3:GetBucketVersioning")]) == 1
-    error_message = "s3:GetBucketVersioning の Statement がちょうど 1 つない"
+    # バックアップ用（空の DB で始める前の確かめ）と写真用（掃除の前の確かめ。4-1 の R4）の 2 つ
+    condition     = length([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s if contains(flatten([s.Action]), "s3:GetBucketVersioning")]) == 2
+    error_message = "s3:GetBucketVersioning の Statement がちょうど 2 つ（バックアップ用・写真用）ない"
   }
 
   assert {
-    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : toset(flatten([s.Resource])) == toset(["arn:aws:s3:::cookshare-backup-test"]) if contains(flatten([s.Action]), "s3:GetBucketVersioning")])
-    error_message = "s3:GetBucketVersioning の対象が、バックアップ用バケット 1 つだけではない"
+    condition     = toset(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : flatten([s.Resource]) if contains(flatten([s.Action]), "s3:GetBucketVersioning")])) == toset(["arn:aws:s3:::cookshare-backup-test", "arn:aws:s3:::cookshare-photos-test"]) && alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : length(flatten([s.Resource])) == 1 && toset(flatten([s.Action])) == toset(["s3:GetBucketVersioning"]) if contains(flatten([s.Action]), "s3:GetBucketVersioning")])
+    error_message = "s3:GetBucketVersioning の対象が、バックアップ用・写真用のバケットそのもの（1 つずつ・ほかの権限と混ぜない）ではない"
   }
 }
 
@@ -305,8 +328,14 @@ run "E9_iam_s3_forbidden" {
   }
 
   assert {
-    condition     = !contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Action]), "s3:GetObjectVersion") && !contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Action]), "s3:DeleteObject") && !contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Action]), "s3:DeleteObjectVersion")
-    error_message = "s3:GetObjectVersion・DeleteObject・DeleteObjectVersion のどれかが付いている（古い版を読む・消す権限は持たせない決め）"
+    condition     = !contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Action]), "s3:GetObjectVersion") && !contains(flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Action]), "s3:DeleteObjectVersion")
+    error_message = "s3:GetObjectVersion・DeleteObjectVersion のどちらかが付いている（古い版を読む・消す権限は持たせない決め）"
+  }
+
+  # DeleteObject は写真の photos/* にだけ（3-5。バックアップ・プログラムは消せない）
+  assert {
+    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : join(",", flatten([s.Resource])) == "arn:aws:s3:::cookshare-photos-test/photos/*" if contains(flatten([s.Action]), "s3:DeleteObject")])
+    error_message = "s3:DeleteObject が、写真の photos/* 以外にも付いている"
   }
 
   assert {
@@ -332,13 +361,14 @@ run "E10_iam_ssm_parameter" {
   }
 
   assert {
-    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : toset(flatten([s.Action])) == toset(["ssm:GetParameter", "ssm:PutParameter"]) if contains(flatten([s.Action]), "ssm:GetParameter")])
-    error_message = "パラメータの権限が GetParameter・PutParameter の 2 つだけではない（DeleteParameter などを足していないか）"
+    # CloudFront の URL（/cookshare/edge-url。4-1 の R2）は、見張りが読むだけ（書くのは Terraform）
+    condition     = alltrue([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : toset(flatten([s.Action])) == (alltrue([for r in flatten([s.Resource]) : endswith(r, ":parameter/cookshare/edge-url")]) ? toset(["ssm:GetParameter"]) : toset(["ssm:GetParameter", "ssm:PutParameter"])) if contains(flatten([s.Action]), "ssm:GetParameter")])
+    error_message = "パラメータの権限が、jwt-secret・active-instance は GetParameter・PutParameter の 2 つ、edge-url は GetParameter だけ、になっていない（DeleteParameter を足していないか・edge-url に書く権限を付けていないか）"
   }
 
   assert {
-    condition     = alltrue([for r in flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Resource if contains(flatten([s.Action]), "ssm:GetParameter")]) : endswith(r, ":parameter/cookshare/jwt-secret") || endswith(r, ":parameter/cookshare/active-instance")])
-    error_message = "パラメータの権限の Resource に、/cookshare/jwt-secret・/cookshare/active-instance の ARN 以外がある（* や別のパラメータが入っていないか）"
+    condition     = alltrue([for r in flatten([for s in flatten([jsondecode(aws_iam_role_policy.app.policy).Statement]) : s.Resource if contains(flatten([s.Action]), "ssm:GetParameter")]) : endswith(r, ":parameter/cookshare/jwt-secret") || endswith(r, ":parameter/cookshare/active-instance") || endswith(r, ":parameter/cookshare/edge-url")])
+    error_message = "パラメータの権限の Resource に、/cookshare/jwt-secret・/cookshare/active-instance・/cookshare/edge-url の ARN 以外がある（* や別のパラメータが入っていないか）"
   }
 
   assert {

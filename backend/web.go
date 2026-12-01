@@ -5,6 +5,7 @@ import (
 	"embed"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"path"
 	"strconv"
@@ -99,7 +100,16 @@ func hasWebIndex(fsys fs.FS) bool {
 // NewHandlerWithWeb は、画面のファイル（web）も配るアプリ全体を返す。
 // web が nil・index.html がないときは、NewHandler と同じ（画面なし）
 func NewHandlerWithWeb(store *Store, clock Clock, jwtSecret string, web fs.FS) http.Handler {
-	a := newApp(store, clock, jwtSecret)
+	ps, err := photoStoreFromEnv()
+	if err != nil {
+		slog.Default().Error("写真の置き場の設定がまちがっています", "err", err)
+	}
+	return newHandlerWithWebPhotos(store, clock, jwtSecret, web, ps)
+}
+
+// newHandlerWithWebPhotos は、NewHandlerWithWeb の置き場を呼び出し側が渡す版（本番の起動は、環境変数を 1 回だけ読んで渡す）
+func newHandlerWithWebPhotos(store *Store, clock Clock, jwtSecret string, web fs.FS, ps PhotoStore) http.Handler {
+	a := newAppWithPhotos(store, clock, jwtSecret, ps)
 	if hasWebIndex(web) {
 		a.web = web
 	}
@@ -226,9 +236,8 @@ func (a *App) healthz(w http.ResponseWriter, r *http.Request) {
 		// 何も書かずに戻る（ERROR のログも 503 も出さない。acquireSlot の切断と同じ扱い）。
 		// 時間切れ（DeadlineExceeded）はここに入らず、下で 503 になる
 		if errors.Is(r.Context().Err(), context.Canceled) {
-			// 何も書かずに戻ると、アクセスログは 200・INFO になる。DB が詰まっている間に、監視（curl -m など）が
-			// 先に切ったことがログのどこにも出ないと見落とすので、WARN を 1 行だけ残す（ERROR ではない）
-			reqLogger(w).Warn("healthz：待っている間に相手が切断しました", "err", err)
+			// 監視（curl -m など）が先に切ったことは、アクセスログが WARN・status 0・client_gone:true の 1 行で残す
+			// （withAccessLog の X13。ここで別の WARN を出すと、1 つの出来事が 2 行になる）
 			return
 		}
 		// 理由（DB のエラー文）は返事に出さず、ログにだけ残す

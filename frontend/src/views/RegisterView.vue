@@ -5,7 +5,7 @@ import { useCookShare } from '../context'
 import { ApiError } from '../session'
 import { isLimitError, isUncertain } from '../saveError'
 import { checkRegister } from '../validate'
-import { finishLogin, settleDraftsAfterLogin } from '../afterLogin'
+import { finishLogin, showLoginSettle } from '../afterLogin'
 import TextField from '../components/TextField.vue'
 import PasswordField from '../components/PasswordField.vue'
 
@@ -143,7 +143,7 @@ function canAutoLogin(): boolean {
  * 自動のログインが通ったあと。
  * - user が null：返事を待っている間に別の人がログインしていた（loginIfNone がその人を切りかえず、札を捨てた）。
  *   登録はできているので、そのことだけ伝える（何も出ずに終わらせない）
- * - ログインを待っている間に画面を離れていた：離れた先の画面を移さず、預かりの片づけ（別の人の預かりを捨てる）だけして、
+ * - ログインを待っている間に画面を離れていた：離れた先の画面を移さず、預かりの片づけ（別の人の預かりを捨てる。ログインが通ったときに受付の中で済んでいる）の一言を出して、
  *   ログインしたことを伝える
  */
 async function afterAutoLogin(user: { id: number } | null) {
@@ -153,10 +153,10 @@ async function afterAutoLogin(user: { id: number } | null) {
     return
   }
   if (alive) {
-    await finishLogin(cs, user.id)
+    await finishLogin(cs)
     return
   }
-  settleDraftsAfterLogin(cs, user.id)
+  showLoginSettle(cs)
   cs.flash.show('登録できました。ログインしました', 'done')
 }
 

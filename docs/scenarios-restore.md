@@ -274,7 +274,7 @@ backup は、M なし → 何も上げない（B1）。M あり・D なし → �
 | `restore failed: <理由>` | 止まった（1 回の実行で 1 行） | **すぐ鳴るアラーム** |
 | `backup ok` | 上げられた | 3 時間 1 件もなければ鳴るアラーム |
 | `backup skipped` | 印がない・（ロックを待っている間に）印が消えた。上げていない | 数えない（`backup ok` が出ないので、続けばアラーム） |
-| `backup failed: <理由>` | 上げずに失敗した | 数えない（`backup ok` が出ないので、アラーム） |
+| `backup failed: <理由>` | 上げずに失敗した | **数える**（`cookshare-backup-failed`。2026-11-27 に足した。`backup ok` が 3 時間出ないアラームも鳴る。決まりは infrastructure.md の 3 節の「失敗の知らせ」の行） |
 | `restore warning: …` | 印のあとの pending を消せなかった（R33・R39）／**【8 節】**途中の戻しを再開した（4.4 の手作業のあとなら退避したか確かめる） | 数えない（人が見る） |
 
 ## 8. Sonnet の再々確認（2026-11-14）の積み残しの直し
@@ -326,9 +326,10 @@ backup は、M なし → 何も上げない（B1）。M あり・D なし → �
 | R43 | （2026-11-16。アレンジの PR 前レビューの指摘 2）戻す DB の `sqlite_sequence`：行あり（最大の番号 2）／行なし・レシピ 0 件／行なしでも表に行がある／2 回戻す（前の戻しのあとに取ったバックアップ） | `recipes`・`users` が 10 億進んでから置かれる（1000000002／1000000000／1000000002／2000000002）。S3 の版の中身は変えない。戻したあとの新しいレシピ・利用者が、戻した時点のあとに付いた番号を使い回さない（画面の預かりが別の人のレシピを指さない。infrastructure.md 4.2 の 4） |
 | R43b | 10 億進めると 64 ビットの上限を超える／番号を進める更新が失敗する | どちらも置かずに止まる（印も DB もなし・鍵も作り直さない・理由が restore.log に出る） |
 | R43c | （2026-11-17。再レビューの指摘）元から `sqlite_sequence` が 10 億以上の版（一度戻したあとに取ったバックアップ）で、番号を進める更新が成功の顔で進めていない | 置かずに止まる（理由「進んでいません」）。確かめは「10 億以上」でなく「前の値と最大の番号の大きいほう＋10 億」とちょうど同じか。更新は `-bail` で、途中の文が失敗したら COMMIT まで動かさない |
-| R43d | （2026-11-19。第 3 段階 3-1）戻す DB の `cooks`・`tips` の番号：行がある（最大の番号 5・3）／元から 10 億以上（2 回戻す）／表に行があるのに `sqlite_sequence` に行がない／足す前に取った古いバックアップ（`cooks`・`cook_keys`・`tips`・`write_log`・`tip_thanks`・`revenge_links`・`wants`・`staples` の表がない） | `cooks`・`tips` も 10 億進んでから置かれる（1000000005・1000000003／2000000005／1000000007／どちらも 1000000000）。古いバックアップでも止まらず戻せる（表がないときの最大の番号は 0）。`recipes`・`users` は今までどおり（api-design-stage3.md の 12 節） |
+| R43d | （2026-11-19。第 3 段階 3-1）戻す DB の `cooks`・`tips`・`comments` の番号（`comments` は 3-4 で足した）：行がある（最大の番号 5・3・4）／元から 10 億以上（2 回戻す）／表に行があるのに `sqlite_sequence` に行がない／足す前に取った古いバックアップ（`cooks`・`cook_keys`・`tips`・`write_log`・`tip_thanks`・`revenge_links`・`wants`・`staples`・`favorites`・`comments`・`comment_keys` の表がない） | `cooks`・`tips`・`comments` も 10 億進んでから置かれる（行がある版は `cooks` 1000000005・`tips` 1000000003・`comments` 1000000004／2 回目は `cooks` 2000000005／行がない版は `cooks` 1000000007／古いバックアップは 3 つとも 1000000000）。番号を持たない `favorites`・`comment_keys` の番号の行はできない。古いバックアップでも止まらず戻せる（表がないときの最大の番号は 0）。`recipes`・`users` は今までどおり（api-design-stage3.md の 12 節） |
 | R43e | （2026-11-22。第 3 段階 3-2 の PR ②。scenarios-stage3.md の RV31）戻す DB の `revenge_links`：表がない古いバックアップ／表に行がある版（`make_db` の 1 行に 1 行を足して 2 行） | 表がなくても止まらず戻せる（戻した DB にも表はなく、サーバーが起動で作る。`cooks` の番号は今までどおり 1000000002）。行がある版は 2 行ともそのまま戻る。`revenge_links` は番号を持たないので、`sqlite_sequence` に行ができない（api-design-stage3.md の 12 節） |
 | R43f | （2026-11-24。第 3 段階 3-3 の ①。scenarios-stage3.md の MR20）戻す DB の `wants`・`staples`：表がない古いバックアップ／表に行がある版（`make_db` の 1 行ずつに 1 行ずつを足して、どちらも 2 行） | 表がなくても止まらず戻せる（戻した DB にも表はなく、サーバーが起動で作る。`cooks` の番号は今までどおり 1000000002）。行がある版は 2 行ずつそのまま戻る。`wants`・`staples` は番号を持たない（主キーが `(user_id, recipe_id)`）ので、`sqlite_sequence` に行ができない（api-design-stage3.md の 12 節） |
+| R43g | （2026-11-26。第 3 段階 3-5 のサーバー。photo-design.md の 9 節）戻す DB の `photos`・`photo_keys`：表がない古いバックアップ／表に行がある版（`make_db` の 1 行ずつ） | 表がなくても止まらず戻せる（戻した DB にも表はなく、サーバーが起動で作る。`cooks` の番号は今までどおり 1000000002）。行がある版は 1 行ずつそのまま戻る。`photos` は AUTOINCREMENT でなく、`photo_keys` は主キーが `(user_id, key)` なので、どちらも `sqlite_sequence` に行ができない（api-design-stage3.md の 12 節） |
 | B4 の追加 | 必須の表が欠ける | 理由に足りない表の名前が出る |
 | B20 | VACUUM INTO を始めた秒が過ぎてから写しを終える | `snapshot-at` が VACUUM を始めた時刻以前（写す前に時刻を取る） |
 | B21 | 本物の DB を開く sqlite3 の呼び出し | すべて `-readonly`（偽の sqlite3 が、なければ落とす） |
@@ -388,6 +389,8 @@ backup は、M なし → 何も上げない（B1）。M あり・D なし → �
 | R58 | IMDS の返事・`COOKSHARE_INSTANCE_ID` の形がちがう（`<html>…`・空白入り・大文字の `I-0ABC`・`i-` なし・33 文字以上の 16 進・`i-` の後が 16 進でない文字） | restore は `restore failed:`（ちょうど 1 行）・印なし・鍵（JWT_SECRET）も作り直さない・札も書かない。形が合う `i-0abc`・`i-` ＋ 17 桁・32 桁の 16 進は通る |
 | B38 | `COOKSHARE_INSTANCE_ID` や IMDS の返事が R58 の形ちがい | backup は上げずに `backup failed:`・終了コード 1。形が合うときは B30 のとおり上がる |
 | B39 | 札の返事が、(a) JSON でない文字列 (b) `Parameter` はあるが `Value` がない (c) `Value` が文字列でない（数・配列・null）(d) `Value` が空文字列 (e) `Value` が空白・タブ・改行だけ | どれも上げない・終了コード 1・`backup failed:`。(a)(b)(c) の理由は「読めない」（返事の形がちがう）、(d)(e) の理由は「値が空」。どれも「札がない」とは書かない |
+| R59 | 作り直しが途中で止まったあとの引き継ぎ（infrastructure.md の 5.3.1。2026-11-27）：古い EC2 と新しい EC2 の 2 台 | 札を戻さないと古い EC2 の backup は上がらない。札を古い ID に戻すと上がる。新しい EC2 は、印があると戻さず、DB を退避せずに印だけ消すと止まる。退避して restore すると、古い EC2 のあとからの書き込みが入り、札は新しい ID。そのあと古い EC2 の backup は上がらない |
+| R60 | `backups/cookshare.db` の版は 0 だが、バケットに何かある（版・削除の印）・0 件なのに「続きがある」（`IsTruncated`）・全体の一覧が失敗・読めない返事（2026-11-27。バックアップ用と写真用の名前の入れちがえ） | `restore failed:`・DB と印なし・鍵も札も書かない。完全に空（空の出力・`{}`・版のキーがない返事）なら空の DB で始める。版があるときは全体を調べない |
 | R53b | 空の DB で始める経路で、札を書くのが失敗し、**直してもう一度動かす** | 1 回目は R53 のとおり（`restore failed:` 1 行・印なし）。2 回目は、残った 0 バイトの DB を壊れた途中の DB として捨て、もう一度空の DB で始める：`restore ok (empty start)`・札が書かれる・印ができる |
 
 **Terraform の側**（`scenarios-terraform.md` にも書く）：EC2 の IAM に `ssm:GetParameter`・`ssm:PutParameter` を、`parameter/cookshare/active-instance` の ARN だけに（`*` と `DeleteParameter` は付けない）。

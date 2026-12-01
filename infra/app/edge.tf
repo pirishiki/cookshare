@@ -7,7 +7,7 @@ resource "aws_cloudfront_vpc_origin" "app" {
   # CloudFront を付けかえてから古いものを消す
   lifecycle {
     create_before_destroy = true
-    replace_triggered_by  = [aws_instance.app]
+    replace_triggered_by  = [aws_instance.app.id]
   }
 
   vpc_origin_endpoint_config {
@@ -25,6 +25,14 @@ resource "aws_cloudfront_vpc_origin" "app" {
   }
 }
 
+# CloudFront が S3 を読むときの署名（OAC）。バケットは非公開のまま
+resource "aws_cloudfront_origin_access_control" "photos" {
+  name                              = "cookshare-photos"
+  origin_access_control_origin_type = "s3"
+  signing_behavior                  = "always"
+  signing_protocol                  = "sigv4"
+}
+
 # Trivy の指摘のうち「わざと」のもの（理由）
 #   AVD-AWS-0011（WAF なし）：月の固定費がかかる。ログインの回数制限はアプリにある。公開の前に見直す（7 節）
 #trivy:ignore:AVD-AWS-0011
@@ -32,7 +40,14 @@ resource "aws_cloudfront_distribution" "main" {
   enabled = true
   comment = "cookshare"
 
-  # 入口の先は EC2 1 つだけ（VPC オリジン）
+  # 写真の先：S3（リージョンの名前で指す。キー photos/<hex>.<ext> と道 /photos/<hex>.<ext> が同じなので origin_path は付けない）
+  origin {
+    origin_id                = "photos"
+    domain_name              = data.aws_s3_bucket.photos.bucket_regional_domain_name
+    origin_access_control_id = aws_cloudfront_origin_access_control.photos.id
+  }
+
+  # アプリの先：EC2（VPC オリジン）
   origin {
     origin_id   = "app"
     domain_name = aws_instance.app.private_dns
@@ -77,6 +92,19 @@ resource "aws_cloudfront_distribution" "main" {
     compress                   = true
   }
 
+  # /photos/*：S3 から配る。キーはランダムで、替えると別のキーになるので長くキャッシュする（S3 の物に immutable が付いている。P7）。
+  # 画像は圧縮しない。Authorization などを S3 に渡さない（オリジンリクエストポリシーを付けない。OAC の署名と重なる）。
+  # nosniff は安全のヘッダーのポリシーが付ける
+  ordered_cache_behavior {
+    path_pattern               = "/photos/*"
+    target_origin_id           = "photos"
+    viewer_protocol_policy     = "redirect-to-https"
+    allowed_methods            = ["GET", "HEAD"]
+    cached_methods             = ["GET", "HEAD"]
+    cache_policy_id            = local.cf_policy.caching_optimized
+    response_headers_policy_id = local.cf_policy.security_headers_response
+  }
+
   # 旧式の標準ログを S3（ap-southeast-2・14 日）へ。Cookie は記録しない
   logging_config {
     bucket          = aws_s3_bucket.cloudfront_logs.bucket_domain_name
@@ -97,4 +125,13 @@ resource "aws_cloudfront_distribution" "main" {
 
   # ログ用 S3 の ACL を有効にしてから、ログの設定を付ける
   depends_on = [aws_s3_bucket_ownership_controls.cloudfront_logs]
+}
+
+# CloudFront の URL を SSM に書く（死活の見張りが、CloudFront を通した /api/healthz を見るため。
+# 決まりは docs/scenarios-terraform.md の「CloudFront を通した見張り」。4-1 全体の見直しのインフラの R2）。
+# 秘密ではないので String。EC2 はこの名前だけを知っていて（user_data の edge_param）、値は毎回読む
+resource "aws_ssm_parameter" "edge_url" {
+  name  = local.edge_param_name
+  type  = "String"
+  value = "https://${aws_cloudfront_distribution.main.domain_name}"
 }

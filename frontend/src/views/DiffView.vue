@@ -8,6 +8,9 @@ import { ApiError } from '../session'
 import { parseRecipeId } from '../recipeId'
 import { focusAfter, takeFocusTicket } from '../focus'
 import { PLUS, MINUS, TILDE } from '../arrangeText'
+import { useChangeReread } from '../changeLedger'
+import { screenKeys } from '../changeKeys'
+import UserText from '../components/UserText.vue'
 
 type Item = { name: string; amount: string }
 type Kind = 'same' | 'added' | 'removed' | 'changed'
@@ -36,6 +39,15 @@ let alive = true
 // 読み直しごとの札（押すたびに作る。2 回押しを弾く）。別のレシピへ移ったとき（番号が変わったとき）は null に戻す
 // （古い読み直しが残っていても、戻った先の「もう一度読み込む」を弾かないため）
 let retryToken: object | null = null
+// 台帳の読み手（鍵は子と、差分の返事の親）。読み込み（load）が始めと終わりを知らせるので、watch(immediate) の読み込みより前に置く
+const reader = useChangeReread({
+  cs,
+  keys: () => {
+    const id = parseRecipeId(idParam.value)
+    return id === null ? [] : screenKeys({ screen: 'diff', id, parent: diff.value?.parent.id ?? null })
+  },
+  reread: quietReload,
+})
 onBeforeUnmount(() => {
   alive = false
   loadId++
@@ -63,45 +75,65 @@ function isDiff(x: unknown): x is Diff {
 
 const is404 = (r: PromiseSettledResult<unknown>) => r.status === 'rejected' && r.reason instanceof ApiError && r.reason.status === 404
 
+/** 差分と、見出しに使う子のタイトル（差分の返事に子のタイトルはない）を同時に読み、画面の状態に分ける（読み込みと静かな読み直しで同じ） */
+async function fetchDiff(wanted: string): Promise<{ phase: 'notfound' | 'norel' | 'error' } | { phase: 'ready'; title: string; diff: Diff }> {
+  const [d, r] = await Promise.allSettled([
+    cs.session.call<{ diff: unknown }>('GET', `/api/recipes/${wanted}/diff`),
+    cs.session.call<{ recipe: { title: unknown } }>('GET', `/api/recipes/${wanted}`),
+  ])
+  // 子のレシピ自体がない → 「見つかりませんでした」。差分だけ 404 → アレンジではない
+  if (is404(r)) return { phase: 'notfound' }
+  if (r.status === 'rejected' || (d.status === 'rejected' && !is404(d))) return { phase: 'error' }
+  if (d.status === 'rejected') return { phase: 'norel' }
+  const title = r.value.data?.recipe?.title
+  const body = d.value.data?.diff
+  if (typeof title !== 'string' || !isDiff(body)) return { phase: 'error' } // 2xx でも中身が読めない返事（別の JSON など）
+  return { phase: 'ready', title, diff: body }
+}
+
 async function load() {
   const id = ++loadId
   const wanted = idParam.value
   diff.value = null
   childTitle.value = ''
+  reader.started()
   // 番号として読めないもの（abc・0・符号つき・桁あふれ）は、サーバーに聞かずに「見つからない」
   if (parseRecipeId(wanted) === null) {
     phase.value = 'notfound'
+    reader.loaded(false)
     return
   }
   phase.value = 'loading'
-  // 差分と、見出しに使う子のタイトル（差分の返事に子のタイトルはない）を同時に読む
-  const [d, r] = await Promise.allSettled([
-    cs.session.call<{ diff: unknown }>('GET', `/api/recipes/${wanted}/diff`),
-    cs.session.call<{ recipe: { title: unknown } }>('GET', `/api/recipes/${wanted}`),
-  ])
+  const got = await fetchDiff(wanted)
   if (!alive || id !== loadId || wanted !== idParam.value) return // 古い返事は捨てる（移動も帯も印の移動もしない）
-  // 子のレシピ自体がない → 「見つかりませんでした」。差分だけ 404 → アレンジではない
-  if (is404(r)) {
-    phase.value = 'notfound'
+  if (got.phase !== 'ready') {
+    phase.value = got.phase
+    reader.loaded(false)
     return
   }
-  if (r.status === 'rejected' || (d.status === 'rejected' && !is404(d))) {
-    phase.value = 'error'
-    return
-  }
-  if (d.status === 'rejected') {
-    phase.value = 'norel'
-    return
-  }
-  const title = r.value.data?.recipe?.title
-  const body = d.value.data?.diff
-  if (typeof title !== 'string' || !isDiff(body)) {
-    phase.value = 'error' // 2xx でも中身が読めない返事（別の JSON など）
-    return
-  }
-  childTitle.value = title
-  diff.value = body
+  childTitle.value = got.title
+  diff.value = got.diff
   phase.value = 'ready'
+  reader.loaded(true)
+}
+
+// ---- 変わったものの台帳（docs/change-ledger.md の 6 節）：子と親の中身が変わった（かもしれない）とき、静かに読み直す ----
+/** 静かな読み直し 1 回。帯・「読み込んでいます」を出さない。子が消えていれば「見つかりませんでした」。ほかの失敗は今の表示のまま */
+async function quietReload(seq: number): Promise<'done' | 'failed'> {
+  if (!alive || phase.value !== 'ready') return 'done'
+  const myLoad = loadId
+  const wanted = idParam.value
+  const got = await fetchDiff(wanted)
+  if (!alive || myLoad !== loadId || wanted !== idParam.value) return 'done'
+  if (got.phase === 'notfound') {
+    phase.value = 'notfound'
+    return 'done'
+  }
+  if (got.phase !== 'ready') return 'failed'
+  if (!reader.accept(seq)) return 'done' // あとに送った読み直しが、もう使われた
+  childTitle.value = got.title
+  diff.value = got.diff
+  return 'done'
 }
 watch(
   idParam,
@@ -205,7 +237,8 @@ const gridRows = computed(() => (diff.value ? diff.value.rows.length + 1 : 1))
     <!-- 手順の違い：API の steps と same のまま。画面は手順の食いちがいを自分で見つけない -->
     <ul v-if="diff.same || diff.steps.added.length > 0 || diff.steps.removedCount >= 1 || diff.steps.reordered" class="diff-steps">
       <li v-if="diff.same">材料・手順は同じです</li>
-      <li v-for="(s, i) in diff.steps.added" :key="i">{{ s.number }} 番「{{ s.body }}」が新しい手順です</li>
+      <!-- 手順の本文はユーザーが書いた文：改行と長い字の折り返しを UserText でそろえる（チェックリスト C7・4-1 の C-F5） -->
+      <li v-for="(s, i) in diff.steps.added" :key="i">{{ s.number }} 番「<UserText tag="span" :text="s.body" />」が新しい手順です</li>
       <li v-if="diff.steps.removedCount >= 1">なくなった手順が {{ diff.steps.removedCount }} 個あります</li>
       <li v-if="diff.steps.reordered">手順の順番が変わっています</li>
     </ul>

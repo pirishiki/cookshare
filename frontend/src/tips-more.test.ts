@@ -8,6 +8,7 @@ import { mountAt, settle, click, isDisabled, controls, type Ctx } from './testin
 import { isTipsGet, type FakeRequest } from './testing/fakeApi'
 import { tipsWorld, needSection, rowIds, byTestId, urlOf, tipsReads, TP, type TipsWorld } from './testing/tipsScenes'
 import { TIPS_MORE, TIPS_MORE_FAIL, TIPS_RETRY, TIPS_RELOAD } from './tipText'
+import { MINE_LOADING } from './mineText'
 
 vi.setConfig({ testTimeout: 30000 })
 afterEach(() => {
@@ -276,6 +277,8 @@ describe('SC83：一覧の下の「先頭から読み直す」（2026-11-23 に�
     await settle(4)
     expect(gate.pending, '読み直しの要求が本当に止まっている').toBe(1)
     expect(isDisabled(needReload(ctx))).toBe(true)
+    // 読んでいる間は文言も変える（4-1 の画面の小さい C-F7）
+    expect(needReload(ctx).textContent?.trim()).toBe(MINE_LOADING)
     click(needReload(ctx))
     click(needReload(ctx))
     await settle(4)
@@ -284,6 +287,7 @@ describe('SC83：一覧の下の「先頭から読み直す」（2026-11-23 に�
     await settle(6)
     expect(tipsReads(w.api, w.r1).filter((r) => r.query.before === undefined), '最初の 1 回＋読み直しの 1 回').toHaveLength(2)
     expect(isDisabled(needReload(ctx))).toBe(false)
+    expect(needReload(ctx).textContent?.trim(), '読み終えたら元の文言').toBe(TIPS_RELOAD)
   })
 
   it('取り戻せる：読み進めている間に、まだ出していないコツに「なるほど」が付いて目印より上へ動くと、ページ送りでは出ない。「先頭から読み直す」で出る', async () => {

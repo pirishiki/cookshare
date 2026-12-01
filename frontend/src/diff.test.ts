@@ -206,6 +206,16 @@ describe('FA12: 手順の行（steps をそのまま出す）', () => {
     expect(shows(ctx, '5 番「最後にごま油を回しかける」が新しい手順です')).toBe(true)
   })
 
+  it('新しい手順の本文は、改行を改行のまま・長い字を折り返して出す（UserText。4-1 の C-F5）', async () => {
+    const ctx = await withSteps({ added: [{ number: 2, body: '一行目\n二行目' }], removedCount: 0, reordered: false })
+    const el = Array.from(ctx.container.querySelectorAll<HTMLElement>('.user-text')).find((e) => e.textContent === '一行目\n二行目')
+    expect(el, '本文を、改行を残したまま 1 つの user-text で出す').toBeTruthy()
+    const st = getComputedStyle(el!)
+    expect(st.whiteSpace).toBe('pre-wrap')
+    expect(st.overflowWrap).toBe('anywhere')
+    expect(shows(ctx, '2 番「一行目\n二行目」が新しい手順です'), '文の形は変えない').toBe(true)
+  })
+
   it('なくなった手順：removedCount が 1 以上のとき「なくなった手順が N 個あります」。0 のときは出さない', async () => {
     const some = await withSteps({ added: [], removedCount: 2, reordered: false })
     expect(shows(some, 'なくなった手順が 2 個あります')).toBe(true)

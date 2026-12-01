@@ -1,6 +1,6 @@
 # テスト品質の lint（決まりの本体）
 
-「機械の仕組み」の 3 つ目（要件定義書の 6 節「後回し」の項目③）。**この文書が、止める形と許し方の本体**（ほかの文書は名前で参照する。形の一覧を書き写さない）。
+「機械の仕組み」の 3 つ目（要件定義書の 6 節「後回し」の項目③）。**この文書が、止める形と許し方の本体**（ほかの文書は名前で参照する。形の一覧を書き写さない）。主にテストの品質を守るが、本体（アプリのコード）にも 1 つだけ規則をかける：変える道が台帳を通るか（下の「止める形」の表の最後の行。決まりの本体は change-ledger.md の 8 節。2026-11-30 に足した）。
 
 ## 目的
 
@@ -10,7 +10,7 @@
 
 呼び方を 1 つずつ止めると、別の書き方で回避される（PR のレビューで、`setTimeout` は 10 通り以上すり抜けた）。そこで、**呼び方でなく「参照そのもの」**（`setTimeout` という名前・`skip` という名前の取り出し・待つ道具の取り込み）を止める。
 
-## 止める形（画面のテスト）
+## 止める形（画面のテストと、本体の 1 行）
 
 設定は `frontend/eslint.config.js`。CI の `frontend` job の `npm run lint`、手元では `cd frontend && npm run lint`。
 
@@ -23,7 +23,9 @@
 | `expect(x)` に matcher がない | `vitest/valid-expect` | テストのファイルだけ |
 | `setTimeout`・`setInterval` の参照（直接呼び・`.call`・別名・引数渡し・分割代入・`globalThis.`・`window.`・添え字）と、入れ物（`globalThis`・`window`・`self`・`global`）を別名に入れる・変数や足し算した名前で読む（型の断言 `as` が付く形も）。入れ物が何であっても、`.setTimeout`・`.setInterval` の参照そのものを止める（`(globalThis as any).setTimeout`・二重の型断言の別名も） | `no-restricted-globals`・`no-restricted-properties`・`no-restricted-syntax` | テストのファイルだけ（部品の `fakeApi.ts`・`harness.ts` は意図して使う） |
 | 待つ道具の取り込み（`node:timers/promises` など。静的な `import` も動的な `import()` も） | `no-restricted-imports`・`no-restricted-syntax` | テストのファイルだけ |
+| ソースを読む見張り（`src/source-readers.test.ts`）が数えられない読み方：`fs` の名前空間・既定の import、`readFileSync` の別名、`fs/promises`、Vite の `?raw`・`?inline`・`?url` の取り込み、`import.meta.glob`、`require`（2026-11-28、再レビュー 5 回目の推奨 1。ファイルは `readFileSync` を名前のまま import して読む。ソースを読むなら `testing/sourceAst.ts` を通す） | `no-restricted-syntax` | テストのファイルと部品の両方 |
 | 使われていない disable コメント | `reportUnusedDisableDirectives` | 全部 |
+| 変える道が台帳（`write`）を通らない形：session を、許した名前（一覧は change-ledger.md の 8 節）が後ろに続く形以外で使う・添え字（`session[x]`）で読む・`session.call` を呼ばずに取り出す・文字の `'GET'` 以外で呼ぶ・`fetch`・`sendBeacon`・`XMLHttpRequest`・`write` の展開（2026-11-30、C-F3・F4 の再レビュー 1 回目の R3・2 回目の推奨 4。許す形の一覧の本体は change-ledger.md の 8 節） | `no-restricted-syntax`（`ledgerSelectors`） | 本体の .ts・.vue（テスト・部品・session.ts・changeLedger.ts・createCookShare.ts・main.ts を除く。.vue は vue-eslint-parser で読む） |
 
 ## 許し方
 

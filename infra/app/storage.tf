@@ -1,6 +1,28 @@
 # プログラム用 S3 と CloudFront のログ用 S3（docs/infrastructure.md の 3 節）。どちらも app の片づけで消える。
 # バックアップ用 S3 は infra/persist が作る（ここでは作らない）。
 
+# ---------------------------------------------------------------- persist のバケットの役割を確かめる
+# persist_bucket_name と persist_photo_bucket_name を入れちがえて書くと、写真用が空の間は、起動のときの戻しも気づけない。
+# そこで persist が付けた役割のタグ（cookshare:role）でバケットを探し、書いた名前のバケットがその中になければ plan で止める。
+# タグを読めないときも plan が失敗する（黙って通らない）。plan を打つユーザー自身のサインインに tag:GetResources が要る（EC2 の権限は増えない）
+data "aws_resourcegroupstaggingapi_resources" "backup_role" {
+  resource_type_filters = ["s3:bucket"]
+
+  tag_filter {
+    key    = "cookshare:role"
+    values = ["backup"]
+  }
+}
+
+data "aws_resourcegroupstaggingapi_resources" "photos_role" {
+  resource_type_filters = ["s3:bucket"]
+
+  tag_filter {
+    key    = "cookshare:role"
+    values = ["photos"]
+  }
+}
+
 # ---------------------------------------------------------------- プログラム用（programs/）
 # ユーザー自身のサインインで、Go の実行ファイルと戻し・バックアップの script を programs/ に置く（D3・5.2・5.4）。
 # EC2 は最初の起動で取る（読むだけ）。
@@ -74,6 +96,59 @@ resource "aws_s3_bucket_policy" "programs" {
   })
 
   depends_on = [aws_s3_bucket_public_access_block.programs]
+}
+
+# ---------------------------------------------------------------- 写真用（バケットは persist。ここはポリシーだけ）
+# CloudFront（この配信だけ）に photos/* を読ませる。配信の番号が要るので app 側で付ける。
+# app を destroy すると、このポリシーも消える（バケットは公開ブロックで非公開のまま。HTTP を断る文は、次の apply で戻る）。
+# 公開ブロックは persist が先に付けている。Principal がサービスで SourceArn を絞るので「公開」には当たらない
+resource "aws_s3_bucket_policy" "photos" {
+  bucket = data.aws_s3_bucket.photos.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "AllowThisCloudFrontRead"
+        Effect    = "Allow"
+        Principal = { Service = "cloudfront.amazonaws.com" }
+        Action    = "s3:GetObject"
+        Resource  = "${data.aws_s3_bucket.photos.arn}/photos/*"
+        Condition = {
+          StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.main.arn }
+        }
+      },
+      {
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = [data.aws_s3_bucket.photos.arn, "${data.aws_s3_bucket.photos.arn}/*"]
+        Condition = {
+          Bool = { "aws:SecureTransport" = "false" }
+        }
+      }
+    ]
+  })
+
+  lifecycle {
+    precondition {
+      condition     = contains([for r in data.aws_resourcegroupstaggingapi_resources.photos_role.resource_tag_mapping_list : r.resource_arn], data.aws_s3_bucket.photos.arn)
+      error_message = "persist_photo_bucket_name のバケットに、写真用の目印（タグ cookshare:role = photos）がありません。バックアップ用と名前を入れちがえていないかを確かめてください。目印は infra/persist の apply で付きます（付けた直後は、少し待って plan し直す）。"
+    }
+
+    # 同じ名前を書くと、バックアップ用のポリシーを上書きしてしまう
+    precondition {
+      condition     = var.persist_photo_bucket_name != var.persist_bucket_name
+      error_message = "persist_photo_bucket_name が persist_bucket_name と同じです。写真用バケットの名前を書いてください。"
+    }
+
+    # app 自身のバケットは destroy で中身ごと消える（force_destroy）。写真を入れてはいけない
+    precondition {
+      condition     = var.persist_photo_bucket_name != local.programs_bucket_name && var.persist_photo_bucket_name != local.cf_logs_bucket_name
+      error_message = "persist_photo_bucket_name が、プログラム用か CloudFront のログ用の名前です。写真用バケットの名前を書いてください。"
+    }
+  }
 }
 
 # ---------------------------------------------------------------- CloudFront のログ用（14 日で消える）

@@ -184,6 +184,99 @@ describe('SC5：400・429', () => {
   })
 })
 
+// R7（3-5 のレビュー 2 回目）：409（fields.idempotencyKey＝番号札が別の記録で使われた）は、確かな失敗だが、札は使えない。
+// 同じ札のままだと、何度押しても 409 になる。札を捨て（cookPlan の「札はもう使えない」＝gone の計画）、次の押下は新しい札・入力は残す
+describe('R7：409（番号札の重なり）のあと、札を捨てる', () => {
+  const KEY_TAKEN = { idempotencyKey: '番号札が別の記録で使われています' }
+  it('😅：409 のあと、「記録できませんでした。入力は残してあります。」・入力は残り、次の「記録する」は新しい札で送る', async () => {
+    const { api, me, r1 } = world()
+    const ctx = await mountAt(urlOf(r1), { api, user: me })
+    await fill(ctx, ['taste'], MEMO)
+    api.replyError(isCookPost, 409, 'conflict', MSG.conflict, KEY_TAKEN)
+    await ctx.press(CK.RECORD)
+    expect(alertText(ctx)).toContain(CK.CERTAIN)
+    expect(alertText(ctx)).toContain(CK.KEPT)
+    expect(alertText(ctx)).toContain('番号札が別の記録で使われています')
+    expect(alertText(ctx)).not.toContain(CK.UNSURE)
+    expect(memoField(ctx).value).toBe(MEMO)
+    expect(isOn(reason(ctx, 'taste'))).toBe(true)
+    expect(api.cooks).toHaveLength(0)
+    await ctx.press(CK.RECORD) // 対：偽のサーバーの 409 は 1 回きり。新しい札なら通って記録される
+    const keys = keysOf(api)
+    expect(keys).toHaveLength(2)
+    expect(keys[1], '409 のあとの次の押下は、新しい札').not.toBe(keys[0])
+    expect(api.cooks).toHaveLength(1)
+    expect(api.cooks[0]).toMatchObject({ result: 'fail', note: MEMO })
+  })
+
+  it('対：確かな失敗でも 409 でない（400）なら、次の押下は同じ札（札を捨てるのは番号札の重なりだけ）', async () => {
+    const { api, me, r1 } = world()
+    const ctx = await mountAt(urlOf(r1), { api, user: me })
+    await fill(ctx, ['taste'], MEMO)
+    api.replyError(isCookPost, 400, 'invalid', MSG.invalid, { note: 'メモに問題があります' })
+    await ctx.press(CK.RECORD)
+    await ctx.press(CK.RECORD)
+    const keys = keysOf(api)
+    expect(keys).toHaveLength(2)
+    expect(keys[1]).toBe(keys[0])
+  })
+
+  it('対：fields.idempotencyKey のない別の 409 は、番号札の重なりではない確かな失敗。札を残す（次の押下は同じ札）', async () => {
+    const { api, me, r1 } = world()
+    const ctx = await mountAt(urlOf(r1), { api, user: me })
+    await fill(ctx, ['taste'], MEMO)
+    api.replyError(isCookPost, 409, 'conflict', MSG.conflict) // fields なし
+    await ctx.press(CK.RECORD)
+    expect(alertText(ctx)).toContain(CK.CERTAIN)
+    expect(memoField(ctx).value).toBe(MEMO)
+    await ctx.press(CK.RECORD)
+    const keys = keysOf(api)
+    expect(keys).toHaveLength(2)
+    expect(keys[1], 'fields.idempotencyKey のない 409 では、札を捨てない').toBe(keys[0])
+  })
+
+  it('送っている間に別のレシピへ離れて 409：離れた先に「保存できませんでした」の一言。戻ると入力が戻り、次の「記録する」は新しい札', async () => {
+    const { api, me, r1, r2 } = world()
+    const ctx = await mountAt(urlOf(r1), { api, user: me })
+    await fill(ctx, ['taste'], MEMO)
+    const gate = api.hold(isCookPost)
+    click(ctx.get(CK.RECORD))
+    await settle(4)
+    await ctx.router.push(urlOf(r2))
+    await settle(6)
+    gate.respond(409, { code: 'conflict', detail: MSG.conflict, fields: KEY_TAKEN })
+    await settle(6)
+    expect(ctx.has(CK.leftFail('肉じゃが'))).toBe(true)
+    expect(ctx.has('確かめられませんでした')).toBe(false)
+    expect(api.cooks).toHaveLength(0)
+    await ctx.router.push(urlOf(r1))
+    await settle(8)
+    expect(memoField(ctx).value, '書いたものは新しい札の書きかけとして戻る').toBe(MEMO)
+    await ctx.press(CK.RECORD)
+    const keys = keysOf(api)
+    expect(keys).toHaveLength(2)
+    expect(keys[1], '409 のあとの次の押下は、新しい札').not.toBe(keys[0])
+    expect(api.cooks).toHaveLength(1)
+  })
+
+  it('😋：結果が分からない失敗のあと（札は残る）に 409 が返ったら、札を捨てる。次の押下は新しい札', async () => {
+    const { api, me, r1 } = world()
+    const ctx = await mountAt(urlOf(r1), { api, user: me })
+    api.networkDown(isCookPost)
+    await ctx.press(CK.GOOD)
+    expect(alertText(ctx)).toContain(CK.UNSURE)
+    api.replyError(isCookPost, 409, 'conflict', MSG.conflict, KEY_TAKEN)
+    await ctx.press(CK.GOOD) // 同じ札で送り直し → 409
+    expect(alertText(ctx)).toContain(CK.CERTAIN)
+    await ctx.press(CK.GOOD)
+    const keys = keysOf(api)
+    expect(keys).toHaveLength(3)
+    expect(keys[1], '結果が分からない失敗のあとは、同じ札').toBe(keys[0])
+    expect(keys[2], '409 のあとは、新しい札').not.toBe(keys[1])
+    expect(api.cooks).toHaveLength(1)
+  })
+})
+
 describe('メモの規則：画面とサーバーで同じ（B3）', () => {
   it('500 字ちょうど（絵文字 500 個＝UTF-16 で 1000 だが 500 字）は通る。501 字は欄の下に理由を出して送らない／断られ、メモは消えない', async () => {
     const { api, me, r1 } = world()

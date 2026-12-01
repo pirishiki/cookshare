@@ -2,7 +2,7 @@
 # 手元（Windows）で restore.sh・backup.sh のテストを動かす入口。Docker の中（Amazon Linux 2023）で run.sh を動かす。
 # 使い方：Git Bash で `bash scripts/test/docker-run.sh`（Docker Desktop が動いていること）
 #   画像を作る → リポジトリを /work にマウント → bash scripts/test/run.sh
-#   終了コードは run.sh のもの（0＝全部 PASS／1＝FAIL あり／2＝道具がなく飛ばした）
+#   終了コードは run.sh のもの（0＝全部 PASS で最後まで走った／1＝FAIL あり・テストが走らないまま終わりそう／2＝道具がなく飛ばした。本体は run.sh の冒頭）
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

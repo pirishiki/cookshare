@@ -429,7 +429,9 @@ fieldset.plain > .rows-heading + .rows,
 fieldset.plain > .drag-hint + .rows {
   margin-top: 4px;
 }
-.field textarea {
+/* コメントの書く欄（CommentsSection.vue）は .field の中にないので、ここで同じ書式に入れる（入れ忘れると 13.33px の既定の字・白い背景になる。e2e の 16px で見つけた） */
+.field textarea,
+.comment-form textarea {
   width: 100%;
   min-height: 44px;
   padding: 8px;
@@ -442,6 +444,7 @@ fieldset.plain > .drag-hint + .rows {
   resize: vertical;
 }
 .field textarea[aria-invalid='true'],
+.comment-form textarea[aria-invalid='true'],
 .row input[aria-invalid='true'],
 .row textarea[aria-invalid='true'] {
   border-color: var(--red);
@@ -957,27 +960,60 @@ fieldset.plain > .drag-hint + .rows {
 }
 
 /* ---- みんなのコツ・届いたこと（第 3 段階 3-2。screen-design-stage3.md 2.1 節） ---- */
+/* コメントの欄（3-4。screen-design-social.md の 2 節）も、みんなのコツの欄と同じ見た目 */
 .tips-section,
-.received-section {
+.received-section,
+.comments-section {
   margin-top: 24px;
 }
-.tips-list {
+.tips-list,
+.comments-list {
   display: grid;
   gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.tip-row {
+.tip-row,
+.comment-row {
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
 }
-.tip-row > * + * {
+.tip-row > * + *,
+.comment-row > * + * {
   margin-top: 4px;
 }
-.tip-row p {
+.tip-row p,
+.comment-row p {
   margin: 0;
+}
+.comment-meta {
+  display: flex;
+  flex-wrap: wrap; /* 文字 200% でも 360px から横にはみ出さない */
+  gap: 8px;
+}
+.comment-actions,
+.comment-confirm {
+  display: flex;
+  flex-wrap: wrap; /* 文字 200% でも 360px から横にはみ出さない */
+  gap: 8px;
+  align-items: center;
+}
+/* コメントの削除の確認：行の中。赤い枠で「消す」操作だと分かるように（詳細の削除の確認 .confirm と同じ色） */
+.comment-confirm {
+  padding: 8px;
+  border: 1px solid var(--red);
+  border-radius: 8px;
+}
+.comment-confirm p {
+  flex-basis: 100%;
+}
+.comment-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
 }
 .tip-actions {
   display: flex;
@@ -985,19 +1021,191 @@ fieldset.plain > .drag-hint + .rows {
   gap: 8px;
   align-items: center;
 }
-/* 押した「なるほど」は、色だけでなく ✓ の字（::before。ボタンの名前には入らない）と太い枠・太字でも分かるようにする（aria-pressed） */
+/* 押した「なるほど」は、色だけでなく ✓ の字（::before。`content: '✓ ' / ''` の「/ ''」が代替文字で、ボタンの名前には入れない）と太い枠・太字でも分かるようにする（aria-pressed） */
 .tip-thanks[aria-pressed='true'] {
   border-color: var(--green);
   border-width: 2px;
   font-weight: bold;
 }
 .tip-thanks[aria-pressed='true']::before {
-  content: '✓ ';
+  content: '✓ ' / '';
 }
 .tip-count {
   color: var(--muted);
 }
+/* ---- 作りたい・定番・マイ記録（第 3 段階 3-3 の ②-1。screen-design-stage3.md 2.2 節） ---- */
+.detail-top-actions,
+.mine-staple {
+  margin: 8px 0;
+}
+.mine-toggle {
+  display: inline-flex;
+  flex-wrap: wrap; /* 帯が出ても、文字 200% でも 360px から横にはみ出さない */
+  gap: 8px;
+  align-items: center;
+  max-width: 100%;
+}
+.mine-band {
+  margin: 0;
+}
+/* 押した「作りたい」「定番」は、色だけでなく ✓ の字（::before）と太い枠・太字でも分かるようにする（aria-pressed）。
+   ✓ はボタンの名前に入れない：`content: '✓ ' / ''` の「/ ''」が代替文字（読み上げ・名前の計算では空）。上の「なるほど」の ✓ も同じ書き方 */
+.mine-btn[aria-pressed='true'] {
+  border-color: var(--green);
+  border-width: 2px;
+  font-weight: bold;
+}
+.mine-btn[aria-pressed='true']::before {
+  content: '✓ ' / '';
+}
+/* フォローのボタン（3-6）：押した状態の枠と太字は ♡ と同じ。✓ は CSS で付けず、ボタンの中の見た目の印「✓ フォロー中」（aria-hidden）で出す（G8。✓ が 2 つにならないように） */
+.follow-btn[aria-pressed='true'] {
+  border-color: var(--green);
+  border-width: 2px;
+  font-weight: bold;
+}
+/* 一覧のカードの ♡ の数（3-4。見せるだけ・小さく） */
+.card-favorites {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+/* ♡ の数と、読み直しの失敗の小さな一言（3-4。screen-design-social.md の 1 節）。帯にしない。文字色は本文と同じ系統の --muted（暗い色でもコントラストを保つ） */
+.mine-count {
+  font-size: 0.95rem;
+}
+.mine-count-note {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.detail-top-actions {
+  display: flex;
+  flex-wrap: wrap; /* 作りたいと ♡ が並ぶ。360px・文字 200% でも横にはみ出さない */
+  gap: 8px;
+}
+/* マイ記録の上のリンク「お気に入りしたレシピ」：押せる高さ 44px 以上（C4。2026-11-28 の R4：ふつうの文字のリンクで 44px 未満だった）。
+   文字が 200% でも折り返して広がるよう、高さは min-height で決める */
+.mine-favorites-link a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+/* 3-6：ユーザーの画面の数のリンク・人の一覧の行と戻るリンク・作者の名前のリンク（詳細・コメント・コツ）も、押せる高さ 44px 以上（C4）。
+   文字が 200% でも折り返して広がるよう、高さは min-height で決める */
+.user-counts a,
+.people-list a,
+.people-back a,
+a.author-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+.user-counts {
+  display: flex;
+  flex-wrap: wrap; /* 2 つのリンクが 360px・文字 200% でも横にはみ出さない */
+  gap: 16px;
+}
+.mine-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+/* 選んでいるタブは、太い枠・太字（色以外でも分かる） */
+.mine-tab[aria-selected='true'] {
+  border-color: var(--green);
+  border-width: 2px;
+  font-weight: bold;
+}
+.mine-panel > * + * {
+  margin-top: 8px;
+}
+.mine-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mine-row {
+  display: flex;
+  flex-wrap: wrap; /* 長い題・文字 200% でも 360px から横にはみ出さない */
+  gap: 4px 12px;
+  align-items: center;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.mine-title {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+/* リベンジ待ち・物語の行（②-2）：前回の一言・メモ・押せない理由は、1 行ずつ全幅で（長い文は折り返す。文字 200% でも 360px から横にはみ出さない） */
+.mine-row > p {
+  flex: 1 1 100%;
+  margin: 0;
+}
+.mine-row-msg {
+  flex: 1 1 100%;
+  margin: 0;
+}
+.mine-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+}
+.mine-note > span {
+  min-width: 0;
+}
 .received-list {
   margin: 0;
   padding-left: 1.2em;
+}
+
+/* 写真（3-5。photo-design.md の 5 節）：幅に収め、縦横の比を保つ。写真の上に文字を重ねない */
+.recipe-photo {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+.card-photo {
+  display: block;
+  width: 120px;
+  max-width: 100%;
+  height: 90px;
+  margin: 4px 0;
+  object-fit: contain;
+}
+.photo-broken {
+  display: block;
+}
+.photo-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+}
+.photo-section .confirm {
+  margin-top: 0;
+}
+/* ファイルを選ぶ欄：入力欄は透明にしてラベルに重ねる（display: none にすると、キーボードで選べなくなる） */
+.photo-pick {
+  position: relative;
+}
+.photo-file {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  font-size: 1rem;
+  cursor: pointer;
+}
+.photo-pick:focus-within {
+  outline: 2px solid var(--green-text);
+  outline-offset: 2px;
+}
+.photo-caption {
+  margin: 0;
 }

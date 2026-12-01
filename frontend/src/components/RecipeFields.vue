@@ -43,14 +43,16 @@ const setBtn = (kind: Kind, key: number, which: 'up' | 'down' | 'remove') => (el
   if (el) buttons.set(k, el as HTMLButtonElement)
   else buttons.delete(k)
 }
+// 空かどうか・名前の前後の字は、送るときと同じ cleanText で見る（見えない字〔U+200B など〕・全角の空白だけの行は「空の行」。
+// 前は String.prototype.trim で、見えない字だけの行を『​』と読み上げた。2026-12-02、4-1 の画面の小さい C-F10）
 const shortName = (s: string) => {
-  const t = s.trim()
+  const t = cleanText(s)
   // 手順は長いことがあるので、読み上げは先頭だけにする
   return Array.from(t).length > 20 ? Array.from(t).slice(0, 20).join('') + '…' : t
 }
 function tell(kind: Kind, label: string, pos: number) {
   const what = kind === 'ingredient' ? '材料' : '手順'
-  const name = label.trim() === '' ? '（空の行）' : `『${shortName(label)}』`
+  const name = cleanText(label) === '' ? '（空の行）' : `『${shortName(label)}』`
   announce.value = `${what}${name}を ${pos + 1} 番目へ動かしました`
 }
 

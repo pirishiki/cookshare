@@ -8,6 +8,13 @@ import { localDate } from '../format'
 import { focusAfter, takeFocusTicket } from '../focus'
 import { freshSignalIds } from '../listSignal'
 import { REVENGE_EMOJI, REVENGE_LABEL, kindOf } from '../tipText'
+import RecipePhoto from '../components/RecipePhoto.vue'
+import { validPhoto } from '../photo'
+import { isCount } from '../toggleCount'
+import { favoriteCountCard } from '../socialText'
+import { createPhotoLedger } from '../photoLedger'
+import { createPhotoRetry } from '../photoRetry'
+import { ApiError } from '../session'
 
 type Sort = 'created' | 'updated' | 'arranged'
 /** 一覧の 1 件。childCount・isArrangement は壊れた値も来うるので unknown で受け、印を出すときに確かめる（LS25） */
@@ -22,6 +29,10 @@ type Item = {
   isArrangement?: unknown
   /** 3-2：`"revenge"`・`"arrange"`・null（api-design-stage3.md の 3 節「arrange.kind（詳細）と枝の kind（家系図）」）。壊れた値も来うるので unknown */
   kind?: unknown
+  /** 3-5：写真。壊れた値も来うるので unknown（表示の部品が形を確かめる） */
+  photo?: unknown
+  /** 3-4：お気に入りの数（そのつど数えた数）。壊れた値も来うるので unknown（favoriteMark が確かめる） */
+  favorites?: unknown
 }
 type ListRes = { items: Item[]; nextBefore: string | null }
 type HeadResult = 'ok' | 'fail' | 'stale'
@@ -72,6 +83,17 @@ let checkHeadSeq = 0 // そっと取り直し（checkHead）ごとに増やす�
 let headArrivedSeq = 0 // 先頭だけのときに、読めて届いたそっと取り直しの、いちばん新しい番号（これより古い返事で差しかえない。K13）
 /** 続きを待っている間に届いた合図の番号（K14c：その続きの返事に番号のレシピが入っていたら帯） */
 let idsWhileWaiting = new Set<number>()
+// 写真の台帳（photoLedger.ts。photo-design.md の 5.4）：カードに出す写真は、送った順がいちばん後の、成功した返事のもの。
+// 一覧の返事も写真だけの読み直しもここを通すので、どの順番で届いても、古い写真に戻らない
+const photos = createPhotoLedger()
+/** 台帳が知っている、いちばん新しい写真にしたカードの並び */
+const withLatestPhotos = (xs: Item[]) => xs.map((x) => ({ ...x, photo: photos.latest(x.id, x.photo ?? null) }))
+/** 番号 stamp の返事で分かった写真を台帳に入れ、出ているカードに当てる（返事の中身を一覧に使わないときも呼ぶ） */
+function learnPhotos(xs: readonly { id: number; photo?: unknown }[], stamp: number) {
+  let changed = false
+  for (const x of xs) if (photos.learn(x.id, stamp, x.photo ?? null)) changed = true
+  if (changed && items.value.some((x) => (x.photo ?? null) !== photos.latest(x.id, x.photo ?? null))) items.value = withLatestPhotos(items.value)
+}
 /** 合図の番号を、どこまで読んだか（listSignal.ts の total）。一覧を開いたときより前の合図は見ない */
 let seenVersion = cs.listVersion.total
 let seenCheck = cs.listCheck.total
@@ -93,17 +115,27 @@ const versionMark = (x: Item) => x.isArrangement === true
  * 真なら青紫の「🔁 リベンジ版」を、橙の「🌱 アレンジ版」の代わりに出す（両方は出さない）。null・ない・知らない値は今までの出し方（版の印）
  */
 const revengeMark = (x: Item) => kindOf(x.kind) === 'revenge'
+/** ♡ の数の印（3-4。screen-design-social.md の 1 節「一覧のカード」）：1 以上の整数のときだけその数、ほかは 0（印なし。0・形が外れた値は出さない） */
+const favoriteMark = (x: Item) => (isCount(x.favorites) && x.favorites >= 1 ? x.favorites : 0)
 
 // ---- 比べる値（screen-design-arrange.md 9 節の「比べる値」） ----
 // 表示する値の全部。日時は秒までしかないので、同じ秒の中で直されても気づけるよう、表示する項目も比べる。
 // 項目の境目があいまいにならないよう JSON の形にする（タイトルに : や | があっても、別の内容が同じ文字にならない）
 const shownValues = (xs: Item[]) =>
-  JSON.stringify(xs.map((x) => [x.id, x.updatedAt, x.title, x.authorDisplayName, x.ingredientCount, countMark(x), versionMark(x), revengeMark(x)]))
+  JSON.stringify(
+    xs.map((x) => [x.id, x.updatedAt, x.title, x.authorDisplayName, x.ingredientCount, countMark(x), versionMark(x), revengeMark(x), validPhoto(x.photo)?.url ?? null, favoriteMark(x)]),
+  )
 /**
  * 帯のために比べる値。新しい順・更新順は表示する値の全部、アレンジが多い順は「id・件数の印・版の印」の並びだけ
  * （タイトルなどはアレンジが多い順の並びに関係せず、比べると「並びが変わりました」が嘘になるため）。件数（ページの長さ）のちがいも「変わった」
  */
-const bandValues = (s: Sort, xs: Item[]) => (s === 'arranged' ? JSON.stringify(xs.map((x) => [x.id, countMark(x), versionMark(x)])) : shownValues(xs))
+const bandValues = (s: Sort, xs: Item[]) =>
+  s === 'arranged'
+    ? JSON.stringify(xs.map((x) => [x.id, countMark(x), versionMark(x)]))
+    : // 写真は帯の比較に入れない（photo-design.md の 5.4 の PG6「帯は出さない」）。出ているカードの写真は refreshPhoto が直すが、
+      // 比べる相手の headPage は古いままなので、入れると自分で写真を変えただけで帯が出る。
+      // ♡ の数も入れない（screen-design-arrange.md の 9 節「比べる値」。ほかの人がよく押すので、読み進めるたびに帯が出すぎる。2026-11-28 ユーザー決定）
+      shownValues(xs.map((x) => ({ ...x, photo: null, favorites: 0 })))
 
 function listUrl(s: Sort, before?: string | null) {
   const p = new URLSearchParams()
@@ -133,8 +165,16 @@ function mergeById(s: Sort, current: Item[], incoming: Item[]): Item[] {
   return out
 }
 
-/** 一覧の取得。どの呼び出しも session.call の 30 秒の時間切れ（AbortSignal）つき */
-const fetchList = (s: Sort, before?: string | null) => cs.session.call<ListRes>('GET', listUrl(s, before)).then((r) => r.data)
+/**
+ * 一覧の取得。どの呼び出しも session.call の 30 秒の時間切れ（AbortSignal）つき。読めない形の返事は null。
+ * **読めた返事の写真は、ここで必ず台帳に入れる**（呼ぶ側で返事を捨てる場合も。呼ぶ側に書くと、捨てる道で入れ忘れる）
+ */
+async function fetchList(s: Sort, before?: string | null): Promise<ListRes | null> {
+  const stamp = photos.stamp() // 要求を送る直前の番号
+  const data = readable((await cs.session.call<ListRes>('GET', listUrl(s, before))).data)
+  if (data && alive) learnPhotos(data.items, stamp)
+  return data
+}
 /** 1 件が、一覧に出せる形か（入れ物で、id が 1 以上の安全な整数・title が文字列）。childCount・isArrangement は見ない（壊れていても印を出さないだけ。LS25） */
 const usableItem = (x: unknown): x is Item =>
   !!x && typeof x === 'object' && Number.isSafeInteger((x as Item).id) && (x as Item).id >= 1 && typeof (x as Item).title === 'string'
@@ -187,13 +227,13 @@ async function loadHead(mode: 'reset' | 'keep') {
   checkSeq++
   let data: ListRes | null = null
   try {
-    data = readable(await fetchList(s))
+    data = await fetchList(s)
   } catch {
     data = null
   }
   if (!alive || id !== headId) return // 古い返事（送り直した・並びを変えた・一覧を離れた）は捨てる
   if (data) {
-    items.value = data.items
+    items.value = withLatestPhotos(data.items)
     nextBefore.value = data.nextBefore
     headPage = data.items
     usedMore = false
@@ -260,15 +300,10 @@ async function loadMoreInner(): Promise<{ result: 'ok' | 'fail' | 'stale'; shown
   idsWhileWaiting = new Set()
   const mySeq = ++checkSeq
   // 更新順・アレンジが多い順は、続きと同時に先頭を取り直す（どちらの返事も待たずに 2 本。定期的には見に行かない）
-  const recheck = recheckOnMore(s)
-    ? fetchList(s).then(
-        (d) => readable(d),
-        () => null,
-      )
-    : null
+  const recheck = recheckOnMore(s) ? fetchList(s).catch(() => null) : null
   let data: ListRes | null = null
   try {
-    data = readable(await fetchList(s, before))
+    data = await fetchList(s, before)
   } catch {
     data = null
   }
@@ -278,7 +313,7 @@ async function loadMoreInner(): Promise<{ result: 'ok' | 'fail' | 'stale'; shown
     moreState.value = 'error' // 出ている分は消さない。この回の取り直しの結果は使わない（帯も赤も出さない）
     return { result: 'fail', shownBefore }
   }
-  items.value = mergeById(s, items.value, data.items)
+  items.value = withLatestPhotos(mergeById(s, items.value, data.items))
   nextBefore.value = data.nextBefore
   usedMore = true
   moreState.value = 'idle'
@@ -345,7 +380,7 @@ async function checkHead() {
   const s = sort.value
   let data: ListRes | null = null
   try {
-    data = readable(await fetchList(s))
+    data = await fetchList(s) // 写真は、下で返事を帯の比較にしか使わない・捨てる場合も、カードに当たる
   } catch {
     return
   }
@@ -359,7 +394,7 @@ async function checkHead() {
     if (mine < headArrivedSeq) return
     headArrivedSeq = mine
     if (shownValues(data.items) === shownValues(headPage)) return
-    items.value = data.items
+    items.value = withLatestPhotos(data.items)
     nextBefore.value = data.nextBefore
     headPage = data.items
     return
@@ -424,6 +459,35 @@ watch(
     const { ids, lost } = freshSignalIds(cs.listCheck, seenCheck)
     seenCheck = cs.listCheck.total
     onSignal('check', ids, lost)
+  },
+)
+
+// ---- 写真が変わった合図（photo-design.md の 5.4 の PG6） ----
+// 合図が来たら、一覧の状態（読み込み中・先頭だけ・読み進めた・続きを待っている）を見ないで、いつもそのレシピの写真を読み直す。
+// 返事は台帳に入れ、カードが出ていれば当てる。まだ出ていなくても覚えておき、あとから届く古い一覧の返事に負けない（帯は出さない・並びは変えない）。
+// 場面ごとに条件を分けていたときは、分け目のすき間で古い写真が残った（2026-11-26 のレビューで 2 回）
+let seenPhoto = cs.photoSignal.total
+async function refreshPhoto(id: number): Promise<'done' | 'failed'> {
+  const stamp = photos.stamp()
+  try {
+    const { data } = await cs.session.call<{ recipe?: { id?: number; photo?: unknown } }>('GET', `/api/recipes/${id}`)
+    if (!alive) return 'done'
+    if (data?.recipe?.id !== id) return 'failed'
+    learnPhotos([{ id, photo: data.recipe.photo }], stamp)
+    return 'done'
+  } catch (e) {
+    // 読めなければ今の表示のまま（頼まれていない読み込みで、帯は出さない）。削除されていた（404）ものは、やり直さない
+    return e instanceof ApiError && e.status === 404 ? 'done' : 'failed'
+  }
+}
+const photoRetry = createPhotoRetry(refreshPhoto)
+onBeforeUnmount(() => photoRetry.dispose())
+watch(
+  () => cs.photoSignal.n,
+  () => {
+    const { ids } = freshSignalIds(cs.photoSignal, seenPhoto)
+    seenPhoto = cs.photoSignal.total
+    for (const id of ids) photoRetry.start(id)
   },
 )
 
@@ -496,6 +560,7 @@ const moreBusy = computed(() => moreState.value === 'loading' || reloading.value
       <li v-for="r in items" :key="r.id">
         <RouterLink :to="`/recipes/${r.id}`" class="card">
           <strong class="card-title">{{ r.title }}</strong>
+          <RecipePhoto :photo="r.photo" :title="r.title" card />
           <!-- アレンジの印（版が左・件数が右）。絵文字は読み上げから外し、文字で伝える（色と絵文字だけに頼らない） -->
           <!-- リベンジ版は、版の印を青紫の「🔁 リベンジ版」にする（橙の「アレンジ版」と両方は出さない。文字の印で、色だけに頼らない） -->
           <span v-if="revengeMark(r) || versionMark(r) || countMark(r) > 0" class="card-marks">
@@ -504,6 +569,8 @@ const moreBusy = computed(() => moreState.value === 'loading' || reloading.value
             <span v-if="countMark(r) > 0" class="card-mark"><span aria-hidden="true">🌱</span> アレンジ {{ countMark(r) }} 件</span>
           </span>
           <span class="card-meta">{{ r.authorDisplayName }}／材料 {{ r.ingredientCount }} 点／{{ dateLabel(r) }}</span>
+          <!-- ♡ の数（見せるだけ。押す場所は詳細だけ＝S1。0・形が外れた値は出さない） -->
+          <span v-if="favoriteMark(r) > 0" class="card-favorites">{{ favoriteCountCard(favoriteMark(r)) }}</span>
         </RouterLink>
       </li>
     </ul>

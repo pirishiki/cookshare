@@ -6,6 +6,7 @@ package main
 
 import (
 	"database/sql"
+	"fmt"
 	"math"
 	"net/http"
 )
@@ -101,7 +102,10 @@ func (a *App) listStories(w http.ResponseWriter, r *http.Request) {
 		}
 		before = id
 	}
-	items, next, err := a.readStories(w, user.ID, before)
+	var logs heldLogs
+	defer logs.flush(w) // 途中で panic しても、ためた行を出す（ふつうは、すぐ後ろの flush で出し終えている）
+	items, next, err := a.readStories(user.ID, before, &logs)
+	logs.flush(w) // readStories を抜けたので、接続は返っている（途中で失敗しても、ためた行は出す）
 	if err != nil {
 		serverError(w, "物語の読み出しに失敗", err)
 		return
@@ -117,10 +121,10 @@ func (a *App) listStories(w http.ResponseWriter, r *http.Request) {
 // 壊れた行（V が実在するのに作者が自分でない）は飛ばし、飛ばした行ごとに ERROR を 1 行残す（500 にしない・黙って出さない）。
 // 飛ばした分だけページが短くならないように、足りなければ、読んだ最後の good の番号から続きを読み直す。
 // 何回かに分けて読んでも、ちぐはぐにならないよう、1 つの読むトランザクションの中で読む（中では tx だけを使う。接続は 1 本）
-func (a *App) readStories(w http.ResponseWriter, userID, before int64) ([]storyJSON, int64, error) {
+func (a *App) readStories(userID, before int64, logs *heldLogs) ([]storyJSON, int64, error) {
 	tx, err := a.store.db.Begin()
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, fmt.Errorf("読み取りの開始：%w", err)
 	}
 	defer tx.Rollback() // 読むだけなので、いつも Rollback で終える
 
@@ -132,7 +136,7 @@ func (a *App) readStories(w http.ResponseWriter, userID, before int64) ([]storyJ
 	//     （番号は大きい順に読むので、同じ行を 2 回読まない。壊れた行は数に上限がある〔リベンジ版はレシピの投稿の上限の中〕ので、いつか終わる）
 	for len(items) <= pageSize {
 		want := pageSize + 1 - len(items)
-		read, last, err := readStoryRows(w, tx, userID, cursor, want, &items)
+		read, last, err := readStoryRows(tx, userID, cursor, want, &items, logs)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -151,10 +155,10 @@ func (a *App) readStories(w http.ResponseWriter, userID, before int64) ([]storyJ
 
 // readStoryRows は、storiesQuery を 1 回流し、成り立つ物語を items に足す。返すのは、読んだ行の数（飛ばした行も数える）と、
 // 最後に読んだ行の good の番号（次に読み直すときの目印）
-func readStoryRows(w http.ResponseWriter, tx *sql.Tx, userID, before int64, limit int, items *[]storyJSON) (read int, last int64, err error) {
+func readStoryRows(tx *sql.Tx, userID, before int64, limit int, items *[]storyJSON, logs *heldLogs) (read int, last int64, err error) {
 	rows, err := tx.Query(storiesQuery, userID, before, limit)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, fmt.Errorf("一覧の問い合わせ：%w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -165,13 +169,13 @@ func readStoryRows(w http.ResponseWriter, tx *sql.Tx, userID, before int64, limi
 		var vID, vAuthor sql.NullInt64
 		if err := rows.Scan(&s.FailCook.ID, &s.Recipe.ID, &s.Recipe.Title, &reasons, &s.FailCook.Note, &s.FailCook.CreatedAt,
 			&revengeID, &s.GoodCook.ID, &s.GoodCook.CreatedAt, &title, &vID, &vAuthor); err != nil {
-			return 0, 0, err
+			return 0, 0, fmt.Errorf("行の読み出し：%w", err)
 		}
 		read++
 		last = s.GoodCook.ID
 		// V が実在するのに作者が自分でない＝手で書き換えた行（リベンジ版は作者本人の記録）。成り立たないので飛ばし、行ごとに ERROR を残す
 		if vID.Valid && vAuthor.Int64 != userID {
-			reqLogger(w).Error("壊れたリベンジ版の行（リベンジ版の作者が、失敗の記録の本人でない）。物語に出さない",
+			logs.add("壊れたリベンジ版の行（リベンジ版の作者が、失敗の記録の本人でない）。物語に出さない",
 				"recipe_id", revengeID, "cook_id", s.FailCook.ID)
 			continue
 		}
@@ -188,5 +192,5 @@ func readStoryRows(w http.ResponseWriter, tx *sql.Tx, userID, before int64, limi
 		}
 		*items = append(*items, s)
 	}
-	return read, last, rows.Err()
+	return read, last, stageErr("途中でエラー", rows.Err())
 }

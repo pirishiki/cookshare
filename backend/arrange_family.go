@@ -73,7 +73,10 @@ type familyMember struct {
 // ---------------------------------------------------------------------------
 
 func (a *App) getRecipeFamily(w http.ResponseWriter, id int64) {
-	f, found, err := a.loadFamily(w, id)
+	var logs heldLogs
+	defer logs.flush(w) // 途中で panic しても、ためた行を出す（ふつうは、すぐ後ろの flush で出し終えている）
+	f, found, err := a.loadFamily(id, &logs)
+	logs.flush(w) // loadFamily を抜けたので、接続は返っている（途中で失敗しても、ためた行は出す）
 	if err != nil {
 		serverError(w, "家系図の作成に失敗", err)
 		return
@@ -87,7 +90,7 @@ func (a *App) getRecipeFamily(w http.ResponseWriter, id int64) {
 
 // loadFamily は、家系図を 1 つの読み取りのトランザクションで作る（書いている途中の別の要求と混ざった、ちぐはぐな状態を返さない。FM13）。
 // 中では tx だけを使う（接続が 1 本なので、db を使うと止まる）。focus がない番号は found=false（404）
-func (a *App) loadFamily(w http.ResponseWriter, focusID int64) (familyJSON, bool, error) {
+func (a *App) loadFamily(focusID int64, logs *heldLogs) (familyJSON, bool, error) {
 	tx, err := a.store.db.Begin()
 	if err != nil {
 		return familyJSON{}, false, err
@@ -99,7 +102,7 @@ func (a *App) loadFamily(w http.ResponseWriter, focusID int64) (familyJSON, bool
 	report := func(id int64, what string) {
 		if !broken[id] {
 			broken[id] = true
-			reqLogger(w).Error("壊れたアレンジの行（"+what+"）", "recipe_id", id)
+			logs.add("壊れたアレンジの行（"+what+"）", "recipe_id", id)
 		}
 	}
 
@@ -413,13 +416,17 @@ func summarizeChanges(rows []diffRowJSON) ([]familyChangeJSON, int) {
 // 読む（どれも 1 回の問い合わせ。件数で回数が増えない）
 // ---------------------------------------------------------------------------
 
+// familyMembersSQL は、readFamilyMembers の問い合わせ。
+// 速さと限界は docs/requirements.md の 6 節「全部を読む問い合わせ」。計画（表を全部なめない）は big_queries_test.go が確かめる
+const familyMembersSQL = `SELECT r.id, r.parent_recipe_id, r.root_recipe_id, r.generation, r.title, r.created_at, u.id, u.display_name,
+		       EXISTS (SELECT 1 FROM revenge_links l WHERE l.recipe_id = r.id)
+		  FROM recipes r JOIN users u ON u.id = r.user_id
+		 WHERE r.id = ?1 OR r.root_recipe_id = ?1 OR (r.root_recipe_id IS NULL AND r.parent_recipe_id = ?1)`
+
 // readFamilyMembers は、元 rootID の家族の実在のレシピを全部読む（作者の表示名・revenge_links の行があるかつき）。
 // revenge_links は同じ問い合わせの中で主キーで引く（問い合わせの回数を家族の件数で増やさない。FM11）
 func readFamilyMembers(tx *sql.Tx, rootID int64) ([]familyMember, error) {
-	rows, err := tx.Query(`SELECT r.id, r.parent_recipe_id, r.root_recipe_id, r.generation, r.title, r.created_at, u.id, u.display_name,
-		       EXISTS (SELECT 1 FROM revenge_links l WHERE l.recipe_id = r.id)
-		  FROM recipes r JOIN users u ON u.id = r.user_id
-		 WHERE r.id = ?1 OR r.root_recipe_id = ?1 OR (r.root_recipe_id IS NULL AND r.parent_recipe_id = ?1)`, rootID)
+	rows, err := tx.Query(familyMembersSQL, rootID)
 	if err != nil {
 		return nil, err
 	}

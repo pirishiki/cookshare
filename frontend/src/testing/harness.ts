@@ -7,6 +7,7 @@ import { createMemoryHistory } from 'vue-router'
 import { afterEach } from 'vitest'
 import { createCookShare } from '../createCookShare'
 import type { Deps } from '../createCookShare'
+import type { Stash } from '../stash'
 import { createFakeApi } from './fakeApi'
 import type { FakeApi, FakeUser } from './fakeApi'
 
@@ -290,6 +291,8 @@ export type MountOptions = {
   /** 先にこの人でログインしておく（true なら偽のサーバーに 1 人作る）。実際にログイン画面を通る */
   user?: FakeUser | true
   api?: FakeApi
+  /** 3-5：写真を縮める部品の差しかえ（jsdom には canvas の描き出しがない） */
+  preparePhoto?: Deps['preparePhoto']
   localStorage?: MemoryStorage
   sessionStorage?: MemoryStorage
 }
@@ -357,13 +360,19 @@ function buildCtx(opts: MountOptions) {
     router: null as any,
     container: null as unknown as HTMLElement,
     history: null as any,
+    // 中の受付（書き手）。createCookShare の onStash で受け取る（テストの準備・確かめだけで使う）
+    stash: null as Stash | null,
   }
 
   const makeDeps = (history: any): Deps => ({
     fetch: api.fetch,
+    ...(opts.preparePhoto ? { preparePhoto: opts.preparePhoto } : {}),
     localStorage,
     sessionStorage,
     history,
+    onStash: (s: Stash) => {
+      state.stash = s
+    },
     randomId: () => {
       const n = (keyCounts.get(api) ?? 0) + 1
       keyCounts.set(api, n)
@@ -422,6 +431,11 @@ function buildCtx(opts: MountOptions) {
     },
     query(): Record<string, any> {
       return state.router.currentRoute.value.query
+    },
+    /** 中の受付（書き手を使う準備・確かめ用。stash().writer()） */
+    stash(): Stash {
+      if (!state.stash) throw new Error('受付がまだない（画面を開く前）')
+      return state.stash
     },
     /** 画面に見えている文字（見えない要素の中は除く） */
     text(): string {

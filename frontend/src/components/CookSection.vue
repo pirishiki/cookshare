@@ -2,17 +2,22 @@
 // 詳細の「作ってみた」の箇所（第 3 段階 3-1。docs/screen-design-stage3.md の 2 節の 4・7、3 節、6 節の SC1〜SC7・SC10・SC13）。
 // 名前（文言・data-testid・role）の一覧の本体は src/testing/cooksScenes.ts の先頭のコメント。
 // 送信中の旗・番号札・預かりは、部品の外（cookStore.ts）に置く：離れて戻ってきても 2 回送らない・開き直しても同じ札で送り直せる。
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { useCookShare } from '../context'
+import { useCookShare, useStash } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { isLimitError, isUncertain } from '../saveError'
 import { checkCookText, cleanText } from '../validate'
 import { COOK_REASONS, type CookReason } from '../cookStore'
-import { planCook, planTip, type CookPlan, type FormNow, type TipNow, type TipPlan } from '../cookPlan'
+import { planCook, planRestore, planTip, type CookPlan, type FormNow, type TipNow, type TipPlan } from '../cookPlan'
 import { applyCookPlan } from '../cookExec'
+import { op } from '../stashOps'
 import { DRAFT_UNREADABLE, PENDING_NOT_STORED, PENDING_RESTORED } from '../draft'
 import { focusAfter, takeFocusTicket } from '../focus'
+import MineToggle from './MineToggle.vue'
+import { createMineToggle, refreshable } from '../mineToggle'
+import { write } from '../changeLedger'
+import { inLogoutWindow } from '../tipsLoadGuard'
 import {
   COOK_DIFFERENT,
   COOK_GONE,
@@ -39,17 +44,24 @@ const props = defineProps<{
   viewerId: number | null
   /** 詳細を読んだ人の、このレシピの直近の記録の番号（myLast.id。なければ・読めなければ null）。預かりのコツを戻す記録（α の A） */
   myLastId: number | null
+  /** 詳細の返事の myStaple がちょうど true だったか（読んだ人がログインしていたときだけ true にして渡す。「⭐ 定番にする」の最初の状態） */
+  myStaple: boolean
+  /** その詳細の GET を送る直前に取った番号（mineToggle.ts の toggleStamp。GET のあとに終わった ⭐ の結果を、古い中身より先に使う） */
+  loadedAt: number
+  /**
+   * 詳細の台帳の読み手の札（changeLedger.ts の useChangeReread の token）。この画面が作ってみたの結果を自分で出したとき、詳細がその合図を受けないように渡す。
+   * 詳細が静かに読み直すと loadedAt が変わる：送っていなければ、作った人の数と ⭐ を新しい中身にする（下の watch）
+   */
+  readerToken: object | null
 }>()
-/**
- * コツを送った PUT が 204 になった合図（3-2：SC90。詳細がみんなのコツを先頭から読み直す）。成功を知らせる 1 本だけで、
- * 預かり・送信の作り（cookPlan.ts・cookExec.ts の決まり）には触れない。結果が分からない・失敗では出さない
- */
-const emit = defineEmits<{ tipSent: [] }>()
 
 const cs = useCookShare()
+/** 預かりの画面の口（stash.ts。この画面が外れたら、ほかの画面がその枠の中身を変えていないときだけ後始末を書く。書くのは run に依頼書を渡すときだけ） */
+const st = useStash()
 let alive = true
 onBeforeUnmount(() => {
   alive = false
+  stapleToggle.value.dispose() // 送っている間に離れたあとの返事は、移った先に一言だけ出す
   // 送る前に離れる（別の画面へ移る・ログアウトでログイン画面へ・開き直し）：書きかけを黙って預かりに書く（2026-11-20 に決定＝B）
   stashUnsent(true)
   window.removeEventListener('pagehide', onPageHide)
@@ -70,6 +82,13 @@ const ids = { memo: `cook-memo-${uid}`, tip: `cook-tip-${uid}`, reasons: `cook-r
 
 const rid = props.recipe.id
 const title = props.recipe.title
+/**
+ * 「⭐ 定番にする」の状態と動き（3-3 の ②-1。src/mineToggle.ts）。成功の画面は、記録 → 失敗 → また成功 などで作り直される箱なので、
+ * 状態は箱の中ではなくここ（レシピごとに 1 つ）に持つ（押した結果が、作り直しで最初の状態に戻って食いちがわないように）。
+ * 最初の状態は、詳細の myStaple がちょうど true のときだけ「押している」（詳細を読んだ人がいまもログインしている人のときだけ）
+ */
+const makeStaple = () => createMineToggle({ cs, recipeId: rid, title, kind: 'staple', viewerId: props.viewerId, loadedOn: props.myStaple, loadedAt: props.loadedAt, readerToken: props.readerToken })
+const stapleToggle = shallowRef(makeStaple())
 /** いまログインしている人の番号 */
 const me = () => cs.session.state.user?.id ?? null
 /**
@@ -87,9 +106,23 @@ watch(
 const isViewer = computed(() => props.viewerId !== null && me() === props.viewerId)
 
 // ---------------------------------------------------------------- 数（F4：「12 → 13」の前の数は、詳細を読んだときの cookers）
-const loadedCookers = props.cookers
+let loadedCookers = props.cookers
 const shownCookers = ref<number | null>(props.cookers)
 const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0
+// 詳細が静かに読み直した（docs/change-ledger.md の 6 節）：送っていなければ数を新しい中身にする（送っている最中は、その返事が数を出す）。
+// 成功の画面を出している間は「12 → 13」の前の数を変えない。⭐ は、送っていない・一言を出していないときだけ作り直す
+watch(
+  () => props.loadedAt,
+  () => {
+    if (sending.value) return
+    if (panel.value === null) loadedCookers = props.cookers
+    shownCookers.value = props.cookers
+    if (refreshable(stapleToggle.value)) {
+      stapleToggle.value.dispose()
+      stapleToggle.value = makeStaple()
+    }
+  },
+)
 
 // ---------------------------------------------------------------- 失敗の理由のまとめ（作者本人だけ。SC13）
 const failRows = computed(() => {
@@ -104,7 +137,7 @@ const failRows = computed(() => {
 // ---------------------------------------------------------------- 送っているか（アプリ全体の旗）
 const sending = computed(() => {
   const u = me()
-  return u !== null && cs.cooks.isSending(u, rid)
+  return u !== null && st.cook.isSending(u, rid)
 })
 
 // ---------------------------------------------------------------- 😅 のフォーム
@@ -130,7 +163,7 @@ const tipText = ref('')
 const tipError = ref('')
 const tipBand = ref<string[] | null>(null)
 const tipOk = ref(false)
-const tipSending = computed(() => !!panel.value && cs.cooks.isTipSending(panel.value.cookId))
+const tipSending = computed(() => !!panel.value && st.cook.isTipSending(panel.value.cookId))
 
 // ---------------------------------------------------------------- 預かり（F3・F6・ログインの期限切れ）
 /** 預かりに書いてある札（この画面が預けた・戻した。入力を直したら預かりも直す） */
@@ -152,7 +185,7 @@ let sentTipBody: string | null = null
  * （送っている間に開いた画面の myLast は古いことがある。再レビュー指摘 5。番号は記録の順に増える）
  */
 const currentCook = (u: number): number | null => {
-  const n = Math.max(cs.cooks.lastMade(u, rid) ?? 0, props.myLastId ?? 0)
+  const n = Math.max(st.cook.lastMade(u, rid) ?? 0, props.myLastId ?? 0)
   return n > 0 ? n : null
 }
 /** この画面が送っている最中のコツ（記録の番号と文） */
@@ -188,24 +221,24 @@ function reportNotStored(stored: boolean, how: NotStored) {
 /** 記録の計画を実行する。eventKey＝出来事の札（送った札。なければ null） */
 function runCook(p: CookPlan, owner: number, eventKey: string | null, how: NotStored): boolean {
   // 計画を預かりの置き場に当てはめる所は cookExec.ts（不変条件の検査は cooks-exec-matrix.test.ts）。ここは、画面の旗と一言だけ
-  const r = applyCookPlan(cs.cooks, p, { owner, rid, eventKey, heldKey, reasons: reasons.value, note: memo.value, now: cs.now() })
+  const r = applyCookPlan(st, p, { owner, rid, eventKey, heldKey, reasons: reasons.value, note: memo.value, now: cs.now() })
   heldKey = r.heldKey
   if (r.attempted) reportNotStored(r.stored, how)
-  if (p.reopen) cs.cooks.live.restored++
+  if (p.reopen) st.cook.live.restored++
   return r.stored
 }
 /** コツの計画を実行する */
 function runTip(p: TipPlan, owner: number, how: NotStored): boolean {
-  if (p.drop) cs.cooks.dropPendingTip(owner, rid, p.drop.cookId, cs.now(), p.drop.bodies)
+  if (p.drop) st.run(op.cookDropTip(owner, rid, p.drop.cookId, cs.now(), p.drop.bodies))
   // heldTip を外すのは 404（記録かレシピが消えた）のときだけ。欄を空にして外したあとの打ち直しも、その場で預かりに書く（レビュー指摘 4）
   if (p.gone && p.drop !== null && heldTip === p.drop.cookId) heldTip = null // 同じ記録の 404 のときだけ（レビュー指摘 4）
   let stored = true
   if (p.put) {
-    stored = cs.cooks.put(owner, rid, { tip: p.put }, cs.now())
+    stored = st.run(op.cookPut(owner, rid, { tip: p.put }, cs.now()))
     if (p.holdTip) heldTip = p.put.cookId
     reportNotStored(stored, how)
   }
-  if (p.reopen) cs.cooks.live.restored++
+  if (p.reopen) st.cook.live.restored++
   return stored
 }
 
@@ -239,7 +272,7 @@ function stashUnsent(fromUnmount: boolean) {
   // pagehide（再読み込み・タブを閉じる）では、もう画面に一言を出せない（メモリの分も消える）。
   // 預けた札・コツは heldKey・heldTip になる（ページが隠れたあと bfcache で同じ画面に戻って直しても、預かりが追いつく。レビュー指摘 6b）
   const how: NotStored = fromUnmount ? 'navigating' : 'none'
-  runCook(planCook({ kind: 'stash', inFlightHere: inFlight, inFlightElsewhere: cs.cooks.isSending(owner, rid) }, formNow()), owner, inFlight?.key ?? null, how)
+  runCook(planCook({ kind: 'stash', inFlightHere: inFlight, inFlightElsewhere: st.cook.isSending(owner, rid) }, formNow()), owner, inFlight?.key ?? null, how)
   runTip(planTip({ kind: 'stash' }, tipNow()), owner, how)
 }
 
@@ -249,70 +282,53 @@ function stashUnsent(fromUnmount: boolean) {
  */
 function restore() {
   const u = me()
+  // どう戻すかは planRestore（cookPlan.ts）が決める。ここは、いまの状態を渡して、計画を預かりと画面に当てはめるだけ
+  // （預かりを書く所を 1 つにする＝チェックリスト C5。2026-11-30、4-1 の C-F6a：前はここで預かりを直接書いていた）
   // 詳細を読んだ人とちがう人には戻さない。札なしで読み直した詳細（viewerId が null）では、いまログインしている人の預かりを戻す（再レビュー指摘 2）
-  if (u === null || (props.viewerId !== null && u !== props.viewerId)) return
-  const e = cs.cooks.get(u, rid)
-  let wrote = false
-  // 送っている最中の預かり（送る直前に預けたもの）は戻さない：その返事の後始末が、外す・書き直す・開き直させる（A）
-  if (e?.cook && !formOpen.value && !cs.cooks.isSending(u, rid)) {
-    const c = e.cook
-    if (cs.cooks.expired(e, cs.now())) {
-      // 6 日を過ぎた・時計が戻った：札は使わない（書いたものは戻す）。前の記録が保存されたかを伝える
-      cs.cooks.put(u, rid, { cook: null }, cs.now())
-      cs.cooks.dropKey(u, rid, c.key)
-      cs.flash.show(COOK_PENDING_EXPIRED, 'notice')
-      if (c.result === 'fail') {
-        formOpen.value = true
-        reasons.value = [...c.reasons]
-        memo.value = c.note
-        wrote = c.note !== '' || c.reasons.length > 0
-      }
-    } else {
-      cs.cooks.adoptKey(u, rid, c.key)
-      if (c.result === 'fail') {
-        formOpen.value = true
-        reasons.value = [...c.reasons]
-        memo.value = c.note
-        heldKey = c.key
-        // 「戻しました」は、書いたものがあるときだけ（何も書いていない 😅 は、札だけを戻す）
-        wrote = c.note !== '' || c.reasons.length > 0
-      }
-    }
+  const userOk = u !== null && (props.viewerId === null || u === props.viewerId)
+  const e = u !== null ? st.cook.get(u, rid) : null
+  // 記録を送っている間は、いまの記録が決まらない（成功すれば新しい記録になる）：コツは開かず・言わず・外さない。返事のあと、send の finally が開き直させる（再レビュー指摘 5）
+  const cookSending = u !== null && st.cook.isSending(u, rid)
+  const p = planRestore({
+    userOk,
+    cook: e?.cook ? { ...e.cook, expired: st.cook.expired(e, cs.now()) } : null,
+    formOpen: formOpen.value,
+    cookSending,
+    tips: Object.entries(e?.tips ?? {}).map(([k, body]) => ({ cookId: Number(k), body, clean: cleanText(body) !== '', sending: st.cook.isTipSending(Number(k)) })),
+    current: u === null || cookSending ? null : currentCook(u),
+    panelCookId: panel.value?.cookId ?? null,
+  })
+  if (u === null || !userOk) return
+  if (p.cook?.kind === 'expire') {
+    // 6 日を過ぎた・時計が戻った：札は使わない（書いたものは戻す）。前の記録が保存されたかを伝える
+    st.run(op.cookPut(u, rid, { cook: null }, cs.now()))
+    st.cook.dropKey(u, rid, p.cook.key)
+    cs.flash.show(COOK_PENDING_EXPIRED, 'notice')
+  } else if (p.cook?.kind === 'adopt') st.cook.adoptKey(u, rid, p.cook.key)
+  if (p.form) {
+    formOpen.value = true
+    reasons.value = [...p.form.reasons]
+    memo.value = p.form.note
   }
-  // コツ（記録ごと）：中身のないもの（前の版で残ったもの）は、どの記録の分も開かずに外す（中身のない成功の画面と「戻しました」を出さない。再レビュー指摘 5）
-  for (const [k, body] of Object.entries(e?.tips ?? {})) if (cleanText(body) === '') cs.cooks.dropPendingTip(u, rid, Number(k), cs.now())
-  // 成功の画面を開き直すのは、いまの記録のコツだけ（α の A）。ほかの記録のコツは、上で一言にして外した。
-  // 送っている最中のコツは戻さない（その返事の後始末が外す・書き直す・開き直させる）
-  // 記録を送っている間は、いまの記録が決まらない（成功すれば新しい記録になる）：コツは開かず・言わず・外さない。
-  // 返事のあと、send の finally が開き直させる（再レビュー指摘 5）
-  const now = cs.cooks.isSending(u, rid) ? null : currentCook(u)
-  // いまの記録が分かったときだけ：いまの記録でない記録のコツは開く道がないので、文を添えた一言を出してから預かりから外す
-  // （黙って使われないまま残さない。2026-11-21 にユーザーが決定＝α の残りの A）。送っている最中のコツ・画面に開いている記録のコツは外さない。
-  // 一言は 1 つにまとめ、上限で押し出さない（keep。外したあとは、文がこの一言にしか残らない。再レビュー指摘 1）。
-  // いまの記録が分からない（札なしで読んだ詳細）ときは、開かず・言わず・外さない（記録が分かったときに開く）
-  if (now !== null) {
-    const others = Object.entries(cs.cooks.get(u, rid)?.tips ?? {})
-      .map(([k, body]) => ({ cookId: Number(k), body }))
-      .filter((t) => t.cookId !== now && t.cookId !== panel.value?.cookId && !cs.cooks.isTipSending(t.cookId))
-    if (others.length > 0) {
-      cs.flash.show(tipsOtherRecords(others), 'notice', { keep: true })
-      for (const t of others) cs.cooks.dropPendingTip(u, rid, t.cookId, cs.now())
-    }
+  if (p.holdKey && p.cook) heldKey = p.cook.key
+  for (const id of p.dropTips) st.run(op.cookDropTip(u, rid, id, cs.now()))
+  // ほかの記録のコツ：一言は 1 つにまとめ、上限で押し出さない（keep。外したあとは、文がこの一言にしか残らない。再レビュー指摘 1）
+  if (p.others.length > 0) {
+    cs.flash.show(tipsOtherRecords(p.others), 'notice', { keep: true })
+    for (const t of p.others) st.run(op.cookDropTip(u, rid, t.cookId, cs.now()))
   }
-  const body = now !== null ? e?.tips?.[now] : undefined
-  if (now !== null && body !== undefined && cleanText(body) !== '' && !panel.value && !cs.cooks.isTipSending(now)) {
-    panel.value = { kind: 'good', cookId: now, firstTime: false, prev: null, cookers: null, restored: true }
-    tipText.value = body
-    heldTip = now
-    wrote = true
+  if (p.openTip) {
+    panel.value = { kind: 'good', cookId: p.openTip.cookId, firstTime: false, prev: null, cookers: null, restored: true }
+    tipText.value = p.openTip.body
+    heldTip = p.openTip.cookId
   }
-  if (wrote) cs.flash.show(PENDING_RESTORED, 'notice')
-  if (cs.cooks.takeBroken()) cs.flash.show(DRAFT_UNREADABLE, 'notice')
+  if (p.restored) cs.flash.show(PENDING_RESTORED, 'notice')
+  if (st.cook.takeBroken()) cs.flash.show(DRAFT_UNREADABLE, 'notice')
 }
 restore()
 // 送っている間に離れた画面が、あとで失敗して入力を預けた（F6）：いまこの画面を開いていれば、ここで開き直す
 watch(
-  () => cs.cooks.live.restored,
+  () => st.cook.live.restored,
   () => {
     if (alive) restore()
   },
@@ -352,7 +368,7 @@ async function send(result: 'good' | 'fail') {
     void cs.goLogin()
     return
   }
-  if (cs.cooks.isSending(userId, rid)) return
+  if (st.cook.isSending(userId, rid)) return
   memoError.value = ''
   reasonsError.value = ''
   let body: { result: 'good' | 'fail'; reasons?: CookReason[]; note?: string }
@@ -367,7 +383,7 @@ async function send(result: 'good' | 'fail') {
     body = { result: 'good' }
   }
   band.value = null
-  const key = cs.cooks.keyFor(userId, rid)
+  const key = st.cook.keyFor(userId, rid)
   // 送った時点の 😅 の入力（メモは打ったままの字）。送っている間に直したかを見るのに使う
   const sentReasons = [...(body.reasons ?? [])]
   const sentNote = result === 'fail' ? memo.value : ''
@@ -375,9 +391,9 @@ async function send(result: 'good' | 'fail') {
   const editedSince = () =>
     result === 'fail' && (memo.value !== sentNote || reasons.value.length !== sentReasons.length || reasons.value.some((r) => !sentReasons.includes(r)))
   // この札が、送る前から預かりで「送った」だったか（前の送信の結果が分からない）。札切れのときに、送る前の値へ戻すのに使う（β の A）
-  const before = cs.cooks.get(userId, rid)?.cook
+  const before = st.cook.get(userId, rid)?.cook
   const sentBefore = !!before && before.key === key && before.sent
-  cs.cooks.setSending(userId, rid, true)
+  st.cook.setSending(userId, rid, true)
   inFlight = { key, result }
   // 送る直前に、番号札と入力を「送っていない書きかけ」として預ける（送っている間に再読み込み・タブを閉じても、同じ札で送り直せる。
   // 2026-11-20 にユーザーが決定＝A。返事の後始末が外す・「送った」へ書き直す）
@@ -385,6 +401,7 @@ async function send(result: 'good' | 'fail') {
   // 失敗したときは、返事の後始末で預け直すときに伝える
   runCook(planCook({ kind: 'beforeSend', key, result }, formNow()), userId, key, 'none')
   // 返事が来たとき「まだこの画面か・同じ人か」（ちがえば、成功の画面・数・帯を書かず、一言だけ。SC3）
+  const seq0 = cs.session.state.logoutSeq // 送った時点の明示のログアウトの通し番号（ログアウトを押したあとの窓の札切れを見分ける）
   const sameUser = () => me() === userId
   const same = () => alive && sameUser()
   /** 返事の預かりの後始末（どうするかは planCook が決める。ここだけで預かりを書く） */
@@ -405,10 +422,15 @@ async function send(result: 'good' | 'fail') {
   }
   const ticket = takeFocusTicket()
   try {
-    const { status, data } = await cs.session.call<{ cook?: Record<string, unknown>; cookers?: unknown; firstTime?: unknown }>(
+    // 台帳を通して送る（docs/change-ledger.md の 3 節 postCook）。返事のときまだこの画面・同じ人なら、この画面が数と成功の画面を自分で出すので、
+    // 詳細（readerToken）はその合図を受けない。離れていれば、戻った詳細が静かに読み直す
+    const { status, data } = await write<{ cook?: Record<string, unknown>; cookers?: unknown; firstTime?: unknown }>(
+      cs,
+      { road: 'postCook', id: rid },
       'POST',
       `/api/recipes/${rid}/cooks`,
       { auth: true, body, headers: { 'Idempotency-Key': key } },
+      () => (same() ? props.readerToken : null),
     )
     const cook = data?.cook
     // 2xx でも、記録の番号がない返事は読めない返事（結果が分からない失敗）として扱う
@@ -422,12 +444,14 @@ async function send(result: 'good' | 'fail') {
     // 成功が確かになった：札と預かりを捨てる（次の押下は新しい札＝「本当にもう 1 回作った」は 2 件になる）。人が変わっていたら、送った人の預かりを札が同じときだけ外す（B1）。
     // 離れていて残すべき入力（Q2・送っている間に直した・😋 のときの 😅 の書きかけ）は、新しい札の書きかけとして預ける
     // 記録が確かになった：アプリ全体の「いまの記録」を進める（離れた画面で受けても。再レビュー指摘 5）
-    cs.cooks.noteMade(userId, rid, cook.id as number)
+    st.cook.noteMade(userId, rid, cook.id as number)
     settle('ok', keepInput, 'now')
     if (!same()) {
       cs.flash.show(
         differs ? `「${title}」は、${COOK_DIFFERENT}` : replayed ? `「${title}」は、${COOK_REPLAYED}` : cookLeftMessage('ok', title),
         differs || replayed ? 'notice' : 'done',
+        // 内容がちがった・前の送信が記録されていた：離れた先の結果の一言なので、上限で捨てない（赤でないので keep。4-1 の画面の小さい C-F9）
+        differs || replayed ? { keep: true } : {},
       )
       // ログアウトしても画面は開いたまま（人が変わった）：記録された 😅 の入力をフォームに残すと、離れるときに書きかけとして預け直され、
       // 同じ人がログインすると記録済みのメモが「戻しました」で出る（再レビュー指摘 1）。記録されたので消す
@@ -444,7 +468,7 @@ async function send(result: 'good' | 'fail') {
     const oldPanel = panel.value
     // 欄の文が、いま送っている最中の文そのままなら言わない（届けば保存される。返事の後始末が預かりを外す・書き直す。Opus のレビュー指摘 3）。
     // 送っている間に直していたら、直した文は送られていないので、今までどおり文を添えて伝える（黙って消さない）
-    const inFlightSame = !!oldPanel && cs.cooks.isTipSending(oldPanel.cookId) && tipInFlight?.cookId === oldPanel.cookId && tipInFlight.body === tipText.value
+    const inFlightSame = !!oldPanel && st.cook.isTipSending(oldPanel.cookId) && tipInFlight?.cookId === oldPanel.cookId && tipInFlight.body === tipText.value
     if (
       oldPanel &&
       oldPanel.cookId !== (cook.id as number) &&
@@ -479,8 +503,9 @@ async function send(result: 'good' | 'fail') {
       reasons.value = []
       memo.value = ''
     }
-    if (differs) cs.flash.show(COOK_DIFFERENT, 'notice')
-    else if (replayed) cs.flash.show(COOK_REPLAYED, 'notice')
+    // 入力が記録されなかった・前の送信だった、を伝える一言：上限で捨てない（4-1 の画面の小さい C-F9）
+    if (differs) cs.flash.show(COOK_DIFFERENT, 'notice', { keep: true })
+    else if (replayed) cs.flash.show(COOK_REPLAYED, 'notice', { keep: true })
     // 押したボタン（「記録する」）が消えるときは、成功の画面へ印を移す（C3）
     await nextTick()
     focusAfter(ticket, resultBox.value)
@@ -489,8 +514,14 @@ async function send(result: 'good' | 'fail') {
       // 札が切れた（取り直しもだめ）：入力と番号札を預けて、ログイン画面へ（同じ人が戻れば開き直す。自動では送らない）。
       // 😋 のときに 😅 の書きかけがあれば、😋 は記録されていないので、😅 の書きかけを新しい札で（再レビュー 2 回目の指摘 1）。
       // 別の人がログインしているときは触らない
-      settle('sessionExpired', false, alive ? 'login' : 'now')
-      if (alive && cs.session.state.user === null) {
+      // ログアウトを押したあとの窓（まだだれもログインし直していない）に届いた札切れは、ログイン画面へ動かさず、一言も出さない
+      // （ヘッダーが、ログアウトの通信のあとに行き先へ移す）。ログアウトのあとにだれかがログインし直していれば、窓の外（下の今までの一言）。
+      // 入力は、いつもの札切れと同じに預かりへ（同じ人が入り直せば開き直す）。どこへも移らないので、預けられなかったときは「いま」伝える
+      const byLogout = inLogoutWindow(seq0, cs.session.state)
+      settle('sessionExpired', false, alive && !byLogout ? 'login' : 'now')
+      if (byLogout) {
+        // 何も出さない・動かさない
+      } else if (alive && cs.session.state.user === null) {
         await cs.goLogin()
         if (cs.router.currentRoute.value.path !== '/login') cs.flash.hide(PENDING_NOT_STORED, 'cook-login')
       } else if (cs.session.state.user?.id === userId) {
@@ -508,7 +539,9 @@ async function send(result: 'good' | 'fail') {
     const gone = e instanceof ApiError && e.status === 404
     // 預かりの後始末（planCook）：404＝札も預かりも捨て、離れていれば書いたものを新しい札で／結果が分からない＝同じ札で預ける（F3）／
     // 確かな失敗＝離れていて書いたものがあれば「送っていない」で預ける（F6・再レビュー指摘 4）。送っている間に直した入力を預ける（レビュー指摘 5）
-    settle(gone ? 'gone' : uncertain ? 'uncertain' : 'certain', false, 'now')
+    // 409（fields.idempotencyKey＝番号札が別の記録で使われた）は、札がもう使えない点で 404 と同じ（同じ札で押し直しても何度でも 409）：
+    // 「gone」の計画（札を捨てる・書いたものは新しい札の「送っていない」書きかけ）にする。入力は欄に残り、次の押下は新しい札（R7）
+    settle(gone || isKeyConflict(e) ? 'gone' : uncertain ? 'uncertain' : 'certain', false, 'now')
     if (!same()) {
       // 離れた画面：結果の一言だけ
       cs.flash.show(cookLeftMessage(uncertain ? 'unsure' : 'fail', title, isLimitError(e) ? e.detail : undefined), 'error')
@@ -516,12 +549,17 @@ async function send(result: 'good' | 'fail') {
     }
     band.value = describeCookFailure(e, result)
   } finally {
-    cs.cooks.setSending(userId, rid, false)
+    st.cook.setSending(userId, rid, false)
     if (inFlight?.key === key) inFlight = null
     // 離れた画面の返事：送っている間に開いた同じレシピの画面は、いまの記録が決まらないのでコツを開かずにいた。
     // 送り終えたので、いまの記録で開き直させる（成功＝新しい記録・失敗＝前の記録のまま。再レビュー指摘 5）
-    if (!same()) cs.cooks.live.restored++
+    if (!same()) st.cook.live.restored++
   }
+}
+
+/** 409 で fields.idempotencyKey がある＝番号札が別の記録で使われた（サーバーは何も保存していない。札はもう使えない） */
+function isKeyConflict(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 409 && e.fields?.idempotencyKey !== undefined
 }
 
 /** 記録の失敗の帯（role="alert"）と、欄の下の理由。言い分け：確か＝「できませんでした」、分からない＝「できたか分かりません」 */
@@ -560,7 +598,7 @@ async function sendTip() {
     void cs.goLogin()
     return
   }
-  if (cs.cooks.isTipSending(p.cookId)) return // 2 回押し
+  if (st.cook.isTipSending(p.cookId)) return // 2 回押し
   tipError.value = ''
   tipBand.value = null
   tipOk.value = false
@@ -570,6 +608,7 @@ async function sendTip() {
     return
   }
   const sent = { cookId: p.cookId, body: tipText.value }
+  const seq0 = cs.session.state.logoutSeq // 送った時点の明示のログアウトの通し番号（ログアウトを押したあとの窓の札切れを見分ける）
   const sameUser = () => me() === userId
   const same = () => alive && sameUser() && panel.value?.cookId === sent.cookId
   /** 返事の預かりの後始末（どうするかは planTip が決める。ここだけで預かりを書く） */
@@ -582,17 +621,17 @@ async function sendTip() {
       userId,
       how,
     )
-  cs.cooks.setTipSending(sent.cookId, true)
+  st.cook.setTipSending(sent.cookId, true)
   tipInFlight = sent
   // 送る直前に、その記録のコツの文を預ける（送っている間に閉じても文が残る＝A。成功したら外れる）
   runTip(planTip({ kind: 'beforeSend', cookId: sent.cookId }, tipNow()), userId, 'none') // 書けなくても、ここでは伝えない（記録と同じ）
   try {
-    await cs.session.call('PUT', `/api/cooks/${sent.cookId}/tip`, { auth: true, body: { body: c.value } })
+    // 台帳を通して送る（docs/change-ledger.md の 3 節 putTip）。当てる読み手はない：この画面のみんなのコツの欄も、離れて戻った欄も、
+    // 合図で先頭から読み直す（3-2 の SC90。前は成功のときだけ詳細経由で tipSent を出していた。結果が分からないときも読み直すようになった）
+    await write(cs, { road: 'putTip', id: rid }, 'PUT', `/api/cooks/${sent.cookId}/tip`, { auth: true, body: { body: c.value } })
     // 成功：預かりのコツを外す（送った文と、いまの欄の文のどちらか。ページが隠れたあと直して送った場合も、古い文を残さない。レビュー指摘 6b）。
     // 送っている間に直して離れた：直した文は、まだ送っていない書きかけとして預ける（戻ると開き直す。レビュー指摘 5）
     settle('ok', 'now')
-    // 3-2（SC90）：この画面にいて、同じ人のままなら、みんなのコツを読み直させる（離れた・人が変わったときは、読み直す欄がもうない）
-    if (alive && sameUser()) emit('tipSent')
     if (heldTip === sent.cookId && tipText.value === sent.body) heldTip = null
     if (panel.value?.cookId === sent.cookId) sentTipBody = sent.body
     if (!same()) {
@@ -602,8 +641,12 @@ async function sendTip() {
     tipOk.value = true
   } catch (e) {
     if (e instanceof SessionExpiredError) {
-      settle('sessionExpired', alive ? 'login' : 'now')
-      if (alive && cs.session.state.user === null) {
+      // ログアウトを押したあとの窓に届いた札切れ：記録の送りと同じ（動かさない・一言も出さない。入力は預かりへ）
+      const byLogout = inLogoutWindow(seq0, cs.session.state)
+      settle('sessionExpired', alive && !byLogout ? 'login' : 'now')
+      if (byLogout) {
+        // 何も出さない・動かさない
+      } else if (alive && cs.session.state.user === null) {
         await cs.goLogin()
         if (cs.router.currentRoute.value.path !== '/login') cs.flash.hide(PENDING_NOT_STORED, 'cook-login')
       } else if (cs.session.state.user?.id === userId) {
@@ -643,7 +686,7 @@ async function sendTip() {
       tipBand.value = [`${TIP_FAIL}。${COOK_KEPT}`, ...rest]
     }
   } finally {
-    cs.cooks.setTipSending(sent.cookId, false)
+    st.cook.setTipSending(sent.cookId, false)
     if (tipInFlight === sent) tipInFlight = null
   }
 }
@@ -707,6 +750,8 @@ const reached = computed(() => `${props.recipe.author.displayName}さんに届�
         </div>
         <p class="muted">コツは公開されます（ほかの人にも見えます）</p>
         <p v-if="tipOk">コツを公開しました</p>
+        <!-- 定番にする（3-3）：成功（good）の画面にだけ。失敗（fail）の画面・記録する前には出さない -->
+        <div class="mine-staple"><MineToggle kind="staple" :toggle="stapleToggle" /></div>
         <RouterLink :to="`/recipes/new?parent=${recipe.id}`" class="btn btn-block btn-arrange"><span aria-hidden="true">🌱</span> 次は変えてみる</RouterLink>
       </template>
       <template v-else>記録しました</template>

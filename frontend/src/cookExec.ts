@@ -4,7 +4,12 @@
 // （frontend/src/cooks-exec-matrix.test.ts）。ここは画面の旗（heldKey・フォームの値）を受け取って返すだけで、画面には触らない。
 // 一言の出し方（reportNotStored）と、開き直させる印（reopen）は、画面の側（CookSection.vue）が、この結果を見てやる。
 import type { CookPlan } from './cookPlan'
-import type { CookReason, CookStore, PendingCookSend } from './cookStore'
+import type { CookReason, PendingCookSend } from './cookStore'
+import type { ScreenStash } from './stash'
+import { op } from './stashOps'
+
+/** 当てはめに要る画面の口（依頼書を出す run と、札の読み・捨て〔メモリの印〕だけ） */
+export type CookRunner = { run: ScreenStash['run']; cook: Pick<ScreenStash['cook'], 'dropKey' | 'keyFor'> }
 
 export type ApplyCookArgs = {
   owner: number
@@ -28,25 +33,25 @@ export type ApplyCookResult = {
 }
 
 /** 記録の計画を、預かりの置き場に当てはめる。順番：札を捨てる → 預かりを外す・送ったにする → heldKey を外す → 預ける */
-export function applyCookPlan(cooks: CookStore, p: CookPlan, a: ApplyCookArgs): ApplyCookResult {
+export function applyCookPlan(st: CookRunner, p: CookPlan, a: ApplyCookArgs): ApplyCookResult {
   let heldKey = a.heldKey
   if (a.eventKey !== null) {
-    if (p.dropKey) cooks.dropKey(a.owner, a.rid, a.eventKey)
-    if (p.dropPending) cooks.dropPendingCook(a.owner, a.rid, a.eventKey, a.now)
-    if (p.markSent) cooks.markPendingSent(a.owner, a.rid, a.eventKey, a.now)
+    if (p.dropKey) st.cook.dropKey(a.owner, a.rid, a.eventKey)
+    if (p.dropPending) st.run(op.cookDropPending(a.owner, a.rid, a.eventKey, a.now))
+    if (p.markSent) st.run(op.cookMarkSent(a.owner, a.rid, a.eventKey, a.now))
     if ((p.dropKey || p.dropPending) && heldKey === a.eventKey) heldKey = null
   }
   let stored = true
   let attempted = false
   if (p.put) {
     // 札：event＝送った札／held＝この画面が預けた札／new・current＝いまの札（dropKey のあとなら新しい札）
-    const key = p.put.key === 'event' ? a.eventKey : p.put.key === 'held' ? heldKey : cooks.keyFor(a.owner, a.rid)
+    const key = p.put.key === 'event' ? a.eventKey : p.put.key === 'held' ? heldKey : st.cook.keyFor(a.owner, a.rid)
     if (key !== null) {
       const entry: PendingCookSend =
         p.put.from === 'form'
           ? { key, result: 'fail', reasons: [...a.reasons], note: a.note, sent: p.put.sent }
           : { key, result: 'good', reasons: [], note: '', sent: p.put.sent }
-      stored = cooks.put(a.owner, a.rid, { cook: entry }, a.now, { exactSent: p.put.exact })
+      stored = st.run(op.cookPut(a.owner, a.rid, { cook: entry }, a.now, { exactSent: p.put.exact }))
       if (p.holdKey) heldKey = key
       attempted = true
     }

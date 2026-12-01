@@ -63,7 +63,10 @@ type diffJSON struct {
 // ---------------------------------------------------------------------------
 
 func (a *App) getRecipeDiff(w http.ResponseWriter, id int64) {
-	d, found, err := a.loadDiff(w, id)
+	var logs heldLogs
+	defer logs.flush(w) // 途中で panic しても、ためた行を出す（ふつうは、すぐ後ろの flush で出し終えている）
+	d, found, err := a.loadDiff(id, &logs)
+	logs.flush(w) // loadDiff を抜けたので、接続は返っている
 	if errors.Is(err, errBrokenSnapshot) {
 		// ERROR の行は loadDiff が（レシピの番号つきで）1 行出した。serverError でもう 1 行出さない（2.5 節：1 回の呼び出しで 1 行）
 		writeError(w, http.StatusInternalServerError, "server_error", textServer, nil)
@@ -87,7 +90,7 @@ var errBrokenSnapshot = errors.New("アレンジの写し（base_snapshot）が�
 // 読む途中で別の要求が子を消したり直したりしても、ちぐはぐな組み合わせにならないように、まとめて読む
 // （接続が 1 本なので、中では tx だけを使う）。
 // 親のない子（元のレシピ・親が自分の壊れた行）・ない番号は found=false（404）
-func (a *App) loadDiff(w http.ResponseWriter, id int64) (diffJSON, bool, error) {
+func (a *App) loadDiff(id int64, logs *heldLogs) (diffJSON, bool, error) {
 	tx, err := a.store.db.Begin()
 	if err != nil {
 		return diffJSON{}, false, err
@@ -106,7 +109,7 @@ func (a *App) loadDiff(w http.ResponseWriter, id int64) (diffJSON, bool, error) 
 	}
 	if row.selfParent() {
 		// 親が自分の壊れた行は、元のレシピとして扱う（親なしと同じ 404）。ERROR を 1 行
-		reqLogger(w).Error("壊れたアレンジの行（親の番号が自分の番号）。元のレシピとして扱う", "recipe_id", id)
+		logs.add("壊れたアレンジの行（親の番号が自分の番号）。元のレシピとして扱う", "recipe_id", id)
 		return diffJSON{}, false, nil
 	}
 	parentID, hasParent := row.effectiveParent()
@@ -116,7 +119,7 @@ func (a *App) loadDiff(w http.ResponseWriter, id int64) (diffJSON, bool, error) 
 	base, ok := parseSnapshot(snap)
 	if !ok {
 		// 親の番号があるのに写しが NULL・読めない。詳細・家系図は 200 のまま、差分だけ 500（2.5 節）
-		reqLogger(w).Error("壊れたアレンジの行（写しが読めない）", "recipe_id", id)
+		logs.add("壊れたアレンジの行（写しが読めない）", "recipe_id", id)
 		return diffJSON{}, false, errBrokenSnapshot
 	}
 	ings, steps, err := readChildren(tx, id)

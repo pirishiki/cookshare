@@ -2,7 +2,7 @@
 // 目的：2 回押し・離れて戻る・別の人・通信切れ・時間切れ・読めない返事・確かな失敗を、画面ごとに手で書き漏らさない
 // （3-1 の画面のレビューで、同じ形の指摘が 5 回以上続いたため）。使い方は standard-scenes-cook.test.ts と standard-scenes-edit.test.ts。
 //
-// 全マスの表（CLAUDE.md の 4 節の 8）：1 つの spec の「場面（SCENES の 6 つ）」の各マスは、次のどちらかにちょうど 1 回入る。
+// 全マスの表（CLAUDE.md の 4 節の 8）：1 つの spec の「場面（SCENES の 7 つ）」の各マスは、次のどちらかにちょうど 1 回入る。
 //   - 場面を自動で作る（spec が必要な手順を渡している）
 //   - notApplicable に「理由つき」で書く（理由が空なら落ちる。黙って除かない）。理由が「後回し」で始まるものは it.todo で出力に残る
 //   spec が手順を渡したのに notApplicable にも書いたとき、または、どちらもないときも落ちる。
@@ -26,6 +26,7 @@ export const SCENES = [
   'timeout', // 時間切れ（30 秒）と、そのあとの遅れ
   'leaveAndBack', // 送っている間に離れて戻る（A→B→A）。戻る前に返事が届く場合も
   'otherUser', // 送っている間に別の人になる（成功・失敗の返事）
+  'switchWindow', // 人が変わった直後の窓：別の人のログイン直後、その人の読み直しの返事が届く前に、前の人のものが見えない
 ] as const
 export type SceneName = (typeof SCENES)[number]
 
@@ -60,12 +61,26 @@ export type StandardSpec<W extends World = World> = {
    * sameUserShows＝対：別の人にならなければ、同じ返事で成功の結果が画面に出ること（expectClean が空振りでないことの確かめ）
    */
   otherUser?: { switchTo(w: W): Promise<void>; expectClean(w: W): void; sameUserShows(w: W): boolean }
+  /**
+   * 人が変わった直後の窓（3-2 ③の見直しで、読み直しの返事が届くまで前の人の行が見えて押せた穴の型）。
+   * open＝前の人の痕跡（その人だけの記録・メモ・押した状態など）が画面に出ている状態で開く。
+   * switchHeld＝別の人に変わり、その人の読み直し（画面の最初の読み込み）を止めたまま返す。返す関数で、止めた返事を届ける。
+   * traces＝前の人の痕跡で、いま画面に見える・押せるものの名前の一覧（なければ空）。
+   * newUserShows＝対：返事が届いたら、新しい人のものが画面に出る（traces が空振りでないことの確かめ）。
+   * open の直後に traces が空だと落ちる（痕跡を見つける道具が壊れていても緑になるのを防ぐ）
+   */
+  switchWindow?: {
+    open(): Promise<W>
+    switchHeld(w: W): Promise<() => Promise<void>>
+    traces(w: W): string[]
+    newUserShows(w: W): boolean
+  }
   /** 当てはまらない場面と、その理由（理由は必須。「後回し」で始めると it.todo で残る） */
   notApplicable?: Partial<Record<SceneName, string>>
 }
 
 const hasHandsFor = (s: StandardSpec<any>, n: SceneName): boolean =>
-  n === 'leaveAndBack' ? !!s.leave : n === 'otherUser' ? !!s.otherUser : true
+  n === 'leaveAndBack' ? !!s.leave : n === 'otherUser' ? !!s.otherUser : n === 'switchWindow' ? !!s.switchWindow : true
 
 const names = new Set<string>()
 
@@ -75,7 +90,7 @@ export function checkCoverage(s: StandardSpec<any>): void {
     const reason = s.notApplicable?.[n]
     const has = hasHandsFor(s, n)
     if (reason !== undefined && reason.trim() === '') throw new Error(`${s.name}：${n} の「当てはまらない」の理由が空`)
-    if (reason !== undefined && has && (n === 'leaveAndBack' || n === 'otherUser'))
+    if (reason !== undefined && has && (n === 'leaveAndBack' || n === 'otherUser' || n === 'switchWindow'))
       throw new Error(`${s.name}：${n} は手順を渡したのに notApplicable にも書いてある`)
     if (reason === undefined && !has) throw new Error(`${s.name}：${n} は手順も理由もない（黙って除かない）`)
   }
@@ -224,6 +239,31 @@ export function describeStandardScenes<W extends World>(s: StandardSpec<W>): voi
         gate.releaseAll()
         await settle(6)
         expect(other.sameUserShows(w)).toBe(true)
+      })
+    }
+
+    if (run('switchWindow') && s.switchWindow) {
+      const sw = s.switchWindow
+      it('対：開いた直後は、前の人の痕跡が画面に見える（痕跡を見つける道具が空振りでないことの確かめ）', async () => {
+        const w = await sw.open()
+        expect(sw.traces(w), '前の人の痕跡が 1 つも見つからない＝traces が壊れている').not.toEqual([])
+      })
+      it('別の人に変わった直後（読み直しの返事の前）に、前の人の痕跡が見えない・押せない', async () => {
+        const w = await sw.open()
+        const release = await sw.switchHeld(w)
+        await settle(6)
+        expect(sw.traces(w), '返事が届く前に、前の人のものが出ている').toEqual([])
+        await release()
+        await settle(6)
+      })
+      it('対：読み直しの返事が届いたら、新しい人のものが画面に出る（上の確かめが「何も出ない画面」で通っただけでないことの確かめ）', async () => {
+        const w = await sw.open()
+        const release = await sw.switchHeld(w)
+        await settle(6)
+        await release()
+        await settle(8)
+        // 返事のあとの traces は見ない（公開のものは、別の人にも見せてよい。窓の確かめは上のテスト）
+        expect(sw.newUserShows(w), '新しい人のものが画面に出ていない').toBe(true)
       })
     }
   })

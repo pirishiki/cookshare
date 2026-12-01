@@ -91,6 +91,177 @@ describe('1: 送っている間に離れ、返事が 200 で中身がちがっ�
   })
 })
 
+describe('1b: 結果が分からない預かりがあるまま押し直し、送っている間に離れて成功した（2026-11-30、4-1 の C-F6b）', () => {
+  it('成功した札の預かりは外す：開き直しても投稿済みの入力が「戻しました」で戻らない（6 日後に新しい札で送り直して 2 件にしない）', async () => {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx) // 1 回目は届かない（預かりに残る）
+    expect(ctx.sessionStorage.holds('卵焼き'), '前提：預かりに残った').toBe(true)
+    const gate = api.hold(isPost)
+    await ctx.press('投稿する')
+    expect(await goTo(ctx, '/')).toBe(KEPT_CONFIRM)
+    gate.release()
+    await settle(8)
+    expect(api.recipes, '前提：保存できた').toHaveLength(1)
+    expect(ctx.has('を投稿しました'), '前提：離れた画面に結果の一言').toBe(true)
+    expect(ctx.sessionStorage.holds('卵焼き'), '成功した札の預かりは外す').toBe(false)
+    await goTo(ctx, '/recipes/new')
+    expect(ctx.has(RESTORED), '投稿済みの入力を戻さない').toBe(false)
+    expect(ctx.field('タイトル').value).toBe('')
+  })
+})
+
+describe('1c: 編集の預かりの後始末（2026-11-30、4-1 の C-F6c。変異で見つけた穴）', () => {
+  it('送っている間に離れて 403（編集できない）：このレシピの預かりは空にする（開き直しても、編集できない入力を戻さない）', async () => {
+    const { api, ctx } = await openEdit()
+    await editAndFail(api, ctx) // 1 回目は届かない（預かりに残る）
+    expect(ctx.sessionStorage.holds(EDITED), '前提：預かりに残った').toBe(true)
+    const gate = api.hold(isPut)
+    await ctx.press('保存する')
+    expect(await goTo(ctx, '/')).toBe(KEPT_CONFIRM)
+    gate.respond(403, { code: 'forbidden', detail: 'このレシピは編集できません' })
+    await settle(8)
+    expect(ctx.sessionStorage.holds(EDITED), '編集できないと確かな預かりは空にする').toBe(false)
+  })
+  it('札切れでログイン画面へ預けた直しかけ（①）は、戻したら空にする：あとで開き直しても、古い直しかけが戻らない', async () => {
+    const { api, ctx, r, me } = await openEdit()
+    setValue(ctx.field('タイトル'), EDITED)
+    await settle(1)
+    api.expireAccessTokens()
+    api.expireRefreshTokens()
+    await ctx.press('保存する')
+    await settle(6)
+    expect(ctx.pathname(), '前提：ログイン画面へ').toBe('/login')
+    await ctx.logIn(me)
+    await settle(6)
+    expect(ctx.field('タイトル').value, '前提：① を戻した').toBe(EDITED)
+    await goTo(ctx, '/')
+    await goTo(ctx, `/recipes/${r.id}/edit`)
+    expect(ctx.field('タイトル').value, '戻した ① は空にしてある（読んだ内容で開く）').toBe('肉じゃが')
+  })
+})
+
+describe('1f: 送っている間に離れ、新しく開いた投稿画面が同じ札の預かりを戻したあと、前の送信が成功した（2026-12-01、C-F6 のレビューの S3・ユーザー決定 A）', () => {
+  async function scene() {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    await postAndCut(api, ctx) // 1 回目は届かない（送ったことのある預かりに残る）
+    const gate = api.hold(isPost)
+    await ctx.press('投稿する')
+    expect(await goTo(ctx, '/')).toBe(KEPT_CONFIRM)
+    await goTo(ctx, '/recipes/new')
+    expect(ctx.has(RESTORED), '前提：新しい画面が同じ札の預かりを戻した').toBe(true)
+    gate.release() // 前の画面の送信が成功：その札の預かりを外す（新しい画面は入力を変えていない）
+    await settle(8)
+    expect(api.recipes, '前提：保存できた').toHaveLength(1)
+    expect(ctx.sessionStorage.holds('卵焼き'), '前提：成功した札の預かりは外した').toBe(false)
+    return { api, ctx }
+  }
+  it('新しい画面を隠しても、投稿済みの入力を預かりに書き戻さない（開き直して「戻しました」で出さない）', async () => {
+    const { ctx } = await scene()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle(2)
+    Reflect.deleteProperty(document, 'visibilityState')
+    expect(ctx.sessionStorage.holds('卵焼き'), '投稿済みの入力を書き戻さない').toBe(false)
+  })
+  it('新しい画面で入力を直したら、送ったことのある預かりとして書く（同じ札で送ると、保存済みと中身がちがう＝編集に引き継ぐ道になる）', async () => {
+    const { ctx } = await scene()
+    setValue(ctx.field('タイトル'), '卵焼き（あとで直した）')
+    await settle(2)
+    const list = JSON.parse(ctx.sessionStorage.getItem('cookshare.pendingPost') ?? '[]')
+    const p = list.find((e: any) => e?.form?.title === '卵焼き（あとで直した）')
+    expect(p, '直した入力は預かる（黙って消さない）').toBeTruthy()
+    expect(p.sent, '送ったことのある札として（送っていない書きかけにしない）').not.toBe(false)
+  })
+  it('新しい画面が戻したのが送っていない書きかけ（隠れて預けたもの）でも、札を使い終えたあとに直した入力は、送ったことのある札として書く', async () => {
+    const { api, ctx } = await openNew()
+    await ctx.fill(BASIC)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await settle(2)
+    Reflect.deleteProperty(document, 'visibilityState')
+    const gate = api.hold(isPost)
+    await ctx.press('投稿する')
+    expect(await goTo(ctx, '/')).toBe(KEPT_CONFIRM)
+    await goTo(ctx, '/recipes/new')
+    expect(ctx.has(RESTORED), '前提：送っていない書きかけを戻した').toBe(true)
+    gate.release()
+    await settle(8)
+    expect(api.recipes, '前提：保存できた').toHaveLength(1)
+    setValue(ctx.field('タイトル'), '卵焼き（あとで直した）')
+    await settle(2)
+    const list = JSON.parse(ctx.sessionStorage.getItem('cookshare.pendingPost') ?? '[]')
+    const p = list.find((e: any) => e?.form?.title === '卵焼き（あとで直した）')
+    expect(p, '直した入力は預かる').toBeTruthy()
+    expect(p.sent, 'その札はサーバーに届いているので、送ったことのある札として（期限を当てる）').not.toBe(false)
+  })
+})
+
+describe('1e: 編集の ① の後始末（2026-12-01、C-F6 のレビューの推奨 R2。planEditLoginStayed・planEditRepost）', () => {
+  it('札切れでログイン画面へ移ろうとして移れなかった：このとき預けた ① を外す（入力は画面に残っている）', async () => {
+    const { api, ctx } = await openEdit()
+    setValue(ctx.field('タイトル'), EDITED)
+    await settle(1)
+    api.expireAccessTokens()
+    api.expireRefreshTokens()
+    ctx.router.beforeEach((to: { path: string }) => to.path !== '/login') // ログイン画面へ移れない
+    await ctx.press('保存する')
+    await settle(6)
+    expect(ctx.pathname(), '前提：移れなかった').not.toBe('/login')
+    expect(ctx.field('タイトル').value, '前提：入力は画面にある').toBe(EDITED)
+    expect(ctx.sessionStorage.getItem('cookshare.draft'), '預けた ① は外す').toBeNull()
+  })
+  it('「新しいレシピとして投稿し直す」で、投稿画面へ移れなかった：預けた ① を捨てる（入力は画面にある）', async () => {
+    const { api, ctx, r } = await openEdit()
+    setValue(ctx.field('タイトル'), EDITED)
+    await settle(1)
+    api.removeBehindTheScenes(r.id)
+    await ctx.press('保存する')
+    await settle(6)
+    expect(ctx.find(REPOST), '前提：投稿し直すが出ている').not.toBeNull()
+    ctx.router.beforeEach((to: { path: string }) => to.path !== '/recipes/new') // 投稿画面へ移れない
+    await ctx.press(REPOST)
+    await settle(6)
+    expect(ctx.field('タイトル').value, '前提：入力は画面にある').toBe(EDITED)
+    expect(ctx.sessionStorage.getItem('cookshare.draft'), '預けた ① は捨てる').toBeNull()
+  })
+  it('「新しいレシピとして投稿し直す」の移動が、別の画面へ変わった：預けた ① を捨てる（あとの投稿画面に急に出さない）', async () => {
+    const { api, ctx, r } = await openEdit()
+    setValue(ctx.field('タイトル'), EDITED)
+    await settle(1)
+    api.removeBehindTheScenes(r.id)
+    await ctx.press('保存する')
+    await settle(6)
+    ctx.router.beforeEach((to: { path: string }) => (to.path === '/recipes/new' ? '/' : true)) // 投稿画面への移動が一覧に変わる
+    await ctx.press(REPOST)
+    await settle(6)
+    // 一覧へ移るので、離れる確認が出る（利用者が「移る」を選んだのと同じにする）
+    if (ctx.has(LOSE_CONFIRM) || ctx.has(KEPT_CONFIRM)) await ctx.press('移る')
+    await settle(6)
+    expect(ctx.pathname(), '前提：一覧へ移った').toBe('/')
+    expect(ctx.sessionStorage.getItem('cookshare.draft'), '預けた ① は捨てる').toBeNull()
+  })
+})
+
+describe('1d: 開いたら削除されていた：① が読めず、② が自分の読める預かり（2026-12-01、C-F6 のレビューの推奨 R3）', () => {
+  it('② の入力で「このレシピは削除されました」の状態にする（② は空にするので、戻さないと入力が黙って消える）。① の一言も出す', async () => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const r = api.seedRecipe({ author: me, title: '肉じゃが' })
+    const store = new MemoryStorage()
+    // 別の人の ① は、ログインしたときに捨てられる（afterLogin）ので、ここで起きるのは「同じ人の ① が読めない」
+    store.setItem('cookshare.draft', JSON.stringify({ userId: me.id, kind: 'edit', recipeId: r.id, version: 1, form: { title: '形の壊れた直しかけ' } }))
+    store.setItem('cookshare.pendingEdit', JSON.stringify({ [r.id]: { userId: me.id, recipeId: r.id, version: 1, savedAt: Date.parse('2026-11-09T09:00:00Z'), form: { title: EDITED, description: '', ingredients: [{ name: 'じゃがいも', amount: '3 個' }], steps: ['切る'], minutes: '', servings: '' } } }))
+    api.removeBehindTheScenes(r.id)
+    const ctx = await mountAt(`/recipes/${r.id}/edit`, { api, user: me, sessionStorage: store })
+    await settle(8)
+    expect(ctx.has('前に書いていた内容を読み取れなかったので、戻せませんでした'), '① の一言').toBe(true)
+    expect(ctx.has('このレシピは削除されました')).toBe(true)
+    expect(ctx.field('タイトル').value, '② の入力を戻す').toBe(EDITED)
+  })
+})
+
 // ------------------------------------------------------------------ 2
 describe('2: 送っている間に離れた古い画面の失敗が、新しく開いた画面で直した預かりを上書きしない', () => {
   it('2: 編集。古い画面の失敗のあとも、新しい画面で直した入力が預かりに残る', async () => {

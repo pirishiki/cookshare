@@ -38,7 +38,7 @@ describe('SC1：😋 を押して記録する', () => {
     expect(api.cooks.filter((c) => c.userId === me.id)).toHaveLength(1)
   })
 
-  it('成功の画面に、コツ欄（任意・「公開されます」）と「🌱 次は変えてみる」（アレンジの画面へ）。写真・定番・リベンジの誘導はない', async () => {
+  it('成功の画面に、コツ欄（任意・「公開されます」）と「🌱 次は変えてみる」（アレンジの画面へ）と「⭐ 定番にする」（3-3）。写真・リベンジの誘導はない', async () => {
     const { api, me, r1 } = world()
     const ctx = await mountAt(urlOf(r1), { api, user: me })
     await ctx.press(CK.GOOD)
@@ -46,7 +46,7 @@ describe('SC1：😋 を押して記録する', () => {
     expect(panelText(ctx)).toContain(CK.TIP_PUBLIC)
     expect(ctx.hrefOf(ctx.get(CK.NEXT))).toBe(`/recipes/new?parent=${r1.id}`)
     expect(ctx.has('写真を足す'), '写真は 3-5 まで出さない').toBe(false)
-    expect(ctx.has('定番にする'), '定番は 3-3 まで出さない').toBe(false)
+    expect(ctx.has('定番にする'), '「⭐ 定番にする」は成功の画面に出る（3-3 の ②-1。設計書 2.2 節。中身は mine-toggle.test.ts が確かめる）').toBe(true)
     expect(ctx.has('リベンジ')).toBe(false)
   })
 

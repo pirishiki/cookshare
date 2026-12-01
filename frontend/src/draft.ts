@@ -37,6 +37,14 @@ export type ArrangeFields = {
   parentVersion?: unknown
   parentCopy?: unknown
   parentTitle?: unknown
+  /** リベンジ版の投稿（3-3 ②-2）：失敗の記録の番号。親の欄と同じ組で預かり・戻し・外す（読む画面が正の整数かを確かめる） */
+  revengeOf?: unknown
+  /**
+   * 利用者が自分で外したリベンジ版の記録の番号（「アレンジ版として投稿する」「新しいレシピとして投稿する」を押して revengeOf を外した）。
+   * ログイン画面へ移って URL の ?revenge= が残ったまま戻っても、自分で外したのに「リベンジ版としては開いていません」（G4）を出さないための印
+   * （番号つき：別の記録〔?revenge=8〕で開いたときは、使われなかったことを伝える）。読む画面が正の整数かを確かめる
+   */
+  revengeDropped?: unknown
 }
 
 export const DRAFT_KEY = 'cookshare.draft'
@@ -69,8 +77,9 @@ export const DRAFT_UNREADABLE = '前に書いていた内容を読み取れな�
  * sessionStorage に書けなかったとき（容量いっぱいなど）は、この画面のメモリに預ける。
  * ログイン画面へ移ってログインし直すのは同じ画面の中なので、再読み込みしない限りこれで戻せる
  * （書けなかったからといって、書いていた入力を黙って捨てない）
+ * コメントの書きかけの置き場（commentStore.ts）も、これを使う（3-4）
  */
-function createSlot(storage: Storage, slot: string) {
+export function createSlot(storage: Storage, slot: string) {
   let memory: string | null = null
   // 中身が壊れていて捨てたことがある（JSON として読めない）。画面が「読み取れなかった」の一言を出すまで覚えておく
   let broken = false
@@ -172,7 +181,11 @@ export type DraftStore = ReturnType<typeof createDraftStore>
 // ---------------------------------------------------------------- 結果が分からない失敗のあとの預かり（U1〜U16）
 
 /** 投稿の預かりの 1 件（番号札ごと） */
-export type PendingPost = { userId: number; idempotencyKey: string; savedAt: number; form: unknown } & ArrangeFields
+/**
+ * sent：false は、タブが隠れた・閉じるときに預けた、まだその札で送っていない書きかけ（期限の判定をしない）。
+ * ないときは送ったもの（前の版の画面が書いた預かり＝安全側）。screen-design.md の 2.4 節「タブが隠れたとき・閉じるときの書きかけの預かり」
+ */
+export type PendingPost = { userId: number; idempotencyKey: string; savedAt: number; form: unknown; sent?: false } & ArrangeFields
 /** 投稿の預かりの上限（U14）。超えたら最も古いものを捨て、一言を出す */
 export const PENDING_POST_LIMIT = 5
 export const PENDING_DROPPED = '古い書きかけを 1 件、保存できませんでした'
@@ -191,6 +204,12 @@ export function createPendingPostStore(storage: Storage, slot: string = PENDING_
   const box = createSlot(storage, slot)
   // この画面で、読めない 1 件を見つけて捨てたか（全体が壊れていたときの印とは別に数える）
   let droppedUnreadable = false
+  /**
+   * 使い終えた番号札（2xx が届いた）→ 送った中身の指紋。この画面のメモリだけ（預かりではない）。
+   * 送っている間に離れ、新しく開いた投稿画面が同じ札の預かりを戻していたとき、その画面が投稿済みの入力を
+   * 「送っていない書きかけ」として書き戻さないために使う（2026-12-01、C-F6 のレビューの S3・ユーザー決定 A）
+   */
+  const used = new Map<string, string>()
 
   /** 一覧を読む。全体が壊れていたら捨てて空にし、印をつける。1 件ずつの形は、ここでは確かめない（並びと数を保つため） */
   function readAll(): unknown[] {
@@ -306,6 +325,12 @@ export function createPendingPostStore(storage: Storage, slot: string = PENDING_
       droppedUnreadable = false
       return b
     },
+    /** その札で 2xx が届いた（送った中身の指紋を覚える。メモリだけ） */
+    markUsed(key: string, fingerprint: string) {
+      used.set(key, fingerprint)
+    },
+    /** その札を使い終えていれば、送った中身の指紋。まだなら null */
+    usedAs: (key: string): string | null => used.get(key) ?? null,
   }
 }
 export type PendingPostStore = ReturnType<typeof createPendingPostStore>

@@ -146,6 +146,25 @@ describe('F3（SC21）：結果が分からない失敗のあと、開き直し�
     await ctx.press(CK.RECORD)
     expect(keysOf(api)[3], '7 日後は新しい札').not.toBe(keysOf(api)[0])
   })
+
+  it('期限切れ（再読み込みせず、別のレシピへ移って 7 日後に戻る＝A→B→A）：メモリに残った札も使わず新しい札（2026-11-30、4-1 の C-F6a）', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-20T00:00:00Z'))
+    const { api, me, r1, r2 } = world()
+    const ctx = await mountAt(urlOf(r1), { api, user: me })
+    await fill(ctx, ['heat'], MEMO)
+    api.networkDown(isCookPost)
+    await ctx.press(CK.RECORD)
+    await ctx.router.push(urlOf(r2))
+    await settle(6)
+    vi.setSystemTime(new Date('2026-11-27T00:00:01Z'))
+    await ctx.router.push(urlOf(r1)) // 再読み込みしない：アプリのメモリに、前に送った札が残っている
+    await settle(6)
+    expect(ctx.has(COOK_PENDING_EXPIRED), '前提：期限切れの一言').toBe(true)
+    expect(memoField(ctx).value, '書いたものは戻す').toBe(MEMO)
+    await ctx.press(CK.RECORD)
+    expect(keysOf(api)[1], 'メモリに残った古い札で送らない').not.toBe(keysOf(api)[0])
+  })
 })
 
 describe('F2（SC22）：同じ札の送り直しで、記録されていた中身がちがう', () => {
