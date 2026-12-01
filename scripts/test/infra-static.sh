@@ -464,7 +464,13 @@ else
   present "U13 見張りの timer（cookshare-health.timer）を書き出している" "cat > /etc/systemd/system/cookshare-health\\.timer <<'UNIT'" "$ud_file"
   # U15 戻しの印（.restore-done）は、root で動く戻しの unit が作る root の持ち物。文書の直し方で `sudo -u cookshare` を付けて書くと
   # Permission denied で通らない（2026-12-01、C-F6 の再レビュー 3 回目の必須：写真の掃除の直し方に書いていた）
-  absent "U15 文書の命令で、root の戻しの印に sudo -u cookshare で書かない" 'sudo -u cookshare [^`]*\.restore-done' "$ROOT"/docs/*.md
+  # 2026-12-01、再レビュー 4 回目の小さい S-4：前は docs の直下の .md と `sudo -u cookshare` の形だけを見ていた。
+  # 見る所を docs の下全部・README・本番の script・設計図の雛形に、形を sudo -u・--user・-u=・runuser -u に広げ、「ある」の対（正しい直し方の sudo touch）も見る
+  u15_files=()
+  while IFS= read -r f; do u15_files+=("$f"); done < <(find "$ROOT/docs" -name '*.md' -type f; printf '%s\n' "$ROOT/README.md"; find "$ROOT/scripts" -maxdepth 1 -name '*.sh' -type f; find "$ROOT/infra" -name '*.tftpl' -type f)
+  absent "U15 文書・script の命令で、root の戻しの印に cookshare の人で書かない（sudo -u・--user・runuser -u）" \
+    '(sudo[^`]*(-u|--user)[ =]*cookshare|runuser[^`]*-u[ =]*cookshare)[^`]*\.restore-done' "${u15_files[@]}"
+  present "U15 対：写真の掃除の直し方は、root の印を sudo touch で作り直す（docs/photo-design.md）" 'sudo touch /var/lib/cookshare/\.restore-done' "$ROOT"/docs/photo-design.md
   # U14 外へ出る命令（aws・dnf・curl・CloudWatch エージェントの起動）には、どれも時間切れを付ける（詰まると、起動の準備が終わらず、
   # 知らせの行も出ない。D3。2026-12-01、4-1 のインフラの小さい S7：エージェントの起動だけ時間切れがなかった）。
   # 許す形：timeout -k <秒> <秒> で包む・curl は --max-time <秒>。コメントの行は見ない

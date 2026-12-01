@@ -140,6 +140,85 @@ func strLit(e ast.Expr) (string, bool) {
 	return s, err == nil
 }
 
+// tooManySources は、関数 root から呼ぶ・名前で渡す本体の関数を全部たどり（同じ名前の関数・メソッドは全部たどる＝多めに拾う側）、
+// 429 を返しうる所（writeLimit の名前・http.StatusTooManyRequests・整数 429）を「関数名：何」で返す。
+// 2026-12-01、C-F6 の再レビュー 4 回目の推奨 7：前は writeLimit の第 2 引数（ログ用の道の名前）だけを見ていて、
+// 直接 429 を書く形・別名の writeLimit・ちがう道の名前で書く形を拾えなかった。ここは道の関数そのもの（updateRecipe）から呼ぶ先を全部たどる
+func tooManySources(t *testing.T, root string) []string {
+	t.Helper()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	funcs := map[string][]*ast.FuncDecl{}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		af, err := parser.ParseFile(fset, f, nil, 0)
+		if err != nil {
+			t.Fatalf("%s を読めない：%v", f, err)
+		}
+		for _, d := range af.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
+				funcs[fd.Name.Name] = append(funcs[fd.Name.Name], fd)
+			}
+		}
+	}
+	if len(funcs[root]) == 0 {
+		t.Fatalf("道の関数 %s が見つからない（名前を変えたら、ここも直す）", root)
+	}
+	seen := map[string]bool{}
+	var out []string
+	var visit func(name string)
+	visit = func(name string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		for _, fd := range funcs[name] {
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.Ident:
+					if x.Name == "writeLimit" {
+						out = append(out, name+"：writeLimit")
+					}
+					if _, ok := funcs[x.Name]; ok {
+						visit(x.Name)
+					}
+				case *ast.SelectorExpr:
+					if x.Sel.Name == "StatusTooManyRequests" {
+						out = append(out, name+"：http.StatusTooManyRequests")
+					}
+					if _, ok := funcs[x.Sel.Name]; ok {
+						visit(x.Sel.Name)
+					}
+				case *ast.BasicLit:
+					if x.Kind == token.INT && x.Value == "429" {
+						out = append(out, name+"：429")
+					}
+				}
+				return true
+			})
+		}
+	}
+	visit(root)
+	sort.Strings(out)
+	return out
+}
+
+// TestLimitRoutes_EditHandlerReaches429Never は、レシピの編集の道の関数（handler.go の PUT /api/recipes/{id} → updateRecipe）から
+// たどれる所に、429 を返しうる所が 1 つもないことを確かめる。「ある」の対：投稿の道の関数（createRecipe）からは、たどれる
+func TestLimitRoutes_EditHandlerReaches429Never(t *testing.T) {
+	if got := tooManySources(t, "createRecipe"); len(got) == 0 {
+		t.Fatalf("対：投稿の道（createRecipe）から 429 を返しうる所が見つからない（たどり方が壊れている）")
+	}
+	if got := tooManySources(t, "updateRecipe"); len(got) > 0 {
+		t.Fatalf("レシピの編集（updateRecipe）から 429 を返しうる所にたどれる。画面の表 2（left-hidden-matrix.test.ts）の編集の返事の軸に 429 を足すこと：%v", got)
+	}
+}
+
 func TestLimitRoutes_EditNeverReturns429(t *testing.T) {
 	routes, unreadable := limitRoutesInSource(t)
 	if len(unreadable) > 0 {

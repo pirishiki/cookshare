@@ -406,8 +406,8 @@ export type Gate = {
   /** 止めていた先頭の要求を、ふつうに処理して返事を返す */
   release(): void
   releaseAll(): void
-  /** 止めていた先頭の要求に、決めた返事を返す（サーバーの状態は変えない） */
-  respond(status: number, body?: unknown): void
+  /** 止めていた先頭の要求に、決めた返事を返す（サーバーの状態は変えない）。headers は足すヘッダー（429 の Retry-After など） */
+  respond(status: number, body?: unknown, headers?: Record<string, string>): void
   /** 止めていた先頭の要求に、本文を文字のまま返す（JSON でない・code のない JSON の 4xx などの「読めない返事」を作る） */
   respondRaw(status: number, text: string, contentType?: string): void
   /** 止めていた先頭の要求を、ふつうに処理し、返事の JSON を fn で差しかえて返す（待たせた返事の中身を、届ける前に差しかえる）。fn が undefined を返せば、そのまま */
@@ -1600,7 +1600,11 @@ export function createFakeApi(options: { onHeldAbort?: (message: string) => void
       releaseAll: () => {
         while (pending.length) pending.shift()!.run()
       },
-      respond: (status, body) => pending.shift()?.respond(json(status, body)),
+      respond: (status, body, headers) => {
+        const r = json(status, body)
+        for (const [k, v] of Object.entries(headers ?? {})) r.headers.set(k, v)
+        pending.shift()?.respond(r)
+      },
       respondRaw: (status, text, contentType) =>
         pending.shift()?.respond(new Response(text, { status, headers: { 'Content-Type': contentType ?? 'application/json; charset=utf-8' } })),
       releaseMapped: (fn) => pending.shift()?.runMapped(fn),

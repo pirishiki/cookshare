@@ -38,11 +38,20 @@ async function hide() {
 describe('編集：1 → 2 → 1 と戻って直した入力は、1 で送った保存の古い成功で消えない', () => {
   // 返事の軸（2026-12-01、C-F6 の再レビュー 3 回目の推奨 6：前は成功だけだった）：成功は外す道、確かな失敗（400・409）は送る前に戻す・
   // 送っていない書きかけとして残す道、403 は空にする道、結果が分からない（通信切れ・500）は書かない道。どれも戻って直した入力を消さない
-  type G = { release: () => void; respond: (s: number, b?: unknown) => void; fail: () => void }
+  // 409 は本物の形（いまの詳細 recipe つき。backend/recipes.go の conflictBody）で、送った中身と同じ（前の送信で保存されていた＝成功と同じ）と
+  // ちがう（食いちがい）の 2 つ（2026-12-01、C-F6 の再レビュー 4 回目の推奨 4）
+  type G = { release: () => void; respond: (s: number, b?: unknown) => void; fail: () => void; requests: { body: unknown }[] }
+  type Api = ReturnType<typeof createFakeApi>
+  const conflict = (g: G, api: Api, id: number, same: boolean) => {
+    const now = api.detailOf(id) as Record<string, unknown>
+    const recipe = same ? { ...now, ...(g.requests[0]?.body as object), id, version: Number(now.version) + 1 } : { ...now, title: '先に保存された別の中身', version: Number(now.version) + 1 }
+    g.respond(409, { code: 'conflict', detail: 'ほかの画面で先に変更されました。開き直してください', recipe })
+  }
   it.each([
     ['成功（200）', (g: G) => g.release()],
     ['確かな失敗（400）', (g: G) => g.respond(400, { code: 'validation', detail: '入力にまちがいがあります', fields: { title: '長すぎます' } })],
-    ['先に別の内容が保存された（409）', (g: G) => g.respond(409, { code: 'conflict', detail: '先に別の内容が保存されました' })],
+    ['409・送った中身と同じ（前の送信で保存されていた）', (g: G, api: Api, id: number) => conflict(g, api, id, true)],
+    ['409・ちがう中身（食いちがい）', (g: G, api: Api, id: number) => conflict(g, api, id, false)],
     ['編集できない（403）', (g: G) => g.respond(403, { code: 'forbidden', detail: 'このレシピは編集できません' })],
     ['通信切れ', (g: G) => g.fail()],
     ['サーバーの失敗（500）', (g: G) => g.respond(500, { code: 'internal', detail: 'サーバーで問題が起きました' })],
@@ -70,15 +79,62 @@ describe('編集：1 → 2 → 1 と戻って直した入力は、1 で送った
     setValue(ctx.field('タイトル'), '戻って直した中身')
     await settle(3)
     expect(ctx.sessionStorage.holds('戻って直した中身'), '前提：戻った画面の直しが預かりに入った').toBe(true)
-    finish(gate)
+    finish(gate, api, r1.id)
     await settle(8)
     expect(ctx.sessionStorage.holds('戻って直した中身'), '古い成功が、戻って直した預かりを外さない').toBe(true)
     expect(ctx.field('タイトル').value).toBe('戻って直した中身')
   })
 })
 
+// 2026-12-01、C-F6 の再レビュー 4 回目の小さい S-6：投稿（アレンジ）の A → B → A の通し。前は編集だけで、投稿は「作り直す」ことしか見ていなかった
+describe('投稿：アレンジ A → B → A と戻って直した入力は、A で送った投稿の古い返事で消えない', () => {
+  const isPost = (r: { method: string; path: string }) => r.method === 'POST' && r.path === '/api/recipes'
+  type G = { release: () => void; respond: (s: number, b?: unknown, h?: Record<string, string>) => void; fail: () => void }
+  it.each([
+    ['成功（201）', (g: G) => g.release()],
+    ['確かな失敗（400）', (g: G) => g.respond(400, { code: 'validation', detail: '入力にまちがいがあります', fields: { title: '長すぎます' } })],
+    [
+      '番号札の食いちがい（409）',
+      (g: G) => g.respond(409, { code: 'conflict', detail: 'この番号札は、別のレシピの操作ですでに使われています。もう一度、やり直してください', fields: { idempotencyKey: '番号札が別のレシピで使われています' } }),
+    ],
+    ['上限（429）', (g: G) => g.respond(429, { code: 'post_rate', detail: '短い間に、たくさん投稿されました。しばらくしてから、もう一度投稿してください' }, { 'Retry-After': '120' })],
+    ['通信切れ', (g: G) => g.fail()],
+    ['サーバーの失敗（500）', (g: G) => g.respond(500, { code: 'internal', detail: 'サーバーで問題が起きました' })],
+  ] as const)('%s', async (_n, finish) => {
+    const api = createFakeApi()
+    const me = api.seedUser()
+    const other = api.seedUser()
+    const a = api.seedRecipe({ author: other, title: '肉じゃが' })
+    const b = api.seedRecipe({ author: other, title: 'カレー' })
+    const ctx = await mountAt(`/recipes/new?parent=${a.id}`, { api, user: me })
+    await settle(8)
+    setValue(ctx.field('タイトル'), '送った中身')
+    await settle(2)
+    const gate = api.hold(isPost)
+    await ctx.press('投稿する')
+    await settle(2)
+    await hide() // 送っている間に隠れる：送った中身を預かりに書く
+    for (const id of [b.id, a.id]) {
+      const nav = ctx.router.push(`/recipes/new?parent=${id}`)
+      await settle()
+      if (ctx.has('移りますか？')) await ctx.press('移る')
+      await nav
+      await settle(8)
+    }
+    expect(ctx.router.currentRoute.value.fullPath).toBe(`/recipes/new?parent=${a.id}`)
+    expect(ctx.field('タイトル').value, '前提：戻った画面に、送った中身の預かりが戻った').toBe('送った中身')
+    setValue(ctx.field('タイトル'), '戻って直した中身')
+    await settle(3)
+    expect(ctx.sessionStorage.holds('戻って直した中身'), '前提：戻った画面の直しが預かりに入った').toBe(true)
+    finish(gate)
+    await settle(8)
+    expect(ctx.sessionStorage.holds('戻って直した中身'), '古い返事が、戻って直した預かりを外さない・書きかえない').toBe(true)
+    expect(ctx.field('タイトル').value).toBe('戻って直した中身')
+  })
+})
+
 // 預かりの書き手を持つ部品（NewView・CookSection・EditView）は、それぞれ「何の預かりか」が変わったら作り直す。
-// 書き手を持つ部品の一覧は screen-stash-branches-static.test.ts の「書き手を使うファイル」と同じ（afterLogin.ts は部品でない）
+// 書き手を持つ部品の一覧は screen-stash-branches-static.test.ts の「依頼書を出すファイル」と同じ（afterLogin.ts は部品でない）
 describe('預かりの書き手を持つ部品：何の預かりかが変わったら作り直す', () => {
   it.each([
     // 投稿：?parent・?revenge が変わる（NewEntry.vue の viewKey）。field で探す欄は、どの形の投稿画面にもある「タイトル」

@@ -120,8 +120,9 @@ describe('送っている間に隠れて離れたあと、確かに断られた'
 // ---------------------------------------------------------------- 表 2：離れたあと、新しく開いた画面が同じ預かりを直した（2026-12-01、C-F6 の再レビュー 1 回目の必須）
 // 決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」。状態を持つ：はい。
 // 軸：画面（投稿・編集）× 送る前の預かり（なし・送っていない・送った）× 古い画面への返事（投稿 13：201・200 の中身ちがい・400・404・札切れ・通信切れ・
-// 409・500・502・時間切れ・読めない 2xx・code のない 4xx・429／編集 12：200・400・404・札切れ・403・通信切れ・409・500・502・時間切れ・読めない 2xx・
-// code のない 4xx）× 新しい画面（開かない・開いて直した）。投稿 3 × 13 × 2 ＝ 78、編集 3 × 12 × 2 ＝ 72、合わせて 150 マス。除く行はない
+// 409（番号札の食いちがい）・500・502・時間切れ・読めない 2xx・code のない 4xx・429／編集 13：200・400・404・札切れ・403・通信切れ・
+// 409（送った中身と同じ）・409（ちがう）・500・502・時間切れ・読めない 2xx・code のない 4xx）× 新しい画面（開かない・開いて直した）。
+// 投稿 3 × 13 × 2 ＝ 78、編集 3 × 13 × 2 ＝ 78、合わせて 156 マス。除く行はない
 // （編集の 429 は、道が返さないので軸に入れない。理由と確かめは下の REPLIES の注）。
 // 出来事の並びは 1 つ（送る → 隠れる → 離れる →〔新しい画面が開いて直す〕→ 古い画面への返事 → 開き直す）。
 // 期待：新しい画面が直したら、古い画面の後始末（送る前に戻す・外す・送っていない書きかけとして残す・成功で外す・403 で空にする）は、その直しを書きかえも外しもしない
@@ -130,12 +131,17 @@ describe('送っている間に隠れて離れたあと、確かに断られた'
 const NEWEST = '新しく開いた画面で直した書きかけ'
 // 2026-12-01、C-F6 の再レビュー 3 回目の推奨 4（型「軸の取りこぼし」）：返事の軸に、409・429・5xx（500・502）・時間切れ（30 秒）・
 // 読めない 2xx・code のない 4xx（HTML の 400）を足した。429 は投稿だけ（返らない：PUT /api/recipes/{id} は上限の確かめ writeLimit を通らない
-// ＝上限の 429 を返す writeLimit の道に、編集の道はない。確かめ：backend/limit_routes_static_test.go の TestLimitRoutes_EditNeverReturns429。
+// ＝編集の道の関数 updateRecipe から、429 を返しうる所〔writeLimit・StatusTooManyRequests・429〕にたどれない。確かめ：
+// backend/limit_routes_static_test.go の TestLimitRoutes_EditHandlerReaches429Never（と、道の名前の TestLimitRoutes_EditNeverReturns429）。
 // 画面のテストは Go のソースを字で読まない決まり（source-readers.test.ts）なので、確かめは Go の側に置く）
-type Reply2 = '2xx' | '200differs' | '400' | '404' | 'expired' | '403' | 'network' | '409' | '429' | '500' | '502' | 'timeout' | 'unreadable2xx' | 'nocode4xx'
-const MORE_REPLIES: Reply2[] = ['409', '500', '502', 'timeout', 'unreadable2xx', 'nocode4xx']
-const POST_REPLIES: Reply2[] = ['2xx', '200differs', '400', '404', 'expired', 'network', ...MORE_REPLIES, '429']
-const EDIT_REPLIES: Reply2[] = ['2xx', '400', '404', 'expired', '403', 'network', ...MORE_REPLIES]
+// 2026-12-01、C-F6 の再レビュー 4 回目の推奨 4（R-4）：409 は本物の形にした。投稿の 409 は番号札の食いちがい（fields.idempotencyKey つき。
+// backend/handler.go）。編集の 409 は「いまの詳細」（recipe）つきで、送った中身と同じ（409same＝前の送信で保存されていた＝成功と同じ）と
+// ちがう（409diff＝食いちがい）の 2 つ（backend/recipes.go の conflictBody。画面は EditView.vue の theirs409 で分ける）。
+// 429 は本物の code（post_rate）と Retry-After（小さい S-3）
+type Reply2 = '2xx' | '200differs' | '400' | '404' | 'expired' | '403' | 'network' | '409key' | '409same' | '409diff' | '429' | '500' | '502' | 'timeout' | 'unreadable2xx' | 'nocode4xx'
+const MORE_REPLIES: Reply2[] = ['500', '502', 'timeout', 'unreadable2xx', 'nocode4xx']
+const POST_REPLIES: Reply2[] = ['2xx', '200differs', '400', '404', 'expired', 'network', '409key', ...MORE_REPLIES, '429']
+const EDIT_REPLIES: Reply2[] = ['2xx', '400', '404', 'expired', '403', 'network', '409same', '409diff', ...MORE_REPLIES]
 type After = 'none' | 'newEdited'
 const cells2 = (['post', 'edit'] as const).flatMap((screen) =>
   (['none', 'unsent', 'sent'] as const).flatMap((before) =>
@@ -153,10 +159,33 @@ function slotTitles(w: World): string[] {
 }
 /** 新しい画面が開かないときに、古い画面の返事のあと、枠に B が残るか（表 1・U13・U14 のとおり） */
 function keepsB(screen: Screen, reply: Reply2): boolean {
-  if (reply === '2xx') return false // 成功：外す
-  if (screen === 'edit' && reply === '403') return false // 編集できない：空にする（U13）
-  if (screen === 'post' && reply === '200differs') return false // 編集の預かりに引き継いで、投稿の枠からは外す（U3）
-  return true
+  return stateAfter(screen, 'none', reply) !== 'removed'
+}
+/**
+ * 新しい画面が開かないときに、古い画面の返事のあと、枠がどの状態になるか（表 1・U13・U14 のとおり。2026-12-01、C-F6 の再レビュー 4 回目の推奨 5：
+ * 前は「B が残るか」しか見ず、結果が分からない失敗を確かな失敗と取りちがえて「送った」の印を落としても落ちなかった。落とすと、開き直して送り直すと 2 件になる）。
+ * removed＝外す／unsent＝送っていない書きかけ（サーバーに記録されていない）／sentBefore＝送る前の「送った」預かり（A）に戻す／sentNow＝今の送信を「送った」として残す
+ */
+type SlotState = 'removed' | 'unsent' | 'sentBefore' | 'sentNow'
+function stateAfter(screen: Screen, before: Before, reply: Reply2): SlotState {
+  if (reply === '2xx' || reply === '409same') return 'removed' // 成功（409 でも送った中身と同じなら成功と同じ）：外す
+  if (screen === 'edit' && reply === '403') return 'removed' // 編集できない：空にする（U13）
+  if (screen === 'post' && reply === '200differs') return 'removed' // 編集の預かりに引き継いで、投稿の枠からは外す（U3）
+  // 確かな失敗（code のある 4xx・札切れ）：この送信はサーバーに記録されていない。送る前の状態に戻す
+  if (['400', '404', 'expired', '409key', '409diff', '429'].includes(reply)) return before === 'sent' ? 'sentBefore' : 'unsent'
+  // 結果が分からない（通信切れ・5xx・時間切れ・読めない 2xx・code のない 4xx）：保存が済んでいることがあるので、送ったものとして残す（B2）
+  return 'sentNow'
+}
+/** 枠の状態の確かめ（stored は B の入った預かり） */
+function expectState(w: World, screen: Screen, s: SlotState) {
+  const p = stored(w)
+  if (s === 'removed') return
+  expect(p, '入力は預かりに残る').not.toBeNull()
+  if (s === 'unsent') {
+    if (screen === 'post') expect(p.sent, '送っていない書きかけ（期限を当てない）').toBe(false)
+    else expect(p.sentBody, '送っていない書きかけ（送った中身を付けない）').toBeUndefined()
+  } else if (screen === 'post') expect(p.sent, '送ったものとして残る').not.toBe(false)
+  else expect(p.sentBody?.title, s === 'sentBefore' ? '前に送った中身を残す' : '今送った中身を残す').toBe(s === 'sentBefore' ? A_TITLE : B_TITLE)
 }
 function respond2(w: World, gate: ReturnType<FakeApi['hold']>, reply: Reply2) {
   if (reply === '2xx') gate.release()
@@ -168,8 +197,16 @@ function respond2(w: World, gate: ReturnType<FakeApi['hold']>, reply: Reply2) {
   } else if (reply === '400') gate.respond(400, { code: 'validation', detail: '入力にまちがいがあります', fields: { title: '長すぎます' } })
   else if (reply === '404') gate.respond(404, { code: 'not_found', detail: '見つかりませんでした' })
   else if (reply === '403') gate.respond(403, { code: 'forbidden', detail: 'このレシピは編集できません' })
-  else if (reply === '409') gate.respond(409, { code: 'conflict', detail: '先に別の内容が保存されました' })
-  else if (reply === '429') gate.respond(429, { code: 'too_many', detail: '投稿が多すぎます。しばらくしてから試してください' })
+  else if (reply === '409key')
+    gate.respond(409, { code: 'conflict', detail: 'この番号札は、別のレシピの操作ですでに使われています。もう一度、やり直してください', fields: { idempotencyKey: '番号札が別のレシピで使われています' } })
+  else if (reply === '409same' || reply === '409diff') {
+    // いまの詳細：same は送った中身のまま版だけ進んだ（前の送信で保存されていた）、diff は別の中身
+    const now = w.api.detailOf(w.recipeId!) as Record<string, unknown>
+    const sent = (gate.requests[0]?.body ?? {}) as Record<string, unknown>
+    const recipe = reply === '409same' ? { ...now, ...sent, id: w.recipeId, version: Number(now.version) + 1 } : { ...now, title: '先に保存された別の中身', version: Number(now.version) + 1 }
+    gate.respond(409, { code: 'conflict', detail: 'ほかの画面で先に変更されました。開き直してください', recipe })
+  } else if (reply === '429')
+    gate.respond(429, { code: 'post_rate', detail: '短い間に、たくさん投稿されました。1 時間に投稿できるのは 30 件までです。しばらくしてから、もう一度投稿してください' }, { 'Retry-After': '120' })
   else if (reply === '500') gate.respond(500, { code: 'internal', detail: 'サーバーで問題が起きました' })
   else if (reply === '502') gate.respondRaw(502, '<html><body>502 Bad Gateway</body></html>', 'text/html')
   else if (reply === 'unreadable2xx') gate.respondRaw(200, '{ 読めない', 'application/json')
@@ -181,7 +218,7 @@ describe('表 2：送っている間に隠れて離れたあと、新しく開�
   afterEach(() => {
     vi.useRealTimers()
   })
-  it('マスは 投稿 3 × 13 × 2 ＝ 78 ＋ 編集 3 × 12 × 2 ＝ 72、合わせて 150（ちょうど）', () => expect(cells2).toHaveLength(150))
+  it('マスは 投稿 3 × 13 × 2 ＝ 78 ＋ 編集 3 × 13 × 2 ＝ 78、合わせて 156（ちょうど）', () => expect(cells2).toHaveLength(156))
   it.each(cells2.map((c) => [`${c.screen}・送る前 ${c.before}・${c.reply}・新しい画面 ${c.after}`, c] as const))('%s', async (_n, c) => {
     // 時間切れ（30 秒）は偽の時計で進める（hold は中止を受けないので、hangUntilTimeout で待たせる）
     if (c.reply === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -217,8 +254,11 @@ describe('表 2：送っている間に隠れて離れたあと、新しく開�
     if (c.after === 'newEdited') {
       expect(titles, '新しい画面の直しは消えない').toContain(NEWEST)
       expect(titles, '古い画面の送った中身で書き戻さない').not.toContain(B_TITLE)
-    } else if (keepsB(c.screen, c.reply)) expect(titles, '入力は預かりに残る').toContain(B_TITLE)
-    else expect(titles, '預かりから外す').not.toContain(B_TITLE)
+    } else if (keepsB(c.screen, c.reply)) {
+      expect(titles, '入力は預かりに残る').toContain(B_TITLE)
+      // 残るときは、送ったものとして残るか、送っていない書きかけになるかまで見る（R-5）
+      expectState(w, c.screen, stateAfter(c.screen, c.before, c.reply))
+    } else expect(titles, '預かりから外す').not.toContain(B_TITLE)
     const want = c.after === 'newEdited' ? NEWEST : keepsB(c.screen, c.reply) ? B_TITLE : null
     if (want === null) return
     // 開き直すと戻る
