@@ -68,15 +68,21 @@ export function templateInterps(src: string, fileName: string): TemplateInterp[]
  * .vue の <template> の指令（v-text・v-html・v-for など。名前は v- を外したもの）と行。.ts は空
  * （2026-12-01、user-text の見張りが v-text・v-html を止めるため。Vue の公式の読み取りで、どの深さの要素の指令も拾う）
  */
-export function templateDirectives(src: string, fileName: string): { name: string; line: number; exp: string }[] {
+export type TemplateDirective = { name: string; line: number; exp: string; arg: string; argStatic: boolean }
+export function templateDirectives(src: string, fileName: string): TemplateDirective[] {
   if (!fileName.endsWith('.vue')) return []
   const { descriptor, errors } = parseSfc(src.replace(/\r\n/g, '\n'), { filename: fileName })
   if (errors.length > 0) throw new Error(`.vue を読めない（${fileName}）：${String(errors[0])}`)
-  type N = { type: number; props?: N[]; children?: N[]; name?: string; exp?: { content?: string }; loc: { start: { line: number } } }
-  // exp：指令の中身の字（@click="…" の …。中身のない指令は空。2026-12-01、預かりの見張りがテンプレートの中の書き手を止めるため）
-  const out: { name: string; line: number; exp: string }[] = []
+  type N = { type: number; props?: N[]; children?: N[]; name?: string; exp?: { content?: string }; arg?: { content?: string; isStatic?: boolean }; loc: { start: { line: number } } }
+  // exp：指令の中身の字（@click="…" の …。中身のない指令は空。2026-12-01、預かりの見張りがテンプレートの中の書き手を止めるため）。
+  // arg：指令の名前の側（:title の title・動的な :[式] の式）と、それが字の名前か（argStatic）。中身のない :st は、同名の省略（:st="st"）
+  // （2026-12-01、C-F6 の再レビュー 4 回目の推奨 1：exp だけを返していて、:[st.post.remove('k')]="1" と :st が見張りの外だった）
+  const out: TemplateDirective[] = []
   const visit = (n: N) => {
-    if (n.type === 1) for (const p of n.props ?? []) if (p.type === 7 && p.name) out.push({ name: p.name, line: p.loc.start.line, exp: p.exp?.content ?? '' })
+    if (n.type === 1)
+      for (const p of n.props ?? [])
+        if (p.type === 7 && p.name)
+          out.push({ name: p.name, line: p.loc.start.line, exp: p.exp?.content ?? '', arg: p.arg?.content ?? '', argStatic: p.arg?.isStatic ?? true })
     for (const c of n.children ?? []) visit(c)
   }
   const ast = descriptor.template?.ast

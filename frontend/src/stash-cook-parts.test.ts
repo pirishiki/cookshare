@@ -5,8 +5,9 @@
 // 軸：A が書いた部分 2（記録・コツ 10）× A がする後始末 2（書く・外す）× 書き手 A 2（画面にいる・離れた）×
 //   A が書いたあとに B がしたこと 6（何もしない・ほかの部分を書いた・ほかの部分を外した・同じ部分を別の中身で書いた・同じ部分を外した・同じ部分を同じ中身で書いた）
 //   ＝ 48 マス。除く行はない。
-// 期待（設計書から別に書く）：画面にいる A はいつも効く。離れた A は、自分の部分が A の最後に書いた中身のままのときだけ効く
-// （ほかの部分への書きこみ・外しでは止まらない）。どのマスでも、B が書いたほかの部分は消えない
+// 期待（設計書から別に書く）：画面にいる A はいつも効く。離れた A は、A が最後に書いたあと、ほかの書き手が自分の部分を一度も書いていないときだけ効く
+// （ほかの部分への書きこみ・外しでは止まらない。同じ部分を同じ中身で書き戻したのも「書いた」＝止まる。2026-12-01、C-F6 の再レビュー 4 回目の推奨 3：世代で比べる）。
+// どのマスでも、B が書いたほかの部分は消えない
 import { describe, expect, it } from 'vitest'
 import { createStash, type StashWriter } from './stash'
 import type { Flash } from './flash'
@@ -73,7 +74,7 @@ describe('受付の作ってみたの枠：部分ごとの守り', () => {
     const theirsBefore = theirs.now(b)
     if (c.op === 'write') mine.write(a, 'A の後始末')
     else mine.remove(a)
-    const allowed = !c.left || ['none', 'otherWrite', 'otherRemove', 'sameSame'].includes(c.other)
+    const allowed = !c.left || ['none', 'otherWrite', 'otherRemove'].includes(c.other)
     if (allowed) expect(mine.now(b), 'A の後始末が効く').toBe(c.op === 'write' ? 'A の後始末' : null)
     else expect(mine.now(b), '新しい画面の直し・後始末を上書きしない').toBe(mineBefore)
     expect(theirs.now(b), 'ほかの部分（B の入力）は、どのマスでも消えない').toBe(theirsBefore)

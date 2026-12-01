@@ -133,6 +133,18 @@ const storageRules = {
   ],
 }
 
+// 画面に鍵（書き手）を渡さない規則（本体だけ。2026-12-01、4-1 の C-F6 の再レビュー 4 回目・ユーザー決定「鍵を渡さない形にする」。
+// 決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」）。画面の口（useStash の結果）には書く口が実物ごとない。
+// 残る道は、受付の中身を引く口を import することだけなので、import の形（名前つき・別名・名前空間・書き出しの中継）を全部止める。
+// 受付を作るのは createCookShare.ts（createStash・frontOf）、依頼書を実行するのは stash.ts（applyOp）、中の書き手を引くのはテストだけ（stashInternals）。
+// 効いていることは src/testing/lint-rules.test.ts
+const STASH_MSG = '画面は受付の中身（書き手）を引かない。預かりに書くときは useStash() の run に stashOps.ts の op を渡す（docs/screen-design.md の 2.4 節）'
+const stashImports = (names) => ({
+  'no-restricted-imports': ['error', { patterns: [{ group: ['**/stash', '**/stashOps'], importNames: names, message: STASH_MSG }] }],
+})
+// 読む先が式で決まる動的な import（import(p)）は、どの部品を引くか import の決まりから見えないので、本体では使わない（いまは 0 か所）
+const DYNAMIC_IMPORT_MSG = '本体では動的な import（import(…)）を使わない（何を引くか import の決まりで見えない。docs/screen-design.md の 2.4 節）'
+
 // 「飛ばす・絞る・確かめない」を止める規則（どのテスト関連ファイルにもかける）
 const qualityRules = {
   // it.skip / describe.skip / xit ＝ 常に「通った」ことにならない偽の合格を止める
@@ -181,7 +193,26 @@ export default tseslint.config(
     files: ['src/**/*.{ts,vue}'],
     ignores: ['src/**/*.{test,spec}.{ts,tsx}', 'src/testing/**', 'src/**/*.d.ts', 'src/session.ts', 'src/changeLedger.ts', 'src/createCookShare.ts', 'src/main.ts'],
     languageOptions: { parser: vueParser, parserOptions: { parser: tseslint.parser, extraFileExtensions: ['.vue'], sourceType: 'module' } },
-    rules: { 'no-restricted-syntax': ['error', ...ledgerSelectors] },
+    rules: { 'no-restricted-syntax': ['error', ...ledgerSelectors, { selector: 'ImportExpression', message: DYNAMIC_IMPORT_MSG }] },
+  },
+  {
+    // 本体（.ts・.vue）：受付の中身を引く口を import しない（上の stashImports）。受付そのもの（stash.ts）と組み立て（createCookShare.ts）は下で別に決める
+    files: ['src/**/*.{ts,vue}'],
+    ignores: ['src/**/*.{test,spec}.{ts,tsx}', 'src/testing/**', 'src/**/*.d.ts', 'src/stash.ts', 'src/createCookShare.ts'],
+    languageOptions: { parser: vueParser, parserOptions: { parser: tseslint.parser, extraFileExtensions: ['.vue'], sourceType: 'module' } },
+    rules: stashImports(['stashInternals', 'createStash', 'frontOf', 'applyOp']),
+  },
+  {
+    // 組み立て：受付を作って表を置く（createStash・frontOf）だけ。中の書き手は引かない
+    files: ['src/createCookShare.ts'],
+    languageOptions: { parser: tseslint.parser },
+    rules: stashImports(['stashInternals', 'applyOp']),
+  },
+  {
+    // 受付：依頼書を実行する（applyOp）。テストの口（stashInternals）は自分の中にあるので import しない
+    files: ['src/stash.ts'],
+    languageOptions: { parser: tseslint.parser },
+    rules: stashImports(['stashInternals', 'createStash', 'frontOf']),
   },
   {
     // 本体（.ts・.vue）：預かりの置き場に直接触らない（上の storageRules）。main.ts だけが Storage を選ぶ

@@ -1,0 +1,106 @@
+// 画面に鍵（書き手）を渡さない形の確かめ（2026-12-01、4-1 の C-F6 の再レビュー 4 回目・ユーザー決定「鍵を渡さない形にする」）。
+// 決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」。
+// 1. 画面がもらう物（useStash の結果＝screen()）には、書く・外す口が実物ごとない（型をごまかしても呼べない）
+// 2. 書けるのは、受付が封をした依頼書（stashOps.ts の op の結果）を run に渡したときだけ。封のない物は、形が同じでも受け付けない
+// 3. アプリの文脈（CookShare）の stash には、画面の口を作る screen しかない（writer を持たない）
+import { describe, expect, it } from 'vitest'
+import { createMemoryHistory } from 'vue-router'
+import { createStash, stashInternals } from './stash'
+import { op } from './stashOps'
+import type { Flash } from './flash'
+import type { RecipeForm } from './validate'
+import { createCookShare } from './createCookShare'
+import { COOKSHARE } from './context'
+import type { CookShare } from './context'
+import { MemoryStorage } from './testing/harness'
+import { createFakeApi } from './testing/fakeApi'
+
+function memoryStorage(): Storage {
+  const m = new Map<string, string>()
+  return {
+    get length() {
+      return m.size
+    },
+    clear: () => m.clear(),
+    getItem: (k) => m.get(k) ?? null,
+    key: (i) => [...m.keys()][i] ?? null,
+    removeItem: (k) => void m.delete(k),
+    setItem: (k, v) => void m.set(k, v),
+  }
+}
+const flash = { show: () => undefined, hide: () => undefined } as unknown as Flash
+const FORM = (title: string): RecipeForm => ({ title, description: '', ingredients: [{ name: '卵', amount: '2 個' }], steps: ['焼く'], minutes: '', servings: '' }) as unknown as RecipeForm
+const make = () => createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+
+/** 書き手の書く・外す口（stash.ts の writer と同じ名前）。画面の口には 1 つもない */
+const WRITE_KEYS: Record<string, string[]> = {
+  draft: ['save', 'clear', 'discardIfOtherUser'],
+  post: ['upsert', 'remove', 'discardIfOtherUser'],
+  edit: ['save', 'remove', 'discardIfOtherUser'],
+  cook: ['put', 'dropPendingCook', 'markPendingSent', 'dropPendingTip', 'discardIfOtherUser'],
+}
+
+describe('画面の口（screen）には、書く・外す口が実物ごとない', () => {
+  it.each(Object.entries(WRITE_KEYS).flatMap(([area, keys]) => keys.map((k) => [`${area}.${k}`, area, k] as const)))('%s がない', (_n, area, k) => {
+    const sc = make().screen() as unknown as Record<string, Record<string, unknown>>
+    expect(sc[area], '置き場の読む口はある').toBeTypeOf('object')
+    expect(k in sc[area]).toBe(false)
+  })
+  it('対：書き手（受付の中・テスト）には、書く・外す口がある（上の「ない」が、名前の取りちがえで通っていない）', () => {
+    const w = make().writer() as unknown as Record<string, Record<string, unknown>>
+    for (const [area, keys] of Object.entries(WRITE_KEYS)) for (const k of keys) expect(typeof w[area][k], `${area}.${k}`).toBe('function')
+  })
+  it('画面の口に writer・置き場そのものがない（キーの全部が、読む口・run・leave）', () => {
+    const sc = make().screen()
+    expect(Object.keys(sc).sort()).toEqual(['cook', 'draft', 'edit', 'leave', 'post', 'run'])
+  })
+})
+
+describe('書けるのは、封をした依頼書を run に渡したときだけ', () => {
+  it('封をした依頼書は書く。結果（書けたか・押し出した件数）も返る', () => {
+    const s = make()
+    const sc = s.screen()
+    const r = sc.run(op.postUpsert({ userId: 1, idempotencyKey: 'k1', savedAt: 1, form: FORM('一') }))
+    expect(r).toEqual({ dropped: 0, stored: true })
+    expect((sc.post.find('k1')?.form as RecipeForm | undefined)?.title).toBe('一')
+    sc.run(op.postRemove('k1'))
+    expect(sc.post.find('k1')).toBeNull()
+    expect(sc.run(op.draftSave({ userId: 1, kind: 'new', idempotencyKey: 'k2', form: FORM('二') }))).toBe(true)
+  })
+  it('封のない物は、形が依頼書と同じでも受け付けない（例外で止まり、何も書かない）', () => {
+    const s = make()
+    const sc = s.screen()
+    const real = op.postUpsert({ userId: 1, idempotencyKey: 'k1', savedAt: 1, form: FORM('一') })
+    // 本物の依頼書の中身を写した偽物（同じキー・同じ関数）
+    const fake = { ...(real as object) }
+    expect(() => sc.run(fake as never)).toThrow()
+    expect(() => sc.run({ apply: (w: { post: { remove: (k: string) => void } }) => w.post.remove('k1') } as never)).toThrow()
+    expect(sc.post.find('k1'), '偽物は何も書かない').toBeNull()
+  })
+  it('離れた画面の run も、受付の守り（世代）を通る（依頼書は守りの外の道にならない）', () => {
+    const s = make()
+    const a = s.screen()
+    const b = s.screen()
+    a.run(op.postUpsert({ userId: 1, idempotencyKey: 'k1', savedAt: 1, form: FORM('A') }))
+    a.leave()
+    b.run(op.postUpsert({ userId: 1, idempotencyKey: 'k1', savedAt: 1, form: FORM('B の直し') }))
+    a.run(op.postRemove('k1'))
+    expect((b.post.find('k1')?.form as RecipeForm | undefined)?.title).toBe('B の直し')
+  })
+})
+
+describe('アプリの文脈（CookShare）の stash は、画面の口を作る screen しか持たない', () => {
+  it('キーは screen だけ（writer がない）。テストが書き手を使うときは stashInternals を通す', () => {
+    const { app } = createCookShare({
+      fetch: createFakeApi().fetch,
+      localStorage: new MemoryStorage(),
+      sessionStorage: new MemoryStorage(),
+      history: createMemoryHistory(),
+      randomId: () => 'r',
+      now: () => 1_000,
+    })
+    const cs = (app as any)._context.provides[COOKSHARE as any] as CookShare
+    expect(Object.keys(cs.stash)).toEqual(['screen'])
+    expect(typeof stashInternals(cs.stash).writer, '対：中の受付には書き手がある').toBe('function')
+  })
+})

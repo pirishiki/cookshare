@@ -5,6 +5,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterLink, isNavigationFailure, useRouter } from 'vue-router'
 import { useCookShare, useStash } from '../context'
+import { op } from '../stashOps'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { inLogoutWindow } from '../tipsLoadGuard'
 import {
@@ -190,7 +191,7 @@ const d = canRestore ? st.draft.peek() : null
     }
   }
   // 別の画面の預かり（leave）は、使わず消さない（その画面を開いたときに戻る）
-  if (plan.clear) st.draft.clear()
+  if (plan.clear) st.run(op.draftClear())
 }
 
 // ② 結果が分からない失敗のあとの投稿の預かり（U1〜U10・U14・U16）を戻す。預かりは番号札ごとの一覧。
@@ -207,7 +208,7 @@ let restoredPending: PendingPost | null = null
 let expiredKey: string | null = null
 if (ownerId !== null && canRestore) {
   // 別の人の預かり：戻さずに捨てる（ログインしたときにも捨てているが、すり抜けた場合のため）
-  if (st.post.discardIfOtherUser(ownerId)) cs.flash.show(DRAFT_MISMATCH, 'notice')
+  if (st.run(op.postDiscardIfOtherUser(ownerId))) cs.flash.show(DRAFT_MISMATCH, 'notice')
   const sameKey = restored && key !== '' && st.post.has(key)
   // ① で同じ番号札を戻したときは、その札の預かりを見る。何も戻していないときは、この画面のいちばん新しい預かりを見る
   const p = sameKey ? st.post.find(key) : restored ? null : st.post.newestFor(ownerId, readDraftForm, isMine)
@@ -240,7 +241,7 @@ if (ownerId !== null && canRestore) {
         // 番号札は新しく作り、前の投稿が保存されたかを一覧で確かめてもらう（古い札は置き場からも外す。ほかの札の預かりは残す）
         if (plan === 'expiredKeep') expiredKey = p.idempotencyKey
         else {
-          st.post.remove(p.idempotencyKey)
+          st.run(op.postRemove(p.idempotencyKey))
           restoredPending = null
         }
         key = ''
@@ -294,7 +295,7 @@ const currentFields = (): ArrangeFields => screenFieldsOf(parentId, arranging.va
 function writePending(k: string, fields: ArrangeFields = currentFields()) {
   if (ownerId === null) return
   if (heldSince === null) heldSince = cs.now()
-  const { stored } = st.post.upsert({
+  const { stored } = st.run(op.postUpsert({
     userId: ownerId,
     idempotencyKey: k,
     savedAt: heldSince,
@@ -302,7 +303,7 @@ function writePending(k: string, fields: ArrangeFields = currentFields()) {
     ...fields,
     // まだ送っていない書きかけだけ印を付ける（いまの札の預かりのときだけ。送った札の後始末で書くときは送ったもの）
     ...(k === key && !heldSent ? { sent: false } : {}),
-  })
+  }))
   // 上限（5 件）を超えて最も古い書きかけを捨てたときの一言（U14）は、受付（stash.ts の post.upsert）が出す
   // sessionStorage に書けず、この画面のメモリにしか預けられなかった：「預かってあります」と黙って思わせない
   if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
@@ -313,7 +314,7 @@ function syncPending() {
 }
 /** 番号札を捨てるとき（成功・404）：その札の預かりだけを外す。別の札の預かり（② で残したもの）は消さない */
 function dropPending(k: string) {
-  st.post.remove(k)
+  st.run(op.postRemove(k))
   if (k === key) {
     heldSince = null
     heldSent = true
@@ -332,7 +333,7 @@ function noteSent(k: string) {
   const cur = st.post.find(k)
   if (cur && planNoteSent(cur)) {
     const { sent: _s, ...rest } = cur
-    st.post.upsert({ ...rest, savedAt: cs.now() })
+    st.run(op.postUpsert({ ...rest, savedAt: cs.now() }))
   }
 }
 /**
@@ -382,7 +383,7 @@ function stashWhileSending() {
   if (!f || ownerId === null) return
   // 預けた時刻は whileSendingSince（postPlan.ts）が決める
   const since = whileSendingSince(f.pre, f.at)
-  const { stored } = st.post.upsert({ userId: ownerId, idempotencyKey: f.key, savedAt: since, form: f.form, ...f.fields })
+  const { stored } = st.run(op.postUpsert({ userId: ownerId, idempotencyKey: f.key, savedAt: since, form: f.form, ...f.fields }))
   f.wrote = true
   if (f.key === key) {
     heldSince = since
@@ -400,11 +401,11 @@ function undoSendingStash(keepUnsent: boolean) {
   // どう戻すかは planUndoSending（postPlan.ts）が決める。離れた画面のときは、新しく開いた画面が直した預かりを書きかえない（受付 stash.ts が守る）
   const plan = planUndoSending({ wrote: f.wrote, hasPre: f.pre !== null, keepUnsent, owned: ownerId !== null })
   if (plan === 'none') return
-  if (plan === 'restorePre' && f.pre) st.post.upsert(f.pre)
+  if (plan === 'restorePre' && f.pre) st.run(op.postUpsert(f.pre))
   else if (plan === 'writeUnsent' && ownerId !== null) {
-    const { stored } = st.post.upsert({ userId: ownerId, idempotencyKey: f.key, savedAt: f.at, form: f.form, ...f.fields, sent: false })
+    const { stored } = st.run(op.postUpsert({ userId: ownerId, idempotencyKey: f.key, savedAt: f.at, form: f.form, ...f.fields, sent: false }))
     if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
-  } else if (plan === 'remove') st.post.remove(f.key)
+  } else if (plan === 'remove') st.run(op.postRemove(f.key))
   if (f.key === key) {
     heldSince = f.since
     heldSent = f.sent
@@ -416,7 +417,7 @@ function undoSendingStash(keepUnsent: boolean) {
  * 預かりの枠が、この画面が最後に読んだ・書いた中身のままのときだけ外れる（前はここで送った中身と比べていた。比べ方を 1 か所にした）
  */
 function dropPendingIfUnchanged(k: string) {
-  st.post.remove(k)
+  st.run(op.postRemove(k))
 }
 /**
  * U3：前の送信がすでに保存されていて、中身が入力とちがう。入力を、そのレシピの編集の預かりに引き継ぐ（alreadySaved）。
@@ -437,14 +438,14 @@ function canHandOff(saved: RecipeDetail, f: RecipeForm): boolean {
 /** 引き継ぐ（canHandOff が真のときだけ呼ぶ。どうするかは planPostReply が決める） */
 function handOffAlreadySaved(saved: RecipeDetail, f: RecipeForm) {
   if (ownerId === null) return
-  const stored = st.edit.save({
+  const stored = st.run(op.editSave({
     userId: ownerId,
     recipeId: saved.id,
     version: typeof saved.version === 'number' ? saved.version : 0,
     savedAt: cs.now(),
     form: f,
     alreadySaved: true,
-  })
+  }))
   if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
 }
 /** いまの入力を預かってあるか（離れる確認の文言を「入力は預かってあります」にするか。U15）。メモリだけのときは「消えます」側に倒す */
@@ -554,15 +555,15 @@ function handOverKeptInput() {
     // 番号札・預けた時刻・入力はそのまま。どの画面かの印と親の欄を外す（ふつうの投稿画面 /recipes/new が戻せる形にする）
     const { arrangeOf: _a, detached: _d, parentRecipeId: _r, parentVersion: _v, parentCopy: _c, parentTitle: _t, revengeOf: _rv, revengeDropped: _rd, ...plain } = restoredPending
     // 一覧の末尾（いちばん新しい側）に回す：ほかのふつうの投稿の預かりより先に戻り、「開くと戻ります」が確実に当たるように
-    st.post.remove(plain.idempotencyKey)
-    const { stored } = st.post.upsert({ ...plain, form: f })
+    st.run(op.postRemove(plain.idempotencyKey))
+    const { stored } = st.run(op.postUpsert({ ...plain, form: f }))
     if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
     handedOver.value = true
   }
   if (plan.rewriteDraftAsPlain) {
     // 同じ入力の書きかえなので、先に空にする（別の画面の預かりとして一覧へ移す動き〔推奨 5〕で、写しを 2 つ作らない）
-    st.draft.clear()
-    if (!st.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: f })) cs.flash.show(PENDING_NOT_STORED, 'error')
+    st.run(op.draftClear())
+    if (!st.run(op.draftSave({ userId: ownerId, kind: 'new', idempotencyKey: key, form: f }))) cs.flash.show(PENDING_NOT_STORED, 'error')
     draftPending = false
     handedOver.value = true
   }
@@ -639,7 +640,7 @@ async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = 
   }
   const saving = plan.save
   let notStored = false
-  if (saving && ownerId !== null && !st.draft.save({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form), ...fields })) {
+  if (saving && ownerId !== null && !st.run(op.draftSave({ userId: ownerId, kind: 'new', idempotencyKey: key, form: plainForm(form), ...fields }))) {
     // owner：あとで外すときに、別の出来事（前の預かりを移せなかった）の同じ一言まで外さないため
     cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: byLogout ? 1 : 2, owner: 'arrange-login' })
     notStored = true
@@ -652,7 +653,7 @@ async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = 
   if (alive && router.currentRoute.value.path === '/recipes/new') {
     leave.hold()
     if (planPostLoginStayed({ saved: saving, draftPending })) {
-      st.draft.clear()
+      st.run(op.draftClear())
       // 預けたものを外したので、「預かれませんでした…閉じると消えます」はもう当てはまらない（入力は画面に残っている。持ちこさない）
       // 外すのは自分が出した分だけ（前の預かりの「預かれませんでした」は、別の事実なので残す）
       if (notStored) cs.flash.hide(PENDING_NOT_STORED, 'arrange-login')
@@ -664,11 +665,11 @@ async function goLoginKeeping(fields: ArrangeFields, keepForm = true, reading = 
 function applyParentRead() {
   const plan = planPostParent({ result: 'ok', draftPending, expiredKey: expiredKey !== null, keepInput, owned: ownerId !== null, restoredPending: restoredPending !== null })
   if (plan.clearDraft) {
-    st.draft.clear()
+    st.run(op.draftClear())
     draftPending = false
   }
   if (plan.dropExpired && expiredKey !== null) {
-    st.post.remove(expiredKey)
+    st.run(op.postRemove(expiredKey))
     expiredKey = null
     restoredPending = null
   }

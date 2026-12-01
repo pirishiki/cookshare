@@ -12,6 +12,7 @@ import { SessionExpiredError } from './session'
 import { leftSaveMessage } from './saveError'
 import { PENDING_NOT_STORED } from './draft'
 import type { Ctx } from './testing/harness'
+import { stashInternals } from './stash'
 
 const csOf = (ctx: Ctx): CookShare => (ctx.container as unknown as { __vue_app__: { _context: { provides: Record<symbol, CookShare> } } }).__vue_app__._context.provides[COOKSHARE as symbol]
 const UNAUTH = { code: 'unauthorized', detail: MSG.unauthorized }
@@ -135,6 +136,6 @@ describe('投稿・編集：送っている間に確認で「移る」を選び�
     await settle(10)
     expect(ctx.pathname(), 'ログイン画面へは動かさない').toBe('/')
     expect(ctx.has(leftSaveMessage(new SessionExpiredError(), title, kind === '投稿' ? 'new' : 'edit')), '「保存できませんでした」の一言').toBe(true)
-    expect(csOf(ctx).stash.writer().draft.peek(), '入力は預かりに残さない').toBeNull()
+    expect(stashInternals(csOf(ctx).stash).writer().draft.peek(), '入力は預かりに残さない').toBeNull()
   })
 })

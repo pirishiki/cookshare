@@ -271,6 +271,45 @@ describe('本体の lint：sessionStorage・localStorage を直接読まない',
   })
 })
 
+// 本体の「画面に鍵を渡さない」の lint（2026-12-01、4-1 の C-F6 の再レビュー 4 回目・ユーザー決定「鍵を渡さない形にする」。決まりの本体は
+// docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」）。画面の口に書く口はないので、残る道は、受付の中身を引く口
+// （stashInternals・createStash・frontOf・applyOp）を import することと、読む先が式で決まる動的な import だけ。どれも import の形なので、ESLint の既製の決まりで全部止める
+describe('本体の lint：受付の中身（書き手）を引く口を import しない', () => {
+  const vue = (s: string) => `<script setup lang="ts">\n${s}\n</script>\n<template><p>x</p></template>\n`
+  it.each([
+    ['stashInternals', "import { stashInternals } from './stash'\nvoid stashInternals", 'no-restricted-imports'],
+    ['createStash', "import { createStash } from '../stash'\nvoid createStash", 'no-restricted-imports'],
+    ['frontOf', "import { frontOf } from './stash'\nvoid frontOf", 'no-restricted-imports'],
+    ['applyOp', "import { applyOp } from '../stashOps'\nvoid applyOp", 'no-restricted-imports'],
+    ['別名の import', "import { stashInternals as s } from './stash'\nvoid s", 'no-restricted-imports'],
+    ['名前空間の import', "import * as s from './stash'\nvoid s", 'no-restricted-imports'],
+    ['名前空間の import（依頼書の部品）', "import * as o from './stashOps'\nvoid o", 'no-restricted-imports'],
+    ['書き出しで中継する', "export { stashInternals } from './stash'", 'no-restricted-imports'],
+    ['動的な import（文字）', "void import('./stash')", 'no-restricted-syntax'],
+    ['動的な import（式）', 'const p = "./st" + "ash"\nvoid import(p)', 'no-restricted-syntax'],
+  ])('%s：.ts でも .vue でも止まる', async (_n, code, rule) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts'), '.ts').toContain(rule)
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain(rule)
+  })
+  it.each([
+    ['画面の口の型と useStash（画面の形）', "import type { ScreenStash } from '../stash'\nimport { useStash } from '../context'\nconst st: ScreenStash = useStash()\nvoid st"],
+    ['依頼書の op（画面の形）', "import { op } from '../stashOps'\nimport { useStash } from '../context'\nconst st = useStash()\nst.run(op.postRemove('k'))"],
+  ])('良い例：%s は止まらない', async (_n, code) => {
+    expect(await ruleIdsOf(code, 'src/__fixture__.ts')).toEqual([])
+    expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue')).toEqual([])
+  })
+  it('組み立て（createCookShare.ts）は createStash・frontOf だけ使える（stashInternals・applyOp は止める）', async () => {
+    expect(await ruleIdsOf("import { createStash, frontOf } from './stash'\nvoid createStash\nvoid frontOf", 'src/createCookShare.ts')).not.toContain('no-restricted-imports')
+    expect(await ruleIdsOf("import { stashInternals } from './stash'\nvoid stashInternals", 'src/createCookShare.ts')).toContain('no-restricted-imports')
+    expect(await ruleIdsOf("import { applyOp } from './stashOps'\nvoid applyOp", 'src/createCookShare.ts')).toContain('no-restricted-imports')
+  })
+  it('受付（stash.ts）は applyOp を使える。テストは stashInternals を使える', async () => {
+    expect(await ruleIdsOf("import { applyOp } from './stashOps'\nvoid applyOp", 'src/stash.ts')).not.toContain('no-restricted-imports')
+    for (const f of ['src/__fixture__.test.ts', 'src/testing/__fixture__.ts'])
+      expect(await ruleIdsOf("import { stashInternals } from './stash'\nvoid stashInternals", f), f).not.toContain('no-restricted-imports')
+  })
+})
+
 describe('eslint-disable は、理由つき・決まった件数だけ', () => {
   describe('拾う形（悪い例は拾う・良い例は許す）', () => {
     const badLines = [

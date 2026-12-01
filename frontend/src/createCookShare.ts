@@ -6,7 +6,7 @@ import type { Router, RouterHistory } from 'vue-router'
 import AppRoot from './App.vue'
 import { createSession } from './session'
 import { createFlash } from './flash'
-import { createStash } from './stash'
+import { createStash, frontOf } from './stash'
 import { COOKSHARE } from './context'
 import type { CookShare } from './context'
 import ListView from './views/ListView.vue'
@@ -112,7 +112,8 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
   const cs: CookShare = {
     session,
     flash,
-    stash,
+    // 文脈に置くのは、画面の口を作る screen だけの表（書き手を持たない。2026-12-01、C-F6 の再レビュー 4 回目「鍵を渡さない形」）
+    stash: frontOf(stash),
     comments,
     router,
     randomId: deps.randomId,

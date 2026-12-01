@@ -5,6 +5,7 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { focusAfter, moveFocusToSubmit, takeFocusTicket } from '../focus'
 import { RouterLink, isNavigationFailure, useRoute, useRouter } from 'vue-router'
 import { useCookShare, useStash } from '../context'
+import { op } from '../stashOps'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { inLogoutWindow } from '../tipsLoadGuard'
 import { DRAFT_MISMATCH, DRAFT_UNREADABLE, PENDING_NOT_STORED, PENDING_RESTORED } from '../draft'
@@ -112,7 +113,7 @@ function writePendingEdit(id: number, ver: number) {
   if (ownerId === null) return
   if (heldSince === null) heldSince = cs.now()
   heldVersion = ver
-  const stored = st.edit.save({
+  const stored = st.run(op.editSave({
     userId: ownerId,
     recipeId: id,
     version: ver,
@@ -120,13 +121,13 @@ function writePendingEdit(id: number, ver: number) {
     form: plainForm(form),
     ...(heldSentBody ? { sentBody: heldSentBody } : {}),
     ...(heldAlreadySaved ? { alreadySaved: true } : {}),
-  })
+  }))
   // sessionStorage に書けず、この画面のメモリにしか預けられなかった：「預かってあります」と黙って思わせない
   if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
 }
 /** 預かりを空にする（成功・404・403、「先に保存された内容を使う」で自分の入力を破棄したとき、削除の合図） */
 function dropPendingEdit(id: number) {
-  st.edit.remove(id)
+  st.run(op.editRemove(id))
   if (id === recipeId) {
     heldSince = null
     heldSentBody = null
@@ -171,7 +172,7 @@ onBeforeUnmount(() => {
   // 「投稿し直す」で預けたのに、投稿画面以外へ移った（待っている間に別の移動を選んだ）：預かりを捨てる（あとの投稿画面に急に出さない）
   // （投稿画面へ移るとき・札が切れてログイン画面へ移るときは、預かりを残す）
   const dest = router.currentRoute.value.path
-  if (planEditRepost({ reposting: reposting.value, navFailed: false, leftTo: dest === '/recipes/new' ? 'new' : dest === '/login' ? 'login' : 'other' })) st.draft.clear()
+  if (planEditRepost({ reposting: reposting.value, navFailed: false, leftTo: dest === '/recipes/new' ? 'new' : dest === '/login' ? 'login' : 'other' })) st.run(op.draftClear())
   window.removeEventListener('pagehide', stashOnHide)
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
@@ -223,7 +224,7 @@ function stashWhileSending() {
     heldVersion = f.version
     heldSentBody = f.body
   }
-  const stored = st.edit.save({
+  const stored = st.run(op.editSave({
     userId: ownerId,
     recipeId: f.id,
     version: f.version,
@@ -231,7 +232,7 @@ function stashWhileSending() {
     form: f.form,
     sentBody: f.body,
     ...(heldAlreadySaved ? { alreadySaved: true } : {}),
-  })
+  }))
   f.wrote = true
   if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
 }
@@ -246,11 +247,11 @@ function undoSendingStash(keepUnsent: boolean) {
   const plan = planUndoSending({ wrote: f.wrote, hasPre: !!f.pre && typeof f.pre === 'object', keepUnsent, owned: f.owner !== null })
   if (plan === 'none') return
   // 送る前の預かりは、置き場にあったままの形で戻す（形を整えて書き直さない）
-  if (plan === 'restorePre') st.edit.save(f.pre as PendingEdit)
+  if (plan === 'restorePre') st.run(op.editSave(f.pre as PendingEdit))
   else if (plan === 'writeUnsent' && f.owner !== null) {
-    const stored = st.edit.save({ userId: f.owner, recipeId: f.id, version: f.version, savedAt: f.at, form: f.form, ...(f.alreadySaved ? { alreadySaved: true } : {}) })
+    const stored = st.run(op.editSave({ userId: f.owner, recipeId: f.id, version: f.version, savedAt: f.at, form: f.form, ...(f.alreadySaved ? { alreadySaved: true } : {}) }))
     if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
-  } else if (plan === 'remove') st.edit.remove(f.id)
+  } else if (plan === 'remove') st.run(op.editRemove(f.id))
   if (f.id === recipeId) {
     heldSince = f.since
     heldSentBody = f.sentBody
@@ -386,7 +387,7 @@ async function load() {
         // 同じ人の預かりなのに読めない（形がちがう・version がない）：黙って捨てず、戻せなかったと伝える
         cs.flash.show(DRAFT_UNREADABLE, 'notice')
       }
-      if (plan.clear) st.draft.clear()
+      if (plan.clear) st.run(op.draftClear())
     }
     // ② 結果が分からない失敗のあとの、このレシピの編集の預かり（U13）。期限はなく、何日たっても・時計が戻っていても戻す。
     // - 別の人のもの → 戻さず捨て、「戻しませんでした」
@@ -408,11 +409,11 @@ async function load() {
     })
     if (pendingPlan !== 'none') {
       if (pendingPlan === 'mismatch') {
-        st.edit.remove(r.id)
+        st.run(op.editRemove(r.id))
         cs.flash.show(DRAFT_MISMATCH, 'notice')
       } else if (pendingPlan === 'unreadable' || !pe) {
         // 同じ人の預かりなのに読めない：黙って捨てず、戻せなかったと伝える
-        st.edit.remove(r.id)
+        st.run(op.editRemove(r.id))
         cs.flash.show(DRAFT_UNREADABLE, 'notice')
       } else if (pendingPlan === 'continue') {
         heldSince = pe.savedAt
@@ -422,7 +423,7 @@ async function load() {
         unsureBody = pe.sentBody
       } else if (pendingPlan === 'drop') {
         // 保存済みの内容と同じ：戻さず、預かりを空にする
-        st.edit.remove(r.id)
+        st.run(op.editRemove(r.id))
       } else if (pendingPlan === 'restoreAlreadySaved') {
         values = pe.form
         theirsOnOpen = r
@@ -473,8 +474,8 @@ function restoreForDeleted(id: number): boolean {
     pending: raw === null ? null : { owner: owner === null ? 'unknown' : owner === me.id ? 'same' : 'other', readable: pe !== null },
     draft: draft ? { sameUser: draft.userId === me.id, readable: draftForm !== null } : null,
   })
-  if (plan.dropPending) st.edit.remove(id)
-  if (plan.clearDraft) st.draft.clear()
+  if (plan.dropPending) st.run(op.editRemove(id))
+  if (plan.clearDraft) st.run(op.draftClear())
   if (plan.notice === 'mismatch') cs.flash.show(DRAFT_MISMATCH, 'notice')
   else if (plan.notice === 'unreadable') cs.flash.show(DRAFT_UNREADABLE, 'notice')
   if (plan.show === 'draft' && draft && draftForm) showDeleted(id, typeof draft.version === 'number' ? draft.version : 0, me.id, draftForm)
@@ -559,7 +560,7 @@ async function afterSaved(id: number, title: string, same: () => boolean) {
   // 送っている間に離れた古い画面：新しく開いた画面がそれを戻して直していたら、その直しを消さない（送ると 409 になり、黙って上書きしない）。
   // 比べるのは受付（stash.ts）：この画面は離れているので、預かりの枠が、この画面が最後に読んだ・書いた中身のままのときだけ空になる
   // （前はここで送った中身と比べていた。比べ方を 1 か所にした）
-  else if (plan.drop === 'ifUnchanged') st.edit.remove(id)
+  else if (plan.drop === 'ifUnchanged') st.run(op.editRemove(id))
   if (!same()) {
     // 送っている間に別の画面へ移った：引き戻さず、いまの画面の上に知らせだけ出す
     cs.flash.show(`「${title}」を保存しました`, 'done')
@@ -651,7 +652,7 @@ async function save(fromPanel = false) {
         // 入力も預ける（開き直すと戻る。U13）。この画面の値（別のレシピに変わっていることがある）は使わず、送った時点の控えで書く。
         // このレシピの預かりがもうあれば書きかえない（新しく開いた画面がそれを戻して直していたら、古い中身で上書きしない＝計画が決める）。
         // sentOwner !== null は型のための確かめ（計画の owned も同じ値で決めている）
-        const stored = st.edit.save({
+        const stored = st.run(op.editSave({
           userId: sentOwner,
           recipeId: id,
           version: sentVersion,
@@ -659,10 +660,10 @@ async function save(fromPanel = false) {
           form: sentForm,
           sentBody: body,
           ...(sentAlreadySaved ? { alreadySaved: true } : {}),
-        })
+        }))
         if (!stored) cs.flash.show(PENDING_NOT_STORED, 'error')
       } else if (plan.drop === 'key') {
-        st.edit.remove(id) // 編集できないと確か：預かりは空にする（U13）
+        st.run(op.editRemove(id)) // 編集できないと確か：預かりは空にする（U13）
       }
       // 404：預かりは外さない。この画面の入力は、もう預かりにしか残っていない
       // （次に編集画面を開くと、読み込みが 404 になり、入力を戻して「このレシピは削除されました」を出し、そこで空にする）
@@ -676,7 +677,7 @@ async function save(fromPanel = false) {
       // 入力の預かりと、確認なしで移れる状態（release）はそのまま。ここに戻す（hold・預かりを空にする）こともしない（入力は預かりにだけ残る）
       const byLogout = inLogoutWindow(seq0, cs.session.state)
       // どうするかは planEditLogin・planEditLoginStayed（editPlan.ts）が決める
-      if (planEditLogin({ owned: ownerId !== null }).save && ownerId !== null && !st.draft.save({ userId: ownerId, kind: 'edit', recipeId: id, version: sentVersion, form: plainForm(form) })) {
+      if (planEditLogin({ owned: ownerId !== null }).save && ownerId !== null && !st.run(op.draftSave({ userId: ownerId, kind: 'edit', recipeId: id, version: sentVersion, form: plainForm(form) }))) {
         cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, navs: byLogout ? 1 : 2 })
       }
       leave.release()
@@ -684,7 +685,7 @@ async function save(fromPanel = false) {
       if (!byLogout) await cs.goLogin()
       const stayed = same() && route.path === path
       if (!byLogout && stayed) leave.hold()
-      if (planEditLoginStayed({ byLogout, stayed })) st.draft.clear()
+      if (planEditLoginStayed({ byLogout, stayed })) st.run(op.draftClear())
     } else if (outcome === 'forbidden') {
       if (plan.drop === 'key') dropPendingEdit(id) // 編集できない：預かりは空にする（U13）
       cs.flash.show(CANNOT_EDIT, 'error', { navigating: true })
@@ -769,7 +770,7 @@ async function repost() {
   // 入力を引き継ぐので、投稿画面へ移るときだけ書きかけの確認を出さない（leave の skip）
   // sessionStorage に書けず、メモリにしか預けられなかった：移った投稿画面までは届くが、閉じると消えることを伝える（黙らない）
   // 前の預かり（別の画面）を移せなかった一言は、移った投稿画面の 1 回だけ残す（navs 1。そこで入力を受け取るので、その先は要らない）
-  const notStored = !st.draft.save({ userId: ownerId, kind: 'new', form: plainForm(form) }, { navs: 1 })
+  const notStored = !st.run(op.draftSave({ userId: ownerId, kind: 'new', form: plainForm(form) }, { navs: 1 }))
   // owner：あとで外すときに、前の預かりを移せなかった同じ一言まで外さないため
   if (notStored) cs.flash.show(PENDING_NOT_STORED, 'error', { navigating: true, owner: 'repost' })
   const my = loadId
@@ -781,7 +782,7 @@ async function repost() {
   }
   const stay = failed && alive && my === loadId
   // 移れなかった（別の移動が先に入った、など）：入力はここに残っているので、預かりを捨てる（どうするかは planEditRepost）
-  if (planEditRepost({ reposting: true, navFailed: stay, leftTo: null })) st.draft.clear()
+  if (planEditRepost({ reposting: true, navFailed: stay, leftTo: null })) st.run(op.draftClear())
   if (stay) {
     // また押せるようにする
     reposting.value = false

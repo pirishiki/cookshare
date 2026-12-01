@@ -11,6 +11,7 @@ import { checkCookText, cleanText } from '../validate'
 import { COOK_REASONS, type CookReason } from '../cookStore'
 import { planCook, planRestore, planTip, type CookPlan, type FormNow, type TipNow, type TipPlan } from '../cookPlan'
 import { applyCookPlan } from '../cookExec'
+import { op } from '../stashOps'
 import { DRAFT_UNREADABLE, PENDING_NOT_STORED, PENDING_RESTORED } from '../draft'
 import { focusAfter, takeFocusTicket } from '../focus'
 import MineToggle from './MineToggle.vue'
@@ -220,7 +221,7 @@ function reportNotStored(stored: boolean, how: NotStored) {
 /** 記録の計画を実行する。eventKey＝出来事の札（送った札。なければ null） */
 function runCook(p: CookPlan, owner: number, eventKey: string | null, how: NotStored): boolean {
   // 計画を預かりの置き場に当てはめる所は cookExec.ts（不変条件の検査は cooks-exec-matrix.test.ts）。ここは、画面の旗と一言だけ
-  const r = applyCookPlan(st.cook, p, { owner, rid, eventKey, heldKey, reasons: reasons.value, note: memo.value, now: cs.now() })
+  const r = applyCookPlan(st, p, { owner, rid, eventKey, heldKey, reasons: reasons.value, note: memo.value, now: cs.now() })
   heldKey = r.heldKey
   if (r.attempted) reportNotStored(r.stored, how)
   if (p.reopen) st.cook.live.restored++
@@ -228,12 +229,12 @@ function runCook(p: CookPlan, owner: number, eventKey: string | null, how: NotSt
 }
 /** コツの計画を実行する */
 function runTip(p: TipPlan, owner: number, how: NotStored): boolean {
-  if (p.drop) st.cook.dropPendingTip(owner, rid, p.drop.cookId, cs.now(), p.drop.bodies)
+  if (p.drop) st.run(op.cookDropTip(owner, rid, p.drop.cookId, cs.now(), p.drop.bodies))
   // heldTip を外すのは 404（記録かレシピが消えた）のときだけ。欄を空にして外したあとの打ち直しも、その場で預かりに書く（レビュー指摘 4）
   if (p.gone && p.drop !== null && heldTip === p.drop.cookId) heldTip = null // 同じ記録の 404 のときだけ（レビュー指摘 4）
   let stored = true
   if (p.put) {
-    stored = st.cook.put(owner, rid, { tip: p.put }, cs.now())
+    stored = st.run(op.cookPut(owner, rid, { tip: p.put }, cs.now()))
     if (p.holdTip) heldTip = p.put.cookId
     reportNotStored(stored, how)
   }
@@ -300,7 +301,7 @@ function restore() {
   if (u === null || !userOk) return
   if (p.cook?.kind === 'expire') {
     // 6 日を過ぎた・時計が戻った：札は使わない（書いたものは戻す）。前の記録が保存されたかを伝える
-    st.cook.put(u, rid, { cook: null }, cs.now())
+    st.run(op.cookPut(u, rid, { cook: null }, cs.now()))
     st.cook.dropKey(u, rid, p.cook.key)
     cs.flash.show(COOK_PENDING_EXPIRED, 'notice')
   } else if (p.cook?.kind === 'adopt') st.cook.adoptKey(u, rid, p.cook.key)
@@ -310,11 +311,11 @@ function restore() {
     memo.value = p.form.note
   }
   if (p.holdKey && p.cook) heldKey = p.cook.key
-  for (const id of p.dropTips) st.cook.dropPendingTip(u, rid, id, cs.now())
+  for (const id of p.dropTips) st.run(op.cookDropTip(u, rid, id, cs.now()))
   // ほかの記録のコツ：一言は 1 つにまとめ、上限で押し出さない（keep。外したあとは、文がこの一言にしか残らない。再レビュー指摘 1）
   if (p.others.length > 0) {
     cs.flash.show(tipsOtherRecords(p.others), 'notice', { keep: true })
-    for (const t of p.others) st.cook.dropPendingTip(u, rid, t.cookId, cs.now())
+    for (const t of p.others) st.run(op.cookDropTip(u, rid, t.cookId, cs.now()))
   }
   if (p.openTip) {
     panel.value = { kind: 'good', cookId: p.openTip.cookId, firstTime: false, prev: null, cookers: null, restored: true }

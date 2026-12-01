@@ -2,6 +2,7 @@
 import { safeRedirect } from './validate'
 import { DRAFT_MISMATCH, DRAFT_UNREADABLE } from './draft'
 import type { CookShare } from './context'
+import { op } from './stashOps'
 
 /**
  * ログインした人に合わせて、預かりを片づける（画面は移さない）。
@@ -11,13 +12,13 @@ import type { CookShare } from './context'
  */
 export function settleDraftsAfterLogin(cs: CookShare, userId: number) {
   // ログイン画面へ移るときの預かりも、投稿・編集の預かり（結果が分からない失敗のあと）も、別の人のものは捨てる。
-  // 全部を必ず確かめる（|| で片方だけにしない）。受付の書き手はこの片づけだけに使う（画面の部品の外なので、離れる印はない）
-  const st = cs.stash.writer()
-  const otherDraft = st.draft.discardIfOtherUser(userId)
-  const otherPending = st.post.discardIfOtherUser(userId)
-  const otherEdit = st.edit.discardIfOtherUser(userId)
+  // 全部を必ず確かめる（|| で片方だけにしない）。受付の画面の口はこの片づけだけに使う（画面の部品の外なので、離れる印はない）
+  const st = cs.stash.screen()
+  const otherDraft = st.run(op.draftDiscardIfOtherUser(userId))
+  const otherPending = st.run(op.postDiscardIfOtherUser(userId))
+  const otherEdit = st.run(op.editDiscardIfOtherUser(userId))
   // 作ってみた（3-1）の預かり（😅 の理由・メモ、コツ、番号札）も、別の人のものは捨てる（本人だけのメモを次の人に見せない）
-  const otherCook = st.cook.discardIfOtherUser(userId)
+  const otherCook = st.run(op.cookDiscardIfOtherUser(userId))
   // 壊れた印も、全部を必ず取り出す（|| で片方だけにしない。残った印があとの画面で 2 回目の一言にならないように）
   const brokenDraft = st.draft.takeBroken()
   const brokenPost = st.post.takeBroken()

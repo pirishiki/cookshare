@@ -4,8 +4,8 @@ import type { InjectionKey } from 'vue'
 import type { Router } from 'vue-router'
 import type { createSession } from './session'
 import type { Flash } from './flash'
-import type { Stash, StashWriter } from './stash'
-import { useStashWriter } from './stash'
+import type { ScreenStash, StashFront } from './stash'
+import { useScreenStash } from './stash'
 import type { ListSignal } from './listSignal'
 import type { ChangeSignal } from './changeLedger'
 import type { CommentStore } from './commentStore'
@@ -15,10 +15,10 @@ export type CookShare = {
   session: ReturnType<typeof createSession>
   flash: Flash
   /**
-   * 預かりの受付（stash.ts）。置き場（draft・pendingPost・pendingEdit・cooks）は受付の中にだけあり、画面は useStash() でもらう書き手を通して読む・書く
-   * （決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」）
+   * 預かりの受付（stash.ts）の表。置き場（draft・pendingPost・pendingEdit・cooks）と書き手は受付の中にだけあり、画面は useStash() でもらう
+   * 画面の口で読み、書く・外すは依頼書（stashOps.ts の op）を run に渡す（決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」）
    */
-  stash: Stash
+  stash: StashFront
   /**
    * コメント（3-4）の書きかけの置き場（commentStore.ts。sessionStorage の cookshare.pendingComment）。アプリに 1 つ
    * （書けないときのメモリの分も、詳細を離れて戻ったときに残るように）
@@ -73,7 +73,7 @@ export function useCookShare(): CookShare {
   return c
 }
 
-/** 画面の部品の中で、預かりの書き手をもらう（部品が外れるとき、書き手は自動で「離れた」になる。stash.ts の useStashWriter） */
-export function useStash(): StashWriter {
-  return useStashWriter(useCookShare().stash)
+/** 画面の部品の中で、預かりの画面の口をもらう（部品が外れるとき、自動で「離れた」になる。stash.ts の useScreenStash） */
+export function useStash(): ScreenStash {
+  return useScreenStash(useCookShare().stash)
 }
