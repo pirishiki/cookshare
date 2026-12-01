@@ -116,7 +116,7 @@ mv -f -- "$tmp" /run/cookshare.env
 SCRIPT
 chmod 0700 /usr/local/sbin/cookshare-write-env
 
-# 知らせ：unit が failed になったとき（OnFailure）「server failed」の行を restore.log に書く（書けなければ journal）
+# 知らせ：unit が failed になったとき（OnFailure）「server failed」の行を restore.log に書く（書けなければ journal。journal は CloudWatch に届かない）
 cat > /usr/local/sbin/cookshare-alert <<'SCRIPT'
 #!/bin/bash
 unit=$1
