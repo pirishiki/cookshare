@@ -462,6 +462,9 @@ else
   # 1 周期を 120 秒未満に保つ前提：起動の前の確かめの SSM の取得は 20 秒以下で打ち切る
   present "U4 cookshare-write-env の SSM の取得は 20 秒以下で打ち切る（timeout -k <1 桁> <10〜20>）" '^v=\$\(timeout -k [0-9] (1[0-9]|20) aws ssm get-parameter ' "$ud_file"
   present "U13 見張りの timer（cookshare-health.timer）を書き出している" "cat > /etc/systemd/system/cookshare-health\\.timer <<'UNIT'" "$ud_file"
+  # U15 戻しの印（.restore-done）は、root で動く戻しの unit が作る root の持ち物。文書の直し方で `sudo -u cookshare` を付けて書くと
+  # Permission denied で通らない（2026-12-01、C-F6 の再レビュー 3 回目の必須：写真の掃除の直し方に書いていた）
+  absent "U15 文書の命令で、root の戻しの印に sudo -u cookshare で書かない" 'sudo -u cookshare [^`]*\.restore-done' "$ROOT"/docs/*.md
   # U14 外へ出る命令（aws・dnf・curl・CloudWatch エージェントの起動）には、どれも時間切れを付ける（詰まると、起動の準備が終わらず、
   # 知らせの行も出ない。D3。2026-12-01、4-1 のインフラの小さい S7：エージェントの起動だけ時間切れがなかった）。
   # 許す形：timeout -k <秒> <秒> で包む・curl は --max-time <秒>。コメントの行は見ない
