@@ -90,7 +90,7 @@ describe('書けるのは、封をした依頼書を run に渡したときだ�
 })
 
 describe('アプリの文脈（CookShare）の stash は、画面の口を作る screen しか持たない', () => {
-  it('キーは screen だけ（writer がない）。テストが書き手を使うときは stashInternals を通す', () => {
+  it('中身のない印（screen も writer もない＝部品の外で離れる印のない画面の口を作れない）。テストが書き手を使うときは stashInternals を通す', () => {
     const { app } = createCookShare({
       fetch: createFakeApi().fetch,
       localStorage: new MemoryStorage(),
@@ -100,7 +100,9 @@ describe('アプリの文脈（CookShare）の stash は、画面の口を作る
       now: () => 1_000,
     })
     const cs = (app as any)._context.provides[COOKSHARE as any] as CookShare
-    expect(Object.keys(cs.stash)).toEqual(['screen'])
+    // 2026-12-01、再レビュー 5 回目の推奨 2：前は screen を持ち、部品の中で cs.stash.screen() と書くと、離れる印のない画面の口が作れた
+    expect(Object.getOwnPropertyNames(cs.stash)).toEqual([])
+    expect(Object.isFrozen(cs.stash)).toBe(true)
     expect(typeof stashInternals(cs.stash).writer, '対：中の受付には書き手がある').toBe('function')
   })
 })

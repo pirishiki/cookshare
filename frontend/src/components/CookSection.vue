@@ -56,7 +56,7 @@ const props = defineProps<{
 }>()
 
 const cs = useCookShare()
-/** 預かりの書き手（stash.ts。この画面が外れたら、自分の書いた中身のままの枠にだけ後始末を書く） */
+/** 預かりの画面の口（stash.ts。この画面が外れたら、ほかの画面がその枠の中身を変えていないときだけ後始末を書く。書くのは run に依頼書を渡すときだけ） */
 const st = useStash()
 let alive = true
 onBeforeUnmount(() => {

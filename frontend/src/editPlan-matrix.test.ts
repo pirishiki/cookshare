@@ -26,7 +26,7 @@ describe('表 1：保存の返事の計画', () => {
     expect(p.keepUnsent, '送っていない書きかけとして残す').toBe(p.undoHide && !c.alive && c.hiddenOnly && c.outcome !== 'forbidden')
     // 預けるのは結果が分からないときだけ。離れていて預かりがもうあれば、新しく開いた画面の直しを上書きしない
     expect(p.write, '預ける').toBe(c.outcome === 'uncertain' && c.owned && (c.alive || !c.pendingExists))
-    // 空にする：保存できた（離れていたら中身が送ったままのときだけ）・編集できない（いつも）・削除されていた（画面にいるときだけ。離れていたら入力は預かりにしか残らない）
+    // 空にする：保存できた（離れていたら、ほかの画面が中身を変えていないときだけ〔受付が決める〕）・編集できない（いつも）・削除されていた（画面にいるときだけ。離れていたら入力は預かりにしか残らない）
     const drop = c.outcome === 'ok' ? (c.alive ? 'key' : 'ifUnchanged') : c.outcome === 'forbidden' || (c.outcome === 'gone' && c.alive) ? 'key' : 'none'
     expect(p.drop, '空にする').toBe(drop)
     expect(p.login, 'ログイン画面へ').toBe(c.outcome === 'expired' && c.alive)

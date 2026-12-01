@@ -8,7 +8,7 @@
 // 受付の中身を引く import は eslint.config.js の stashImports が止める）。ここで見るのは、依頼書を出す所の形と分かれ道だけ。
 // testing/sourceAst.ts の構文解析で、本体（テストと testing/ と stash.ts を除く .ts・.vue）の全部を見る：
 //  0. 依頼書の op（stashOps.ts から import した名前）は、「画面の口.run(op.〇〇(…))」の形でだけ使う（許す形の一覧。ほかの形は全部止める）。
-//     画面の口＝const 名前 = useStash() の名前（部品の外の SCREEN_OUTSIDE のファイルだけ、const 名前 = ….stash.screen() も）。
+//     画面の口＝const 名前 = useStash() の名前（部品の外の SCREEN_OUTSIDE のファイルだけ、const 名前 = outsideScreen(…) も）。
 //     op を別名で import する・名前空間で import する・値として渡す・先に作って入れておく・別の名前の run に渡す、は止まる。
 //     applyCookPlan（cookExec.ts）は、1 つ目の引数が画面の口の名前のときだけ呼べる（ほかの物を渡すと、中の run が見張りの外になる）
 //  1. 依頼書を出す呼び出し（画面の口.run(…)）の、いちばん近い分かれ道
@@ -39,7 +39,7 @@ const EXEMPT: Record<string, string> = {
   'cookExec.ts': '作ってみたの計画を当てはめる所（計画 p の欄どおりに run を呼ぶだけ。計画 × 預かりの状態の全マスは cooks-exec-matrix.test.ts）',
   'stashOps.ts': '依頼書の op を定義する所',
 }
-/** 画面の部品の外で、画面の口を ….stash.screen() でもらってよいファイル（部品が外れることがないので、離れる印もない） */
+/** 画面の部品の外で、画面の口を outsideScreen(…) でもらってよいファイル（部品が外れることがないので、離れる印もない） */
 const SCREEN_OUTSIDE = ['afterLogin.ts']
 
 /** 囲む関数の名前（関数の宣言・変数に入れた関数・メソッド。どれでもなければ「（上の段）」） */
@@ -56,22 +56,33 @@ const isFunctionLike = (n: ts.Node) => ts.isFunctionDeclaration(n) || ts.isArrow
 
 /**
  * 画面の口を入れた名前：const 名前 = useStash()（useStash は context から同じ名前で import したもの）と、
- * SCREEN_OUTSIDE のファイルだけ const 名前 = ….stash.screen()。let・あとからの代入・別名の useStash は数えない（その名前の run は 0 の形に合わず止まる）
+ * SCREEN_OUTSIDE のファイルだけ const 名前 = outsideScreen(…)（stash から同じ名前で import したもの）。let・あとからの代入・別名は数えない（その名前の run は 0 の形に合わず止まる）。
+ * import の綴りは stash-imports-static.test.ts が「拡張子なしの正しい綴り」にそろえるので、ここは部品の名前（context・stash・stashOps）で比べてよい
+ * （2026-12-01、再レビュー 5 回目の必須：前は ../context.js と書くと、ここが 0 件になった）
  */
-function screenNames(sf: ts.SourceFile, file: string): Set<string> {
+/**
+ * 画面の口：名前（テンプレートの見張り用）と、ある名前の使う所が画面の口か（宣言した所で決める）。
+ * 名前だけで決めると、内側の段で同じ名前を別の物に付けた影（function a(cs) { const st = cs.stash.screen(); st.run(…) }・引数の st）が通った
+ * （2026-12-01、再レビュー 5 回目の推奨 2）。使う所からいちばん近い宣言（declarationOf）が、数えた宣言そのものかで見る
+ */
+type Screens = { names: Set<string>; has: (id: ts.Expression) => boolean }
+function screenNames(sf: ts.SourceFile, file: string): Screens {
+  const decls = new Set<ts.Node>()
   const out = new Set<string>()
   const useStashImported = [...importSpecs(sf)].some((s) => s.module === 'context' && s.imported === 'useStash' && s.local === 'useStash')
+  const outsideImported = SCREEN_OUTSIDE.includes(file) && [...importSpecs(sf)].some((s) => s.module === 'stash' && s.imported === 'outsideScreen' && s.local === 'outsideScreen')
   walk(sf, (n) => {
     if (!ts.isVariableDeclaration(n) || !n.initializer || !ts.isIdentifier(n.name)) return
     if (!ts.isVariableDeclarationList(n.parent) || (n.parent.flags & ts.NodeFlags.Const) === 0) return
     const init = n.initializer
-    if (!ts.isCallExpression(init) || init.arguments.length > 0) return
+    if (!ts.isCallExpression(init) || !ts.isIdentifier(init.expression)) return
     const c = init.expression
-    if (useStashImported && ts.isIdentifier(c) && c.text === 'useStash') out.add(n.name.text)
-    if (SCREEN_OUTSIDE.includes(file) && ts.isPropertyAccessExpression(c) && c.name.text === 'screen' && ts.isPropertyAccessExpression(c.expression) && c.expression.name.text === 'stash')
+    if ((useStashImported && c.text === 'useStash' && init.arguments.length === 0) || (outsideImported && c.text === 'outsideScreen' && init.arguments.length === 1)) {
       out.add(n.name.text)
+      decls.add(n)
+    }
   })
-  return out
+  return { names: out, has: (id) => ts.isIdentifier(id) && out.has(id.text) && decls.has(declarationOf(id, id.text) as ts.Node) }
 }
 /** import の 1 つずつ（どの部品から・元の名前・この中での名前。名前空間・既定の import は imported が '*'・'default'） */
 function* importSpecs(sf: ts.SourceFile): Generator<{ module: string; imported: string; local: string; node: ts.Node }> {
@@ -239,7 +250,7 @@ function opNames(sf: ts.SourceFile): Set<string> {
  * 0 の形の問題（依頼書の op を「画面の口.run(op.〇〇(…))」の形以外で使う・stashOps を別の形で import する・applyCookPlan に画面の口以外を渡す）。
  * 許す形の一覧で見る（止める形を並べない。2026-12-01、C-F6 の再レビュー 4 回目＝検査の網のすり抜けの 9 回目のあと）
  */
-function shapeProblems(sf: ts.SourceFile, file: string, screens: Set<string>, ops: Set<string>, lineOf: (n: ts.Node) => number): string[] {
+function shapeProblems(sf: ts.SourceFile, file: string, screens: Screens, ops: Set<string>, lineOf: (n: ts.Node) => number): string[] {
   const out: string[] = []
   for (const s of importSpecs(sf)) {
     if (s.module !== 'stashOps') continue
@@ -269,13 +280,13 @@ function shapeProblems(sf: ts.SourceFile, file: string, screens: Set<string>, op
         ts.isPropertyAccessExpression(run.expression) &&
         run.expression.name.text === 'run' &&
         ts.isIdentifier(run.expression.expression) &&
-        screens.has(run.expression.expression.text)
+        screens.has(run.expression.expression)
       if (!ok) out.push(`${file}:${lineOf(n)}：依頼書は「画面の口.run(op.〇〇(…))」の形でだけ作る（${p.getText(sf).slice(0, 60)}）`)
       return
     }
     // applyCookPlan：呼ぶ形で、1 つ目の引数が画面の口の名前のときだけ
     if (n.text === 'applyCookPlan') {
-      const ok = ts.isCallExpression(p) && p.expression === n && p.arguments.length > 0 && ts.isIdentifier(p.arguments[0]) && screens.has(p.arguments[0].text)
+      const ok = ts.isCallExpression(p) && p.expression === n && p.arguments.length > 0 && ts.isIdentifier(p.arguments[0]) && screens.has(p.arguments[0])
       if (!ok) out.push(`${file}:${lineOf(n)}：applyCookPlan は、1 つ目の引数に画面の口（const 名前 = useStash()）を渡して呼ぶ（${p.getText(sf).slice(0, 60)}）`)
     }
   })
@@ -324,12 +335,12 @@ export function stashBranchScan(src: string, file: string): { unplanned: Unplann
   const screens = screenNames(sf, file)
   const ops = opNames(sf)
   const lineOf = (n: ts.Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1
-  const valueUses: string[] = [...shapeProblems(sf, file, screens, ops, lineOf), ...templateProblems(src, file, new Set([...screens, ...ops]))]
+  const valueUses: string[] = [...shapeProblems(sf, file, screens, ops, lineOf), ...templateProblems(src, file, new Set([...screens.names, ...ops]))]
   walk(sf, (n) => {
     if (!ts.isCallExpression(n)) return
     const c = n.expression
     // 依頼書を出す：<画面の口>.run(op.<名前>(…))（形は shapeProblems が見る。ここは分かれ道だけ）
-    if (ts.isPropertyAccessExpression(c) && c.name.text === 'run' && ts.isIdentifier(c.expression) && screens.has(c.expression.text)) {
+    if (ts.isPropertyAccessExpression(c) && c.name.text === 'run' && ts.isIdentifier(c.expression) && screens.has(c.expression)) {
       const a = n.arguments[0]
       const what = a && ts.isCallExpression(a) && ts.isPropertyAccessExpression(a.expression) ? a.expression.name.text : '?'
       judge(n, `${c.expression.text}.run(op.${what})`, new Set())
@@ -337,7 +348,7 @@ export function stashBranchScan(src: string, file: string): { unplanned: Unplann
     }
     // 作ってみたの計画の当てはめ。第 2 引数の計画が書き方を全部決める（中は cooks-exec-matrix の表）。分かれ道なしで呼ぶのは正しい形なので、
     // 呼ぶ側へはたどらず、同じ関数の中の近い分かれ道が計画でない・第 2 引数が計画でない、の 2 つだけを止める（2026-12-01、C-F6 の再レビュー 3 回目の推奨 2 の ④）
-    if (ts.isIdentifier(c) && c.text === 'applyCookPlan' && n.arguments[0] && ts.isIdentifier(n.arguments[0]) && screens.has(n.arguments[0].text)) {
+    if (ts.isIdentifier(c) && c.text === 'applyCookPlan' && n.arguments[0] && ts.isIdentifier(n.arguments[0]) && screens.has(n.arguments[0])) {
       const planArg = n.arguments[1]
       const branch = nearestBranch(n)
       const argOk = !!planArg && (isPlanCall(planArg) || (ts.isIdentifier(planArg) && isPlanName(planArg)))
@@ -486,7 +497,10 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
     ['let でもらう', 'function a() { let w = useStash(); w.run(op.postRemove("k")) }'],
     ['あとからの代入', 'let w: any\nfunction a() { w = useStash(); w.run(op.postRemove("k")) }'],
     ['useStash を別名にする', 'const u = useStash\nfunction a() { const w = u(); w.run(op.postRemove("k")) }'],
-    ['部品の中で ….stash.screen()（離れる印がない）', 'function a(cs: any) { const w = cs.stash.screen(); w.run(op.postRemove("k")) }'],
+    ['部品の中で outsideScreen（離れる印がない）', 'import { outsideScreen } from "./stash"\nfunction a(cs: any) { const w = outsideScreen(cs.stash); w.run(op.postRemove("k")) }'],
+    // 2026-12-01、再レビュー 5 回目の推奨 2：前は名前の集合だけで見ていて、外の段の st と同じ名前なら通った
+    ['同じ名前の影（内側の st は useStash でない）', 'function a(cs: any) { const st = cs.stash.screen(); st.run(op.postRemove("k")) }'],
+    ['同じ名前の影（引数の st）', 'function a(st: any) { st.run(op.postRemove("k")) }'],
     ['受付の分割代入（代入の形）', 'let s: any\nfunction a(cs: any) { ({ stash: s } = cs); const w = s.screen(); w.run(op.postRemove("k")) }'],
     ['受付の計算キーの分割代入', 'function a(cs: any) { const { ["stash"]: s } = cs; const w = s.screen(); w.run(op.postRemove("k")) }'],
     ['run に 2 つ渡す', 'function a() { st.run(op.postRemove("k"), 1 as never) }'],
@@ -504,8 +518,8 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
     const src = `import { useStash } from './context'\nconst st = useStash()\n${body}\n`
     expect(stashBranchScan(src, 'x.ts').valueUses.length).toBeGreaterThan(0)
   })
-  it('通る：部品の外（SCREEN_OUTSIDE）の ….stash.screen()', () => {
-    const src = `import { op } from './stashOps'\nexport function f(cs: any) { const st = cs.stash.screen(); st.run(op.postDiscardIfOtherUser(1)) }\n`
+  it('通る：部品の外（SCREEN_OUTSIDE）の outsideScreen(…)', () => {
+    const src = `import { op } from './stashOps'\nimport { outsideScreen } from './stash'\nexport function f(cs: any) { const st = outsideScreen(cs.stash); st.run(op.postDiscardIfOtherUser(1)) }\n`
     expect(stashBranchScan(src, 'afterLogin.ts').valueUses).toEqual([])
   })
   it('通る：画面の口を読む・渡す（書く口がないので、渡しても書けない）', () => {
@@ -594,7 +608,7 @@ describe('実物：本体の .ts・.vue の全部', () => {
     const users = files.filter((f) => {
       const src = readFileSync(`${__dirname}/${f}`, 'utf8')
       const sf = parse(f.endsWith('.vue') ? scriptOf(src, f) : src, 'x.ts')
-      return screenNames(sf, f).size > 0 && opNames(sf).size > 0
+      return screenNames(sf, f).names.size > 0 && opNames(sf).size > 0
     })
     expect(users).toEqual(['afterLogin.ts', 'components/CookSection.vue', 'views/EditView.vue', 'views/NewView.vue'])
   })

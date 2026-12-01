@@ -5,9 +5,9 @@
 // 1 で送った保存の古い成功が、戻って直した預かりを外していた（入力が黙って消える）。
 // 1. 実物の通し：編集の 1 → 2 → 1 で、戻って直した入力が、古い保存の成功のあとも預かりに残る
 // 2. 番号のある全部の道（ルーターの一覧から作る。足した道も入る）：番号が変わったら、画面の要素が別のもの（作り直し）になる。
-//    同じパスの中の ? の切りかえ（一覧の ?sort・マイ記録の ?tab）は、この決まりの外（作り直さない。預かりの書き手を持たない画面）。
+//    同じパスの中の ? の切りかえ（一覧の ?sort・マイ記録の ?tab）は、この決まりの外（作り直さない。預かりの画面の口を持たない画面）。
 //    投稿の画面は ?parent・?revenge で NewEntry が作り直す（NewEntry.vue の viewKey）
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mountAt, settle, setValue } from './testing/harness'
 import { createFakeApi } from './testing/fakeApi'
 
@@ -89,9 +89,30 @@ describe('編集：1 → 2 → 1 と戻って直した入力は、1 で送った
 // 2026-12-01、C-F6 の再レビュー 4 回目の小さい S-6：投稿（アレンジ）の A → B → A の通し。前は編集だけで、投稿は「作り直す」ことしか見ていなかった
 describe('投稿：アレンジ A → B → A と戻って直した入力は、A で送った投稿の古い返事で消えない', () => {
   const isPost = (r: { method: string; path: string }) => r.method === 'POST' && r.path === '/api/recipes'
-  type G = { release: () => void; respond: (s: number, b?: unknown, h?: Record<string, string>) => void; fail: () => void }
+  type G = { release: () => void; respond: (s: number, b?: unknown, h?: Record<string, string>) => void; respondRaw: (s: number, t: string, c?: string) => void; fail: () => void }
+  type Api = ReturnType<typeof createFakeApi>
+  // 返事は表 2（left-hidden-matrix の投稿の 13）と同じ軸（2026-12-01、再レビュー 5 回目の小さい S3：前は 6 つだった）。時間切れは偽の時計で進める
+  afterEach(() => {
+    vi.useRealTimers()
+  })
   it.each([
     ['成功（201）', (g: G) => g.release()],
+    [
+      '200 の中身ちがい（別のレシピへ引き継ぎ）',
+      (g: G) => g.respond(200, { recipe: { id: 999, title: '先に保存された別の中身', description: '', ingredients: [{ name: '卵', amount: '2 個' }], steps: ['焼く'], version: 1 } }),
+    ],
+    ['消えた（404）', (g: G) => g.respond(404, { code: 'not_found', detail: '見つかりませんでした' })],
+    [
+      '札切れ',
+      (g: G, api: Api) => {
+        api.expireRefreshTokens()
+        g.respond(401, { code: 'unauthorized', detail: 'ログインし直してください' })
+      },
+    ],
+    ['502（途中の機械）', (g: G) => g.respondRaw(502, '<html><body>502 Bad Gateway</body></html>', 'text/html')],
+    ['読めない 2xx', (g: G) => g.respondRaw(200, '{ 読めない', 'application/json')],
+    ['code のない 4xx', (g: G) => g.respondRaw(400, '<html><body>400 Bad Request</body></html>', 'text/html')],
+    ['時間切れ', null],
     ['確かな失敗（400）', (g: G) => g.respond(400, { code: 'validation', detail: '入力にまちがいがあります', fields: { title: '長すぎます' } })],
     [
       '番号札の食いちがい（409）',
@@ -101,6 +122,7 @@ describe('投稿：アレンジ A → B → A と戻って直した入力は、A
     ['通信切れ', (g: G) => g.fail()],
     ['サーバーの失敗（500）', (g: G) => g.respond(500, { code: 'internal', detail: 'サーバーで問題が起きました' })],
   ] as const)('%s', async (_n, finish) => {
+    if (finish === null) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const api = createFakeApi()
     const me = api.seedUser()
     const other = api.seedUser()
@@ -110,7 +132,8 @@ describe('投稿：アレンジ A → B → A と戻って直した入力は、A
     await settle(8)
     setValue(ctx.field('タイトル'), '送った中身')
     await settle(2)
-    const gate = api.hold(isPost)
+    const gate = finish === null ? null : api.hold(isPost)
+    if (finish === null) api.hangUntilTimeout(isPost)
     await ctx.press('投稿する')
     await settle(2)
     await hide() // 送っている間に隠れる：送った中身を預かりに書く
@@ -126,16 +149,20 @@ describe('投稿：アレンジ A → B → A と戻って直した入力は、A
     setValue(ctx.field('タイトル'), '戻って直した中身')
     await settle(3)
     expect(ctx.sessionStorage.holds('戻って直した中身'), '前提：戻った画面の直しが預かりに入った').toBe(true)
-    finish(gate)
+    if (finish !== null && gate) finish(gate, api)
+    else {
+      await vi.advanceTimersByTimeAsync(30_001)
+      expect(api.calls.filter(isPost).some((r) => r.signal?.aborted), '前提：古い画面の送信が、時間切れで中止された').toBe(true)
+    }
     await settle(8)
     expect(ctx.sessionStorage.holds('戻って直した中身'), '古い返事が、戻って直した預かりを外さない・書きかえない').toBe(true)
     expect(ctx.field('タイトル').value).toBe('戻って直した中身')
   })
 })
 
-// 預かりの書き手を持つ部品（NewView・CookSection・EditView）は、それぞれ「何の預かりか」が変わったら作り直す。
-// 書き手を持つ部品の一覧は screen-stash-branches-static.test.ts の「依頼書を出すファイル」と同じ（afterLogin.ts は部品でない）
-describe('預かりの書き手を持つ部品：何の預かりかが変わったら作り直す', () => {
+// 預かりの画面の口を持つ部品（NewView・CookSection・EditView）は、それぞれ「何の預かりか」が変わったら作り直す。
+// 画面の口を持つ部品の一覧は screen-stash-branches-static.test.ts の「依頼書を出すファイル」と同じ（afterLogin.ts は部品でない）
+describe('預かりの画面の口を持つ部品：何の預かりかが変わったら作り直す', () => {
   it.each([
     // 投稿：?parent・?revenge が変わる（NewEntry.vue の viewKey）。field で探す欄は、どの形の投稿画面にもある「タイトル」
     ['NewView', 'アレンジ A → アレンジ B', (a: number) => `/recipes/new?parent=${a}`, (b: number) => `/recipes/new?parent=${b}`],

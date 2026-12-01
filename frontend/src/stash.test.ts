@@ -1,11 +1,13 @@
 // 預かりの受付（stash.ts）の書き手の守りの全マスの表（2026-12-01、4-1 の C-F6 の再レビュー 1 回目の必須・ユーザー決定 A「置き場で守る」）。
 // 決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」。状態を持つ：はい。
 // 軸：置き場 4（draft・投稿・編集・作ってみた）× 操作 2（書く・外す）× 書き手 A 2（画面にいる・離れた）×
-//   A が最後に書いたあとに、別の書き手 B がしたこと 5（何もしない・読んだだけ・別の中身を書いた・同じ中身を書き戻した・外した）＝ 80 マス。除く行はない。
+//   A が最後に書いたあとに、別の書き手 B がしたこと 6（何もしない・読んだだけ・別の中身を書いた・同じ中身をそのまま書いた・別の中身に変えてから
+//   元に戻した〔ABA〕・外した）＝ 96 マス。除く行はない。
 // 出来事の並びは 1 つ（A が書く →〔A が離れる〕→ B がする → A が書く・外す）。
-// 期待（設計書から別に書く）：画面にいる A はいつも書ける。離れた A は、A が最後に読んだ・書いたあと、ほかの書き手が枠を一度も書いていないときだけ書ける
-// （何もしない・読んだだけは書ける。別の中身・同じ中身の書き戻し・外したは書かない＝新しい画面の直し・後始末を、古い画面が上書きしない。
-// 2026-12-01、C-F6 の再レビュー 4 回目の推奨 3・ユーザー決定 A：中身でなく、書いた回数〔世代〕で比べる。中身が同じに戻った並びも、ほかの書き手が書いた）。
+// 期待（設計書から別に書く）：画面にいる A はいつも書ける。離れた A は、A が最後に読んだ・書いたあと、ほかの書き手が枠の中身を一度も変えていないときだけ書ける
+// （何もしない・読んだだけ・同じ中身をそのまま書いただけは書ける。別の中身・ABA・外したは書かない＝新しい画面の直し・後始末を、古い画面が上書きしない。
+// 2026-12-01、C-F6 の再レビュー 4 回目の推奨 3・ユーザー決定 A：中身が変わった回数〔世代〕で比べる。中身が同じに戻った並びも、ほかの書き手が変えた。
+// 再レビュー 5 回目の推奨 4・ユーザー決定：中身が変わらない書きこみは世代を進めない＝編集の画面が開いたときに同じ中身を書き戻すだけで、古い画面の成功の後始末が止まった）。
 // 表 2（下）：A が枠を一度も読んでも書いてもいない並び（A は「空」を知っていたとみなす）。
 // 画面の通しの表は src/left-hidden-matrix.test.ts の表 2
 import { describe, expect, it } from 'vitest'
@@ -34,9 +36,9 @@ const FORM = (title: string): RecipeForm => ({ title, description: '', ingredien
 
 type Area = 'draft' | 'post' | 'edit' | 'cook'
 type Op = 'write' | 'remove'
-type Other = 'none' | 'read' | 'wroteOther' | 'wroteSame' | 'removed'
+type Other = 'none' | 'read' | 'wroteOther' | 'wroteSame' | 'aba' | 'removed'
 const AREAS: Area[] = ['draft', 'post', 'edit', 'cook']
-const OTHERS: Other[] = ['none', 'read', 'wroteOther', 'wroteSame', 'removed']
+const OTHERS: Other[] = ['none', 'read', 'wroteOther', 'wroteSame', 'aba', 'removed']
 const cells = AREAS.flatMap((area) => (['write', 'remove'] as const).flatMap((op) => [false, true].flatMap((left) => OTHERS.map((other) => ({ area, op: op as Op, left, other })))))
 
 /** 置き場ごとの、書く・外す・読む・いまの題（枠の中身を見分ける） */
@@ -74,7 +76,7 @@ function ops(area: Area) {
 }
 
 describe('受付の書き手の守り', () => {
-  it('マスは 4 × 2 × 2 × 5 ＝ 80（ちょうど）', () => expect(cells).toHaveLength(80))
+  it('マスは 4 × 2 × 2 × 6 ＝ 96（ちょうど）', () => expect(cells).toHaveLength(96))
   it.each(cells.map((c) => [`${c.area}・${c.op}・${c.left ? '離れた' : '画面にいる'}・ほかの書き手 ${c.other}`, c] as const))('%s', (_n, c) => {
     const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
     const a = stash.writer()
@@ -85,12 +87,16 @@ describe('受付の書き手の守り', () => {
     if (c.other === 'read') o.read(b)
     else if (c.other === 'wroteOther') o.write(b, 'B の直し')
     else if (c.other === 'wroteSame') o.write(b, 'A の中身')
+    else if (c.other === 'aba') {
+      o.write(b, 'B の直し')
+      o.write(b, 'A の中身')
+    }
     else if (c.other === 'removed') o.remove(b)
     const before = o.title(b)
     if (c.op === 'write') o.write(a, 'A の後始末')
     else o.remove(a)
     // 画面にいればいつも書ける。離れていれば、A が最後に書いたあと、ほかの書き手が枠を書いていないときだけ（同じ中身の書き戻しも「書いた」）
-    const allowed = !c.left || c.other === 'none' || c.other === 'read'
+    const allowed = !c.left || c.other === 'none' || c.other === 'read' || c.other === 'wroteSame'
     const after = o.title(b)
     if (!allowed) expect(after, '新しい画面の直し・後始末を上書きしない').toBe(before)
     else expect(after, 'A の後始末が効く').toBe(c.op === 'write' ? 'A の後始末' : null)
@@ -208,6 +214,32 @@ describe('受付の書き手の守り', () => {
       a.post.remove('k1')
       expect(a.post.find('k1')).toBeNull()
     }
+  })
+  // 表 3（2026-12-01、再レビュー 5 回目の推奨 3＝型「偽の合格」：守りの「中身も比べる」半分を外しても、表 1・表 2 は全部通った。
+  // B の書きこみが全部この受付を通り、世代も一緒に進むため）：受付を通らずに中身だけが変わる × A が知っていた形 2（書いた・読んだ）×
+  // 操作 2 × 置き場 4 ＝ 16 マス。除く行はない。受付を通らない変わり方は、同じ置き場（sessionStorage）を持つ別の受付から書いて作る
+  // （この受付の世代は進まない＝上限の押し出し・期限切れの片づけと同じ形）。期待：離れた A は何もしない
+  const outsideCells = AREAS.flatMap((area) => (['write', 'remove'] as const).flatMap((op) => (['wrote', 'read'] as const).map((knew) => ({ area, op, knew }))))
+  it('表 3 のマスは 4 × 2 × 2 ＝ 16（ちょうど）', () => expect(outsideCells).toHaveLength(16))
+  it.each(outsideCells.map((c) => [`表 3：${c.area}・${c.op}・A は ${c.knew}・受付を通らずに中身が変わった`, c] as const))('%s', (_n, c) => {
+    const storage = memoryStorage()
+    const stash = createStash({ sessionStorage: storage, randomId: () => 'r', now: () => 1, flash: () => flash })
+    const a = stash.writer()
+    const o = ops(c.area)
+    if (c.knew === 'wrote') o.write(a, 'A の中身')
+    else {
+      // 別の受付が書いた中身を、A が画面にいる間に読んで知る
+      o.write(createStash({ sessionStorage: storage, randomId: () => 'r', now: () => 1, flash: () => flash }).writer(), 'A が読んだ中身')
+      o.read(a)
+    }
+    a.leave()
+    const outside = createStash({ sessionStorage: storage, randomId: () => 'r', now: () => 1, flash: () => flash }).writer()
+    o.write(outside, '受付の外の変化')
+    const before = o.title(outside)
+    expect(before, '前提：中身は変わった').toBe('受付の外の変化')
+    if (c.op === 'write') o.write(a, 'A の後始末')
+    else o.remove(a)
+    expect(o.title(outside), '受付を通らない変化も、離れた A は上書きしない').toBe(before)
   })
   // 表 2：A が枠を一度も読んでも書いてもいない × 離れた × ほかの書き手 B がしたこと 4 × 操作 2（書く・外す）× 置き場 4 ＝ 32 マス。除く行はない
   const NEVER_OTHERS = ['none', 'read', 'wroteOther', 'wroteThenRemoved'] as const

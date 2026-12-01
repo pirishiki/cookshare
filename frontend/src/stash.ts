@@ -7,6 +7,8 @@
 // （2026-12-01、C-F6 の再レビュー 4 回目・ユーザー決定「鍵を渡さない形にする」：前は画面に書き手を渡し、使い方を見張りで止めていたが、
 // 書き方を 1 つふさぐと別の書き方が出た〔検査の網のすり抜けの 9 回目〕。画面の口に書く口が実物ごとないので、型をごまかしても書けない）。
 //
+// 読む口（draft.peek・cook.get など）は、読むだけではない：置き場が壊れた預かりを見つけると、捨てて壊れた印を付ける（置き場の決まり。
+// 世代は進めない。壊れた中身だけなので入力は失われない。2026-12-01、再レビュー 5 回目の小さい S4）。
 // 書き手の守り（どの単位の枠で比べるか・離れたあとに書ける条件・守りの外のメモリの印・部品の作り直し）は、上の 2.4 節の
 // 「預かりの受付（離れた画面の後始末）」の箇条のとおり（ここに書き写さない。2026-12-01、C-F6 の再レビュー 3 回目の小さい 9）。
 import { onBeforeUnmount } from 'vue'
@@ -125,12 +127,20 @@ export function createStash(deps: StashDeps) {
   /** まだ読んでも書いてもいない枠は、「空」を知っていたとみなす（空の枠に書いても、誰の入力も消さない） */
   const EMPTY = JSON.stringify(null)
   /**
-   * 枠 → 受付を通して書いた回数（世代）。書く・外す・同じ中身の書き戻しの、どれでも 1 つ進む
+   * 枠 → 受付を通して中身を変えた回数（世代）。書く・外すで中身が変われば 1 つ進む
    * （2026-12-01、C-F6 の再レビュー 4 回目の推奨 3・ユーザー決定 A：中身だけで比べると、新しい画面が書いてから外して空に戻した枠を、
-   * 古い画面が「空のまま」と見て古い書きかけを戻した。世代は、中身が同じに戻った並びも「ほかの書き手が書いた」と分かる）
+   * 古い画面が「空のまま」と見て古い書きかけを戻した。世代は、中身が同じに戻った並び〔ABA〕も「ほかの書き手が変えた」と分かる）。
+   * 中身が変わらない書きこみ（いまと同じ中身をそのまま書く）では進めない（再レビュー 5 回目の推奨 4・ユーザー決定：編集の画面が開いたときに
+   * 同じ中身を書き戻すだけで世代が進み、古い画面の保存の成功が預かりを外さず、次に開くと保存済みの内容が「戻しました」と出た）。
+   * 世代は枠を外しても消さない（消すと 0 に戻り、「空と知っていた」古い画面の ABA の守りが外れる。数字 1 つなので、タブの間だけ持つ）
    */
   const gens = new Map<string, number>()
   const genOf = (slot: string) => gens.get(slot) ?? 0
+  /**
+   * 枠 → 受付が最後に読んだ・書いた中身の写し（どの書き手でも）。書いたあとの中身がこれと同じなら、中身は変わっていない＝世代を進めない。
+   * 書く前に枠を読み直さない（読むと壊れた預かりの印を付ける副作用がある。再レビュー 2 回目の F6-b）。覚えていない枠は「変わった」と数える（安全側）
+   */
+  const lastFp = new Map<string, string>()
 
   /** 画面ごとの書き手を作る（受付の中とテストだけ。画面には screen で、書く口のない画面の口を渡す） */
   function writer() {
@@ -139,6 +149,7 @@ export function createStash(deps: StashDeps) {
     const seen = new Map<string, { gen: number; fp: string }>()
     /** 読んだ：画面にいる間だけ覚える（離れたあとに読むと、新しい画面の直しを「自分の知っている中身」にしてしまう） */
     const saw = (slot: string, fp: string) => {
+      lastFp.set(slot, fp)
       if (!left) seen.set(slot, { gen: genOf(slot), fp })
     }
     /**
@@ -151,11 +162,14 @@ export function createStash(deps: StashDeps) {
       const s = seen.get(slot) ?? { gen: 0, fp: EMPTY }
       return s.gen === genOf(slot) && s.fp === fp()
     }
-    /** 書いた：世代を進め、書いたあとの世代と中身を覚える（離れたあとに続けて書く・外す後始末も、自分の書いた中身として比べる） */
+    /**
+     * 書いた：中身が変わったら世代を進め、書いたあとの世代と中身を覚える（離れたあとに続けて書く・外す後始末も、自分の書いた中身として比べる）。
+     * 中身が変わらない書きこみでも、自分の知っている中身にはする（同じ中身なので、ほかの書き手の守りも変わらない）
+     */
     const wrote = (slot: string, fp: string) => {
-      const g = genOf(slot) + 1
-      gens.set(slot, g)
-      seen.set(slot, { gen: g, fp })
+      if (lastFp.get(slot) !== fp) gens.set(slot, genOf(slot) + 1)
+      lastFp.set(slot, fp)
+      seen.set(slot, { gen: genOf(slot), fp })
     }
 
     const draft = {
@@ -164,7 +178,11 @@ export function createStash(deps: StashDeps) {
         saw('draft', JSON.stringify(d))
         return d
       },
-      /** 預ける（別の画面の預かりを上書きするときは、前の預かりを一覧の預かりへ移す＝keepDisplaced）。書けなかったら false */
+      /**
+       * 預ける（別の画面の預かりを上書きするときは、前の預かりを一覧の預かりへ移す＝keepDisplaced）。書けなかったら false。
+       * 離れた画面が守りで止められたときは true（false は「sessionStorage に書けずメモリだけ」の意味で、呼ぶ側が「画面を閉じると消えます」を出す。
+       * 止められたのは新しい画面が書いていたからで、離れた画面の入力は、隠れたときの預かりに残っている。2026-12-01、再レビュー 5 回目の小さい S5）
+       */
       save(d: Draft, opts?: { navs?: number }): boolean {
         if (!may('draft', fpDraft)) return true
         keepDisplaced(d, opts?.navs ?? 2, {
@@ -253,7 +271,7 @@ export function createStash(deps: StashDeps) {
 
     /**
      * 作ってみたの枠の書きかえ（守りつき）。parts＝この書きかえが変える部分（'cook'＝記録・'tip:<記録の番号>'＝そのコツ）。
-     * 離れたあとは、変える部分が全部、自分の最後に読んだ・書いた中身のままのときだけ書く（1 つでもちがえば、何も書かない）
+     * 離れたあとは、変える部分が全部、ほかの書き手が中身を変えていない（世代と中身が、自分の最後に読んだ・書いたときのまま）ときだけ書く（1 つでもちがえば、何も書かない）
      */
     function cookWrite<T>(userId: number, recipeId: number, parts: string[], skip: T, fn: () => T): T {
       if (!parts.every((p) => may(cookSlot(userId, recipeId, p), () => fpCookPart(userId, recipeId, p)))) return skip
@@ -311,7 +329,7 @@ export function createStash(deps: StashDeps) {
       run<R>(o: StashOp<R>): R {
         return applyOp(o, w)
       },
-      /** 画面を離れた（部品が外れた）。このあとの書きかえ・外すは、枠が自分の最後に読んだ・書いた中身のままのときだけ */
+      /** 画面を離れた（部品が外れた）。このあとの書きかえ・外すは、ほかの書き手がその枠の中身を変えていないときだけ（may） */
       leave() {
         left = true
       },
@@ -365,23 +383,39 @@ export function createStash(deps: StashDeps) {
 /** 画面の口（useStash の結果） */
 export type ScreenStash = ReturnType<Stash['screen']>
 
-/** アプリの文脈（CookShare）に置く受付の表（画面の口を作る screen だけ。writer を持たない） */
-export type StashFront = { readonly screen: () => ScreenStash }
-/** 表 → 中の受付（テストが書き手を使うときだけ stashInternals で引く） */
+/**
+ * アプリの文脈（CookShare）に置く受付の印。中身のない凍った物で、screen も writer も持たない
+ * （2026-12-01、再レビュー 5 回目の推奨 2：前は screen を持ち、部品の中で cs.stash.screen() と書くと、離れる印のない画面の口が作れた）。
+ * 画面の口をもらえるのは、部品の useStash()（＝useScreenStash。外れるとき leave）と、部品の外のログイン後の片づけの outsideScreen だけ。
+ * どのファイルが何を import してよいかは src/stash-imports-static.test.ts（行き先のファイルで比べる）
+ */
+export type StashFront = { readonly __stashFront: true }
+/** 印 → 中の受付（画面の口を作るとき・テストが書き手を使うとき stashInternals で引く） */
 const internals = new WeakMap<StashFront, Stash>()
 
-/** 受付から、アプリの文脈に置く表を作る（createCookShare だけが呼ぶ） */
+/** 受付から、アプリの文脈に置く印を作る（createCookShare だけが呼ぶ） */
 export function frontOf(s: Stash): StashFront {
-  const f: StashFront = Object.freeze({ screen: s.screen })
+  const f = Object.freeze({}) as StashFront
   internals.set(f, s)
   return f
+}
+function stashOf(f: StashFront): Stash {
+  const s = internals.get(f)
+  if (!s) throw new Error('受付の印ではない')
+  return s
+}
+
+/**
+ * 部品の外（ログイン後の片づけ＝afterLogin.ts だけ）で画面の口をもらう。部品が外れることがないので、離れる印もない
+ * （呼べるファイルは src/stash-imports-static.test.ts が決める）
+ */
+export function outsideScreen(front: StashFront): ScreenStash {
+  return stashOf(front).screen()
 }
 
 /** テストの準備・確かめで、表から中の受付（書き手）を引く。本体からは呼ばない（eslint.config.js の stashRules が止める） */
 export function stashInternals(f: StashFront): Stash {
-  const s = internals.get(f)
-  if (!s) throw new Error('受付の表ではない')
-  return s
+  return stashOf(f)
 }
 
 /**
@@ -389,7 +423,7 @@ export function stashInternals(f: StashFront): Stash {
  * （画面が呼び忘れて、離れた画面の後始末が新しい画面の直しを上書きする穴を作らないため）
  */
 export function useScreenStash(front: StashFront): ScreenStash {
-  const sc = front.screen()
+  const sc = stashOf(front).screen()
   onBeforeUnmount(() => sc.leave())
   return sc
 }

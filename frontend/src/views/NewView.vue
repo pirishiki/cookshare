@@ -46,7 +46,7 @@ const props = defineProps<{
 }>()
 
 const cs = useCookShare()
-/** 預かりの書き手（stash.ts。この画面が外れたら、自分の書いた中身のままの枠にだけ後始末を書く） */
+/** 預かりの画面の口（stash.ts。この画面が外れたら、ほかの画面がその枠の中身を変えていないときだけ後始末を書く。書くのは run に依頼書を渡すときだけ） */
 const st = useStash()
 const router = useRouter()
 
@@ -414,7 +414,7 @@ function undoSendingStash(keepUnsent: boolean) {
 /**
  * 送っている間に離れた画面の後始末で、その札の預かりを外すとき（planPostReply の ifUnchanged）。新しく開いた画面が同じ札の預かりを戻して直していたら、
  * その直しを消さない（同じ札なので、送ると「中身がちがう」として編集に引き継がれる）。比べるのは受付（stash.ts）：この画面は離れているので、
- * 預かりの枠が、この画面が最後に読んだ・書いた中身のままのときだけ外れる（前はここで送った中身と比べていた。比べ方を 1 か所にした）
+ * ほかの画面がその枠の中身を変えていないときだけ外れる（screen-design.md の 2.4 節。前はここで送った中身と比べていた。比べ方を 1 か所にした）
  */
 function dropPendingIfUnchanged(k: string) {
   st.run(op.postRemove(k))

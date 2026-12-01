@@ -3,6 +3,7 @@ import { safeRedirect } from './validate'
 import { DRAFT_MISMATCH, DRAFT_UNREADABLE } from './draft'
 import type { CookShare } from './context'
 import { op } from './stashOps'
+import { outsideScreen } from './stash'
 
 /**
  * ログインした人に合わせて、預かりを片づける（画面は移さない）。
@@ -13,7 +14,7 @@ import { op } from './stashOps'
 export function settleDraftsAfterLogin(cs: CookShare, userId: number) {
   // ログイン画面へ移るときの預かりも、投稿・編集の預かり（結果が分からない失敗のあと）も、別の人のものは捨てる。
   // 全部を必ず確かめる（|| で片方だけにしない）。受付の画面の口はこの片づけだけに使う（画面の部品の外なので、離れる印はない）
-  const st = cs.stash.screen()
+  const st = outsideScreen(cs.stash)
   const otherDraft = st.run(op.draftDiscardIfOtherUser(userId))
   const otherPending = st.run(op.postDiscardIfOtherUser(userId))
   const otherEdit = st.run(op.editDiscardIfOtherUser(userId))

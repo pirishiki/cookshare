@@ -28,7 +28,7 @@ import ConflictPanel from '../components/ConflictPanel.vue'
 import { fieldLines, filledFields } from '../conflictDiff'
 
 const cs = useCookShare()
-/** 預かりの書き手（stash.ts。この画面が外れたら、自分の書いた中身のままの枠にだけ後始末を書く） */
+/** 預かりの画面の口（stash.ts。この画面が外れたら、ほかの画面がその枠の中身を変えていないときだけ後始末を書く。書くのは run に依頼書を渡すときだけ） */
 const st = useStash()
 const route = useRoute()
 const router = useRouter()
@@ -558,7 +558,7 @@ async function afterSaved(id: number, title: string, same: () => boolean) {
   // 保存できた：このレシピの預かりは空にする（次に編集画面を開いたとき、前の入力が戻らない）
   if (plan.drop === 'key') dropPendingEdit(id)
   // 送っている間に離れた古い画面：新しく開いた画面がそれを戻して直していたら、その直しを消さない（送ると 409 になり、黙って上書きしない）。
-  // 比べるのは受付（stash.ts）：この画面は離れているので、預かりの枠が、この画面が最後に読んだ・書いた中身のままのときだけ空になる
+  // 比べるのは受付（stash.ts）：この画面は離れているので、ほかの画面がその枠の中身を変えていないときだけ空になる（screen-design.md の 2.4 節）
   // （前はここで送った中身と比べていた。比べ方を 1 か所にした）
   else if (plan.drop === 'ifUnchanged') st.run(op.editRemove(id))
   if (!same()) {

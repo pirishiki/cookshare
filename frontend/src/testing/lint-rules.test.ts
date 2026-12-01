@@ -250,6 +250,13 @@ describe('本体の lint：sessionStorage・localStorage を直接読まない',
     ['window.sessionStorage', "window.sessionStorage.removeItem('x')", 'no-restricted-properties'],
     ["globalThis['localStorage']", "void globalThis['localStorage']", 'no-restricted-properties'],
     ['window からの分割代入', 'const { sessionStorage: s } = window\nvoid s', 'no-restricted-properties'],
+    // 2026-12-01、再レビュー 5 回目の推奨 1・ユーザー決定「名前そのものを止める」：前は入れ物の名前（window・document など）の字面だけを見ていた
+    ['window.top から', "window.top!.sessionStorage.setItem('cookshare.pendingEdit', '{}')", 'no-restricted-syntax'],
+    ['document.defaultView から', 'void document.defaultView!.sessionStorage', 'no-restricted-syntax'],
+    ['出来事の view から', 'export function f(e: Event) { void (e as UIEvent).view!.localStorage }', 'no-restricted-syntax'],
+    ['添え字の文字', "void window['sessionStorage']", 'no-restricted-syntax'],
+    ['添え字のテンプレート', 'void window[`localStorage`]', 'no-restricted-syntax'],
+    ['分割代入（入れ物が別の名前）', 'export function f(w: Window) { const { sessionStorage } = w; void sessionStorage }', 'no-restricted-syntax'],
   ])('%s：.ts でも .vue でも止まる', async (_n, code, rule) => {
     expect(await ruleIdsOf(code, 'src/__fixture__.ts'), '.ts').toContain(rule)
     expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain(rule)
@@ -258,9 +265,14 @@ describe('本体の lint：sessionStorage・localStorage を直接読まない',
     ['deps で受け取った Storage（createCookShare の形）', 'const stash = createStash({ sessionStorage: deps.sessionStorage })\nvoid stash'],
     ['型の中の名前（Deps の形）', 'export type D = { sessionStorage: Storage; localStorage: Storage }'],
     ['受け取った storage の setItem（draft.ts の形）', "export function f(storage: Storage) { storage.setItem('k', 'v') }"],
+    ['deps から渡す（createCookShare・session.ts の形）', 'export function f(deps: { localStorage: Storage }) { return deps.localStorage.getItem("k") }'],
   ])('良い例：%s は止まらない', async (_n, code) => {
     expect(await ruleIdsOf(code, 'src/__fixture__.ts')).toEqual([])
     expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue')).toEqual([])
+  })
+  it('組み立て・通信の部品（台帳の決まりの外のファイル）でも、名前そのものの決まりは効く', async () => {
+    for (const f of ['src/createCookShare.ts', 'src/session.ts', 'src/changeLedger.ts'])
+      expect(await ruleIdsOf('void window.top!.sessionStorage', f), f).toContain('no-restricted-syntax')
   })
   it('Storage を選ぶ所（main.ts）とテストは止めない', async () => {
     for (const f of ['src/main.ts', 'src/__fixture__.test.ts', 'src/testing/__fixture__.ts']) {
@@ -282,6 +294,11 @@ describe('本体の lint：受付の中身（書き手）を引く口を import 
     ['frontOf', "import { frontOf } from './stash'\nvoid frontOf", 'no-restricted-imports'],
     ['applyOp', "import { applyOp } from '../stashOps'\nvoid applyOp", 'no-restricted-imports'],
     ['別名の import', "import { stashInternals as s } from './stash'\nvoid s", 'no-restricted-imports'],
+    // 2026-12-01、再レビュー 5 回目の必須：拡張子・? つきの綴り（前の group: ['**/stash'] では通った。本体の判定は src/stash-imports-static.test.ts）
+    ['拡張子つき（.js）', "import { stashInternals } from './stash.js'\nvoid stashInternals", 'no-restricted-imports'],
+    ['拡張子つき（.ts）', "import { createStash } from '../stash.ts'\nvoid createStash", 'no-restricted-imports'],
+    ['拡張子つきの依頼書の部品', "import { applyOp } from '../stashOps.js'\nvoid applyOp", 'no-restricted-imports'],
+    ['? つき', "import { frontOf } from './stash?x'\nvoid frontOf", 'no-restricted-imports'],
     ['名前空間の import', "import * as s from './stash'\nvoid s", 'no-restricted-imports'],
     ['名前空間の import（依頼書の部品）', "import * as o from './stashOps'\nvoid o", 'no-restricted-imports'],
     ['書き出しで中継する', "export { stashInternals } from './stash'", 'no-restricted-imports'],

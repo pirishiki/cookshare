@@ -28,7 +28,7 @@ describe('表 1：返事の計画', () => {
     // 投稿の預かりに書くのは、結果が分からない・中身がちがうのに引き継げないとき。離れていて同じ札の預かりがもうあれば、新しく開いた画面の直しを上書きしない
     const keepInPost = c.outcome === 'uncertain' || (c.outcome === 'okDiffers' && !c.canHandOff)
     expect(p.write, '投稿の預かりに書く').toBe(keepInPost && (c.alive || !c.pendingExists))
-    // 外す：保存できた（引き継いだ）札の預かり。離れていたら、中身が送ったままのときだけ。番号札の 404 は、画面にいるときだけ（離れていたら入力は預かりにしか残っていない）
+    // 外す：保存できた（引き継いだ）札の預かり。離れていたら、ほかの画面が中身を変えていないときだけ〔受付が決める〕。番号札の 404 は、画面にいるときだけ（離れていたら入力は預かりにしか残っていない）
     const usedUp = c.outcome === 'ok' || handOff
     expect(p.drop, '外す').toBe(usedUp ? (c.alive ? 'key' : 'ifUnchanged') : c.outcome === 'gone' && c.alive ? 'key' : 'none')
     // 新しい番号札は、番号札の 404 で画面にいるときだけ

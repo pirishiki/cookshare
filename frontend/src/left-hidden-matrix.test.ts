@@ -126,7 +126,7 @@ describe('送っている間に隠れて離れたあと、確かに断られた'
 // （編集の 429 は、道が返さないので軸に入れない。理由と確かめは下の REPLIES の注）。
 // 出来事の並びは 1 つ（送る → 隠れる → 離れる →〔新しい画面が開いて直す〕→ 古い画面への返事 → 開き直す）。
 // 期待：新しい画面が直したら、古い画面の後始末（送る前に戻す・外す・送っていない書きかけとして残す・成功で外す・403 で空にする）は、その直しを書きかえも外しもしない
-// （受付が「その枠の中身が、自分が最後に書いた中身のときだけ」に限る）。新しい画面が開かなければ、今までどおり（表 1・U13・U14）。
+// （受付が「ほかの画面がその枠の中身を変えていないときだけ」に限る＝screen-design.md の 2.4 節）。新しい画面が開かなければ、今までどおり（表 1・U13・U14）。
 // 落ちる理由（直す前）：確かな失敗の後始末（undoSendingStash）と 403 の空にするが、新しい画面の直しを、送った中身・空で上書きした。
 const NEWEST = '新しく開いた画面で直した書きかけ'
 // 2026-12-01、C-F6 の再レビュー 3 回目の推奨 4（型「軸の取りこぼし」）：返事の軸に、409・429・5xx（500・502）・時間切れ（30 秒）・
@@ -142,10 +142,12 @@ type Reply2 = '2xx' | '200differs' | '400' | '404' | 'expired' | '403' | 'networ
 const MORE_REPLIES: Reply2[] = ['500', '502', 'timeout', 'unreadable2xx', 'nocode4xx']
 const POST_REPLIES: Reply2[] = ['2xx', '200differs', '400', '404', 'expired', 'network', '409key', ...MORE_REPLIES, '429']
 const EDIT_REPLIES: Reply2[] = ['2xx', '400', '404', 'expired', '403', 'network', '409same', '409diff', ...MORE_REPLIES]
-type After = 'none' | 'newEdited'
+// 新しい画面：開かない／開いて直した／開いて直さない（newOpened。2026-12-01、再レビュー 5 回目の推奨 4＝型「軸の取りこぼし」：
+// 世代で比べると、新しい画面が開いたときに同じ中身を書き戻すだけでも、古い画面の後始末は止まる。その並びを画面から通す）
+type After = 'none' | 'newEdited' | 'newOpened'
 const cells2 = (['post', 'edit'] as const).flatMap((screen) =>
   (['none', 'unsent', 'sent'] as const).flatMap((before) =>
-    (screen === 'post' ? POST_REPLIES : EDIT_REPLIES).flatMap((reply) => (['none', 'newEdited'] as const).map((after) => ({ screen: screen as Screen, before: before as Before, reply, after: after as After }))),
+    (screen === 'post' ? POST_REPLIES : EDIT_REPLIES).flatMap((reply) => (['none', 'newEdited', 'newOpened'] as const).map((after) => ({ screen: screen as Screen, before: before as Before, reply, after: after as After }))),
   ),
 )
 /** 預かりの枠（投稿は title で探す・編集はレシピの枠）の中身のタイトル */
@@ -218,7 +220,7 @@ describe('表 2：送っている間に隠れて離れたあと、新しく開�
   afterEach(() => {
     vi.useRealTimers()
   })
-  it('マスは 投稿 3 × 13 × 2 ＝ 78 ＋ 編集 3 × 13 × 2 ＝ 78、合わせて 156（ちょうど）', () => expect(cells2).toHaveLength(156))
+  it('マスは 投稿 3 × 13 × 3 ＝ 117 ＋ 編集 3 × 13 × 3 ＝ 117、合わせて 234（ちょうど）', () => expect(cells2).toHaveLength(234))
   it.each(cells2.map((c) => [`${c.screen}・送る前 ${c.before}・${c.reply}・新しい画面 ${c.after}`, c] as const))('%s', async (_n, c) => {
     // 時間切れ（30 秒）は偽の時計で進める（hold は中止を受けないので、hangUntilTimeout で待たせる）
     if (c.reply === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -242,6 +244,11 @@ describe('表 2：送っている間に隠れて離れたあと、新しく開�
       setValue(w.ctx.field('タイトル'), NEWEST)
       await settle(2)
       expect(slotTitles(w), '前提：新しい画面の直しが枠に入った').toContain(NEWEST)
+    } else if (c.after === 'newOpened') {
+      // 同じ URL を新しく開くだけ（直さない）。開いたときに預かりを書き戻すかは画面の作りしだい
+      await w.ctx.router.push(w.url)
+      await settle(6)
+      expect(w.ctx.field('タイトル').value, '前提：新しい画面に預かりが戻った').toBe(B_TITLE)
     }
     if (gate) respond2(w, gate, c.reply)
     else {
@@ -251,6 +258,15 @@ describe('表 2：送っている間に隠れて離れたあと、新しく開�
     }
     await settle(8)
     const titles = slotTitles(w)
+    if (c.after === 'newOpened') {
+      // 開いている新しい画面の入力は消えない。新しい画面は開いただけでは枠を書かない（2026-12-01 に確かめた：書き戻すマスは 0）ので、
+      // 古い画面の後始末は「開かない」と同じに効く（成功・403・引き継ぎは外す。ほかは残す）。開いたときに書き戻す作りに変えたら、ここが落ちる
+      // （そのときは、成功のあとに保存済みの内容が預かりに残る＝送り直しで 2 件にならないかを、この表で確かめてから変える）
+      expect(w.ctx.field('タイトル').value, '新しい画面の入力は消えない').toBe(B_TITLE)
+      if (keepsB(c.screen, c.reply)) expect(titles, '入力は預かりに残る').toContain(B_TITLE)
+      else expect(titles, '開いただけでは枠を書かないので、古い画面の後始末が効く').not.toContain(B_TITLE)
+      return
+    }
     if (c.after === 'newEdited') {
       expect(titles, '新しい画面の直しは消えない').toContain(NEWEST)
       expect(titles, '古い画面の送った中身で書き戻さない').not.toContain(B_TITLE)
