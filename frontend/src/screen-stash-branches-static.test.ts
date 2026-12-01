@@ -8,7 +8,7 @@
 // 受付の中身を引く import は eslint.config.js の stashImports が止める）。ここで見るのは、依頼書を出す所の形と分かれ道だけ。
 // testing/sourceAst.ts の構文解析で、本体（テストと testing/ と stash.ts を除く .ts・.vue）の全部を見る：
 //  0. 依頼書の op（stashOps.ts から import した名前）は、「画面の口.run(op.〇〇(…))」の形でだけ使う（許す形の一覧。ほかの形は全部止める）。
-//     画面の口＝const 名前 = useStash() の名前（部品の外で画面の口をもらう道はない。ログイン後の片づけは受付の中＝stash.ts の settleOnLogin。2026-12-02、再レビュー 6 回目）。
+//     画面の口＝const 名前 = useStash() の名前（部品の外で画面の口をもらう道はない。ログイン後の片づけは受付の中＝stash.ts の settleLogin を createCookShare が session の onLogin で呼ぶ。2026-12-02、再レビュー 6・7 回目）。
 //     op を別名で import する・名前空間で import する・値として渡す・先に作って入れておく・別の名前の run に渡す、は止まる。
 //     applyCookPlan（cookExec.ts）は、1 つ目の引数が画面の口の名前のときだけ呼べる（ほかの物を渡すと、中の run が見張りの外になる）
 //  1. 依頼書を出す呼び出し（画面の口.run(…)）の、いちばん近い分かれ道
@@ -421,7 +421,7 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
     ['計画の if の中の、計画でない if（近いほうで見る）', 'function a(ok: boolean) { const plan = planX(); if (plan.clear) { if (ok) st.run(op.draftClear()) } }'],
     ['plan の欄の名前だけ（x.plan）は計画と数えない', 'function a() { if (x.plan) st.run(op.draftClear()) }'],
     ['作ってみたの置き場', 'function a() { st.run(op.cookPut(1, 2, {}, 3)) }'],
-    ['人ごとに捨てる（分かれ道なし）', 'function a() { st.run(op.draftDiscardIfOtherUser(1)) }'],
+    ['人ごとに捨てる（分かれ道なし）', 'function a() { st.run(op.postDiscardOthers()) }'],
     ['矢印関数', 'const a = () => st.run(op.editSave(x))'],
     ['plan という名前でも、計画で作っていない', 'function a() { const plan = 1; if (plan) st.run(op.draftClear()) }'],
     ['p が計画でない（画面のパネル）', 'function a() { const p = panel.value; if (p) st.run(op.draftClear()) }'],
@@ -495,7 +495,7 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
     ['let でもらう', 'function a() { let w = useStash(); w.run(op.postRemove("k")) }'],
     ['あとからの代入', 'let w: any\nfunction a() { w = useStash(); w.run(op.postRemove("k")) }'],
     ['useStash を別名にする', 'const u = useStash\nfunction a() { const w = u(); w.run(op.postRemove("k")) }'],
-    ['部品の中で outsideScreen（離れる印がない）', 'import { outsideScreen } from "./stash"\nfunction a(cs: any) { const w = outsideScreen(cs.stash); w.run(op.postRemove("k")) }'],
+    ['部品の中で、useStash でない関数がくれた物（離れる印がない）', 'import { somethingElse } from "./x"\nfunction a(cs: any) { const w = somethingElse(cs.stash); w.run(op.postRemove("k")) }'],
     // 2026-12-01、再レビュー 5 回目の推奨 2：前は名前の集合だけで見ていて、外の段の st と同じ名前なら通った
     ['同じ名前の影（内側の st は useStash でない）', 'function a(cs: any) { const st = cs.stash.screen(); st.run(op.postRemove("k")) }'],
     ['同じ名前の影（引数の st）', 'function a(st: any) { st.run(op.postRemove("k")) }'],
@@ -516,8 +516,8 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
     const src = `import { useStash } from './context'\nconst st = useStash()\n${body}\n`
     expect(stashBranchScan(src, 'x.ts').valueUses.length).toBeGreaterThan(0)
   })
-  it('部品の外のファイル（afterLogin.ts）でも、画面の口をもらう道はない（ログイン後の片づけは受付の中の settleOnLogin）', () => {
-    const src = `import { op } from './stashOps'\nimport { outsideScreen } from './stash'\nexport function f(cs: any) { const st = outsideScreen(cs.stash); st.run(op.postDiscardIfOtherUser(1)) }\n`
+  it('部品の外のファイル（afterLogin.ts）で、画面の口でない物の run に依頼書を渡すと止まる（ログイン後の片づけは受付の中の settleLogin）', () => {
+    const src = `import { op } from './stashOps'\nexport function f(cs: any) { const st = cs.anything(); st.run(op.postDiscardOthers()) }\n`
     expect(stashBranchScan(src, 'afterLogin.ts').valueUses.length).toBeGreaterThan(0)
   })
   it('通る：画面の口を読む・渡す（書く口がないので、渡しても書けない）', () => {
@@ -562,7 +562,7 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
  * 足すときは、先に計画の関数へ移せないかを考える。
  */
 const UNPLANNED: Record<string, { count: number; why: string }> = {
-  // 人で必ずすること（分かれ道ではない。決まりの本体は screen-design.md の 2.4 節）。ログインのあとの片づけは、受付の中（settleOnLogin）に移した
+  // 人で必ずすること（分かれ道ではない。決まりの本体は screen-design.md の 2.4 節）。ログインのあとの片づけは、受付の中（settleLogin。session の onLogin から）に移した
   // NewView の上の段：開いたときに別の人の投稿の預かりを捨てる（隠れるときの stashOnHide は、計画 planPostHide の早期 return で分けるので一覧の外。F4）
   'views/NewView.vue／（上の段）': { count: 1, why: '開いたときに、別の人の投稿の預かりを必ず捨てる（ログインのときにも捨てているが、すり抜けた場合のため）' },
   // 押したボタンの意味そのもの

@@ -32,14 +32,14 @@ function memoryStorage(): Storage {
 }
 const flash = { show: () => undefined, hide: () => undefined } as unknown as Flash
 const FORM = (title: string): RecipeForm => ({ title, description: '', ingredients: [{ name: '卵', amount: '2 個' }], steps: ['焼く'], minutes: '', servings: '' }) as unknown as RecipeForm
-const make = () => createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+const make = () => createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
 
 /** 書き手の書く・外す口（stash.ts の writer と同じ名前）。画面の口には 1 つもない */
 const WRITE_KEYS: Record<string, string[]> = {
-  draft: ['save', 'clear', 'discardIfOtherUser'],
-  post: ['upsert', 'remove', 'discardIfOtherUser'],
-  edit: ['save', 'remove', 'discardIfOtherUser'],
-  cook: ['put', 'dropPendingCook', 'markPendingSent', 'dropPendingTip', 'discardIfOtherUser'],
+  draft: ['save', 'clear', 'discardOthers'],
+  post: ['upsert', 'remove', 'discardOthers'],
+  edit: ['save', 'remove', 'discardOthers'],
+  cook: ['put', 'dropPendingCook', 'markPendingSent', 'dropPendingTip', 'discardOthers'],
 }
 
 describe('画面の口（screen）には、書く・外す口が実物ごとない', () => {
@@ -119,16 +119,46 @@ describe('アプリの文脈（CookShare）の stash は中身のない印で、
   // 前は stashInternals（書き手を引く）と outsideScreen（離れる印のない画面の口）を書き出していて、import.meta.glob など
   // どの書き方でも stash.ts を読み込めば手に入った。書き出しの全部を、守りの外の口がないものに限る（足したら、ここで理由を書く）
   it('stash.ts の書き出し（値）は、決めたものだけ', () => {
-    expect(Object.keys(stashModule).sort()).toEqual(['createStash', 'frontOf', 'settleOnLogin', 'useScreenStash'])
+    expect(Object.keys(stashModule).sort()).toEqual(['createStash', 'frontOf', 'useScreenStash'])
   })
   it('useScreenStash は、部品の setup の外では例外（離れる印のない画面の口を作らない）', () => {
     const { cs } = boot()
     expect(() => stashModule.useScreenStash(cs.stash)).toThrow()
   })
-  it('settleOnLogin は、結果（捨てたか・壊れていたか）だけを返す（画面の口・書き手を返さない）', () => {
-    const { cs } = boot()
-    const r = stashModule.settleOnLogin(cs.stash, 1)
-    expect(Object.keys(r).sort()).toEqual(['broken', 'otherUser'])
-    expect(r).toEqual({ otherUser: false, broken: false })
+  // 2026-12-02、再レビュー 7 回目の推奨 1・ユーザー決定「ログインの処理の中に移す」：前は settleOnLogin を書き出していて、
+  // どの画面からでも好きな番号で呼べ、いまの人の預かりが「別の人のもの」として黙って消えた
+  it('ログインの片づけは、ログインが通ったときにだけ受付の中で起きる。画面は結果を受け取るだけ（受け取ると空に戻る）', async () => {
+    const api = createFakeApi()
+    const a = api.seedUser()
+    const b = api.seedUser()
+    const storage = new MemoryStorage()
+    let inner: Stash | null = null
+    const { app } = createCookShare({
+      fetch: api.fetch,
+      localStorage: new MemoryStorage(),
+      sessionStorage: storage,
+      history: createMemoryHistory(),
+      randomId: () => 'r',
+      now: () => 1_000,
+      onStash: (s) => {
+        inner = s
+      },
+    })
+    const cs = (app as any)._context.provides[COOKSHARE as any] as CookShare
+    const w = (inner as unknown as Stash).writer()
+    w.post.upsert({ userId: a.id, idempotencyKey: 'k1', savedAt: 1_000, form: FORM('A の書きかけ') })
+    // ログインしていない間は、だれの預かりも捨てない（結果も空）
+    expect(cs.takeLoginSettle()).toEqual({ otherUser: false, broken: false })
+    await cs.session.login(a.email, a.password)
+    expect(cs.takeLoginSettle(), '同じ人のログイン：捨てない').toEqual({ otherUser: false, broken: false })
+    expect(w.post.find('k1')).not.toBeNull()
+    await cs.session.login(b.email, b.password)
+    expect(w.post.find('k1'), '別の人のログイン：前の人の預かりを捨てる').toBeNull()
+    expect(cs.takeLoginSettle()).toEqual({ otherUser: true, broken: false })
+    expect(cs.takeLoginSettle(), '受け取ると空に戻る（2 回目の一言にしない）').toEqual({ otherUser: false, broken: false })
+  })
+  it('画面の依頼書に、人の番号を受け取って預かりを捨てるものはない（いまの人は受付が読む）', () => {
+    expect(Object.keys(op).filter((k) => /Discard/.test(k))).toEqual(['postDiscardOthers'])
+    expect(op.postDiscardOthers.length, '引数を受け取らない').toBe(0)
   })
 })

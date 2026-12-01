@@ -298,28 +298,37 @@ describe('本体の lint：sessionStorage・localStorage を直接読まない',
 
 // 本体の「画面に鍵を渡さない」の lint（2026-12-01、4-1 の C-F6 の再レビュー 4 回目・ユーザー決定「鍵を渡さない形にする」。決まりの本体は
 // docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」）。画面の口に書く口はないので、残る道は、受付の中身を引く口
-// （stashInternals・createStash・frontOf・applyOp）を import することと、読む先が式で決まる動的な import だけ。どれも import の形なので、ESLint の既製の決まりで全部止める
+// （createStash・frontOf・applyOp・useScreenStash）を import することと、読む先が式で決まる動的な import だけ。どれも import の形なので、ESLint の既製の決まりで全部止める
 describe('本体の lint：受付の中身（書き手）を引く口を import しない', () => {
   const vue = (s: string) => `<script setup lang="ts">\n${s}\n</script>\n<template><p>x</p></template>\n`
   it.each([
-    ['stashInternals', "import { stashInternals } from './stash'\nvoid stashInternals", 'no-restricted-imports'],
+    ['useScreenStash（離れる印を自分で付けない）', "import { useScreenStash } from './stash'\nvoid useScreenStash", 'no-restricted-imports'],
     ['createStash', "import { createStash } from '../stash'\nvoid createStash", 'no-restricted-imports'],
     ['frontOf', "import { frontOf } from './stash'\nvoid frontOf", 'no-restricted-imports'],
     ['applyOp', "import { applyOp } from '../stashOps'\nvoid applyOp", 'no-restricted-imports'],
-    ['別名の import', "import { stashInternals as s } from './stash'\nvoid s", 'no-restricted-imports'],
+    ['別名の import', "import { createStash as s } from './stash'\nvoid s", 'no-restricted-imports'],
     // 2026-12-01、再レビュー 5 回目の必須：拡張子・? つきの綴り（前の group: ['**/stash'] では通った。本体の判定は src/stash-imports-static.test.ts）
-    ['拡張子つき（.js）', "import { stashInternals } from './stash.js'\nvoid stashInternals", 'no-restricted-imports'],
+    ['拡張子つき（.js）', "import { frontOf } from './stash.js'\nvoid frontOf", 'no-restricted-imports'],
     ['拡張子つき（.ts）', "import { createStash } from '../stash.ts'\nvoid createStash", 'no-restricted-imports'],
     ['拡張子つきの依頼書の部品', "import { applyOp } from '../stashOps.js'\nvoid applyOp", 'no-restricted-imports'],
     ['? つき', "import { frontOf } from './stash?x'\nvoid frontOf", 'no-restricted-imports'],
     ['名前空間の import', "import * as s from './stash'\nvoid s", 'no-restricted-imports'],
     ['名前空間の import（依頼書の部品）', "import * as o from './stashOps'\nvoid o", 'no-restricted-imports'],
-    ['書き出しで中継する', "export { stashInternals } from './stash'", 'no-restricted-imports'],
+    ['書き出しで中継する', "export { createStash } from './stash'", 'no-restricted-imports'],
     ['動的な import（文字）', "void import('./stash')", 'no-restricted-syntax'],
     ['動的な import（式）', 'const p = "./st" + "ash"\nvoid import(p)', 'no-restricted-syntax'],
     // 2026-12-02、再レビュー 6 回目の必須：Vite のまとめて読み込む書き方と require（前は本体では止まらなかった）
     ['import.meta.glob', "const m = import.meta.glob('../stash.ts', { eager: true })\nvoid m", 'no-restricted-syntax'],
     ['require', "const x = require('../stash')\nvoid x", 'no-restricted-syntax'],
+    // 2026-12-02、再レビュー 7 回目の推奨 2・小さい 4：import x = require・import.meta の別の形（許す形は import.meta.env だけ）・字を実行する道
+    ['import x = require', "import s = require('../stash')\nvoid s", 'no-restricted-syntax'],
+    ['import.meta の分割代入', 'const { glob } = import.meta as any\nvoid glob', 'no-restricted-syntax'],
+    ['import.meta の添え字', "void (import.meta as any)['glob']('../stash.ts')", 'no-restricted-syntax'],
+    ['import.meta の ?.', "void (import.meta as any)?.glob('../stash.ts')", 'no-restricted-syntax'],
+    ['import.meta そのものを渡す', 'export const m = import.meta', 'no-restricted-syntax'],
+    ['eval', "void eval(\"import('/src/stash.ts')\")", 'no-eval'],
+    ['new Function', "void new Function('return import(\"/src/stash.ts\")')", 'no-new-func'],
+    ['setTimeout に字', "setTimeout(\"import('/src/stash.ts')\", 0)", 'no-implied-eval'],
   ])('%s：.ts でも .vue でも止まる', async (_n, code, rule) => {
     expect(await ruleIdsOf(code, 'src/__fixture__.ts'), '.ts').toContain(rule)
     expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue'), '.vue').toContain(rule)
@@ -327,19 +336,27 @@ describe('本体の lint：受付の中身（書き手）を引く口を import 
   it.each([
     ['画面の口の型と useStash（画面の形）', "import type { ScreenStash } from '../stash'\nimport { useStash } from '../context'\nconst st: ScreenStash = useStash()\nvoid st"],
     ['依頼書の op（画面の形）', "import { op } from '../stashOps'\nimport { useStash } from '../context'\nconst st = useStash()\nst.run(op.postRemove('k'))"],
+    ['import.meta.env（許す形）', 'export const dev = import.meta.env.DEV'],
   ])('良い例：%s は止まらない', async (_n, code) => {
     expect(await ruleIdsOf(code, 'src/__fixture__.ts')).toEqual([])
     expect(await ruleIdsOf(vue(code), 'src/components/__Fixture__.vue')).toEqual([])
   })
-  it('組み立て（createCookShare.ts）は createStash・frontOf だけ使える（stashInternals・applyOp は止める）', async () => {
+  it('組み立て（createCookShare.ts）は createStash・frontOf だけ使える（applyOp・useScreenStash は止める）', async () => {
     expect(await ruleIdsOf("import { createStash, frontOf } from './stash'\nvoid createStash\nvoid frontOf", 'src/createCookShare.ts')).not.toContain('no-restricted-imports')
-    expect(await ruleIdsOf("import { stashInternals } from './stash'\nvoid stashInternals", 'src/createCookShare.ts')).toContain('no-restricted-imports')
+    expect(await ruleIdsOf("import { useScreenStash } from './stash'\nvoid useScreenStash", 'src/createCookShare.ts')).toContain('no-restricted-imports')
     expect(await ruleIdsOf("import { applyOp } from './stashOps'\nvoid applyOp", 'src/createCookShare.ts')).toContain('no-restricted-imports')
   })
-  it('受付（stash.ts）は applyOp を使える。テストは stashInternals を使える', async () => {
+  it('画面の口をもらう所（context.ts）は useScreenStash だけ使える（createStash は止める）', async () => {
+    expect(await ruleIdsOf("import { useScreenStash } from './stash'\nvoid useScreenStash", 'src/context.ts')).not.toContain('no-restricted-imports')
+    expect(await ruleIdsOf("import { createStash } from './stash'\nvoid createStash", 'src/context.ts')).toContain('no-restricted-imports')
+  })
+  it('受付（stash.ts）は applyOp を使える。テストは createStash を使える', async () => {
     expect(await ruleIdsOf("import { applyOp } from './stashOps'\nvoid applyOp", 'src/stash.ts')).not.toContain('no-restricted-imports')
     for (const f of ['src/__fixture__.test.ts', 'src/testing/__fixture__.ts'])
-      expect(await ruleIdsOf("import { stashInternals } from './stash'\nvoid stashInternals", f), f).not.toContain('no-restricted-imports')
+      expect(await ruleIdsOf("import { createStash } from './stash'\nvoid createStash", f), f).not.toContain('no-restricted-imports')
+  })
+  it('入れ子の testing フォルダ（src/views/testing/）は本体として見る（lint が除くのは src/testing/ だけ）', async () => {
+    expect(await ruleIdsOf("import { createStash } from '../../stash'\nvoid createStash", 'src/views/testing/__Fixture__.ts')).toContain('no-restricted-imports')
   })
 })
 

@@ -57,7 +57,7 @@ const otherOf = (p: Part): Part => (p === 'cook' ? 'tip' : 'cook')
 describe('受付の作ってみたの枠：部分ごとの守り', () => {
   it('マスは 2 × 2 × 2 × 7 ＝ 56（ちょうど）', () => expect(cells).toHaveLength(56))
   it.each(cells.map((c) => [`${c.part}・${c.op}・${c.left ? '離れた' : '画面にいる'}・B ${c.other}`, c] as const))('%s', (_n, c) => {
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     const b = stash.writer()
     const mine = parts[c.part]
@@ -85,7 +85,7 @@ describe('受付の作ってみたの枠：部分ごとの守り', () => {
     expect(theirs.now(b), 'ほかの部分（B の入力）は、どのマスでも消えない').toBe(theirsBefore)
   })
   it('コツは記録の番号ごとに別の枠：別の記録へのコツを B が書いても、A のコツの後始末は効く', () => {
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     const b = stash.writer()
     a.cook.put(U, R, { tip: { cookId: TIP, body: 'A のコツ' } }, 1)

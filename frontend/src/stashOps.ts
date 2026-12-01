@@ -38,15 +38,14 @@ export const op = {
   // ログイン画面へ移るときの預かり（draft）
   draftSave: (d: Draft, opts?: { navs?: number }) => seal((w) => w.draft.save(d, opts)),
   draftClear: () => seal((w) => w.draft.clear()),
-  draftDiscardIfOtherUser: (userId: number) => seal((w) => w.draft.discardIfOtherUser(userId)),
   // 投稿の預かり
   postUpsert: (entry: PendingPost) => seal((w) => w.post.upsert(entry)),
   postRemove: (key: string) => seal((w) => w.post.remove(key)),
-  postDiscardIfOtherUser: (userId: number) => seal((w) => w.post.discardIfOtherUser(userId)),
+  // いまログインしている人でない人の投稿の預かりを捨てる（人は受付が読む。番号を受け取らない＝2026-12-02、再レビュー 7 回目の推奨 1）
+  postDiscardOthers: () => seal((w) => w.post.discardOthers()),
   // 編集の預かり
   editSave: (entry: PendingEdit) => seal((w) => w.edit.save(entry)),
   editRemove: (recipeId: number) => seal((w) => w.edit.remove(recipeId)),
-  editDiscardIfOtherUser: (userId: number) => seal((w) => w.edit.discardIfOtherUser(userId)),
   // 作ってみたの預かり
   cookPut: (userId: number, recipeId: number, part: CookPart, at: number, opts?: { exactSent?: boolean }) =>
     seal((w) => w.cook.put(userId, recipeId, part, at, opts)),
@@ -54,5 +53,4 @@ export const op = {
   cookMarkSent: (userId: number, recipeId: number, key: string, at: number) => seal((w) => w.cook.markPendingSent(userId, recipeId, key, at)),
   cookDropTip: (userId: number, recipeId: number, cookId: number, at: number, bodies?: string[]) =>
     seal((w) => w.cook.dropPendingTip(userId, recipeId, cookId, at, bodies)),
-  cookDiscardIfOtherUser: (userId: number) => seal((w) => w.cook.discardIfOtherUser(userId)),
 }

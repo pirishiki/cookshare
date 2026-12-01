@@ -49,7 +49,12 @@ type Raw = { status: number; data: any }
 /** body：FormData はそのまま送る（写真）。ほかは JSON にする。timeoutMs：30 秒より長く待つ要求だけ指定する */
 export type CallOptions = { body?: unknown; headers?: Record<string, string>; auth?: boolean; timeoutMs?: number }
 
-export type SessionDeps = { fetch: typeof fetch; localStorage: Storage }
+/**
+ * onLogin：ログインして人が決まった直後に呼ぶ（login・loginIf の 2 か所。取り直し〔restore〕では呼ばない）。
+ * createCookShare が、ここで預かりの片づけ（別の人の預かりを捨てる）をする（2026-12-02、再レビュー 7 回目の推奨 1・ユーザー決定「ログインの処理の中に移す」：
+ * 前は画面が片づけを呼び、どの画面からでも好きな番号で呼べた）
+ */
+export type SessionDeps = { fetch: typeof fetch; localStorage: Storage; onLogin?: () => void }
 
 export function createSession(deps: SessionDeps) {
   // restoreFailed … 開いたとき、通信切れ・500 でログインの状態を確かめられなかった（札は捨てていない）
@@ -258,6 +263,7 @@ export function createSession(deps: SessionDeps) {
   async function login(email: string, password: string): Promise<User> {
     const { data } = await call<{ accessToken: string; refreshToken: string; user: User }>('POST', '/api/auth/login', { body: { email, password } })
     setSession(data)
+    deps.onLogin?.()
     return data.user
   }
 
@@ -285,6 +291,7 @@ export function createSession(deps: SessionDeps) {
       return null
     }
     setSession(data)
+    deps.onLogin?.()
     return data.user
   }
 

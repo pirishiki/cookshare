@@ -208,7 +208,7 @@ let restoredPending: PendingPost | null = null
 let expiredKey: string | null = null
 if (ownerId !== null && canRestore) {
   // 別の人の預かり：戻さずに捨てる（ログインしたときにも捨てているが、すり抜けた場合のため）
-  if (st.run(op.postDiscardIfOtherUser(ownerId))) cs.flash.show(DRAFT_MISMATCH, 'notice')
+  if (st.run(op.postDiscardOthers())) cs.flash.show(DRAFT_MISMATCH, 'notice')
   const sameKey = restored && key !== '' && st.post.has(key)
   // ① で同じ番号札を戻したときは、その札の預かりを見る。何も戻していないときは、この画面のいちばん新しい預かりを見る
   const p = sameKey ? st.post.find(key) : restored ? null : st.post.newestFor(ownerId, readDraftForm, isMine)

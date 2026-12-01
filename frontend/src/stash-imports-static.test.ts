@@ -36,6 +36,9 @@ export function importsOf(src: string, file: string): Imp[] {
       const names: Imp['names'] = []
       if (n.exportClause && ts.isNamedExports(n.exportClause)) for (const el of n.exportClause.elements) names.push({ imported: (el.propertyName ?? el.name).text, typeOnly: n.isTypeOnly || el.isTypeOnly })
       out.push({ spec: n.moduleSpecifier.text, line: lineOf(n), kind: 'export', names, namespace: !n.exportClause || ts.isNamespaceExport(n.exportClause) })
+    } else if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference) && ts.isStringLiteral(n.moduleReference.expression)) {
+      // import s = require('./stash')：ファイルの中身を丸ごと受け取る（名前空間と同じ。2026-12-02、再レビュー 7 回目の推奨 2）
+      out.push({ spec: n.moduleReference.expression.text, line: lineOf(n), kind: 'import', names: [], namespace: !n.isTypeOnly })
     } else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) {
       const a = n.arguments[0]
       out.push({ spec: a && ts.isStringLiteralLike(a) ? a.text : '（式）', line: lineOf(n), kind: 'dynamic', names: [], namespace: true })
@@ -80,7 +83,6 @@ const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(\/[^?#]*)?
 const ALLOWED_FROM_STASH: Record<string, string[]> = {
   'context.ts': ['useScreenStash'],
   'createCookShare.ts': ['createStash', 'frontOf'],
-  'afterLogin.ts': ['settleOnLogin'],
 }
 
 /** 1 つのファイルの問題（純粋な関数。行き先は resolveTarget で決める） */
@@ -137,18 +139,19 @@ describe('importProblems（悪い例で止まる・良い例は通る）', () =>
   // 3 つ目は、止めるはずの決まりの文の一部（2026-12-02、再レビュー 6 回目の小さい S3：前は件数だけを見ていて、ある決まりを消しても、
   // 別の決まりが代わりに止めて緑になりえた）
   it.each([
-    ['拡張子つきの .js（stashInternals）', "import { stashInternals } from '../stash.js'", 'views/X.vue', '綴りは'],
-    ['拡張子つきの .ts', "import { stashInternals } from './stash.ts'", 'x.ts', '綴りは'],
+    ['拡張子つきの .js（createStash）', "import { createStash } from '../stash.js'", 'views/X.vue', '綴りは'],
+    ['拡張子つきの .ts', "import { createStash } from './stash.ts'", 'x.ts', '綴りは'],
     ['? つき', "import s from './stash?raw'", 'x.ts', '綴りは'],
     ['拡張子つきの context（見張りの名前の比べを抜ける）', "import { useStash } from '../context.js'", 'views/X.vue', '綴りは'],
     ['拡張子つきの stashOps', "import { op } from '../stashOps.js'", 'views/X.vue', '綴りは'],
     ['大文字小文字のちがう綴り（Windows で同じファイル）', "import { op } from '../StashOps'", 'views/X.vue', '綴りは'],
-    ['ルートからの綴り', "import { settleOnLogin } from '/src/stash'", 'views/X.vue', 'パッケージの名前でない'],
+    ['ルートからの綴り', "import { useScreenStash } from '/src/stash'", 'views/X.vue', 'パッケージの名前でない'],
     ['別名の記号の綴り', "import { op } from '@/stashOps'", 'views/X.vue', 'パッケージの名前でない'],
-    ['stashInternals（綴りは正しい）', "import { stashInternals } from '../stash'", 'views/X.vue', 'import しない'],
+    ['frontOf（綴りは正しい）', "import { frontOf } from '../stash'", 'views/X.vue', 'import しない'],
     ['createStash を部品から', "import { createStash } from '../stash'", 'views/X.vue', 'import しない'],
     ['useScreenStash を部品から（離れる印を自分で付けない）', "import { useScreenStash } from '../stash'", 'views/X.vue', 'import しない'],
-    ['settleOnLogin を部品から', "import { settleOnLogin } from '../stash'", 'views/X.vue', 'import しない'],
+    ['import x = require（丸ごと受け取る）', "import s = require('../stash')", 'views/X.vue', '名前空間'],
+    ['import x = require（依頼書）', "import o = require('./stashOps')", 'x.ts', '名前空間'],
     ['applyOp', "import { applyOp } from '../stashOps'", 'views/X.vue', 'import しない'],
     ['名前空間', "import * as s from './stash'", 'x.ts', '名前空間'],
     ['依頼書の名前空間', "import * as o from './stashOps'", 'x.ts', '名前空間'],
@@ -168,27 +171,48 @@ describe('importProblems（悪い例で止まる・良い例は通る）', () =>
   ])('通る：%s', (_n, code, file) => {
     expect(run(code, file)).toEqual([])
   })
-  it('通る：決めたファイルの決めた名前（組み立て・useStash を作る所・ログイン後の片づけ）', () => {
+  it('通る：決めたファイルの決めた名前（組み立て・useStash を作る所）', () => {
     expect(run("import { createStash, frontOf } from './stash'", 'createCookShare.ts')).toEqual([])
     expect(run("import { useScreenStash } from './stash'", 'context.ts')).toEqual([])
-    expect(run("import { settleOnLogin } from './stash'", 'afterLogin.ts')).toEqual([])
+  })
+  it('止まる：前に許していた afterLogin.ts も、もう受付から値を import しない（ログインの片づけは受付の中に移した）', () => {
+    expect(run("import { createStash } from './stash'", 'afterLogin.ts').join('／')).toContain('import しない')
   })
 })
 
-/** src の下の本体の .ts・.vue を全部（テスト・testing/・型の宣言を除く） */
+/**
+ * 本体のファイルか（src からの相対の名前。純粋な関数）。除くのは、テスト・型の宣言・src のすぐ下の testing/ だけ
+ * （2026-12-02、再レビュー 7 回目の推奨 2：前は、どの深さでも名前が testing のフォルダを飛ばし、src/views/testing/ に置くだけで検査を抜けた。
+ * lint が除くのも src/testing/** だけ）
+ */
+export function isBodyFile(rel: string): boolean {
+  const p = rel.replace(/\\/g, '/')
+  if (p.startsWith('testing/')) return false
+  return /\.(ts|vue)$/.test(p) && !/\.test\.ts$/.test(p) && !/\.d\.ts$/.test(p)
+}
+/** src の下の本体の .ts・.vue を全部 */
 function bodyFiles(): string[] {
   const out: string[] = []
   const visit = (rel: string) => {
     for (const d of readdirSync(rel === '' ? __dirname : `${__dirname}/${rel}`, { withFileTypes: true })) {
       const p = rel === '' ? d.name : `${rel}/${d.name}`
-      if (d.isDirectory()) {
-        if (d.name !== 'testing') visit(p)
-      } else if (/\.(ts|vue)$/.test(d.name) && !/\.test\.ts$/.test(d.name) && !/\.d\.ts$/.test(d.name)) out.push(p)
+      if (d.isDirectory()) visit(p)
+      else if (isBodyFile(p)) out.push(p)
     }
   }
   visit('')
   return out.sort()
 }
+describe('本体のファイルの見分け（どの深さでも testing を飛ばさない）', () => {
+  it.each([
+    ['views/testing/X.ts', true],
+    ['views/testing/X.vue', true],
+    ['a/b/testing/c/X.ts', true],
+    ['testing/harness.ts', false],
+    ['views/X.test.ts', false],
+    ['x.d.ts', false],
+  ] as const)('%s → %s', (p, want) => expect(isBodyFile(p)).toBe(want))
+})
 
 /**
  * deps という名前が、関数の引数としてだけ宣言されているか（純粋な関数）。lint は、決めたファイル（eslint.config.js の DEPS_FILES）の deps の欄の
@@ -263,5 +287,20 @@ describe('実物：本体の .ts・.vue の全部', () => {
   })
   it('import の綴り・受付と依頼書の import の決まりを破る所がない', () => {
     expect(all.flatMap(({ f, imps }) => importProblems(imps, f, targetFor(f)))).toEqual([])
+  })
+  // 2026-12-02、再レビュー 7 回目の小さい 5：中の受付（書き手）を受け取る口 onStash は、テストだけが渡す。本体で onStash の名前（字もふくむ）が
+  // 出てよいのは、受け口を定義して呼ぶ createCookShare.ts だけ（main.ts も渡さない＝本番には書き手を受け取る所がない）
+  it('onStash の名前が出るのは createCookShare.ts だけ（main.ts は渡さない）', () => {
+    const where = new Set<string>()
+    for (const f of files) {
+      const src = readFileSync(`${__dirname}/${f}`, 'utf8')
+      const sf = parse(f.endsWith('.vue') ? scriptOf(src, f) : src, f.endsWith('.vue') ? 'x.ts' : f)
+      walk(sf, (n) => {
+        if ((ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && n.text === 'onStash') where.add(f)
+      })
+      if (f.endsWith('.vue') && /onStash/.test(src)) where.add(f)
+    }
+    expect([...where]).toEqual(['createCookShare.ts'])
+    expect(files, '前提：main.ts を見ている').toContain('main.ts')
   })
 })

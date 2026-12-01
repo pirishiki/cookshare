@@ -183,25 +183,25 @@ function sourceFiles(): string[] {
  * stash.ts の、囲む関数：置き場.名前 → 件数（ちょうど）。
  * keepDisplaced：ログイン画面へ移るときの預かりの上書きで、前の預かりを一覧の預かりへ移す（draft.save の中から、守りを通ったあとにだけ呼ぶ）。
  * save・clear・upsert・remove・put など：書き手の守り（may）を通ってから書く（作ってみたは cookWrite の中で守りを通る）。
- * discardIfOtherUser：ログインしたとき・投稿画面を開いたときに、別の人の預かりを捨てる（画面にいる間だけ呼ばれる。別の人の枠なので守りの比べはしない）
+ * discardOthers：ログインしたとき（受付の settleLogin）・投稿画面を開いたときに、いまの人でない人の預かりを捨てる（別の人の枠なので守りの比べはしない。世代は受付の noteChanges が進める）
  */
 const EXPECTED: Record<string, number> = {
   'keepDisplaced：pendingPost.upsert': 1,
   'keepDisplaced：pendingEdit.save': 1,
   'save：rawDraft.save': 1,
   'clear：rawDraft.clear': 1,
-  'discardIfOtherUser：rawDraft.discardIfOtherUser': 1,
+  'discardOthers：rawDraft.discardIfOtherUser': 1,
   'upsert：pendingPost.upsert': 1,
   'remove：pendingPost.remove': 1,
-  'discardIfOtherUser：pendingPost.discardIfOtherUser': 1,
+  'discardOthers：pendingPost.discardIfOtherUser': 1,
   'save：pendingEdit.save': 1,
   'remove：pendingEdit.remove': 1,
-  'discardIfOtherUser：pendingEdit.discardIfOtherUser': 1,
+  'discardOthers：pendingEdit.discardIfOtherUser': 1,
   'put：cooks.put': 1,
   'dropPendingCook：cooks.dropPendingCook': 1,
   'markPendingSent：cooks.markPendingSent': 1,
   'dropPendingTip：cooks.dropPendingTip': 1,
-  'discardIfOtherUser：cooks.discardIfOtherUser': 1,
+  'discardOthers：cooks.discardIfOtherUser': 1,
 }
 
 describe('実物：置き場を作る・書くのは、受付の中だけ', () => {
@@ -215,8 +215,8 @@ describe('実物：置き場を作る・書くのは、受付の中だけ', () =
   it('stash.ts で、置き場・書く名前を値として外へ出していない', () => {
     expect(stashScan(STASH, 'stash.ts').problems).toEqual([])
   })
-  it('書き手の守り：守りの付いた書く名前は、どれも may を呼んでから書く（keepDisplaced・discardIfOtherUser を除く）', () => {
-    // 書く名前を囲む関数（keepDisplaced・discardIfOtherUser 以外）の本文に may( があるか。作ってみたは cookWrite の中の may を通る
+  it('書き手の守り：守りの付いた書く名前は、どれも may を呼んでから書く（keepDisplaced・discardOthers を除く）', () => {
+    // 書く名前を囲む関数（keepDisplaced・discardOthers 以外）の本文に may( があるか。作ってみたは cookWrite の中の may を通る
     const sf = parse(STASH, 'stash.ts')
     const missing: string[] = []
     walk(sf, (n) => {
@@ -224,7 +224,7 @@ describe('実物：置き場を作る・書くのは、受付の中だけ', () =
       const store = n.expression.expression.text
       if (!STORES.includes(store) || !WRITERS[store].includes(n.expression.name.text)) return
       const name = enclosingName(n)
-      if (name === 'keepDisplaced' || name === 'discardIfOtherUser') return
+      if (name === 'keepDisplaced' || name === 'discardOthers') return
       // 囲む関数のうち、いちばん外の欄・メソッドの本文
       let p: ts.Node = n
       while (p.parent && !(ts.isMethodDeclaration(p) || (ts.isPropertyAssignment(p.parent) && (ts.isArrowFunction(p) || ts.isFunctionExpression(p))))) p = p.parent

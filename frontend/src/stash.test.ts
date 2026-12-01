@@ -78,7 +78,7 @@ function ops(area: Area) {
 describe('受付の書き手の守り', () => {
   it('マスは 4 × 2 × 2 × 7 ＝ 112（ちょうど）', () => expect(cells).toHaveLength(112))
   it.each(cells.map((c) => [`${c.area}・${c.op}・${c.left ? '離れた' : '画面にいる'}・ほかの書き手 ${c.other}`, c] as const))('%s', (_n, c) => {
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     const b = stash.writer()
     const o = ops(c.area)
@@ -107,7 +107,7 @@ describe('受付の書き手の守り', () => {
     else expect(after, 'A の後始末が効く').toBe(c.op === 'write' ? 'A の後始末' : null)
   })
   it('離れたあとに続けて書く・外す：自分が書いた中身なので続けて効く（書いた中身を覚える）', () => {
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     const o = ops('post')
     o.write(a, '1')
@@ -118,7 +118,7 @@ describe('受付の書き手の守り', () => {
     expect(o.title(a)).toBe(null)
   })
   it('離れたあとに読んでも、読んだ中身を自分のものにしない（新しい画面の直しを上書きできるようにしない）', () => {
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     const b = stash.writer()
     const o = ops('edit')
@@ -132,7 +132,7 @@ describe('受付の書き手の守り', () => {
   it('投稿の預かりの上限（5 件）を超えて古い書きかけを押し出したら、受付が一言を出す（呼ぶ側ごとに書かない。再レビュー 2 回目の F6-a）', () => {
     const shown: string[] = []
     const f = { show: (t: string) => void shown.push(t), hide: () => undefined } as unknown as Flash
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => f })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => f, userId: () => 1 })
     const a = stash.writer()
     for (let i = 1; i <= 5; i++) a.post.upsert({ userId: 1, idempotencyKey: `k${i}`, savedAt: i, form: FORM(`${i}`) })
     expect(shown, '対：5 件までは押し出さない').toEqual([])
@@ -141,7 +141,7 @@ describe('受付の書き手の守り', () => {
     expect(shown).toEqual([PENDING_DROPPED])
   })
   it('離れた画面の draft.save が前の draft を投稿の枠へ移すとき（keepDisplaced）、新しい画面が直したその枠を上書きしない（再レビュー 2 回目の F6-c）', () => {
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     const b = stash.writer()
     a.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('A の投稿の書きかけ') })
@@ -152,7 +152,7 @@ describe('受付の書き手の守り', () => {
     expect((b.post.find('k1')?.form as RecipeForm | undefined)?.title).toBe('B の直し')
   })
   it('離れた画面の draft.save が前の draft を編集の枠へ移すとき、新しい画面が保存して外したその枠に、古い書きかけを戻さない（再レビュー 3 回目の推奨 3）', () => {
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     const b = stash.writer()
     a.draft.save({ userId: 1, kind: 'edit', recipeId: 7, version: 1, form: FORM('A の古い編集') })
@@ -169,7 +169,7 @@ describe('受付の書き手の守り', () => {
   // 2026-12-01、C-F6 の再レビュー 4 回目の推奨 3（R-3）：A が編集・投稿の枠を一度も読んでいない（「空」を知っていたとみなす）並び。
   // 新しい画面 B が書いてから保存して外すと、枠は空に戻るが、B が書いたので、A の移し（keepDisplaced）は古い書きかけを戻さない
   it.each(['edit', 'post'] as const)('R-3：A が %s の枠を読まないまま離れ、B が書いて外したあと、A の draft.save は古い書きかけを戻さない', (area) => {
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     const b = stash.writer()
     if (area === 'edit') a.draft.save({ userId: 1, kind: 'edit', recipeId: 7, version: 1, form: FORM('A の古い編集') })
@@ -190,7 +190,7 @@ describe('受付の書き手の守り', () => {
   it.each(['edit', 'post'] as const)('S-1：離れた画面が %s の枠へ移せなかったとき（新しい画面が直していた）、「保存できませんでした」を出す', (area) => {
     const shown: string[] = []
     const f = { show: (t: string) => void shown.push(t), hide: () => undefined } as unknown as Flash
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => f })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => f, userId: () => 1 })
     const a = stash.writer()
     const b = stash.writer()
     if (area === 'edit') a.draft.save({ userId: 1, kind: 'edit', recipeId: 7, version: 1, form: FORM('A の古い編集') })
@@ -204,7 +204,7 @@ describe('受付の書き手の守り', () => {
   })
   // S-2：移したあと「書いた」を覚える（wrotePost・wroteEdit）。覚えないと、離れた画面がそのあと自分の移した預かりを後始末できない
   it.each(['edit', 'post'] as const)('S-2：離れた画面が %s の枠へ移したあと、自分の移した預かりを続けて外せる（移したことを覚える）', (area) => {
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     if (area === 'edit') a.draft.save({ userId: 1, kind: 'edit', recipeId: 7, version: 1, form: FORM('A の古い編集') })
     else a.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('A の古い投稿') })
@@ -228,17 +228,17 @@ describe('受付の書き手の守り', () => {
   it('表 3 のマスは 4 × 2 × 2 ＝ 16（ちょうど）', () => expect(outsideCells).toHaveLength(16))
   it.each(outsideCells.map((c) => [`表 3：${c.area}・${c.op}・A は ${c.knew}・受付を通らずに中身が変わった`, c] as const))('%s', (_n, c) => {
     const storage = memoryStorage()
-    const stash = createStash({ sessionStorage: storage, randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: storage, randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     const o = ops(c.area)
     if (c.knew === 'wrote') o.write(a, 'A の中身')
     else {
       // 別の受付が書いた中身を、A が画面にいる間に読んで知る
-      o.write(createStash({ sessionStorage: storage, randomId: () => 'r', now: () => 1, flash: () => flash }).writer(), 'A が読んだ中身')
+      o.write(createStash({ sessionStorage: storage, randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 }).writer(), 'A が読んだ中身')
       o.read(a)
     }
     a.leave()
-    const outside = createStash({ sessionStorage: storage, randomId: () => 'r', now: () => 1, flash: () => flash }).writer()
+    const outside = createStash({ sessionStorage: storage, randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 }).writer()
     o.write(outside, '受付の外の変化')
     const before = o.title(outside)
     expect(before, '前提：中身は変わった').toBe('受付の外の変化')
@@ -251,7 +251,7 @@ describe('受付の書き手の守り', () => {
   const neverCells = AREAS.flatMap((area) => (['write', 'remove'] as const).flatMap((op) => NEVER_OTHERS.map((other) => ({ area, op, other }))))
   it('表 2 のマスは 4 × 2 × 4 ＝ 32（ちょうど）', () => expect(neverCells).toHaveLength(32))
   it.each(neverCells.map((c) => [`表 2：${c.area}・${c.op}・A は触れていない・離れた・B ${c.other}`, c] as const))('%s', (_n, c) => {
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     const b = stash.writer()
     const o = ops(c.area)
@@ -272,21 +272,21 @@ describe('受付の書き手の守り', () => {
     else expect(after, 'A の後始末が効く').toBe(c.op === 'write' ? 'A の後始末' : null)
   })
   it('対：画面にいる書き手の draft.save は、前の draft を編集の枠へ移す', () => {
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     a.draft.save({ userId: 1, kind: 'edit', recipeId: 7, version: 1, form: FORM('A の古い編集') })
     a.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k9', form: FORM('A の投稿') })
     expect(((a.edit.get(7) as { form?: RecipeForm } | null)?.form?.title as string | undefined) ?? null).toBe('A の古い編集')
   })
   it('対：画面にいる書き手の draft.save は、前の draft を投稿の枠へ移す', () => {
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     a.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k1', form: FORM('A の投稿の書きかけ') })
     a.draft.save({ userId: 1, kind: 'edit', recipeId: 7, version: 1, form: FORM('A の編集') })
     expect((a.post.find('k1')?.form as RecipeForm | undefined)?.title).toBe('A の投稿の書きかけ')
   })
   it('送っている間の旗（メモリの印）は守りの外：離れた画面でも必ず下ろせる', () => {
-    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash, userId: () => 1 })
     const a = stash.writer()
     const b = stash.writer()
     a.cook.setSending(1, 7, true)
@@ -298,8 +298,9 @@ describe('受付の書き手の守り', () => {
 })
 
 // 2026-12-02、再レビュー 6 回目の「表にないマス」（m1・m2・m3・m5・m6・m7）。決まりの本体は screen-design.md の 2.4 節。状態を持つ：はい
-describe('受付の書き手の守り（足した表 4〜8）', () => {
-  const make = (storage: Storage = memoryStorage()) => createStash({ sessionStorage: storage, randomId: () => 'r', now: () => 1, flash: () => flash })
+describe('受付の書き手の守り（足した表 4〜10）', () => {
+  const make = (storage: Storage = memoryStorage(), who: () => number | null = () => 1) =>
+    createStash({ sessionStorage: storage, randomId: () => 'r', now: () => 1, flash: () => flash, userId: who })
   type B = 'none' | 'wroteOther' | 'wroteSame' | 'aba' | 'removed' | 'removeThenSame'
   const doB = (o: ReturnType<typeof ops>, b: StashWriter, ev: B, same: string) => {
     if (ev === 'wroteOther') o.write(b, 'B の直し')
@@ -358,7 +359,9 @@ describe('受付の書き手の守り（足した表 4〜8）', () => {
   })
 
   // 表 6（m3）：受付を通らずに中身が変わったあと、同じ受付の別の書き手 B が書く（この受付の lastFp は古いまま）× A の知っていた形 2 × B 3 × 操作 2 × 置き場 4 ＝ 48。
-  // 期待：B が A の知っていた中身と同じに書いたときだけ効く（中身が A の知っている中身なので、誰の入力も消さない）。何もしない・別の中身は止まる
+  // 期待：どれも止まる（何もしない＝中身が A の知っているものでない。別の中身＝B の直し。A と同じ中身＝X→〔外〕Y→〔B〕X で、表 1 の ABA と同じ並び。
+  // 2026-12-02、再レビュー 7 回目の直し：前は「A と同じ中身なら効く」としていたが、受付が古い中身を覚えたままだったことを写した期待で、
+  // B が書く前にたまたま枠を読む置き場〔draft〕だけ止まっていた。受付が口を呼ぶ前にも見直すようにし、ABA の決まりに揃えた）
   const B3 = ['none', 'sameAsA', 'other'] as const
   const t6 = AREAS.flatMap((area) => (['write', 'remove'] as const).flatMap((op) => (['wrote', 'read'] as const).flatMap((knew) => B3.map((ev) => ({ area, op, knew, ev })))))
   it('表 6 のマスは 4 × 2 × 2 × 3 ＝ 48（ちょうど）', () => expect(t6).toHaveLength(48))
@@ -380,7 +383,7 @@ describe('受付の書き手の守り（足した表 4〜8）', () => {
     const before = o.title(b)
     if (c.op === 'write') o.write(a, 'A の後始末')
     else o.remove(a)
-    expectAfter(o, b, c.op, c.ev === 'sameAsA', before)
+    expectAfter(o, b, c.op, false, before)
   })
 
   // 表 7（m5）：離れた画面が 2 つ（A1 が書いた中身を A2 が読んでいた）。A1 が先に後始末をしたあと、A2 が後始末する × A1 の操作 2 × A2 の操作 2 × 置き場 4 ＝ 16。
@@ -427,6 +430,82 @@ describe('受付の書き手の守り（足した表 4〜8）', () => {
     }
   })
 
+  // 表 10（2026-12-02、再レビュー 7 回目の必須 1・★1・★2・★4）：受付の中の、書き手の書く・外す口を通らない変化（ログインの片づけ＝別の人の預かりを捨てる・
+  // 投稿の上限の押し出し）のあと、同じ中身が書き直される。前は、捨てても世代が進まず、書き直しも lastFp と同じ中身なので世代が進まず、
+  // 離れた古い画面の外す・書くが新しい入力を消した。ユーザー決定「出口 1 か所で進める」：置き場のどの口が呼ばれても、受付が覚えている枠の中身が変わったら世代を進める。
+  // 置き場 5（作ってみたは記録とコツを分ける）× A の知っていた形 2（書いた・読んだ）× 操作 2 ＝ 20 マス＋押し出し（投稿だけ）× 2 × 2 ＝ 4 マス。
+  // 期待：A は何もしない。1 回止められたあと、もう一度しても止まり続ける（★4）
+  type Area10 = Area | 'tip'
+  const ops10 = (area: Area10) => {
+    if (area !== 'tip') return ops(area)
+    return {
+      write: (w: StashWriter, title: string) => void w.cook.put(1, 7, { tip: { cookId: 5, body: title } }, 1),
+      remove: (w: StashWriter) => void w.cook.dropPendingTip(1, 7, 5, 1),
+      read: (w: StashWriter) => void w.cook.get(1, 7),
+      title: (w: StashWriter) => w.cook.get(1, 7)?.tips?.[5] ?? null,
+    }
+  }
+  const t10 = (['draft', 'post', 'edit', 'cook', 'tip'] as const).flatMap((area) =>
+    (['wrote', 'read'] as const).flatMap((knew) => (['write', 'remove'] as const).map((op) => ({ area, knew, op }))),
+  )
+  it('表 10 の片づけのマスは 5 × 2 × 2 ＝ 20（ちょうど）', () => expect(t10).toHaveLength(20))
+  it.each(t10.map((c) => [`表 10：${c.area}・A は ${c.knew}・ログインの片づけで空→同じ中身の書き直し・A ${c.op}`, c] as const))('%s', (_n, c) => {
+    const storage = memoryStorage()
+    // いまの人。片づけの前に 2（別の人）がログインし、片づけのあと 1 がログインし直して同じ中身を書く
+    let who = 1
+    const s = make(storage, () => who)
+    // 前提・結果は、同じ保存先を読む別の受付で見る（この受付の書き手で読むと、受付が中身を覚え直し、穴が隠れる）
+    const look = () => o.title(make(storage).writer())
+    const a = s.writer()
+    const b = s.writer()
+    const o = ops10(c.area)
+    if (c.knew === 'wrote') o.write(a, 'X')
+    else {
+      o.write(b, 'X')
+      o.read(a)
+    }
+    a.leave()
+    who = 2
+    expect(s.settleLogin().otherUser, '前提：片づけが捨てた').toBe(true)
+    expect(look(), '前提：空になった').toBe(null)
+    who = 1
+    o.write(b, 'X')
+    for (let i = 0; i < 2; i++) {
+      if (c.op === 'write') o.write(a, 'A の後始末')
+      else o.remove(a)
+      expect(look(), `${i + 1} 回目：新しい入力を上書き・外ししない`).toBe('X')
+    }
+  })
+  it.each((['wrote', 'read'] as const).flatMap((knew) => (['write', 'remove'] as const).map((op) => [`表 10：投稿・A は ${knew}・上限の押し出しで空→同じ中身の書き直し・A ${op}`, knew, op] as const)))(
+    '%s',
+    (_n, knew, op) => {
+      const storage = memoryStorage()
+      const s = make(storage)
+      const look = () => o.title(make(storage).writer())
+      const a = s.writer()
+      const b = s.writer()
+      const o = ops('post') // 枠は k1
+      if (knew === 'wrote') o.write(a, 'X')
+      else {
+        o.write(b, 'X')
+        o.read(a)
+      }
+      a.leave()
+      // k1 が最も古い。5 件を足すと k1 が押し出される
+      for (let i = 2; i <= 6; i++) b.post.upsert({ userId: 1, idempotencyKey: `k${i}`, savedAt: 1 + i, form: FORM(`${i}`) })
+      expect(look(), '前提：押し出された').toBe(null)
+      // A と同じ中身（savedAt も同じ。ちがうと中身がちがって、前から世代が進み、穴を確かめられない）
+      b.post.upsert({ userId: 1, idempotencyKey: 'k1', savedAt: 1, form: FORM('X') })
+      expect(look(), '前提：同じ中身で書き直した').toBe('X')
+      const fp = JSON.stringify(make(storage).writer().post.find('k1'))
+      for (let i = 0; i < 2; i++) {
+        if (op === 'write') o.write(a, 'A の後始末')
+        else o.remove(a)
+        expect(JSON.stringify(make(storage).writer().post.find('k1')), `${i + 1} 回目：新しい入力を上書き・外ししない`).toBe(fp)
+      }
+    },
+  )
+
   // 表 9（m7）：離れた画面の draft.save が前の draft を移す先（投稿の枠・編集の枠）を、A が前に書いていた × B がしたこと 3（同じ中身をそのまま・ABA・外した）＝ 6。
   // 期待：同じ中身をそのまま書いただけなら移す（中身が A の知っているまま）。ABA・外したは移さず「保存できませんでした」を出す
   it.each((['post', 'edit'] as const).flatMap((to) => (['wroteSame', 'aba', 'removed'] as const).map((ev) => [`表 9：移す先 ${to}・B ${ev}`, to, ev] as const)))(
@@ -434,7 +513,7 @@ describe('受付の書き手の守り（足した表 4〜8）', () => {
     (_n, to, ev) => {
       const shown: string[] = []
       const f = { show: (t: string) => void shown.push(t), hide: () => undefined } as unknown as Flash
-      const s = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => f })
+      const s = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => f, userId: () => 1 })
       const a = s.writer()
       const b = s.writer()
       const slotWrite = (w: StashWriter, title: string) =>

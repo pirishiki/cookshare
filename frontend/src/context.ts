@@ -20,6 +20,12 @@ export type CookShare = {
    */
   stash: StashFront
   /**
+   * ログインしたときの預かりの片づけの結果を受け取る（受け取ると空に戻る）。片づけそのものは、ログインが通ったときに session の受け口で
+   * createCookShare が済ませている。画面（afterLogin.ts）は、この結果で一言を出すだけ（片づけを呼ぶ口は画面にない。
+   * 2026-12-02、再レビュー 7 回目の推奨 1・ユーザー決定「ログインの処理の中に移す」）
+   */
+  takeLoginSettle: () => { otherUser: boolean; broken: boolean }
+  /**
    * コメント（3-4）の書きかけの置き場（commentStore.ts。sessionStorage の cookshare.pendingComment）。アプリに 1 つ
    * （書けないときのメモリの分も、詳細を離れて戻ったときに残るように）
    */

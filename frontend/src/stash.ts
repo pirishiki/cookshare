@@ -23,7 +23,12 @@ import { applyOp } from './stashOps'
 import type { StashOp } from './stashOps'
 
 /** 受付を作るのに要るもの（createCookShare から渡す） */
-export type StashDeps = { sessionStorage: Storage; randomId: () => string; now: () => number; flash: () => Flash }
+/**
+ * userId：いまログインしている人（createCookShare が session から読む）。別の人の預かりを捨てるとき、受付がこれを読む
+ * （画面や呼ぶ側から人の番号を受け取らない＝好きな番号を渡して、いまの人の預かりを「別の人のもの」として消す道を作らない。
+ * 2026-12-02、再レビュー 7 回目の推奨 1）
+ */
+export type StashDeps = { sessionStorage: Storage; randomId: () => string; now: () => number; flash: () => Flash; userId: () => number | null }
 
 /** 書き手（画面ごとに 1 つ）。名前は置き場のときと同じ（画面の書きかえを小さくするため） */
 export type StashWriter = ReturnType<ReturnType<typeof createStash>['writer']>
@@ -33,11 +38,13 @@ export function createStash(deps: StashDeps) {
   const { now } = deps
   // 結果が分からない失敗のあとの預かりは、ログイン画面へ移るときの預かりと別の置き場（片方が、もう片方を上書きして消さないように）。
   // 投稿は番号札ごとの一覧（U14）、編集はレシピごとに 1 つ（U13）
-  const pendingPost = createPendingPostStore(deps.sessionStorage)
-  const pendingEdit = createPendingEditStore(deps.sessionStorage)
-  const rawDraft = createDraftStore(deps.sessionStorage)
+  // 置き場は、作ったその場で watch で包む（包む前の置き場は、どの変数にも入れない）。包んだ口は、どの口を呼んでも、呼んだあとに
+  // 受付が覚えている枠の中身を全部見直し、変わった枠の世代を進める（下の noteChanges。出口 1 か所）
+  const pendingPost = watch(createPendingPostStore(deps.sessionStorage))
+  const pendingEdit = watch(createPendingEditStore(deps.sessionStorage))
+  const rawDraft = watch(createDraftStore(deps.sessionStorage))
   // 作ってみた（3-1）の送信中の旗・番号札・預かり。詳細の画面の部品の外に置く（離れて戻っても 2 回送らない）
-  const cooks = createCookStore(deps.sessionStorage, deps.randomId)
+  const cooks = watch(createCookStore(deps.sessionStorage, deps.randomId))
 
   /**
    * ログイン画面へ移るときの預かり（1 件だけ）が、別の画面の預かりで上書きされるとき、前の預かりを一覧の預かりへ移す（推奨 5）。
@@ -142,6 +149,62 @@ export function createStash(deps: StashDeps) {
    */
   const lastFp = new Map<string, string>()
 
+  /** 枠の名前 → いまの中身の写し（枠の名前は 'draft'・'post:<番号札>'・'edit:<レシピの番号>'・'cook:<人>:<レシピ>:<部分>'） */
+  function fpOf(slot: string): string {
+    if (slot === 'draft') return fpDraft()
+    if (slot.startsWith('post:')) return fpPost(slot.slice('post:'.length))
+    if (slot.startsWith('edit:')) return fpEdit(Number(slot.slice('edit:'.length)))
+    const [, u, r, ...part] = slot.split(':')
+    return fpCookPart(Number(u), Number(r), part.join(':'))
+  }
+  /** 見直しの途中か（見直しの中で中身を読む口も包んであるので、見直しが見直しを呼ばないように） */
+  let scanning = false
+  /**
+   * 出口 1 か所（2026-12-02、再レビュー 7 回目の必須 1・ユーザー決定「出口 1 か所で進める」）：置き場のどの口が呼ばれたあとも、
+   * 受付が覚えている枠（lastFp）の中身を全部見直し、変わった枠の世代を進めて、覚えている中身をいまの中身にする。
+   * 前は、書き手の書く・外す口（wrote）だけが世代を進め、ログインの片づけ（別の人の預かりを捨てる）・投稿の上限の押し出しは進めなかった。
+   * 捨てたあと同じ中身が書き直されると、中身も世代も離れた古い画面の知っているままに見え、古い画面の外す・書くが新しい入力を消した。
+   * 口ごとに「進める」を足す形だと、新しい口を足すたびに忘れうるので、置き場の口をまとめて包む（watch）。
+   * 覚えていない枠（受付がまだ読んでも書いてもいない）は見ない（その枠を知っている書き手はいない。初めて書いたときは wrote が進める）。
+   * 口を呼ぶ前にも見直す（受付を通らない変化〔期限切れの片づけ・別の受付〕に、書く前に必ず気づく。前に読んだかどうかで結果を変えない。
+   * 呼ぶ前に見ないと、X→〔外〕Y→〔書き手〕X の並びが、書く前にたまたま読んだ置き場〔draft〕では ABA、読まない置き場では「変わっていない」になった）
+   */
+  function noteChanges() {
+    if (scanning) return
+    scanning = true
+    try {
+      for (const [slot, fp] of lastFp) {
+        const cur = fpOf(slot)
+        if (cur !== fp) {
+          gens.set(slot, genOf(slot) + 1)
+          lastFp.set(slot, cur)
+        }
+      }
+    } finally {
+      scanning = false
+    }
+  }
+  /** 置き場の口を全部包む（関数の欄は、呼ぶ前と呼んだあとに noteChanges。関数でない欄〔cooks.live などのメモリの印〕はそのまま） */
+  function watch<T extends object>(store: T): T {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(store)) {
+      out[k] =
+        typeof v === 'function'
+          ? (...args: unknown[]) => {
+              noteChanges()
+              try {
+                return (v as (...a: unknown[]) => unknown)(...args)
+              } finally {
+                noteChanges()
+              }
+            }
+          : v
+    }
+    return out as T
+  }
+  /** 別の人の預かりを捨てる（いまログインしている人で。だれもログインしていなければ何もしない）。結果：捨てたか */
+  const me = () => deps.userId()
+
   /** 画面ごとの書き手を作る（受付の中とテストだけ。画面には screen で、書く口のない画面の口を渡す） */
   function writer() {
     let left = false
@@ -202,8 +265,8 @@ export function createStash(deps: StashDeps) {
       },
       takeBroken: () => rawDraft.takeBroken(),
       persisted: () => rawDraft.persisted(),
-      /** ログインしたとき：別の人の預かりなら捨てて true */
-      discardIfOtherUser: (userId: number) => rawDraft.discardIfOtherUser(userId),
+      /** ログインしたとき・投稿画面を開いたとき：いまの人でない人の預かりなら捨てて true（人は受付が読む＝me） */
+      discardOthers: () => { const u = me(); return u !== null && rawDraft.discardIfOtherUser(u) },
     }
 
     const post = {
@@ -242,7 +305,7 @@ export function createStash(deps: StashDeps) {
       usedAs: (key: string) => pendingPost.usedAs(key),
       persisted: () => pendingPost.persisted(),
       takeBroken: () => pendingPost.takeBroken(),
-      discardIfOtherUser: (userId: number) => pendingPost.discardIfOtherUser(userId),
+      discardOthers: () => { const u = me(); return u !== null && pendingPost.discardIfOtherUser(u) },
     }
 
     const edit = {
@@ -266,7 +329,7 @@ export function createStash(deps: StashDeps) {
       },
       persisted: () => pendingEdit.persisted(),
       takeBroken: () => pendingEdit.takeBroken(),
-      discardIfOtherUser: (userId: number) => pendingEdit.discardIfOtherUser(userId),
+      discardOthers: () => { const u = me(); return u !== null && pendingEdit.discardIfOtherUser(u) },
     }
 
     /**
@@ -320,8 +383,8 @@ export function createStash(deps: StashDeps) {
       expired: cooks.expired,
       persisted: cooks.persisted,
       takeBroken: cooks.takeBroken,
-      /** ログインしたとき：別の人の預かりを捨てる（画面にいる間だけ呼ばれる。別の人の枠なので守りの比べはしない） */
-      discardIfOtherUser: (userId: number) => cooks.discardIfOtherUser(userId),
+      /** ログインしたとき：いまの人でない人の預かりを捨てる（別の人の枠なので守りの比べはしない。世代は noteChanges が進める） */
+      discardOthers: () => { const u = me(); return u !== null && cooks.discardIfOtherUser(u) },
     }
 
     const w = {
@@ -381,7 +444,22 @@ export function createStash(deps: StashDeps) {
     })
   }
 
-  return { writer, screen }
+  /**
+   * ログインしたあとの片づけ（createCookShare が、session のログインの受け口 onLogin からだけ呼ぶ。画面からは呼べない）。
+   * いまログインした人でない人の預かりを 4 つの置き場の全部で捨て、壊れた印を全部取り出して、結果（捨てたか・壊れていたか）だけを返す。
+   * 全部を必ず確かめる（|| で片方だけにしない。残った印があとの画面で 2 回目の一言にならないように）。
+   * 2026-12-02、再レビュー 7 回目の推奨 1・ユーザー決定「ログインの処理の中に移す」：前は stash.ts が settleOnLogin を書き出していて、
+   * どの画面からでも好きな番号で呼べ、いまの人の預かりが「別の人のもの」として黙って消えた
+   */
+  function settleLogin(): { otherUser: boolean; broken: boolean } {
+    const w = writer()
+    const other = [w.draft.discardOthers(), w.post.discardOthers(), w.edit.discardOthers(), w.cook.discardOthers()]
+    const broken = [w.draft.takeBroken(), w.post.takeBroken(), w.edit.takeBroken(), w.cook.takeBroken()]
+    w.leave()
+    return { otherUser: other.some(Boolean), broken: broken.some(Boolean) }
+  }
+
+  return { writer, screen, settleLogin }
 }
 
 /** 画面の口（useStash の結果） */
@@ -390,11 +468,11 @@ export type ScreenStash = ReturnType<Stash['screen']>
 /**
  * アプリの文脈（CookShare）に置く受付の印。中身のない凍った物で、screen も writer も持たない
  * （2026-12-01、再レビュー 5 回目の推奨 2：前は screen を持ち、部品の中で cs.stash.screen() と書くと、離れる印のない画面の口が作れた）。
- * 画面の口をもらえるのは、部品の setup の中の useStash()（＝useScreenStash。外れるとき leave）だけ。ログイン後の片づけは settleOnLogin が受付の中で行い、画面の口は返さない。
+ * 画面の口をもらえるのは、部品の setup の中の useStash()（＝useScreenStash。外れるとき leave）だけ。ログイン後の片づけは、session のログインの受け口から createCookShare が受付の settleLogin を呼ぶ（画面からは呼べない）。
  * 書き手を引く口・離れる印のない画面の口は、どこにも書き出さない（どの書き方で stash.ts を読み込んでも手に入らない。import の決まりは src/stash-imports-static.test.ts が補助で見る）
  */
 export type StashFront = { readonly __stashFront: true }
-/** 印 → 中の受付（画面の口を作るとき・ログイン後の片づけのときに引く。この部品の外へは出さない） */
+/** 印 → 中の受付（画面の口を作るときに引く。この部品の外へは出さない） */
 const internals = new WeakMap<StashFront, Stash>()
 
 /** 受付から、アプリの文脈に置く印を作る（createCookShare だけが呼ぶ） */
@@ -408,23 +486,6 @@ function stashOf(f: StashFront): Stash {
   if (!s) throw new Error('受付の印ではない')
   return s
 }
-
-
-/**
- * ログインしたあとの片づけ（afterLogin.ts の settleDraftsAfterLogin だけが呼ぶ）。別の人の預かりを 4 つの置き場の全部で捨て、
- * 壊れた印を全部取り出して、結果（捨てたか・壊れていたか）だけを返す。画面の口は返さない
- * （2026-12-02、再レビュー 6 回目・ユーザー決定「危ない口を書き出さない」：前は outsideScreen が離れる印のない画面の口を返していて、
- * どの書き方でも stash.ts を読み込めば、いつまでも「画面にいる」書き手で依頼書を出せた）。
- * 全部を必ず確かめる（|| で片方だけにしない。残った印があとの画面で 2 回目の一言にならないように）
- */
-export function settleOnLogin(front: StashFront, userId: number): { otherUser: boolean; broken: boolean } {
-  const w = stashOf(front).writer()
-  const other = [w.draft.discardIfOtherUser(userId), w.post.discardIfOtherUser(userId), w.edit.discardIfOtherUser(userId), w.cook.discardIfOtherUser(userId)]
-  const broken = [w.draft.takeBroken(), w.post.takeBroken(), w.edit.takeBroken(), w.cook.takeBroken()]
-  w.leave()
-  return { otherUser: other.some(Boolean), broken: broken.some(Boolean) }
-}
-
 /**
  * 画面の部品の中で画面の口をもらう（setup の中で呼ぶ）。部品が外れるときに leave を必ず呼ぶ
  * （画面が呼び忘れて、離れた画面の後始末が新しい画面の直しを上書きする穴を作らないため）。

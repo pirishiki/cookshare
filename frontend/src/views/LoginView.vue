@@ -4,7 +4,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError } from '../session'
 import { MSG, trimEdges } from '../validate'
-import { finishLogin, settleDraftsAfterLogin } from '../afterLogin'
+import { finishLogin, showLoginSettle } from '../afterLogin'
 import TextField from '../components/TextField.vue'
 import PasswordField from '../components/PasswordField.vue'
 
@@ -74,11 +74,11 @@ async function submit() {
       return
     }
     if (alive) {
-      await finishLogin(cs, user.id)
+      await finishLogin(cs)
       return
     }
-    // 離れた先の画面を移さず、知らせも消さない。預かりの片づけ（別の人の預かりを捨てる）だけして、ログインしたことを伝える
-    settleDraftsAfterLogin(cs, user.id)
+    // 離れた先の画面を移さず、知らせも消さない。預かりの片づけ（別の人の預かりを捨てる。ログインが通ったときに受付の中で済んでいる）の一言を出して、ログインしたことを伝える
+    showLoginSettle(cs)
     cs.flash.show(LEFT_DONE, 'done')
   } catch (e) {
     password.value = ''

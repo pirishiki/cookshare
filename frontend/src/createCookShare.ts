@@ -45,11 +45,21 @@ export type Deps = {
 }
 
 export function createCookShare(deps: Deps): { app: App; router: Router } {
-  const session = createSession({ fetch: deps.fetch, localStorage: deps.localStorage })
+  // ログインしたときの預かりの片づけの結果（画面が takeLoginSettle で受け取るまで。2 回ログインしても、どちらの一言も落とさないよう、足し合わせる）
+  let loginSettled = { otherUser: false, broken: false }
+  const session = createSession({
+    fetch: deps.fetch,
+    localStorage: deps.localStorage,
+    // ログインが通って人が決まった直後に、受付の中で別の人の預かりを捨てる（画面からは呼べない。2026-12-02、再レビュー 7 回目の推奨 1）
+    onLogin: () => {
+      const r = stash.settleLogin()
+      loginSettled = { otherUser: loginSettled.otherUser || r.otherUser, broken: loginSettled.broken || r.broken }
+    },
+  })
   const now = deps.now ?? (() => Date.now())
   // 預かりの受付（stash.ts）。置き場（draft・pendingPost・pendingEdit・cooks）は受付の中で作り、ここにも出さない
-  // （flash は下で作るので、使うときに読む）
-  const stash = createStash({ sessionStorage: deps.sessionStorage, randomId: deps.randomId, now, flash: () => flash })
+  // （flash は下で作るので、使うときに読む）。いまの人は session から読む（別の人の預かりを捨てるとき、受付が読む）
+  const stash = createStash({ sessionStorage: deps.sessionStorage, randomId: deps.randomId, now, flash: () => flash, userId: () => session.state.user?.id ?? null })
   deps.onStash?.(stash)
   // コメント（3-4）の書きかけの置き場。アプリに 1 つ（書けないときのメモリの分を、詳細を離れて戻っても失わない）
   const comments = createCommentStore(deps.sessionStorage, deps.randomId, now)
@@ -119,6 +129,11 @@ export function createCookShare(deps: Deps): { app: App; router: Router } {
     flash,
     // 文脈に置くのは、画面の口を作る screen だけの表（書き手を持たない。2026-12-01、C-F6 の再レビュー 4 回目「鍵を渡さない形」）
     stash: frontOf(stash),
+    takeLoginSettle() {
+      const r = loginSettled
+      loginSettled = { otherUser: false, broken: false }
+      return r
+    },
     comments,
     router,
     randomId: deps.randomId,

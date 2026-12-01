@@ -39,7 +39,7 @@ const OUTSIDE: Record<string, string> = {
   [`${DQ1} × ${CH}`]: 'planCook には 2xx と同じ入力（ちがうのは一言だけ。一言は CookSection.vue）',
   [`${DQ1} × ${CL}`]: '同上',
   [`${DQ1} × ${CX}`]: '同上',
-  [`${DA} × ${CX}`]: '別の人のログインで前の人の預かりを捨てるのは afterLogin.ts の discardIfOtherUser（cookStore）',
+  [`${DA} × ${CX}`]: '別の人のログインで前の人の預かりを捨てるのは、ログインが通ったときの受付の settleLogin（cookStore の discardIfOtherUser）',
   [`${DLEAVE} × ${CX}`]: '離れるときの持ち主（ログアウトしただけなら書いた人・別の人なら触らない）は CookSection.vue の stashUnsent が選ぶ',
   [`${DREOPEN} × ${CL}`]: '送っている最中の預かりを戻さないのは CookShare の restore（CookSection.vue）。計画（planCook）が決めるのではない（見直しレビュー G2）',
   [`${DRESEND} × ${CH}`]: '「送った」の引き継ぎと期限は cookStore の put・expired（cooks-pending.test.ts などの画面のテスト）',

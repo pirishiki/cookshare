@@ -145,12 +145,17 @@ const storageSelectorsWith = (allowDeps) => [
 // 本体で、何を読み込むかが import の決まりから見えない書き方（Vite のまとめて読み込む import.meta.glob・require）を止める
 // （2026-12-02、再レビュー 6 回目の必須＝検査の網のすり抜けの 11 回目：本体では止まらず、stash.ts を読み込めた。
 // 守りそのものは「stash.ts が守りの外の口を書き出さない」で持ち、ここは補助）
-const HIDDEN_LOAD_MSG = '本体では、何を読み込むかが import の決まりから見えない書き方（動的な import・import.meta.glob・require）を使わない（docs/screen-design.md の 2.4 節）'
+const HIDDEN_LOAD_MSG = '本体では、何を読み込むかが import の決まりから見えない書き方（動的な import・import.meta.glob・require・import x = require・eval）を使わない（docs/screen-design.md の 2.4 節）'
+// import.meta は「import.meta.env」の形だけ許す（許す形の一覧。2026-12-02、再レビュー 7 回目の小さい 4：止める形を並べると、
+// 分割代入〔const { glob } = import.meta〕・添え字〔import.meta['glob']〕・?. が通った）。eval・new Function は既製の規則（hiddenLoadRules）で止める
 const hiddenLoadSelectors = [
-  { selector: "MemberExpression[object.type='MetaProperty'][property.name=/^glob/]", message: HIDDEN_LOAD_MSG },
+  { selector: 'MetaProperty[meta.name=import]:not(MemberExpression[property.name=env] > MetaProperty.object)', message: HIDDEN_LOAD_MSG },
   { selector: "CallExpression[callee.name='require']", message: HIDDEN_LOAD_MSG },
+  { selector: 'TSExternalModuleReference', message: HIDDEN_LOAD_MSG },
   { selector: 'ImportExpression', message: HIDDEN_LOAD_MSG },
 ]
+// 字を実行する道（eval・new Function・setTimeout に字を渡す）：既製の規則で、書き方によらず止める
+const hiddenLoadRules = { 'no-eval': 'error', 'no-implied-eval': 'error', 'no-new-func': 'error' }
 const storageRules = {
   // sessionStorage.setItem(…)・const s = localStorage など、名前の参照を全部止める
   'no-restricted-globals': ['error', ...STORAGE_NAMES.map((name) => ({ name, message: STORAGE_MSG }))],
@@ -164,7 +169,9 @@ const storageRules = {
 // 画面に鍵（書き手）を渡さない規則（本体だけ。2026-12-01、4-1 の C-F6 の再レビュー 4 回目・ユーザー決定「鍵を渡さない形にする」。
 // 決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」）。画面の口（useStash の結果）には書く口が実物ごとない。
 // 残る道は、受付の中身を引く口を import することだけなので、import の形（名前つき・別名・名前空間・書き出しの中継）を全部止める。
-// 受付を作るのは createCookShare.ts（createStash・frontOf）、依頼書を実行するのは stash.ts（applyOp）、中の書き手を引くのはテストだけ（stashInternals）。
+// 受付を作るのは createCookShare.ts（createStash・frontOf）、依頼書を実行するのは stash.ts（applyOp）、画面の口をもらうのは context.ts（useScreenStash）。
+// 中の書き手は書き出さない（テストは createCookShare の onStash で受け取る）。この規則は「うっかり」を止める補助で、
+// 守りそのものは「stash.ts が守りの外の口を書き出さない」が持つ（2026-12-02、再レビュー 7 回目・ユーザーと決めた割り切り）。
 // 効いていることは src/testing/lint-rules.test.ts
 const STASH_MSG = '画面は受付の中身（書き手）を引かない。預かりに書くときは useStash() の run に stashOps.ts の op を渡す（docs/screen-design.md の 2.4 節）'
 const stashImports = (names) => ({
@@ -217,7 +224,7 @@ export default tseslint.config(
   {
     // 本体（.ts・.vue）：変える道は台帳を通る（上の ledgerSelectors）。テストの規則はかけない
     files: ['src/**/*.{ts,vue}'],
-    ignores: ['src/**/*.{test,spec}.{ts,tsx}', 'src/testing/**', 'src/**/*.d.ts', 'src/session.ts', 'src/changeLedger.ts', 'src/createCookShare.ts', 'src/main.ts', 'src/stash.ts'],
+    ignores: ['src/**/*.{test,spec}.{ts,tsx}', 'src/testing/**', 'src/**/*.d.ts', ...DEPS_FILES, 'src/changeLedger.ts', 'src/main.ts'],
     languageOptions: { parser: vueParser, parserOptions: { parser: tseslint.parser, extraFileExtensions: ['.vue'], sourceType: 'module' } },
     rules: { 'no-restricted-syntax': ['error', ...ledgerSelectors, ...storageSelectorsWith(false), ...hiddenLoadSelectors] },
   },
@@ -229,7 +236,7 @@ export default tseslint.config(
   },
   {
     // 台帳の決まりの外の本体（通信の部品・組み立て）：storage の名前の決まり（deps の欄を許す）と、見えない読み込みの決まり
-    files: ['src/session.ts', 'src/createCookShare.ts'],
+    files: DEPS_FILES.filter((f) => f !== 'src/stash.ts'),
     languageOptions: { parser: tseslint.parser },
     rules: { 'no-restricted-syntax': ['error', ...storageSelectorsWith(true), ...hiddenLoadSelectors] },
   },
@@ -240,23 +247,32 @@ export default tseslint.config(
     rules: { 'no-restricted-syntax': ['error', ...storageSelectorsWith(false), ...hiddenLoadSelectors] },
   },
   {
-    // 本体（.ts・.vue）：受付の中身を引く口を import しない（上の stashImports）。受付そのもの（stash.ts）と組み立て（createCookShare.ts）は下で別に決める
+    // 本体（.ts・.vue）：受付の中身を引く口を import しない（上の stashImports）。受付そのもの（stash.ts）・組み立て（createCookShare.ts）・
+    // 画面の口をもらう所（context.ts の useStash）は下で別に決める
     files: ['src/**/*.{ts,vue}'],
-    ignores: ['src/**/*.{test,spec}.{ts,tsx}', 'src/testing/**', 'src/**/*.d.ts', 'src/stash.ts', 'src/createCookShare.ts'],
+    ignores: ['src/**/*.{test,spec}.{ts,tsx}', 'src/testing/**', 'src/**/*.d.ts', 'src/stash.ts', 'src/createCookShare.ts', 'src/context.ts'],
     languageOptions: { parser: vueParser, parserOptions: { parser: tseslint.parser, extraFileExtensions: ['.vue'], sourceType: 'module' } },
-    rules: stashImports(['stashInternals', 'createStash', 'frontOf', 'applyOp']),
+    rules: stashImports(['createStash', 'frontOf', 'applyOp', 'useScreenStash']),
   },
   {
-    // 組み立て：受付を作って表を置く（createStash・frontOf）だけ。中の書き手は引かない
+    // 組み立て：受付を作って表を置く（createStash・frontOf）だけ
     files: ['src/createCookShare.ts'],
     languageOptions: { parser: tseslint.parser },
-    rules: stashImports(['stashInternals', 'applyOp']),
+    rules: stashImports(['applyOp', 'useScreenStash']),
   },
   {
-    // 受付：依頼書を実行する（applyOp）。テストの口（stashInternals）は自分の中にあるので import しない
-    files: ['src/stash.ts'],
+    // 画面の口をもらう所（useStash＝useScreenStash）だけ。受付を作らない
+    files: ['src/context.ts'],
     languageOptions: { parser: tseslint.parser },
-    rules: stashImports(['stashInternals', 'createStash', 'frontOf']),
+    rules: stashImports(['createStash', 'frontOf', 'applyOp']),
+  },
+  {
+    // 本体（.ts・.vue）：字を実行する道（eval・new Function・setTimeout に字）を止める（上の hiddenLoadRules）。
+    // no-implied-eval は、setTimeout などが全体の名前と分かるときだけ働くので、その名前をここで知らせる
+    files: ['src/**/*.{ts,vue}'],
+    ignores: ['src/**/*.{test,spec}.{ts,tsx}', 'src/testing/**', 'src/**/*.d.ts', 'src/main.ts'],
+    languageOptions: { globals: { setTimeout: 'readonly', setInterval: 'readonly', execScript: 'readonly' } },
+    rules: hiddenLoadRules,
   },
   {
     // 本体（.ts・.vue）：預かりの置き場に直接触らない（上の storageRules）。main.ts だけが Storage を選ぶ
