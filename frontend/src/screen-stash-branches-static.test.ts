@@ -3,13 +3,22 @@
 // 決まりの本体は docs/screen-design.md の 2.4 節「預かりの受付（離れた画面の後始末）」と、docs/checklist-before-writing.md の C5
 // 「預かりを書く所は 1 か所にまとめる」。どちらを書くかの分かれ道は、計画の関数（postPlan.ts・editPlan.ts・cookPlan.ts など）に置く。
 // testing/sourceAst.ts の構文解析で、本体（テストと testing/ と stash.ts を除く .ts・.vue）の全部を見る：
-//  1. 書き手（useStash() か ….stash.writer() の結果を入れた名前）で書く・外す呼び出しの、いちばん近い分かれ道
-//     （if・三項・&&・||・??・for…of・switch・catch）の条件に、計画（plan という名前か、plan で始まる関数の呼び出し）が出れば通す
+//  1. 書き手（const 名前 = useStash() か const 名前 = ….stash.writer() の結果）で書く・外す呼び出しの、いちばん近い分かれ道
+//     （if・三項・&&・||・??・for…of・switch・catch・同じかたまりの前の「if (…) return」）が、計画が「書く」と言ったときだけ通すなら通す。
+//     計画＝import した plan…() の呼び出し・その結果を入れた名前・型が …Plan の名前・計画の欄から取った名前（名前の字だけでは決めない）。
+//     「計画が書くと言ったときだけ」の決まり（2026-12-01、C-F6 の再レビュー 2 回目の F3・F4）：A && B はどちらかが計画で決まればよい
+//     （計画でない条件は書かない側に絞るだけ）。A || B・A ?? B は両方が計画で決まるときだけ。!A・else の側・|| の右は、A が計画だけの式のとき。
+//     早期 return は、条件が計画だけの式のときに計画の分かれ道と数える。計画でない条件の早期 return は、書かない側に絞るだけなので見ない
 //  2. そうでない呼び出し（分かれ道がない・計画でない条件で分けている）は、ファイルと囲む関数ごとの件数が、下の一覧 UNPLANNED とちょうど同じ
 //     （増えても減っても落ちる。増やすときは、計画の関数に移せないかを先に考え、移せなければ理由つきで一覧を直す＝変更がレビューに見える）
 //  3. 書き手や、その置き場の部分（st.post など）を、呼ばずに値として使わない（別名・引数・返す＝この見張りの外で書ける道を作らない）。
-//     作ってみたの計画を当てはめる applyCookPlan(st.cook, …)（cookExec.ts）だけは許す（中は計画どおりに当てはめるだけ＝cooks-exec-matrix の表）
-// 限界（見ない）：計画の名前を、計画でない値に付ける形（故意の回避）・Reflect.get・キーを変数で作る形。
+//     作ってみたの計画を当てはめる applyCookPlan(st.cook, …)（cookExec.ts）だけは許す（中は計画どおりに当てはめるだけ＝cooks-exec-matrix の表）。
+//     書き手のもらい方も、上の 2 つの const の形だけ（続けて呼ぶ・分割代入・あとからの代入・let・useStashWriter・useStash や ….stash を値で使う、は止める。
+//     useStash を定義する context.ts だけは除く）
+// 限界（見ない）：計画の名前を、計画でない値に付ける形（故意の回避）・Reflect.get・キーを変数で作る形・
+// 計画でない条件の早期 return（書かない側に絞るだけ。書く道は増えないが、要る後始末を止める形は、全マスの表のテストが見る。
+// 計画の if の中の、計画でない if は、いちばん近い分かれ道で見るので止まる）・
+// 同じ名前の別の宣言（影）。
 // 離れた画面が新しい画面の直しを上書きしないことは、この見張りでなく受付の守り（stash.test.ts・left-hidden-matrix の表 2）が確かめる
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
@@ -51,7 +60,25 @@ function writerNames(sf: ts.SourceFile): Set<string> {
   return out
 }
 
-const isPlanCall = (e: ts.Expression): boolean => ts.isCallExpression(e) && ts.isIdentifier(e.expression) && /^plan[A-Z]/.test(e.expression.text)
+/** ファイルが import した名前（計画の関数は、計画のファイルから import したものだけを数える） */
+const importCache = new WeakMap<ts.SourceFile, Set<string>>()
+function importedNames(sf: ts.SourceFile): Set<string> {
+  let s = importCache.get(sf)
+  if (s) return s
+  s = new Set<string>()
+  for (const st of sf.statements) {
+    if (!ts.isImportDeclaration(st) || !st.importClause?.namedBindings || !ts.isNamedImports(st.importClause.namedBindings)) continue
+    for (const el of st.importClause.namedBindings.elements) s.add(el.name.text)
+  }
+  importCache.set(sf, s)
+  return s
+}
+/**
+ * 計画の関数の呼び出し：名前が plan で始まり、import した関数（画面の中で作った plan… は数えない。
+ * 2026-12-01、C-F6 の再レビュー 2 回目の F3：画面の中に function planMine() を書くと、計画に見せかけられた）
+ */
+const isPlanCall = (e: ts.Node): boolean =>
+  ts.isCallExpression(e) && ts.isIdentifier(e.expression) && /^plan[A-Z]/.test(e.expression.text) && importedNames(e.getSourceFile()).has(e.expression.text)
 /** 名前 x を宣言した所（いちばん内側の関数の引数・変数から外へ。入れ子の関数の中の宣言は見ない） */
 function declarationOf(from: ts.Node, name: string): ts.ParameterDeclaration | ts.VariableDeclaration | null {
   for (let p: ts.Node | undefined = from; p; p = p.parent) {
@@ -86,29 +113,133 @@ function isPlanName(id: ts.Identifier, depth = 0): boolean {
   while (ts.isPropertyAccessExpression(root) || ts.isNonNullExpression(root)) root = root.expression
   return root !== init && ts.isIdentifier(root) && isPlanName(root, depth + 1)
 }
-/** 式の中に計画が出るか（計画の名前・plan で始まる関数の呼び出し） */
-function mentionsPlan(e: ts.Node): boolean {
-  let found = false
-  walk(e, (n) => {
-    if (found) return
-    if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && isPlanName(n)) found = true
-    if (ts.isCallExpression(n) && isPlanCall(n)) found = true
-  })
-  return found
+const unwrap = (e: ts.Expression): ts.Expression => {
+  let x = e
+  while (ts.isParenthesizedExpression(x) || ts.isAsExpression(x) || ts.isNonNullExpression(x)) x = x.expression
+  return x
+}
+/**
+ * 式が「計画だけ」で決まるか：計画が 1 つ以上出て、ほかの名前が出ない（欄の名前・字・数・null・undefined はよい。
+ * plan…() の呼び出しは、引数に何があっても計画の 1 つとして数える＝引数は計画への入力）
+ */
+function pure(e: ts.Node): boolean {
+  let plan = false
+  let other = false
+  const visit = (n: ts.Node) => {
+    if (other) return
+    if (isPlanCall(n)) {
+      plan = true
+      return
+    }
+    if (ts.isPropertyAccessExpression(n)) {
+      visit(n.expression)
+      return
+    }
+    if (ts.isIdentifier(n)) {
+      if (isPlanName(n)) plan = true
+      else if (n.text !== 'undefined') other = true
+      return
+    }
+    ts.forEachChild(n, visit)
+  }
+  visit(e)
+  return plan && !other
+}
+/**
+ * 条件が真のときに書く行が、計画が「書く」と言ったときだけ動くか（2026-12-01、C-F6 の再レビュー 2 回目の F3）：
+ * A && B は、どちらかが計画で決まればよい（計画でない条件は、書かない側に絞るだけ）。A || B・A ?? B は、両方が計画で決まるときだけ
+ * （計画でない側だけで書けてしまうため）。!A は A が計画だけのとき。それ以外は計画だけの式のとき
+ */
+function gated(e: ts.Expression): boolean {
+  const x = unwrap(e)
+  if (ts.isBinaryExpression(x)) {
+    const k = x.operatorToken.kind
+    if (k === ts.SyntaxKind.AmpersandAmpersandToken) return gated(x.left) || gated(x.right)
+    if (k === ts.SyntaxKind.BarBarToken || k === ts.SyntaxKind.QuestionQuestionToken) return gated(x.left) && gated(x.right)
+  }
+  if (ts.isPrefixUnaryExpression(x) && x.operator === ts.SyntaxKind.ExclamationToken) return pure(x.operand)
+  return pure(x)
 }
 
-/** いちばん近い分かれ道の条件（関数の境までに分かれ道がなければ null。catch は条件のない分かれ道＝計画でないと数える） */
-function nearestBranchTest(n: ts.Node): ts.Node | 'catch' | null {
+/** 文が「そこで抜ける」だけか（return・throw、またはそれだけのかたまり） */
+const isExit = (s: ts.Statement): boolean =>
+  ts.isReturnStatement(s) || ts.isThrowStatement(s) || (ts.isBlock(s) && s.statements.length === 1 && isExit(s.statements[0]))
+
+type Branch = { expr: ts.Expression; positive: boolean } | 'catch' | 'planReturn' | null
+/**
+ * いちばん近い分かれ道（関数の境までになければ null。catch は条件のない分かれ道＝計画でないと数える）。
+ * positive：条件が真のときに通る側か（else・|| の右・?? の右・三項の偽の側は false＝条件が偽のときに通る）。
+ * 同じかたまりの前にある「if (計画だけの条件) return」は、計画の分かれ道（planReturn）として数える（F4）。
+ * 計画でない条件の早期 return は、書かない側に絞るだけなので見ない（決まり。&& と同じ考え）
+ */
+function nearestBranch(n: ts.Node): Branch {
   for (let c: ts.Node = n, p = n.parent; p; c = p, p = p.parent) {
     if (isFunctionLike(p)) return null
-    if (ts.isIfStatement(p) && c !== p.expression) return p.expression
-    if (ts.isConditionalExpression(p) && c !== p.condition) return p.condition
-    if (ts.isBinaryExpression(p) && c === p.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(p.operatorToken.kind)) return p.left
-    if ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && c === p.statement) return p.expression
-    if (ts.isCaseClause(p) && ts.isSwitchStatement(p.parent.parent)) return p.parent.parent.expression
+    if ((ts.isBlock(p) || ts.isSourceFile(p) || ts.isCaseClause(p) || ts.isDefaultClause(p)) && ts.isStatement(c as ts.Statement)) {
+      const list = p.statements as ts.NodeArray<ts.Statement>
+      for (let i = list.indexOf(c as ts.Statement) - 1; i >= 0; i--) {
+        const s = list[i]
+        if (ts.isIfStatement(s) && !s.elseStatement && isExit(s.thenStatement) && pure(s.expression)) return 'planReturn'
+      }
+    }
+    if (ts.isIfStatement(p) && c !== p.expression) return { expr: p.expression, positive: c === p.thenStatement }
+    if (ts.isConditionalExpression(p) && c !== p.condition) return { expr: p.condition, positive: c === p.whenTrue }
+    if (ts.isBinaryExpression(p) && c === p.right) {
+      const k = p.operatorToken.kind
+      if (k === ts.SyntaxKind.AmpersandAmpersandToken) return { expr: p.left, positive: true }
+      if (k === ts.SyntaxKind.BarBarToken || k === ts.SyntaxKind.QuestionQuestionToken) return { expr: p.left, positive: false }
+    }
+    if ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && c === p.statement) return { expr: p.expression, positive: true }
+    if (ts.isCaseClause(p) && ts.isSwitchStatement(p.parent.parent)) return { expr: p.parent.parent.expression, positive: true }
     if (ts.isCatchClause(p)) return 'catch'
   }
   return null
+}
+/** その分かれ道は、計画が「書く」と言ったときだけ通すか */
+function planBranch(b: Branch): boolean {
+  if (b === 'planReturn') return true
+  if (b === null || b === 'catch') return false
+  return b.positive ? gated(b.expr) : pure(b.expr)
+}
+
+/** 書き手をもらってよい形は const 名前 = useStash() と const 名前 = ….stash.writer() だけ。context.ts は useStash を定義する所 */
+const ACQUIRE_EXEMPT = ['context.ts']
+const isAcquireCall = (n: ts.Node): boolean =>
+  ts.isCallExpression(n) &&
+  ((ts.isIdentifier(n.expression) && (n.expression.text === 'useStash' || n.expression.text === 'useStashWriter')) ||
+    (ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'writer' && ts.isPropertyAccessExpression(n.expression.expression) && n.expression.expression.name.text === 'stash'))
+/** 書き手のもらい方の問題（続けて呼ぶ・分割代入・あとからの代入・let・useStashWriter・useStash や .stash を値で使う） */
+function acquireProblems(sf: ts.SourceFile, file: string, lineOf: (n: ts.Node) => number): string[] {
+  if (ACQUIRE_EXEMPT.includes(file)) return []
+  const out: string[] = []
+  walk(sf, (n) => {
+    if (isAcquireCall(n)) {
+      const call = n as ts.CallExpression
+      const d = call.parent
+      const ok =
+        ts.isVariableDeclaration(d) &&
+        d.initializer === call &&
+        ts.isIdentifier(d.name) &&
+        ts.isVariableDeclarationList(d.parent) &&
+        (d.parent.flags & ts.NodeFlags.Const) !== 0 &&
+        !(ts.isIdentifier(call.expression) && call.expression.text === 'useStashWriter')
+      if (!ok) out.push(`${file}:${lineOf(n)}：書き手は「const 名前 = useStash()」か「const 名前 = ….stash.writer()」でもらう（${call.getText(sf).slice(0, 60)}）`)
+      return
+    }
+    // useStash・useStashWriter を呼ばずに値で使う（別名にして呼ぶ）
+    if (ts.isIdentifier(n) && (n.text === 'useStash' || n.text === 'useStashWriter') && !ts.isImportSpecifier(n.parent) && !(ts.isCallExpression(n.parent) && n.parent.expression === n)) {
+      out.push(`${file}:${lineOf(n)}：${n.text} を呼ばずに値として使っている`)
+      return
+    }
+    // ….stash を、.writer() を呼ぶ以外に使う（受付を渡す・別名にする）
+    if (ts.isPropertyAccessExpression(n) && n.name.text === 'stash') {
+      const q = n.parent
+      if (!(ts.isPropertyAccessExpression(q) && q.expression === n && q.name.text === 'writer' && ts.isCallExpression(q.parent) && q.parent.expression === q)) {
+        out.push(`${file}:${lineOf(n)}：受付（….stash）を、.writer() を呼ぶ以外に使っている（${q.getText(sf).slice(0, 60)}）`)
+      }
+    }
+  })
+  return out
 }
 
 export type Unplanned = { fn: string; line: number; call: string }
@@ -118,8 +249,8 @@ export function stashBranchScan(src: string, file: string): { unplanned: Unplann
   const sf = parse(code, file.endsWith('.vue') ? 'x.ts' : file)
   const writers = writerNames(sf)
   const unplanned: Unplanned[] = []
-  const valueUses: string[] = []
   const lineOf = (n: ts.Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1
+  const valueUses: string[] = acquireProblems(sf, file, lineOf)
   walk(sf, (n) => {
     if (!ts.isIdentifier(n) || !writers.has(n.text)) return
     const p = n.parent
@@ -156,10 +287,10 @@ export function stashBranchScan(src: string, file: string): { unplanned: Unplann
    * 名前を使う所がない（テンプレートからだけ・外へ出す・名前のない関数）ときは、その関数で数える
    */
   function judge(site: ts.Node, call: string, seen: Set<string>) {
-    const test = nearestBranchTest(site)
-    if (test !== null && test !== 'catch' && mentionsPlan(test)) return
+    const branch = nearestBranch(site)
+    if (planBranch(branch)) return
     const fn = enclosingName(site)
-    const decl = test === null ? namedFunctionOf(site) : null
+    const decl = branch === null ? namedFunctionOf(site) : null
     if (decl && !seen.has(decl.text)) {
       const refs = referencesOf(sf, decl)
       const inTemplate = file.endsWith('.vue') && new RegExp(`\\b${decl.text}\\b`).test(templateText(src, file))
@@ -203,7 +334,8 @@ function countByFn(file: string, u: Unplanned[]): Record<string, number> {
 }
 
 describe('stashBranchScan（悪い例で止まる・良い例は通る）', () => {
-  const ts_ = (body: string) => `import { useStash } from './context'\nconst st = useStash()\n${body}\n`
+  const ts_ = (body: string) =>
+    `import { useStash } from './context'\nimport { planX, planEditRepost, planEditPending } from './postPlan'\nconst st = useStash()\n${body}\n`
   it.each([
     ['分かれ道なし', 'function a() { st.post.remove("k") }'],
     ['計画でない条件の if', 'function a(ok: boolean) { if (ok) st.draft.clear() }'],
@@ -225,6 +357,17 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
     ['小さな関数を、名前のない関数から分かれ道なしで呼ぶ', 'function drop(k: string) { st.post.remove(k) }\nonMounted(() => drop("k"))'],
     ['小さな関数の小さな関数（2 段）', 'function drop(k: string) { st.post.remove(k) }\nfunction drop2() { drop("k") }\nfunction a(ok: boolean) { if (ok) drop2() }'],
     ['小さな関数を値で渡す（呼ぶ所が見えない）', 'function drop() { st.draft.clear() }\nwatch(x, drop)'],
+    // 2026-12-01、C-F6 の再レビュー 2 回目の F3：前は条件のどこかに計画が出れば通していた
+    ['計画と計画でない条件の ||', "function a(ok: boolean) { const plan = planX(); if (plan.x || ok) st.draft.clear() }"],
+    ['計画でない条件と計画の ??', 'function a(v: number | null) { const plan = planX(); if (v ?? plan.x) st.draft.clear() }'],
+    ['!(計画 && 計画でない)', 'function a(ok: boolean) { const plan = planX(); if (!(plan.a && ok)) st.draft.clear() }'],
+    ['計画と計画でない条件の else 側', 'function a(ok: boolean) { const plan = planX(); if (plan.a && ok) {} else st.draft.clear() }'],
+    ['|| の右（計画の偽の側でなく、計画でない条件の偽の側）', 'function a(ok: boolean) { ok || st.draft.clear() }'],
+    ['画面の中で作った plan… の関数', "function planMine() { return true }\nfunction a() { if (planMine()) st.draft.clear() }"],
+    ['import していない plan… の呼び出しで作った名前', "function a() { const plan = planLocal(); if (plan === 'x') st.draft.clear() }"],
+    ['計画でない条件の早期 return だけ（書く行は計画で分けていない）', 'function a(ok: boolean) { if (ok) return; st.draft.clear() }'],
+    ['計画と計画でない条件を混ぜた早期 return', "function a(ok: boolean) { const plan = planX(); if (plan === 'none' || ok) return; st.draft.clear() }"],
+    ['早期 return でも else がある（抜けない側がある）', "function a() { const plan = planX(); if (plan === 'none') return; else {} st.draft.clear() }"],
   ])('止まる：%s', (_n, body) => {
     expect(stashBranchScan(ts_(body), 'x.ts').unplanned).toHaveLength(1)
   })
@@ -245,6 +388,15 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
     ['計画の欄から取った名前', 'function a() { const plan = planX(); const saving = plan.save; if (saving) st.draft.save(x) }'],
     ['名前のちがう計画（pendingPlan）', "function a() { const pendingPlan = planEditPending({}); if (pendingPlan === 'drop') st.edit.remove(1) }"],
     ['小さな関数を、計画の条件で呼ぶ', "function drop(k: string) { st.post.remove(k) }\nfunction a() { const plan = planX(); if (plan === 'remove') drop('k') }"],
+    ['計画 && 計画でない条件（型の確かめ）', 'function a(o: number | null) { const plan = planX(); if (plan.write && o !== null) st.draft.clear() }'],
+    ['計画 || 計画', 'function a() { const plan = planX(); if (plan.a || plan.b) st.draft.clear() }'],
+    ['!計画', 'function a() { const plan = planX(); if (!plan.keep) st.draft.clear() }'],
+    ['計画の else 側', "function a() { const plan = planX(); if (plan === 'keep') {} else st.draft.clear() }"],
+    ['計画の呼び出しの欄と、計画でない条件の &&', 'function a(o: number | null) { if (planEditRepost({ owned: o !== null }).save && o !== null) st.draft.clear() }'],
+    // F4：計画の早期 return（NewView の stashOnHide の if (plan === "none") return）
+    ['計画の早期 return のあと', "function a() { const plan = planX(); if (plan === 'none') return; st.post.remove('k') }"],
+    ['計画の早期 return（かたまり）のあと', "function a() { const plan = planX(); if (plan === 'none') { return } st.post.remove('k') }"],
+    ['計画の早期 return と、計画でない早期 return（絞るだけ）', "function a(ok: boolean) { const plan = planX(); if (plan === 'none') return; if (ok) return; st.post.remove('k') }"],
   ])('通る：%s', (_n, body) => {
     const r = stashBranchScan(ts_(body), 'x.ts')
     expect(r.unplanned).toEqual([])
@@ -258,8 +410,20 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
     ['書く名前を値で', 'function a() { const r = st.post.remove; r("k") }'],
     ['添え字', 'function a() { st["post"].remove("k") }'],
     ['分割代入', 'function a() { const { post } = st; post.remove("k") }'],
+    // F3：書き手のもらい方（前は const 名前 = … の形だけを書き手と数え、ほかの形は見張りの外で書けた）
+    ['useStash() に続けて呼ぶ', 'function a() { useStash().post.remove("k") }'],
+    ['useStash() の分割代入', 'function a() { const { post } = useStash(); post.remove("k") }'],
+    ['あとからの代入', 'let w: any\nfunction a() { w = useStash(); w.post.remove("k") }'],
+    ['let でもらう', 'function a() { let w = useStash(); w.post.remove("k") }'],
+    ['.stash.writer() に続けて呼ぶ', 'function a(cs: any) { cs.stash.writer().post.remove("k") }'],
+    ['useStashWriter を使う', 'function a(cs: any) { const w = useStashWriter(cs.stash); w.post.remove("k") }'],
+    ['受付を別名にする', 'function a(cs: any) { const s = cs.stash; const w = s.writer(); w.post.remove("k") }'],
+    ['useStash を別名にする', 'const u = useStash\nfunction a() { const w = u(); w.post.remove("k") }'],
   ])('値として使うと止まる：%s', (_n, body) => {
     expect(stashBranchScan(ts_(body), 'x.ts').valueUses.length).toBeGreaterThan(0)
+  })
+  it('通る：書き手のもらい方の 2 つの形（useStash・….stash.writer()）', () => {
+    expect(stashBranchScan(ts_('function a(cs: any) { const w = cs.stash.writer(); return w.draft.peek() }'), 'x.ts').valueUses).toEqual([])
   })
   it('.vue の script を読む（0 件で緑にしない）', () => {
     const vue = `<template><p /></template>\n<script setup lang="ts">\nimport { useStash } from '../context'\nconst st = useStash()\nfunction a() { st.post.remove('k') }\n</script>\n`
@@ -278,15 +442,19 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
 const UNPLANNED: Record<string, { count: number; why: string }> = {
   // 人で必ずすること（分かれ道ではない。決まりの本体は screen-design.md の 2.4 節）
   'afterLogin.ts／finishLogin': { count: 4, why: 'ログインのあと、4 つの置き場の別の人の預かりを必ず捨てる（settleDraftsAfterLogin を通る）' },
-  // NewView の上の段：開いたときに別の人の投稿の預かりを捨てる（1）・pagehide で隠れるときに入力を預ける stashOnHide の登録と外し（2）
-  'views/NewView.vue／（上の段）': { count: 3, why: '開いたときに別の人の預かりを捨てる・隠れるとき（pagehide）に入力を預ける関数の登録と外し' },
-  'views/NewView.vue／onVisibilityChange': { count: 1, why: '隠れたとき（visibilitychange）に入力を預ける。条件は「隠れたか」だけで、預かりの状態では分けない' },
+  // NewView の上の段：開いたときに別の人の投稿の預かりを捨てる（隠れるときの stashOnHide は、計画 planPostHide の早期 return で分けるので一覧の外。F4）
+  'views/NewView.vue／（上の段）': { count: 1, why: '開いたときに、別の人の投稿の預かりを必ず捨てる（ログインのときにも捨てているが、すり抜けた場合のため）' },
   // 押したボタンの意味そのもの
   'views/EditView.vue／discardPending': { count: 1, why: '「預かりを捨てる」を押した：このレシピの預かりを外す' },
   'views/EditView.vue／useTheirs': { count: 1, why: '「先に保存された内容を使う」を押した：自分の入力は捨てると選んだので預かりも外す' },
   'views/EditView.vue／repost': { count: 1, why: '「新しいレシピとして投稿し直す」を押した：入力を投稿画面への預かりに書く（移れなかったときの後始末は planEditRepost）' },
   // 画面の状態で分けている（計画の関数に移せる候補。2026-12-01 は条件が 1 つなので一覧に残した）
-  'views/EditView.vue／load': { count: 1, why: '① の続き（restoredDraft かつ heldSince あり）のとき、預かりの中身を ① の入力に合わせる（writePendingEdit）' },
+  'views/EditView.vue／load': {
+    count: 2,
+    why:
+      '① の続き（restoredDraft かつ heldSince あり）のとき、預かりの中身を ① の入力に合わせる（writePendingEdit）・' +
+      '「pendingPlan === unreadable || !pe」の !pe（pe が null なのは計画の readable が偽のときだけ＝計画の unreadable と同じ。後ろの枝で pe を使うための型の確かめ）',
+  },
   'views/EditView.vue／（上の段）': { count: 1, why: '削除の合図を受けたとき、入力を直していれば（dirty）削除の状態にする（markDeleted が預かりを外す）' },
   'views/EditView.vue／save': { count: 1, why: '送っている間に削除の合図が来ていた（goneDuringSend）：送り終えたあとに削除の状態にする（markDeleted が預かりを外す）' },
   'views/NewView.vue／postAsNew': { count: 1, why: '前の番号札が 400・404 で断られた：その札の預かりがある（heldSince あり）ときだけ外す' },
