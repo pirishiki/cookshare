@@ -158,10 +158,12 @@ resource "aws_sns_topic_subscription" "email" {
   endpoint  = var.alert_email
 }
 
-# バックアップが 3 時間 1 件も成功しなかったら鳴る。データなし（script が動かない・ログが届かない）も「ない」と扱う
+# バックアップが 3 時間 1 件も成功しなかったら鳴る。データなし（script が動かない・ログが届かない）も「ない」と扱う。
+# バックアップが失敗し続けると、先に backup_failed が鳴り、3 時間後にこれも鳴る（1 つの出来事で 2 通）。複合アラームで 1 通にする案は
+# 無料枠の外（月 0.5 ドルほど）なので取らず、2 通目の説明に「同じ出来事」と書く（2026-12-01、4-1 のインフラの小さい S1・ユーザー決定 B）
 resource "aws_cloudwatch_metric_alarm" "backup_missing" {
   alarm_name          = "cookshare-backup-missing"
-  alarm_description   = "CookShare: backup ok が 3 時間 1 件もない（バックアップが止まっている）。setup.log の最後が setup: ok でなければ、最初の起動の準備が途中で止まった（再起動で user_data は流れ直さない）＝docs/infrastructure.md の 5.4。そうでなければ backup.log を見る"
+  alarm_description   = "CookShare: backup ok が 3 時間 1 件もない（バックアップが止まっている）。先に cookshare-backup-failed のメールが届いていれば、同じ出来事（失敗が 3 時間続いた）の 2 通目なので、そちらの直し方で足りる。setup.log の最後が setup: ok でなければ、最初の起動の準備が途中で止まった（再起動で user_data は流れ直さない）＝docs/infrastructure.md の 5.4。そうでなければ backup.log を見る"
   namespace           = local.metric_namespace
   metric_name         = "BackupOk"
   statistic           = "Sum"
