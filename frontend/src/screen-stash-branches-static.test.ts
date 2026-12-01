@@ -13,8 +13,10 @@
 //     （増えても減っても落ちる。増やすときは、計画の関数に移せないかを先に考え、移せなければ理由つきで一覧を直す＝変更がレビューに見える）
 //  3. 書き手や、その置き場の部分（st.post など）を、呼ばずに値として使わない（別名・引数・返す＝この見張りの外で書ける道を作らない）。
 //     作ってみたの計画を当てはめる applyCookPlan(st.cook, …)（cookExec.ts）だけは許す（中は計画どおりに当てはめるだけ＝cooks-exec-matrix の表）。
-//     書き手のもらい方も、上の 2 つの const の形だけ（続けて呼ぶ・分割代入・あとからの代入・let・useStashWriter・useStash や ….stash を値で使う、は止める。
-//     useStash を定義する context.ts だけは除く）
+//     書き手のもらい方も、上の 2 つの const の形だけ（続けて呼ぶ・分割代入・あとからの代入・let・useStashWriter・useStash や ….stash を値で使う、
+//     useStash の import の別名・受付〔stash〕の分割代入と添え字、は止める。useStash を定義する context.ts だけは除く）。
+//     applyCookPlan は、第 2 引数が計画で、同じ関数の中の近い分かれ道が計画（かなし）のときだけ通す（呼ぶ側へはたどらない：計画が書き方を決める）
+//  4. .vue のテンプレートでは、書き手・useStash・….stash を一切使わない（読むのも script の関数を通す。2026-12-01、C-F6 の再レビュー 3 回目の推奨 2）
 // 限界（見ない）：計画の名前を、計画でない値に付ける形（故意の回避）・Reflect.get・キーを変数で作る形・
 // 計画でない条件の早期 return（書かない側に絞るだけ。書く道は増えないが、要る後始末を止める形は、全マスの表のテストが見る。
 // 計画の if の中の、計画でない if は、いちばん近い分かれ道で見るので止まる）・
@@ -23,7 +25,7 @@
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
-import { parse, scriptOf, templateText, walk } from './testing/sourceAst'
+import { parse, scriptOf, templateDirectives, templateInterps, templateText, walk } from './testing/sourceAst'
 
 /** 書き手の置き場 → 書く・外す名前（stash-writers-static の WRITERS と同じ分け方。読むだけ・メモリの印は見ない） */
 const WRITE_NAMES: Record<string, readonly string[]> = {
@@ -208,11 +210,53 @@ const isAcquireCall = (n: ts.Node): boolean =>
   ts.isCallExpression(n) &&
   ((ts.isIdentifier(n.expression) && (n.expression.text === 'useStash' || n.expression.text === 'useStashWriter')) ||
     (ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'writer' && ts.isPropertyAccessExpression(n.expression.expression) && n.expression.expression.name.text === 'stash'))
+/**
+ * テンプレートの中で、書き手・受付を使う所（2026-12-01、C-F6 の再レビュー 3 回目の推奨 2 の ①：@click="st.post.remove('k')" は
+ * script だけを読む見張りの外で書けた）。テンプレートでは、書き手・useStash・….stash を一切使わない（読むのも、script の関数を通す）
+ */
+function templateProblems(src: string, file: string, writers: Set<string>): string[] {
+  if (!file.endsWith('.vue')) return []
+  const exps = [
+    ...templateDirectives(src, file).map((d) => ({ line: d.line, exp: d.name === 'for' ? d.exp.replace(/^[\s\S]*?\s(?:in|of)\s/, '') : d.exp })),
+    ...templateInterps(src, file).map((i) => ({ line: i.line, exp: i.expr })),
+  ].filter((x) => x.exp.trim() !== '')
+  const out: string[] = []
+  for (const { line, exp } of exps) {
+    let sf: ts.SourceFile
+    try {
+      sf = parse(`void (${exp})`, 'tpl.ts')
+    } catch {
+      sf = parse(`function __t() { ${exp} }`, 'tpl.ts') // @click="a(); b()" のような文の並び
+    }
+    let bad = false
+    walk(sf, (n) => {
+      if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && (writers.has(n.text) || n.text === 'useStash' || n.text === 'useStashWriter')) bad = true
+      if (ts.isPropertyAccessExpression(n) && n.name.text === 'stash') bad = true
+    })
+    if (bad) out.push(`${file}:${line}：テンプレートの中で書き手・受付を使っている（${exp.slice(0, 60)}）。script の関数を通す`)
+  }
+  return out
+}
+
 /** 書き手のもらい方の問題（続けて呼ぶ・分割代入・あとからの代入・let・useStashWriter・useStash や .stash を値で使う） */
 function acquireProblems(sf: ts.SourceFile, file: string, lineOf: (n: ts.Node) => number): string[] {
   if (ACQUIRE_EXEMPT.includes(file)) return []
   const out: string[] = []
   walk(sf, (n) => {
+    // ② useStash・useStashWriter の import の別名（import { useStash as useS }。2026-12-01、再レビュー 3 回目の推奨 2 の ②）
+    if (ts.isImportSpecifier(n) && n.propertyName && ['useStash', 'useStashWriter'].includes(n.propertyName.text) && n.name.text !== n.propertyName.text) {
+      out.push(`${file}:${lineOf(n)}：${n.propertyName.text} を別の名前（${n.name.text}）で import している`)
+      return
+    }
+    // ③ 受付（stash）を分割代入・添え字で取り出す（const { stash } = cs・cs['stash']。2026-12-01、再レビュー 3 回目の推奨 2 の ③）
+    if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && ((n.propertyName && ts.isIdentifier(n.propertyName) && n.propertyName.text === 'stash') || (!n.propertyName && ts.isIdentifier(n.name) && n.name.text === 'stash'))) {
+      out.push(`${file}:${lineOf(n)}：受付（stash）を分割代入で取り出している`)
+      return
+    }
+    if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) && n.argumentExpression.text === 'stash') {
+      out.push(`${file}:${lineOf(n)}：受付（stash）を添え字で取り出している`)
+      return
+    }
     if (isAcquireCall(n)) {
       const call = n as ts.CallExpression
       const d = call.parent
@@ -250,7 +294,7 @@ export function stashBranchScan(src: string, file: string): { unplanned: Unplann
   const writers = writerNames(sf)
   const unplanned: Unplanned[] = []
   const lineOf = (n: ts.Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1
-  const valueUses: string[] = acquireProblems(sf, file, lineOf)
+  const valueUses: string[] = [...acquireProblems(sf, file, lineOf), ...templateProblems(src, file, writers)]
   walk(sf, (n) => {
     if (!ts.isIdentifier(n) || !writers.has(n.text)) return
     const p = n.parent
@@ -264,8 +308,17 @@ export function stashBranchScan(src: string, file: string): { unplanned: Unplann
     const area = p.name.text
     if (!AREAS.includes(area)) return
     const q = p.parent
-    // st.cook を applyCookPlan の 1 つ目の引数に渡すのだけ許す
-    if (ts.isCallExpression(q) && q.arguments[0] === p && ts.isIdentifier(q.expression) && q.expression.text === 'applyCookPlan') return
+    // st.cook を applyCookPlan の 1 つ目の引数に渡すのだけ許す。その呼び出しも書く行として数える（計画でない条件で、当てはめごと止める・
+    // 動かすを見る。2026-12-01、C-F6 の再レビュー 3 回目の推奨 2 の ④）
+    // 計画の当てはめは、第 2 引数の計画が書き方を全部決める（中は cooks-exec-matrix の表）。分かれ道なしで呼ぶのは正しい形なので、
+    // 呼ぶ側へはたどらず、同じ関数の中の近い分かれ道が計画でない・第 2 引数が計画でない、の 2 つだけを止める
+    if (ts.isCallExpression(q) && q.arguments[0] === p && ts.isIdentifier(q.expression) && q.expression.text === 'applyCookPlan') {
+      const planArg = q.arguments[1]
+      const branch = nearestBranch(q)
+      const argOk = !!planArg && (isPlanCall(planArg) || (ts.isIdentifier(planArg) && isPlanName(planArg)))
+      if (!argOk || (branch !== null && !planBranch(branch))) unplanned.push({ fn: enclosingName(q), line: lineOf(q), call: `applyCookPlan(${n.text}.cook)` })
+      return
+    }
     if (!(ts.isPropertyAccessExpression(q) && q.expression === p)) {
       valueUses.push(`${file}:${lineOf(n)}：${n.text}.${area} を値として使っている（${q.getText(sf).slice(0, 60)}）`)
       return
@@ -368,6 +421,9 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
     ['計画でない条件の早期 return だけ（書く行は計画で分けていない）', 'function a(ok: boolean) { if (ok) return; st.draft.clear() }'],
     ['計画と計画でない条件を混ぜた早期 return', "function a(ok: boolean) { const plan = planX(); if (plan === 'none' || ok) return; st.draft.clear() }"],
     ['早期 return でも else がある（抜けない側がある）', "function a() { const plan = planX(); if (plan === 'none') return; else {} st.draft.clear() }"],
+    // 2026-12-01、C-F6 の再レビュー 3 回目の推奨 2 の ④：計画の当てはめも書く行として数える
+    ['計画でない条件で applyCookPlan', 'function a(ok: boolean, p: CookPlan) { if (ok) applyCookPlan(st.cook, p, 1, 2) }'],
+    ['applyCookPlan の第 2 引数が計画でない', 'function a(p: any) { applyCookPlan(st.cook, p, 1, 2) }'],
   ])('止まる：%s', (_n, body) => {
     expect(stashBranchScan(ts_(body), 'x.ts').unplanned).toHaveLength(1)
   })
@@ -383,7 +439,8 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
     ['読むだけ（find・get・peek）', "function a() { st.post.find('k'); st.edit.get(1); st.draft.peek() }"],
     ['メモリの印（setSending・adoptKey）', "function a() { st.cook.setSending(1, 2, true); st.cook.adoptKey(1, 2, 'k') }"],
     ['書く呼び出しが if の条件の中（その if の外の分かれ道で見る）', 'function a() { const plan = planX(); if (plan.save) { if (!st.draft.save(x)) f() } }'],
-    ['applyCookPlan に st.cook を渡す', 'function a() { applyCookPlan(st.cook, p, 1, 2) }'],
+    ['applyCookPlan に st.cook を渡す（計画で分けて呼ぶ）', 'function a(p: CookPlan) { if (p.run) applyCookPlan(st.cook, p, 1, 2) }'],
+    ['applyCookPlan を分かれ道なしで呼ぶ（計画が書き方を決める）', 'function a(p: CookPlan) { applyCookPlan(st.cook, p, 1, 2) }'],
     ['型が …Plan の引数', 'function a(p: TipPlan) { if (p.drop) st.cook.dropPendingTip(1, 2, 3, 4) }'],
     ['計画の欄から取った名前', 'function a() { const plan = planX(); const saving = plan.save; if (saving) st.draft.save(x) }'],
     ['名前のちがう計画（pendingPlan）', "function a() { const pendingPlan = planEditPending({}); if (pendingPlan === 'drop') st.edit.remove(1) }"],
@@ -419,8 +476,29 @@ describe('stashBranchScan（悪い例で止まる・良い例は通る）', () =
     ['useStashWriter を使う', 'function a(cs: any) { const w = useStashWriter(cs.stash); w.post.remove("k") }'],
     ['受付を別名にする', 'function a(cs: any) { const s = cs.stash; const w = s.writer(); w.post.remove("k") }'],
     ['useStash を別名にする', 'const u = useStash\nfunction a() { const w = u(); w.post.remove("k") }'],
+    // 2026-12-01、C-F6 の再レビュー 3 回目の推奨 2 の ②・③
+    ['import の別名', 'import { useStash as useS } from "./context"\nfunction a() { const w = useS(); w.post.remove("k") }'],
+    ['受付の分割代入', 'function a(cs: any) { const { stash } = cs; const w = stash.writer(); w.post.remove("k") }'],
+    ['受付の分割代入で名前を変える', 'function a(cs: any) { const { stash: s } = cs; const w = s.writer(); w.post.remove("k") }'],
+    ['受付の添え字', 'function a(cs: any) { const w = cs["stash"].writer(); w.post.remove("k") }'],
   ])('値として使うと止まる：%s', (_n, body) => {
     expect(stashBranchScan(ts_(body), 'x.ts').valueUses.length).toBeGreaterThan(0)
+  })
+  // ① テンプレートの中で書き手・受付を使う（2026-12-01、C-F6 の再レビュー 3 回目の推奨 2 の ①）
+  const vueOf = (tpl: string) => `<template>${tpl}</template>\n<script setup lang="ts">\nimport { useStash } from '../context'\nconst st = useStash()\n</script>\n`
+  it.each([
+    ['@click で直接書く', `<button @click="st.post.remove('k')">x</button>`],
+    ['@click で文を並べる', `<button @click="a(); st.draft.clear()">x</button>`],
+    ['{{ }} で読む', '<p>{{ st.draft.peek() }}</p>'],
+    [':属性で渡す', '<Child :w="st" />'],
+    ['v-if で読む', '<p v-if="st.post.has(\'k\')">x</p>'],
+    ['v-for の元', '<li v-for="(t, i) in st.cook.get(1, 2)?.tips" :key="i">x</li>'],
+    ['受付を直接', '<p>{{ cs.stash }}</p>'],
+  ])('テンプレートで使うと止まる：%s', (_n, tpl) => {
+    expect(stashBranchScan(vueOf(tpl), 'x.vue').valueUses.join('／')).toContain('テンプレートの中で書き手・受付を使っている')
+  })
+  it('通る：テンプレートは script の関数を呼ぶだけ', () => {
+    expect(stashBranchScan(vueOf('<button @click="drop()">x</button><p v-if="held">{{ title }}</p><li v-for="x in xs" :key="x">{{ x }}</li>'), 'x.vue').valueUses).toEqual([])
   })
   it('通る：書き手のもらい方の 2 つの形（useStash・….stash.writer()）', () => {
     expect(stashBranchScan(ts_('function a(cs: any) { const w = cs.stash.writer(); return w.draft.peek() }'), 'x.ts').valueUses).toEqual([])

@@ -44,7 +44,11 @@ export function createStash(deps: StashDeps) {
    * 一言は、上書きのすぐあとにログイン画面（札切れ）か投稿画面（「投稿し直す」）へ移るので、移ったあとも出し続ける（navs：あと何回の移動まで残すか。
    * ログイン画面への道は 2、「投稿し直す」の道は 1。呼ぶ側が draft.save の opts.navs で決める）
    */
-  function keepDisplaced(next: Draft, navs: number, guard: { mayPost: (key: string) => boolean; wrotePost: (key: string) => void }) {
+  function keepDisplaced(
+    next: Draft,
+    navs: number,
+    guard: { mayPost: (key: string) => boolean; wrotePost: (key: string) => void; mayEdit: (recipeId: number) => boolean; wroteEdit: (recipeId: number) => void },
+  ) {
     const flash = deps.flash()
     const MOVING = { navigating: true, navs } as const
     const old = rawDraft.peek()
@@ -87,8 +91,13 @@ export function createStash(deps: StashDeps) {
       if (dropped > 0) flash.show(PENDING_DROPPED, 'notice', MOVING)
       // sessionStorage に書けず、メモリにしか移せなかった：画面を閉じると消えることを伝える
       if (!stored) flash.show(PENDING_NOT_STORED, 'error', MOVING)
+    } else if (typeof old.recipeId === 'number' && typeof old.version === 'number' && !guard.mayEdit(old.recipeId)) {
+      // 離れた書き手：移す先の編集の枠を新しい画面が直していた（外したもふくむ＝保存が済んだ）なら、古い書きかけを戻さない
+      // （投稿の枠と同じ。2026-12-01、C-F6 の再レビュー 3 回目の推奨 3）
+      return
     } else if (typeof old.recipeId === 'number' && typeof old.version === 'number' && pendingEdit.get(old.recipeId) === null) {
       const stored = pendingEdit.save({ userId: old.userId, recipeId: old.recipeId, version: old.version, savedAt: now(), form, alreadySaved: old.alreadySaved })
+      guard.wroteEdit(old.recipeId)
       if (!stored) flash.show(PENDING_NOT_STORED, 'error', MOVING)
     } else {
       // そのレシピの編集の預かりがもうある：上書きせず、移せなかったことを伝える（黙って消さない）
@@ -140,6 +149,8 @@ export function createStash(deps: StashDeps) {
         keepDisplaced(d, opts?.navs ?? 2, {
           mayPost: (key) => may(`post:${key}`, () => fpPost(key)),
           wrotePost: (key) => wrote(`post:${key}`, fpPost(key)),
+          mayEdit: (recipeId) => may(`edit:${recipeId}`, () => fpEdit(recipeId)),
+          wroteEdit: (recipeId) => wrote(`edit:${recipeId}`, fpEdit(recipeId)),
         })
         const ok = rawDraft.save(d)
         wrote('draft', fpDraft())

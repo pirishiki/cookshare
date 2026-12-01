@@ -138,6 +138,30 @@ describe('受付の書き手の守り', () => {
     a.draft.save({ userId: 1, kind: 'edit', recipeId: 7, version: 1, form: FORM('A の編集') })
     expect((b.post.find('k1')?.form as RecipeForm | undefined)?.title).toBe('B の直し')
   })
+  it('離れた画面の draft.save が前の draft を編集の枠へ移すとき、新しい画面が保存して外したその枠に、古い書きかけを戻さない（再レビュー 3 回目の推奨 3）', () => {
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const a = stash.writer()
+    const b = stash.writer()
+    a.draft.save({ userId: 1, kind: 'edit', recipeId: 7, version: 1, form: FORM('A の古い編集') })
+    // A は編集の枠に自分の預かりを書いていた（送っている間に隠れた、など）
+    a.edit.save({ userId: 1, recipeId: 7, version: 1, savedAt: 1, form: FORM('A の古い編集') })
+    a.leave()
+    // 新しい画面 B がその預かりを戻して直し、保存に成功して外した（枠は空。A の知っている中身とちがう）
+    b.edit.save({ userId: 1, recipeId: 7, version: 1, savedAt: 1, form: FORM('B の直し') })
+    b.edit.remove(7)
+    // 注：A が「空」と知っていた枠を、B が書いてから外して空に戻した並びは、「同じ中身を書き戻した」と同じ扱いで、移す（受付は中身で比べる。
+    // screen-design.md の 2.4 節の「同じ中身を書き戻しただけなら、今までどおり後始末をする」）
+    // A の draft はまだ A が書いたまま。別の画面の draft で上書きすると、前の draft（編集 7）を編集の枠へ移そうとする
+    a.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k9', form: FORM('A の投稿') })
+    expect(b.edit.get(7), '保存済みの編集に、古い書きかけを戻さない').toBeNull()
+  })
+  it('対：画面にいる書き手の draft.save は、前の draft を編集の枠へ移す', () => {
+    const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
+    const a = stash.writer()
+    a.draft.save({ userId: 1, kind: 'edit', recipeId: 7, version: 1, form: FORM('A の古い編集') })
+    a.draft.save({ userId: 1, kind: 'new', idempotencyKey: 'k9', form: FORM('A の投稿') })
+    expect(((a.edit.get(7) as { form?: RecipeForm } | null)?.form?.title as string | undefined) ?? null).toBe('A の古い編集')
+  })
   it('対：画面にいる書き手の draft.save は、前の draft を投稿の枠へ移す', () => {
     const stash = createStash({ sessionStorage: memoryStorage(), randomId: () => 'r', now: () => 1, flash: () => flash })
     const a = stash.writer()
