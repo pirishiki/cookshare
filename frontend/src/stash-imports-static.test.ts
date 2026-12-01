@@ -268,9 +268,16 @@ describe('実物：本体の .ts・.vue の全部', () => {
     expect(targetOf('../stashOps.js', from, srcAbs)).toBe('stashOps.ts')
     expect(targetOf('../context.js', from, srcAbs)).toBe('context.ts')
     expect(targetOf('vue', from, srcAbs), 'パッケージは src の外').toBeNull()
-    // 大文字小文字のちがう綴りも、ディスクの上の本当の名前に直す（R1。Windows の解決は書いた綴りのまま返す）
-    expect(targetOf('../Stash', from, srcAbs)).toBe('stash.ts')
-    expect(targetOf('../STASHOPS.ts', from, srcAbs)).toBe('stashOps.ts')
+    // 大文字小文字のちがう綴りも、ディスクの上の本当の名前に直す（R1。Windows の解決は書いた綴りのまま返す）。
+    // 大文字小文字を区別するディスク（CI の Linux）では、その綴りはどのファイルも指さない（null）。ビルドも通らず、下の import の検査が
+    // 「行き先が見つからない」で止めるので、守りに穴はない（2026-12-02、PR #49 の CI で見つかった：前は Windows の動きだけを期待していた）
+    const insensitive = existsSync(resolve(srcAbs, 'STASH.ts'))
+    expect(targetOf('../Stash', from, srcAbs)).toBe(insensitive ? 'stash.ts' : null)
+    expect(targetOf('../STASHOPS.ts', from, srcAbs)).toBe(insensitive ? 'stashOps.ts' : null)
+    // どちらのディスクでも、その綴りは止まる
+    const stop = (spec: string) => importProblems(importsOf(`import { op } from '${spec}'`, 'views/X.ts'), 'views/X.ts', (s) => targetOf(s, from, srcAbs))
+    expect(stop('../StashOps'), '大文字小文字のちがう綴りは止まる').not.toEqual([])
+    expect(stop('../stashOps'), '対：正しい綴りは止まらない').toEqual([])
   })
   // R3（2026-12-02、再レビュー 6 回目）：この見張りと lint が見るのは .ts・.vue だけ。src の中に、ほかの書き方のスクリプト（.tsx・.jsx・.mts・.cts・.js・.mjs・.cjs）を置かない
   it('src の中のスクリプトは .ts・.vue だけ（ほかの拡張子は見張りの外になる）', () => {

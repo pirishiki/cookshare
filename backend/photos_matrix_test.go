@@ -610,8 +610,11 @@ func (e *phEnv) runCell(t *testing.T, c phCell) {
 		if hasPhoto {
 			need = 19 // もとの写真の分が 1 回
 		}
+		// 1 時間の回数は write_log の kind=photo の行で数える（photos.go の checkPhotoLimits）。その行を直接入れて、上限に達した状態にする
+		// （2026-12-02、PR #49 の CI：前は 1 マスごとにレシピを作って写真を 20 回置いていて、この表の時間の 3 分の 2 を使い、
+		// go test -race の rest の組が 10 分の時間切れになった。HTTP で 20 回置くと 20 回で止まることは、TestPhotos_Limit_TwentyPerHour が確かめる）
 		for i := 0; i < need; i++ {
-			assertStatus(t, e.putImg(author.access, e.newRecipe(t, author), nextKey(), phTinyJPEG()), 201)
+			e.exec(t, "INSERT INTO write_log (user_id, kind, created_at) VALUES (?, ?, ?)", author.id, writeKindPhoto, formatTS(e.clock.Now()))
 		}
 	}
 	// 同じ札で別のレシピ：作者が、別のレシピに先にこの札で写真を付けておく（そのあと rid に同じ札を使う）

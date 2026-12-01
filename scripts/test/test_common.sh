@@ -18,6 +18,10 @@ test_S1_shellcheck() {
     fi
     if ! out="$(shellcheck "$f" 2>&1)"; then
       fail "$(basename "$f") に ShellCheck の指摘がある: $(printf '%s' "$out" | head -n 15)"
+    else
+      # 通ったことも確かめの 1 回に数える（数えないと、run_test が「何も確かめていない」で止める。
+      # 2026-12-02、PR #49 の CI で見つかった：手元は shellcheck がなく SKIP するので、この形に気づけなかった）
+      checked
     fi
   done
 }
