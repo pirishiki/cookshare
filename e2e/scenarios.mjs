@@ -2,11 +2,12 @@
 // 本物の Chrome で、画面を実際に操作して確かめる。1 つの色設定（暗い／明るい）ごとに 1 回通す。
 import fs from 'node:fs'
 import path from 'node:path'
+import { runMineScenarios } from './mine-scenarios.mjs'
 
 const PASS = 'Passw0rd-e2e-123'
 
 // 色のコントラスト比を測る関数（ブラウザの中で動かす文字列）。背景が透明なら親をたどる
-const contrastFn = `(sel) => {
+export const contrastFn = `(sel) => {
   const el = document.querySelector(sel); if (!el) return null
   const parse = (c) => { const m = c.match(/[\\d.]+/g).map(Number); return { r: m[0], g: m[1], b: m[2], a: m[3] ?? 1 } }
   const lum = ({ r, g, b }) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b) }
@@ -115,6 +116,10 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
   try {
     const owner = await register('owner')
     const maker = await register('maker')
+    // マイ記録の場面（mine-scenarios.mjs）に渡す道具。測りの道具もここから渡す（向こうから import すると、2 つのファイルが輪になる）
+    const mineTools = { WEB, SCHEME, T, rand, log, shot, api, createRecipe, newCtx, loginUi, owner, maker, lowContrast, noHScroll, boxes, contrastFn }
+    // E2E_ONLY=mine：マイ記録の場面だけを動かす（直している間の、速い確かめ用。準備は mine-scenarios.mjs の中で全部そろう）
+    if (process.env.E2E_ONLY === 'mine') { await runMineScenarios(mineTools); return }
     const parent = await createRecipe(owner.token, `肉じゃが${rand}`)
 
     // ---- S1：アレンジの画面を開く（360px）
@@ -618,7 +623,7 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
     // ---- C：作ってみた（3-1。docs/screen-design-stage3.md 6 節の SC20 のうち、詳細の 4 つの箇所＝前回の一言・作ってみた・成功の画面・届いたこと）。
     //      暗い色・360px・文字 100%／150%／200%：横スクロールなし・コントラスト 4.5 以上・ボタン 44px 以上・入力欄の文字 16px 以上・
     //      押した理由が色以外（✓ の字）でも分かる・「記録する」が消えたら印が成功の画面へ移る（C3）
-    //      （マイ記録の 4 タブ・ユーザー画面は、作る PR〔3-3・3-6〕で足す）
+    //      （マイ記録の 4 タブは mine-scenarios.mjs の SC105・SC113、ユーザー画面は下の SC127）
     {
       const cookTarget = await createRecipe(owner.token, `親子丼${rand}`)
       const measure = async (page, label) => {
@@ -986,6 +991,8 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
       }
     }
     }
+    // ---- マイ記録（3-3）の見た目＝SC105・SC113 と、第 3 段階の画面の 1 周（4-2 で足した。中身は mine-scenarios.mjs）
+    await runMineScenarios(mineTools)
   } catch (e) {
     log(`${T} 準備`, false, String(e).slice(0, 300))
   }

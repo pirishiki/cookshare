@@ -1139,6 +1139,13 @@ a.author-link {
   flex: 1 1 100%;
   min-width: 0;
 }
+/* 行の中の素のリンク（題・物語の「差分を見る」）も、指で押せる高さ 44px にする（.btn のリンクは .btn の決まりで 44px）。
+   4-2 の通しの確認（e2e/mine-scenarios.mjs）で測ったら 26px だった。人の一覧のリンク（.people-list a）と同じ書き方 */
+.mine-row a:not(.btn) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
 /* リベンジ待ち・物語の行（②-2）：前回の一言・メモ・押せない理由は、1 行ずつ全幅で（長い文は折り返す。文字 200% でも 360px から横にはみ出さない） */
 .mine-row > p {
   flex: 1 1 100%;
