@@ -30,6 +30,12 @@ for a in "$@"; do
 done
 body="${1:-}"
 tests="${2:-}"
+# E2E_ONLY（e2e の一部だけを動かす指定。e2e/run.mjs）が付いたままだと、一部だけの通しが「e2e も実行・全部 OK」に見える。
+# 全確認では受けず、何も走らせる前に止める（2026-12-02、4-2 の再レビュー 1 回目の必須 1）
+if [ "$with_e2e" -eq 1 ] && [ -n "${E2E_ONLY:-}" ]; then
+  echo "precheck 失敗：E2E_ONLY=${E2E_ONLY} が付いています（e2e の一部だけを動かす指定）。全確認では使えません。unset E2E_ONLY してから、もう一度実行してください"
+  exit 2
+fi
 
 # Windows の Git Bash では npm・npx が .cmd（standard の名前では動かない）。あれば .cmd を使う
 npm_cmd=npm; npx_cmd=npx

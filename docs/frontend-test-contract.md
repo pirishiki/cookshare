@@ -93,4 +93,4 @@ export function createCookShare(deps: Deps): { app: App; router: Router }
 
 - **偽のサーバー（`src/testing/fakeApi.ts`）に足した**：`POST /api/recipes/:id/cooks`（番号札・400 の欄・`cookers`・`firstTime` を、記録からそのつど数える）、`PUT /api/cooks/:id/tip`（204）、詳細の最上段の `cookers`・`failReasons`（作者だけ）・`myLast`（本人だけ）。**札が付いているのに正しくない詳細は 401**（札なしは 200）。呼び出しの記録は `cookCalls()`・`tipCalls()`、前の記録は `seedCook()`。偽のサーバー自身の確かめは `src/testing/fakeApi-cooks.test.ts`。
 - **偽のサーバーの `PUT /api/cooks/:id/tip` は、本物（backend/cooks.go の `putCookTip`）と同じ判定の順**（api-design-stage3.md の 4 節の「あとからのコツ」の決まりのとおり。上限〔429〕だけは数えない。画面のテストは `replyError` で作る）。
-- **jsdom では確かめない**（SC20）：360px で横スクロールが出ない・44px・色（暗い色のコントラスト 4.5）・文字 150%／200%・押したボタンが消えたときの印の行き先（C3）。`e2e/scenarios.mjs` の C（作ってみた）で確かめる（3-1 の画面の PR で足した）。
+- **jsdom では確かめない**（SC20）：360px で横スクロールが出ない・44px・色（暗い色のコントラスト 4.5）・文字 150%／200%・押したボタンが消えたときの印の行き先（C3）。`e2e/scenarios.mjs` の C（作ってみた）で確かめる（3-1 の画面の PR で足した）。マイ記録の 4 タブは `e2e/mine-scenarios.mjs`（SC105・SC113 と、第 3 段階の画面の 1 周 S17。4-2 で足した）、ユーザーの画面は `e2e/scenarios.mjs` の SC127 で確かめる。
