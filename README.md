@@ -17,7 +17,7 @@ Go ＋ Vue ＋ SQLite で作っています。3 つの段階に分けて作っ�
 | 第 1 段階 | レシピの投稿・編集・削除、画面、AWS への 1 回目のデプロイ | ✅ 済み |
 | 第 2 段階 | アレンジ・差分・家系図・一覧の「アレンジが多い順」。作成数・DB の大きさの上限（429）。手元の通しの確認（e2e）も済み | ✅ 済み |
 | 第 3 段階 | 「作ってみた」・みんなのコツ・リベンジ版・マイ記録・お気に入り・コメント・フォロー・写真（3-1〜3-4・3-6 は、サーバーと画面まで済み。3-5 写真はサーバー・画面・Terraform まで。本物の AWS ではまだ動かしていない） | 🔧 手元では全部作った（3-5 の写真は本物の AWS でまだ） |
-| 仕上げ | 4-1 全体の見直し（過去のレビューの指摘の型で、全部のコードと文書を洗い直す）・4-2 通しの確認・4-2.5 負荷テスト | 🔧 4-1 と 4-2 は済み（4-1 は 2026-12-02 に指摘を全部直した。4-2 は第 3 段階のぶんを通しの確認に足した）。次は 4-2.5 負荷テスト |
+| 仕上げ | 4-1 全体の見直し（過去のレビューの指摘の型で、全部のコードと文書を洗い直す）・4-2 通しの確認・4-2.5 負荷テスト | ✅ 済み（4-1 は 2026-12-02 に指摘を全部直した。4-2 は第 3 段階のぶんを通しの確認に足した。4-2.5 は 2026-12-02 に手元で流し、2 本とも合格＝結果は [docs/performance-test.md](docs/performance-test.md) の 9 節）。次は 4-3 2 回目のデプロイ |
 | 2 回目のデプロイ（4-3） | 完成した全部を AWS に出す | ⏳ これから（提出の前） |
 
 ### できていること
@@ -66,8 +66,7 @@ Go ＋ Vue ＋ SQLite で作っています。3 つの段階に分けて作っ�
 ### まだのこと
 
 - 第 3 段階の残り：写真の本物の AWS での確認（3-5。2 回目のデプロイで）
-- 4-2.5 負荷テスト（k6〔ケーシックス〕。手元で先に流し、2 回目のデプロイでも短く流す。DB の接続が 1 本なので、同時に大勢が書いたときを確かめる）
-- 4-3 2 回目のデプロイ（提出の前）
+- 4-3 2 回目のデプロイ（提出の前）。このとき、負荷テスト（k6〔ケーシックス〕）を本物の EC2 にも短く流す（手元の分は済み。EC2 での流し方は、[docs/performance-test.md](docs/performance-test.md) の 10 節のとおり 4-3 で決める）
 - 4-4 文書の最終確認。このとき、CI の通しの確認を、通し 1 本から全部に変える（2026-12-02 に決定。理由は [docs/requirements.md](docs/requirements.md) の 8 節の「手元の E2E」の箇条）
 
 ## 技術スタック
@@ -110,6 +109,7 @@ Go ＋ Vue ＋ SQLite で作っています。3 つの段階に分けて作っ�
 | バージョン管理 | Git・GitHub（今は private。提出前に public にする） | Git 2.56.0 |
 | コンテナー | Docker（PostgreSQL に切りかえる場合などに使う） | 29.9.2 |
 | 自動チェック（CI） | GitHub Actions（`.github/workflows/ci.yml`）。中身は下の「自動チェック（CI）」の表 | Go は `go.mod` と同じ版（1.27.4）、Node 26 |
+| 負荷テスト | k6〔ケーシックス〕（`scripts/perf/`。手元でだけ流す。CI には載せない） | 2.3.0 |
 
 ### 自動チェック（CI）
 
@@ -119,7 +119,7 @@ Go ＋ Vue ＋ SQLite で作っています。3 つの段階に分けて作っ�
 | --- | --- | --- |
 | backend | サーバーの `gofmt`（`scripts/check-gofmt.sh`。手元の `scripts/precheck.sh` と同じ台本。整っていないファイルの一覧を出して落ちる）・`go test` | いつも |
 | frontend | 画面の `npm ci`・`npm run lint`（テストの品質の検査。[docs/test-quality-lint.md](docs/test-quality-lint.md)）・ビルド・`npm test` | いつも |
-| docs | `scripts/check-docs.sh`。文書（`docs/*.md` と `CLAUDE.md`）が、README の一覧表に載っているか・リンク先があるか・コードの枠が閉じているか・「X.md の N 節」の題が参照先にあるか・その題が書かれた N 節の中にあるか（コードのコメントも）・場面の番号の範囲が表と合うか、など。くわしくは script の冒頭の説明 | いつも |
+| docs | `scripts/check-docs.sh`。文書（`docs/*.md` と `CLAUDE.md`）が、README の一覧表に載っているか・リンク先があるか・コードの枠が閉じているか・「X.md の N 節」の題が参照先にあるか・その題が書かれた N 節の中にあるか（コードのコメントも）・場面の番号の範囲が表と合うか、など。あわせて、負荷テストの道具の部品のテスト（`scripts/perf/lib/` の `pure.test.mjs`・`node-parts.test.mjs`）も動かす。くわしくは script の冒頭の説明 | いつも |
 | backend-race（まとめ役）と backend-race-groups（3 つ） | `go test -race`。重いテストを別の job に出して 3 つに分け、同時に動かす（`scripts/race-groups.sh`）。まとめ役が 3 つの結果をまとめる | PR のときだけ |
 | linux-build | `scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている） | PR のときだけ |
 | infra | シェルの台本を ShellCheck で検査。Terraform の設計図（`infra/`）に fmt・validate・`terraform test`（偽の provider）・`scripts/test/infra-static.sh`・TFLint・Trivy | PR のときだけ |
@@ -159,6 +159,20 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 - バックアップ・戻しの script：Git Bash で `bash scripts/test/docker-run.sh`（Docker の中の Amazon Linux で動かす。この PC には `sqlite3`・`flock` がないため）。終了コードは 0＝全部 PASS で最後まで走った・1＝FAIL か、テストが走らないまま終わりそう（件数・名前が合わないなど）・2＝道具がなくて飛ばした（意味の本体は scripts/test/run.sh の冒頭）。テストを足したら run.sh の EXPECTED_TESTS も直す。
 - PR の説明文（リポジトリの外のファイル。CI は見ない）：`gh pr edit --body-file` の前に、Git Bash で `bash scripts/check-pr-body.sh 説明文のファイル --tests 画面のテストの件数`（古い言葉・SC の範囲・件数・CLAUDE.md 4 節の 1〜8 を確かめる。決まりは CLAUDE.md 4 節の 4）。
 - 通しの確認（手元の本物の Chrome）：`cd e2e` して、最初の 1 回だけ `npm install`、あとは `npm run e2e`。サーバー（Go）と画面（Vite）の起動・確認・停止まで全部やる（確認用の DB は使い捨て）。暗い色 → 明るい色の順に、360px・文字 150%/200%・通信切れ（Offline）・全画面の文字のコントラスト 4.5・横スクロールなしを調べる。サーバーは、色ごとに空の DB で起動し直す（暗い色の回のデータが、明るい色の回に混ざらない）。場面のファイルは `e2e/scenarios.mjs`（第 1・2 段階と、第 3 段階の詳細・ユーザーの画面）・`e2e/photo-scenarios.mjs`（写真）・`e2e/mine-scenarios.mjs`（マイ記録と、第 3 段階の画面の 1 周）・`e2e/flow-scenario.mjs`（登録の画面から、画面だけでたどる通し 1 本。暗い色で 1 回）。直している間だけ、`E2E_ONLY=flow npm run e2e`（通し 1 本だけ）・`E2E_ONLY=mine npm run e2e`（マイ記録の場面だけ）で一部を動かせる（全部の確かめの代わりにはならない。知らない値は、何も動かさずに理由を出して終わる）。8080・5180 番が使われていると、何も壊さずに理由を出して終わる。画像は `e2e/out/`。GitHub の CI では、このうち画面だけでたどる通し 1 本だけを、PR のたびに動かす（job `chrome-flow`。2026-12-02 から）。見た目の確かめ（件数が多く、時間がかかる）は CI に載せず、画面を変えたときとデプロイの前に、手元で全部を通す。Go・Chrome が入っている PC で動く。
+- 負荷テスト（k6〔ケーシックス〕。手元でだけ）：`node scripts/perf/run.mjs`（2 本で約 20 分。サーバーの起動・準備・測定・停止まで全部やる。測る専用の DB は使い捨てで、ふだんの DB には触らない）。道具の確かめだけなら `node scripts/perf/run.mjs smoke`（約 4 分）と `node --test scripts/perf/lib/`。決まりと結果は [docs/performance-test.md](docs/performance-test.md)。
+
+### テストの考え方（何で確かめているか）
+
+| 種類 | 何をしているか | 例 |
+| --- | --- | --- |
+| ブラックボックス（中のコードを見ず、入れたものと返事だけで確かめる） | 場面の一覧（設計書）だけを見て、テストを先に書く。実装はそのあと | `docs/scenarios-*.md` の場面の番号が、テストの名前に入っている |
+| 境界値（「ここまでは通る・ここからは断る」の境目の両側を確かめる） | 数・長さ・時間の上限は、ちょうどの値と、その 1 つ先を両方流す | タイトル 100 字は 201・101 字は 400（scenarios-minimum.md の C3）／レシピ 199 件の人の投稿は 201・200 件の人の投稿は 429（scenarios-limits.md の LM1・LM2）／ちょうど 1 時間前の記録は数えない（同 LM9）／写真はちょうど 2 MB まで |
+| ホワイトボックス（中の分かれ道を見て確かめる）：全マスの表 | 状態を持つ作りは、「出来事 × 結果 × 状況 × 対象」の組み合わせを全部並べ、表にないマスがあるとテストが落ちる | サーバーは `backend/*_matrix_test.go`、画面は `frontend/src/*matrix*.test.ts` |
+| ホワイトボックス：全部の道に同じ入力を流す | 道を足したのに検査の表に足し忘れると、テストが落ちる | 壊れた入力（`backend/broken_inputs_sweep_test.go`）・番号として読めない id（`backend/unreadable_id_sweep_test.go`） |
+| ホワイトボックス：変異（実装をわざと壊して、テストが落ちるかを見る） | 落ちるのを先に見られなかったテストと、守りの 1 行は、その行を消す・`>=` を `>` に変えるなどして、テストが落ちることを確かめてから元に戻す（人の手で行う。自動の道具は使っていない） | 決まりは CLAUDE.md の 4 節の 2 |
+| 本物のブラウザ | 画面だけを操作して、登録から 1 周する。見た目（360px・暗い色のコントラスト・文字 200%）も測る | 上の「通しの確認」 |
+
+- **使っていないもの**：カバレッジ（テストがコードの何 % を通ったかを数える道具）。通った行の数では「境目を確かめたか」「組み合わせを全部見たか」が分からないので、代わりに、上の全マスの表と変異で確かめている。
 
 ### 画面つきで動かす・本番用のビルド
 
@@ -184,6 +198,7 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 | [docs/scenarios-logging.md](docs/scenarios-logging.md) | 場面の一覧：構造化ログ。アクセスログ・リクエスト id・ログに出してはいけないもの・書き出し後の panic・強制停止 |
 | [docs/scenarios-uncertain-failure.md](docs/scenarios-uncertain-failure.md) | 場面の一覧：結果が分からない失敗（通信切れ・時間切れ・5xx）のあとの扱い。入力と番号札の預かり・登録後の自動ログイン・編集の預かり・離れる確認・タブが隠れたとき・閉じるときの書きかけの預かり（U18〜U22） |
 | [docs/scenarios-edit-delete.md](docs/scenarios-edit-delete.md) | 場面の一覧：レシピの編集・削除・並びかえ。同時編集（409）・削除済み・2 回押しなど。画面で確かめることも書く |
+| [docs/performance-test.md](docs/performance-test.md) | 負荷テスト（k6）の設計と結果：人数と時間・操作の割合・合格の目安・429 の数え方・準備の順・場面の一覧（番号は KP-） |
 | [docs/scenarios-web.md](docs/scenarios-web.md) | 場面の一覧：サーバーが画面のファイルを配る（`go:embed`・キャッシュ・履歴モード）、`/api/healthz`、ビルドと起動 |
 | [docs/scenarios-restore.md](docs/scenarios-restore.md) | 場面の一覧：バックアップを取る・戻す script。印・「ない」と「読めない」の区別・壊れた DB を上げない・途中で止まる・2 回動く・古い EC2 が S3 を上書きしない仕組み |
 | [docs/scenarios-terraform.md](docs/scenarios-terraform.md) | 場面の一覧：Terraform。秘密を Git に入れない・バックアップ用 S3・CloudFront と VPC オリジン・EC2 と IAM・起動のしくみ・アラーム・apply／destroy／作り直し |

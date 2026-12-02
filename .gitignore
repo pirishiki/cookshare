@@ -11,6 +11,9 @@ backend/web/*
 # ビルドした実行ファイル（linux 向け）
 backend/bin/
 
+# 負荷テスト（scripts/perf/）の結果（台本ごとの JSON と読める 1 枚）。記録に残す数は docs/performance-test.md の 9 節に写す
+scripts/perf/results/
+
 # Terraform（infra/）。台帳（tfstate）には本物の ID・名前が入るので Git に入れない（手元に置く）。
 # 取ってきた通訳さん（.terraform/）も入れない。版を固定する .terraform.lock.hcl は Git に入れる
 *.tfstate
