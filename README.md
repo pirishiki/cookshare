@@ -68,6 +68,7 @@ Go ＋ Vue ＋ SQLite で作っています。3 つの段階に分けて作っ�
 - 第 3 段階の残り：写真の本物の AWS での確認（3-5。2 回目のデプロイで）
 - 4-2.5 負荷テスト（k6〔ケーシックス〕。手元で先に流し、2 回目のデプロイでも短く流す。DB の接続が 1 本なので、同時に大勢が書いたときを確かめる）
 - 4-3 2 回目のデプロイ（提出の前）
+- 4-4 文書の最終確認。このとき、CI の通しの確認を、通し 1 本から全部に変える（2026-12-02 に決定。理由は [docs/requirements.md](docs/requirements.md) の 8 節の「手元の E2E」の箇条）
 
 ## 技術スタック
 
@@ -122,6 +123,7 @@ Go ＋ Vue ＋ SQLite で作っています。3 つの段階に分けて作っ�
 | backend-race（まとめ役）と backend-race-groups（3 つ） | `go test -race`。重いテストを別の job に出して 3 つに分け、同時に動かす（`scripts/race-groups.sh`）。まとめ役が 3 つの結果をまとめる | PR のときだけ |
 | linux-build | `scripts/build-linux.sh` で作った linux/arm64 の実行ファイルの確認（ビルドした場所のパスが入っていない・画面が入っている） | PR のときだけ |
 | infra | シェルの台本を ShellCheck で検査。Terraform の設計図（`infra/`）に fmt・validate・`terraform test`（偽の provider）・`scripts/test/infra-static.sh`・TFLint・Trivy | PR のときだけ |
+| chrome-flow | 本物の Chrome で、登録の画面から画面だけでたどる通し 1 本（`e2e/flow-scenario.mjs`。登録 → 投稿 → アレンジ → 差分 → 失敗の記録 → リベンジ版 → 物語 → お気に入り・コメント・フォロー → ログアウト）。見た目の確かめは動かさない（手元で `bash scripts/precheck.sh --e2e`） | PR のときだけ |
 | scripts-test | バックアップを取る・戻す script のテストと、`go test -race` の分け方の script（`scripts/race-groups.sh`。場面 G1〜G12）のテスト。偽の `aws` を使い、AWS には何もしない。root で動かし、SKIP が 1 つでもあれば失敗 | PR のときだけ |
 
 ## 起動方法
@@ -156,7 +158,7 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 - サーバー：`cd backend` して `go test ./...`。終わりに出る `unlinkat` の失敗（exit 1）は、ウイルス対策ソフトとの競合で、テストの失敗ではない。`go test -race`（データ競合の検査）は gcc が要るので、手元の PC では動かさず、GitHub Actions（Linux）で動かす。
 - バックアップ・戻しの script：Git Bash で `bash scripts/test/docker-run.sh`（Docker の中の Amazon Linux で動かす。この PC には `sqlite3`・`flock` がないため）。終了コードは 0＝全部 PASS で最後まで走った・1＝FAIL か、テストが走らないまま終わりそう（件数・名前が合わないなど）・2＝道具がなくて飛ばした（意味の本体は scripts/test/run.sh の冒頭）。テストを足したら run.sh の EXPECTED_TESTS も直す。
 - PR の説明文（リポジトリの外のファイル。CI は見ない）：`gh pr edit --body-file` の前に、Git Bash で `bash scripts/check-pr-body.sh 説明文のファイル --tests 画面のテストの件数`（古い言葉・SC の範囲・件数・CLAUDE.md 4 節の 1〜8 を確かめる。決まりは CLAUDE.md 4 節の 4）。
-- 通しの確認（手元の本物の Chrome）：`cd e2e` して、最初の 1 回だけ `npm install`、あとは `npm run e2e`。サーバー（Go）と画面（Vite）の起動・確認・停止まで全部やる（確認用の DB は使い捨て）。暗い色 → 明るい色の順に、360px・文字 150%/200%・通信切れ（Offline）・全画面の文字のコントラスト 4.5・横スクロールなしを調べる。サーバーは、色ごとに空の DB で起動し直す（暗い色の回のデータが、明るい色の回に混ざらない）。場面のファイルは `e2e/scenarios.mjs`（第 1・2 段階と、第 3 段階の詳細・ユーザーの画面）・`e2e/photo-scenarios.mjs`（写真）・`e2e/mine-scenarios.mjs`（マイ記録と、第 3 段階の画面の 1 周）・`e2e/flow-scenario.mjs`（登録の画面から、画面だけでたどる通し 1 本。暗い色で 1 回）。直している間だけ、`E2E_ONLY=flow npm run e2e`（通し 1 本だけ）・`E2E_ONLY=mine npm run e2e`（マイ記録の場面だけ）で一部を動かせる（全部の確かめの代わりにはならない。知らない値は、何も動かさずに理由を出して終わる）。8080・5180 番が使われていると、何も壊さずに理由を出して終わる。画像は `e2e/out/`。GitHub の CI には載せない（デプロイの前などに手元で 1 回通す）。Go・Chrome が入っている PC で動く。
+- 通しの確認（手元の本物の Chrome）：`cd e2e` して、最初の 1 回だけ `npm install`、あとは `npm run e2e`。サーバー（Go）と画面（Vite）の起動・確認・停止まで全部やる（確認用の DB は使い捨て）。暗い色 → 明るい色の順に、360px・文字 150%/200%・通信切れ（Offline）・全画面の文字のコントラスト 4.5・横スクロールなしを調べる。サーバーは、色ごとに空の DB で起動し直す（暗い色の回のデータが、明るい色の回に混ざらない）。場面のファイルは `e2e/scenarios.mjs`（第 1・2 段階と、第 3 段階の詳細・ユーザーの画面）・`e2e/photo-scenarios.mjs`（写真）・`e2e/mine-scenarios.mjs`（マイ記録と、第 3 段階の画面の 1 周）・`e2e/flow-scenario.mjs`（登録の画面から、画面だけでたどる通し 1 本。暗い色で 1 回）。直している間だけ、`E2E_ONLY=flow npm run e2e`（通し 1 本だけ）・`E2E_ONLY=mine npm run e2e`（マイ記録の場面だけ）で一部を動かせる（全部の確かめの代わりにはならない。知らない値は、何も動かさずに理由を出して終わる）。8080・5180 番が使われていると、何も壊さずに理由を出して終わる。画像は `e2e/out/`。GitHub の CI では、このうち画面だけでたどる通し 1 本だけを、PR のたびに動かす（job `chrome-flow`。2026-12-02 から）。見た目の確かめ（件数が多く、時間がかかる）は CI に載せず、画面を変えたときとデプロイの前に、手元で全部を通す。Go・Chrome が入っている PC で動く。
 
 ### 画面つきで動かす・本番用のビルド
 

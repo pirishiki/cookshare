@@ -331,9 +331,11 @@ const goodAggregateCI = `jobs:
 `
 
 // ci.yml の、どの job を main への push でも動かすか（2026-11-22。GitHub Actions の無料枠を守るため）。
-// 重い 4 つは PR のときだけ（`if: ... github.event_name == 'pull_request'`）、軽い 3 つはいつでも動かす
-// （軽い側に条件が付くと、main に入ったあとの確かめが黙って消える）。名前の一覧のほかに書き写さない
-var raceHeavyJobs = []string{"backend-race-groups", "backend-race", "linux-build", "infra", "scripts-test"}
+// 重い 5 つは PR のときだけ（`if: ... github.event_name == 'pull_request'`）、軽い 3 つはいつでも動かす
+// （軽い側に条件が付くと、main に入ったあとの確かめが黙って消える）。名前の一覧のほかに書き写さない。
+// chrome-flow（本物の Chrome の通し 1 本）は 2026-12-02 に足した。job の名前に数字を入れない（下の ciJobBlock が、
+// job の区切りを英字とハイフンで探すので、数字の入った名前は区切りとして見つからない）
+var raceHeavyJobs = []string{"backend-race-groups", "backend-race", "linux-build", "infra", "scripts-test", "chrome-flow"}
 var raceLightJobs = []string{"backend", "frontend", "docs"}
 
 // job の本文（`  名前:` から次の job の頭まで）を取り出す
@@ -411,6 +413,9 @@ jobs:
   scripts-test:
     name: g
     if: ${{ github.event_name == 'pull_request' }}
+  chrome-flow:
+    name: i
+    if: ${{ github.event_name == 'pull_request' }}
   docs:
     name: h
 `
@@ -433,6 +438,7 @@ func TestRaceGroups_CheckPushScope_BadAndGood(t *testing.T) {
 		"重い job（infra）の条件が消えた":        strings.Replace(goodPushScopeCI, "  infra:\n    name: f\n"+cond, "  infra:\n    name: f\n", 1),
 		"重い job（linux-build）の条件が消えた":  strings.Replace(goodPushScopeCI, "  linux-build:\n    name: e\n"+cond, "  linux-build:\n    name: e\n", 1),
 		"重い job（scripts-test）の条件が消えた": strings.Replace(goodPushScopeCI, "  scripts-test:\n    name: g\n"+cond, "  scripts-test:\n    name: g\n", 1),
+		"重い job（chrome-flow）の条件が消えた":  strings.Replace(goodPushScopeCI, "  chrome-flow:\n    name: i\n"+cond, "  chrome-flow:\n    name: i\n", 1),
 		"グループの job の条件が消えた":           strings.Replace(goodPushScopeCI, "  backend-race-groups:\n    name: b\n"+cond, "  backend-race-groups:\n    name: b\n", 1),
 		"まとめ役が always() だけ":           strings.Replace(goodPushScopeCI, "always() && github.event_name == 'pull_request'", "always()", 1),
 		"軽い job（backend）に条件が付いた":      strings.Replace(goodPushScopeCI, "  backend:\n    name: a\n", "  backend:\n    name: a\n"+cond, 1),

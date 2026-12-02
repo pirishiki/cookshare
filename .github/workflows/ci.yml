@@ -1,5 +1,5 @@
 # 自動チェック（CI）：PR を出すたびに全部、main に入るたびに軽い 3 つ（go test・frontend・docs）を動かす。
-# 重い 4 つ（-race・linux-build・infra・scripts-test）は PR のときだけ（2026-11-22 に変えた）。
+# 重い 5 つ（-race・linux-build・infra・scripts-test・chrome-flow）は PR のときだけ（2026-11-22 に変えた。chrome-flow は 2026-12-02 に足した）。
 # 理由：GitHub Actions の無料枠（月 2,000 分）が 11 月に足りなくなり、main に入るたびの全部の再実行（約 23 分）が
 # 1 本の PR の使用量の半分を占めていたため。PR の CI が全部緑なのを人（ユーザー）が確かめてからマージする運用なので、
 # main の再実行は、軽い 3 つで「マージの順番のずれで壊れていないか」を見る。
@@ -251,6 +251,49 @@ jobs:
       # ~/.sqliterc（root の home）を置いてよい、という印（docs/scenarios-restore.md の 8.1 の N-3）
       - name: bash scripts/test/run.sh（root・SKIP なし）
         run: sudo env COOKSHARE_TEST_REQUIRE_NO_SKIP=1 GITHUB_ACTIONS=true bash scripts/test/run.sh
+
+  # 本物の Chrome の通しの確認（e2e/）のうち、画面だけでたどる通し 1 本（e2e/flow-scenario.mjs。登録 → 投稿 → アレンジ → 差分 →
+  # 失敗の記録 → リベンジ版 → 物語 → お気に入り・コメント・フォロー → ログアウト）を動かす（2026-12-02、4-2 でユーザーが決定）。
+  # 機能のつなぎ目がこわれていないかを、PR のたびに機械で見る。
+  # 見た目の確かめ（暗い色・文字の大きさ・44px など。件数が多く 20 分ほどかかる）は、ここでは動かさない：
+  # 手元で `bash scripts/precheck.sh --e2e`（無料枠のため。全部を動かすなら、下の E2E_ONLY の行を消す）。
+  # job の名前に数字を入れない（backend/race_groups_test.go が、job の区切りを英字とハイフンで探すため）
+  chrome-flow:
+    name: chrome-flow（本物の Chrome で、画面だけでたどる通し 1 本）
+    if: ${{ github.event_name == 'pull_request' }}  # main への push では動かさない
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false  # push しないので、認証情報を残さない
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            e2e/package-lock.json
+      # e2e/run.mjs は、機械に入っている Chrome（channel: 'chrome'）を使う。入っていなければ、ここで理由が分かる形で止める
+      - name: Chrome があるか
+        run: google-chrome --version
+      # 画面は Vite の開発サーバーで配るので、frontend の部品が要る
+      - name: npm ci（frontend）
+        working-directory: frontend
+        run: npm ci
+      - name: npm ci（e2e）
+        working-directory: e2e
+        run: npm ci
+      # サーバーのビルド・起動・通し・停止まで、run.mjs が全部やる。NG が 1 つでもあれば失敗（終了コード 1）
+      - name: 画面だけでたどる通し 1 本（E2E_ONLY=flow）
+        working-directory: e2e
+        env:
+          E2E_ONLY: flow
+        run: npm run e2e
 
   # 文書の機械的な食いちがい（scripts/check-docs.sh）：docs/*.md と CLAUDE.md が README の一覧表に載っているか、相対リンクの先があるか、コードの枠が閉じているか、行番号で文書の中を指す参照がないか、「X.md の N 節「題」」の題が参照先にあるか・書かれた N 節の中にあるか（コードのコメントも。node を使う）、「LM1〜LMn」の範囲が場面の表と合うか、同じ行に本体の言い切りが 2 つないか。
   # 数の入った例・同じ決まりの書き残し全般は、機械では確かめきれないので、docs/checklist-before-writing.md の「A 文書」で人が確かめる

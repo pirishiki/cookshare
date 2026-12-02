@@ -2,7 +2,7 @@
   "name": "cookshare-e2e",
   "private": true,
   "type": "module",
-  "description": "手元の本物の Chrome で通しの確認をする（CI には載せない）。npm run e2e",
+  "description": "本物の Chrome で通しの確認をする（全部は手元で。CI は E2E_ONLY=flow の通し 1 本だけ）。npm run e2e",
   "scripts": {
     "e2e": "node run.mjs"
   },
