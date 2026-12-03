@@ -8,6 +8,7 @@ import {
   TARGET, checkTarget, ROUTES, KEYS429, KEYS201, classifyStatus, M, c429Name, c201Name,
   PERF_PASSWORD, userEmail, tokenBudget,
   FULL_STAGES, SMOKE_STAGES, SMOKE_USERS, stagesTotalSeconds,
+  REMOTE, checkRecipeData, checkRemotePeople,
 } from './pure.mjs'
 
 // ---------------------------------------------------------------------------
@@ -15,12 +16,28 @@ import {
 // ---------------------------------------------------------------------------
 export const BASE = __ENV.PERF_BASE ? __ENV.PERF_BASE : TARGET
 const SMOKE = __ENV.PERF_SMOKE === '1'
+// remote（11 節）：実行役が SSM から読んで形を確かめた URL。渡されたときだけ、本物の向き先（その URL とぴったり同じ）を許す。
+// 手元の形（mixed・writes・smoke）では渡されないので、動きは変わらない
+const REMOTE_URL = __ENV.PERF_REMOTE ? __ENV.PERF_REMOTE : undefined
 
 // 準備が書いたデータ（作ったレシピの番号の一覧）。open は init でしか使えない
 if (!__ENV.PERF_DATA) throw new Error('PERF_DATA（準備のデータのファイル）が渡されていません。scripts/perf/run.mjs から流してください')
 const DATA = JSON.parse(open(__ENV.PERF_DATA))
-if (!Array.isArray(DATA.recipeIds) || DATA.recipeIds.length === 0) throw new Error('準備のデータに、レシピの番号がありません')
-if (!Array.isArray(DATA.arrangedIds) || DATA.arrangedIds.length === 0) throw new Error('準備のデータに、アレンジ版の番号がありません（差分の道に要ります）')
+// KP-49：番号が空・数でない・重なる・アレンジ版がレシピにない、のときは、1 件も送らずに止まる（init の例外）
+{
+  const dataCheck = checkRecipeData(DATA)
+  if (!dataCheck.ok) throw new Error(`準備のデータが使えません：${dataCheck.reason}`)
+}
+// remote の人の一覧（名前・メール・パスワード）。実行役が一時フォルダのファイルに書いて渡す（環境変数・画面に出さない）。
+// パスワードは k6 の集計・画面に出さない：ログインの失敗の文にも入れない
+const PEOPLE = REMOTE_URL ? loadPeople() : null
+function loadPeople() {
+  if (!__ENV.PERF_PEOPLE) throw new Error('PERF_PEOPLE（人の一覧のファイル）が渡されていません。scripts/perf/run.mjs remote から流してください')
+  const list = JSON.parse(open(__ENV.PERF_PEOPLE))
+  const c = checkRemotePeople(list, REMOTE.users)
+  if (!c.ok) throw new Error(`人の一覧が使えません：${c.reason}`)
+  return list
+}
 
 // ---------------------------------------------------------------------------
 // 数（Counter・Trend）。名前は pure.mjs の M・c429Name・c201Name と同じ（集計の読み取りが同じ名前を探す）
@@ -54,7 +71,8 @@ for (const k of Object.keys(ROUTES)) {
 // ---------------------------------------------------------------------------
 // 段階の表と人数は pure.mjs に 1 か所（実行役の時間切れも同じ表から出す）
 // healthz の横のシナリオの長さ（本体の段階の合計に合わせる）
-const TOTAL = `${stagesTotalSeconds(SMOKE ? SMOKE_STAGES : FULL_STAGES)}s`
+const STAGES = REMOTE_URL ? REMOTE.stages : SMOKE ? SMOKE_STAGES : FULL_STAGES
+const TOTAL = `${stagesTotalSeconds(STAGES)}s`
 
 export function buildOptions(mainExec) {
   return {
@@ -62,7 +80,7 @@ export function buildOptions(mainExec) {
     scenarios: {
       main: {
         executor: 'ramping-vus', startVUs: 0, exec: mainExec,
-        stages: SMOKE ? SMOKE_STAGES : FULL_STAGES,
+        stages: STAGES,
         gracefulRampDown: '10s', gracefulStop: '15s',
       },
       // 見張りの curl の代わり：1 人・1 秒に 1 回・最初から最後まで
@@ -90,13 +108,15 @@ export function buildOptions(mainExec) {
 export function makeSetup(fullUsers) {
   return function setup() {
     // 最初の 1 件を送る前に向き先を確かめる（KP-03・K3）。違えば 1 件も送らずに止まる
-    const t = checkTarget(BASE)
+    const t = checkTarget(BASE, REMOTE_URL)
     if (!t.ok) fail(t.reason)
 
     // 数を 0 で作っておく（1 回も起きなかった数が集計から消えて「読めない」になるのを防ぐ。0 件は 0 件として出す）
     for (const c of Object.values(cnt)) c.add(0)
     for (const k of KEYS429) c429[k].add(0)
     for (const k of KEYS201) c201[k].add(0)
+
+    if (REMOTE_URL) return setupRemote()
 
     const n = SMOKE ? SMOKE_USERS : fullUsers
     const t0 = Date.now()
@@ -124,8 +144,33 @@ export function makeSetup(fullUsers) {
     // アクセストークンは 15 分で切れる。ログインにかかった時間を引いて、残りが 8 分より短ければ流さない
     const b = tokenBudget(Date.now() - t0)
     if (!b.ok) fail(`ログインに時間がかかりすぎました。札の残りが ${Math.round(b.leftMs / 1000)} 秒で、8 分に足りません（途中で 401 になるので流しません）`)
-    return { users }
+    return { users, followIds: null }
   }
+}
+
+// remote のログイン：本物の API で登録した REMOTE.users 人（人の番号は 1〜 から並ばないので、名前で確かめる）
+function setupRemote() {
+  const t0 = Date.now()
+  const users = []
+  const BATCH = 5 // bcrypt は重く、EC2（t4g.micro）は小さいので、5 人ずつ
+  for (let from = 0; from < PEOPLE.length; from += BATCH) {
+    const group = PEOPLE.slice(from, from + BATCH)
+    const res = http.batch(group.map((p) => ['POST', BASE + '/api/auth/login',
+      JSON.stringify({ email: p.email, password: p.password }),
+      { headers: { 'Content-Type': 'application/json' }, tags: { name: 'setup login' }, timeout: '60s' }]))
+    for (let j = 0; j < res.length; j++) {
+      // 失敗の文に、パスワードも返事の本文も入れない（状態番号と名前だけ）
+      if (res[j].status !== 200) fail(`ログインできません（${group[j].username}）：状態番号 ${res[j].status}`)
+      const body = res[j].json()
+      if (body.user.username !== group[j].username) fail(`ログインした人の名前がちがいます（${group[j].username}）`)
+      users.push({ id: body.user.id, token: body.accessToken })
+    }
+  }
+  if (users.length !== REMOTE.users) fail(`ログインした人が ${users.length} 人です（${REMOTE.users} 人でなければ流しません）`)
+  const b = tokenBudget(Date.now() - t0)
+  if (!b.ok) fail(`ログインに時間がかかりすぎました。札の残りが ${Math.round(b.leftMs / 1000)} 秒で、8 分に足りません（途中で 401 になるので流しません）`)
+  // フォローの相手は、この実行で作った人たちの番号から選ぶ（本物の DB には、ほかの人もいる）
+  return { users, followIds: users.map((u) => u.id) }
 }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +248,8 @@ export function healthz() {
 // 仮想の利用者の通し番号（1 始まり。healthz の 1 人もふくむ）は、最大でも 51（本体 50 ＋ healthz 1）。
 // 番号 v の人は「人の通し番号 % 51 が v - 1 と同じ人たち」だけを使う。別の仮想の利用者と同じ人を使わない（1 人ずつ別の人）
 // smoke は仮想の利用者が 3 人（＋ healthz 1 人）で、ログインするのも 12 人だけなので、4 で割り当てる（1 人あたり 3 人）
-const SLOTS = SMOKE ? 4 : 51
+// remote は 15（仮想の利用者 14 人＋ healthz 1 人）。人も 15 人なので、1 人の仮想の利用者が 1 人だけを使う
+const SLOTS = REMOTE_URL ? REMOTE.users : SMOKE ? 4 : 51
 const state = { mine: null, cursor: 0, marks: [], count: 0 }
 
 function nextUser(data) {
@@ -221,7 +267,7 @@ function nextUser(data) {
   const idx = state.mine[state.cursor % state.mine.length]
   state.cursor++
   const u = data.users[idx]
-  return { idx, id: u.id, token: u.token }
+  return { idx, id: u.id, token: u.token, followIds: data.followIds }
 }
 export { nextUser }
 
@@ -285,7 +331,12 @@ export function opToggle(kind, user, totalUsers) {
     return send(`${kind}_delete`, 'DELETE', MARK_PATH[kind](m.target), 'DELETE ' + MARK_NAME[kind], user)
   }
   let target
-  if (kind === 'follow') {
+  if (kind === 'follow' && user.followIds) {
+    // remote：相手は、この実行で作った人たちから選ぶ（自分自身は 400 になるので選ばない）
+    const others = user.followIds.filter((x) => x !== user.id)
+    if (others.length === 0) throw new Error('台本のまちがい：フォローできる相手がいません')
+    target = others[Math.floor(Math.random() * others.length)]
+  } else if (kind === 'follow') {
     // 相手の人の番号は 1〜全員。自分自身は 400 になるので選ばない
     do { target = 1 + Math.floor(Math.random() * totalUsers) } while (target === user.id)
   } else {

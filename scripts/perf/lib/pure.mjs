@@ -10,15 +10,36 @@
 // 測る専用のポート 18090（ふだんの開発 8080・e2e 8080 とは別）。これと文字までぴったり同じでなければ、1 件も送らない
 export const TARGET = 'http://127.0.0.1:18090'
 
-export function checkTarget(url) {
+// remote（11 節の R1）：本物の向き先は、自分のデプロイの CloudFront の URL だけ。
+// 末尾の $ は必須：外すと「.cloudfront.net の後ろに別のドメイン」（cloudfront.net.example.com）が通る。
+// JS の $ は m フラグなしなら入力の最後だけに当たる（末尾の改行の手前には当たらない）ので、末尾の改行つきも止まる
+const REMOTE_URL_RE = /^https:\/\/[a-z0-9]+\.cloudfront\.net$/
+export function checkRemoteTarget(url) {
+  if (typeof url !== 'string' || url === '') {
+    return { ok: false, reason: `本物の向き先が読めません（${typeof url === 'string' ? '空' : typeof url}）` }
+  }
+  if (!REMOTE_URL_RE.test(url)) {
+    return { ok: false, reason: '本物の向き先が https://<英小文字と数字>.cloudfront.net の形（後ろに / ・パス・ポートなし）ではありません' }
+  }
+  return { ok: true, reason: '' }
+}
+
+// remote：渡された URL（実行役が SSM から読んで確かめたもの）を、2 つ目の引数に渡す。1 つ目だけの呼び方の結果は変わらない
+export function checkTarget(url, remote) {
   if (typeof url !== 'string' || url === '') {
     return { ok: false, reason: `向き先が読めません（${String(url)}）。${TARGET} だけを許します` }
   }
-  // 前方一致・部分一致にしない：「18090 の後ろに別の字」「@ で別のホストへ」を通さないため、ぴったり同じだけを通す
-  if (url !== TARGET) {
-    return { ok: false, reason: `向き先 ${JSON.stringify(url)} は許していません。測る専用の ${TARGET} だけを許します（本物のサーバー・開発用・e2e 用に負荷をかけないため）` }
+  // 18090 番なら、渡された URL の有無・形に関係なく今までどおり通す
+  if (url === TARGET) return { ok: true, reason: '' }
+  // 本物の向き先：渡された URL の形が正しく、向き先がそれとぴったり同じ（1 字でもちがえば止まる）ときだけ
+  if (remote !== undefined && remote !== null && remote !== '') {
+    const form = checkRemoteTarget(remote)
+    if (!form.ok) return { ok: false, reason: `渡された URL が使えません：${form.reason}` }
+    if (url === remote) return { ok: true, reason: '' }
+    return { ok: false, reason: `向き先 ${JSON.stringify(url)} が、渡された URL とちがいます（ぴったり同じだけを許します）` }
   }
-  return { ok: true, reason: '' }
+  // 前方一致・部分一致にしない：「18090 の後ろに別の字」「@ で別のホストへ」を通さないため、ぴったり同じだけを通す
+  return { ok: false, reason: `向き先 ${JSON.stringify(url)} は許していません。測る専用の ${TARGET} だけを許します（本物のサーバー・開発用・e2e 用に負荷をかけないため）` }
 }
 
 // ---------------------------------------------------------------------------
@@ -428,7 +449,9 @@ export function k6TimeoutMs(opts) {
   if (opts === null || typeof opts !== 'object' || typeof opts.smoke !== 'boolean' || !Number.isInteger(opts.users) || opts.users < 1) {
     throw new Error(`k6 の時間切れを決められません：${JSON.stringify(opts)}`)
   }
-  const seconds = stagesTotalSeconds(opts.smoke ? SMOKE_STAGES : FULL_STAGES) + opts.users * SETUP_SECONDS_PER_USER + K6_EXTRA_SECONDS
+  // opts.stages：remote のように、段階を自分で決める流し方（なければ今までどおり smoke か本番の表）
+  const stages = opts.stages !== undefined ? opts.stages : opts.smoke ? SMOKE_STAGES : FULL_STAGES
+  const seconds = stagesTotalSeconds(stages) + opts.users * SETUP_SECONDS_PER_USER + K6_EXTRA_SECONDS
   return seconds * 1000
 }
 
@@ -459,4 +482,219 @@ export function compareSnapshots(before, after) {
     }
   })
   return { ok: problems.length === 0, problems }
+}
+
+// ---------------------------------------------------------------------------
+// 本物の EC2 に短く流す（remote。docs/performance-test.md の 11 節・KP-37〜KP-49）
+// ---------------------------------------------------------------------------
+
+// 人数と段階（R2・R3）。1 か所に置き、台本（k6-common.js）・実行役（run.mjs）・時間切れの計算が同じ値を使う
+export const REMOTE = {
+  users: 15, // 本物の API で登録する人数（仮想の利用者は users − 1 人。残りの 1 人は healthz 専用）
+  keepForPeople: 5, // 人の操作（動画・画面の確かめ）のために、登録の上限から空けておく人数
+  signupLimit: 20, // 登録は全体で 1 時間 20 人まで（api-design-limits.md の L4）
+  stages: [
+    { duration: '20s', target: 5 }, { duration: '1m', target: 5 },
+    { duration: '20s', target: 10 }, { duration: '1m', target: 10 },
+    { duration: '20s', target: 14 }, { duration: '1m', target: 14 },
+    { duration: '20s', target: 0 },
+  ],
+}
+
+const isPosInt = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 1
+
+// 人数の決まりの確かめ（KP-46）。登録する人数＋人に空ける数が上限を超えない・仮想の利用者の最大が「人数 − 1」
+export function checkRemotePlan(plan) {
+  if (plan === null || typeof plan !== 'object') return { ok: false, reason: '人数の決まりが読めません' }
+  for (const k of ['users', 'keepForPeople', 'signupLimit']) {
+    if (!isPosInt(plan[k])) return { ok: false, reason: `人数の決まりの ${k} が 1 以上の整数ではありません（${String(plan[k])}）` }
+  }
+  if (plan.users + plan.keepForPeople > plan.signupLimit) {
+    return { ok: false, reason: `登録する ${plan.users} 人＋人に空ける ${plan.keepForPeople} 人が、登録の上限 ${plan.signupLimit} 人を超えます` }
+  }
+  if (!Array.isArray(plan.stages) || plan.stages.length === 0) return { ok: false, reason: '段階が空か、配列ではありません' }
+  let max = 0
+  for (const s of plan.stages) {
+    if (s === null || typeof s !== 'object' || typeof s.target !== 'number' || !Number.isInteger(s.target) || s.target < 0) {
+      return { ok: false, reason: `段階の target が 0 以上の整数ではありません（${JSON.stringify(s)}）` }
+    }
+    max = Math.max(max, s.target)
+  }
+  try { stagesTotalSeconds(plan.stages) } catch (e) { return { ok: false, reason: e.message } }
+  // 15 人目は healthz 専用なので、本体の仮想の利用者は最大でも users − 1 人（1 人の仮想の利用者が 1 人だけを使う）
+  if (max !== plan.users - 1) return { ok: false, reason: `仮想の利用者の最大が ${max} 人です（人数 ${plan.users} − 1 ＝ ${plan.users - 1} 人でなければ止まります）` }
+  return { ok: true, reason: '' }
+}
+
+// 引数の読み取り（KP-47）。remote は単独だけ。今までの組み合わせ（なし・mixed・writes・smoke・smoke mixed・smoke writes）は変えない
+export function parseArgs(args) {
+  if (!Array.isArray(args)) return { ok: false, reason: '引数が読めません' }
+  const usage = '使い方：node scripts/perf/run.mjs [mixed|writes|smoke [mixed|writes]|remote]（付けなければ mixed と writes の 2 本。remote はほかの語と一緒に使えません）'
+  if (args.length === 0) return { ok: true, remote: false, smoke: false, scripts: ['mixed', 'writes'] }
+  if (args.length === 1) {
+    if (args[0] === 'remote') return { ok: true, remote: true, smoke: false, scripts: ['mixed'] }
+    if (args[0] === 'mixed') return { ok: true, remote: false, smoke: false, scripts: ['mixed'] }
+    if (args[0] === 'writes') return { ok: true, remote: false, smoke: false, scripts: ['writes'] }
+    if (args[0] === 'smoke') return { ok: true, remote: false, smoke: true, scripts: ['mixed', 'writes'] }
+  }
+  if (args.length === 2 && args[0] === 'smoke' && (args[1] === 'mixed' || args[1] === 'writes')) {
+    return { ok: true, remote: false, smoke: true, scripts: [args[1]] }
+  }
+  return { ok: false, reason: usage }
+}
+
+// aws の出力の末尾の改行 1 つだけを取る（「\n」か Windows の「\r\n」）。それ以外の空白・改行は取らずに、あとの形の確かめで止める
+function stripOneNewline(raw) {
+  if (raw.endsWith('\r\n')) return raw.slice(0, -2)
+  if (raw.endsWith('\n')) return raw.slice(0, -1)
+  return raw
+}
+
+// SSM の /cookshare/edge-url から読んだ値（KP-41）。読めない・空・形がちがえば止まる（url を返さない）
+export function parseEdgeUrl(raw) {
+  if (typeof raw !== 'string') return { ok: false, reason: `SSM の URL が読めません（${typeof raw}）` }
+  const value = stripOneNewline(raw)
+  const t = checkRemoteTarget(value)
+  if (!t.ok) return { ok: false, reason: `SSM の URL が使えません：${t.reason}` }
+  return { ok: true, url: value, reason: '' }
+}
+
+// SSM の /cookshare/active-instance から読んだ EC2 の番号。命令の引数に埋めるので、i- ＋ 16 進（8 字か 17 字）だけを通す
+// （末尾の $ が必須：外すと「番号 ; 別の命令」が通る）
+const INSTANCE_RE = /^i-(?:[0-9a-f]{8}|[0-9a-f]{17})$/
+export function parseInstanceId(raw) {
+  if (typeof raw !== 'string') return { ok: false, reason: `EC2 の番号が読めません（${typeof raw}）` }
+  const value = stripOneNewline(raw)
+  if (!INSTANCE_RE.test(value)) return { ok: false, reason: 'EC2 の番号が i- ＋ 16 進（8 字か 17 字）の形ではありません' }
+  return { ok: true, id: value, reason: '' }
+}
+
+// 台本に渡すレシピの番号（KP-49）。空・数でない・重なる・アレンジ版がレシピの中にない、は止まる
+export function checkRecipeData(data) {
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) return { ok: false, reason: '準備のデータが読めません' }
+  const names = { recipeIds: 'レシピの番号', arrangedIds: 'アレンジ版の番号' }
+  for (const k of ['recipeIds', 'arrangedIds']) {
+    const list = data[k]
+    if (!Array.isArray(list) || list.length === 0) return { ok: false, reason: `${names[k]}の一覧が空か、配列ではありません（1 件以上要ります）` }
+    if (!list.every(isPosInt)) return { ok: false, reason: `${names[k]}に、1 以上の整数でないものがあります` }
+    if (new Set(list).size !== list.length) return { ok: false, reason: `${names[k]}に、同じ番号が 2 回あります` }
+  }
+  const all = new Set(data.recipeIds)
+  if (!data.arrangedIds.every((id) => all.has(id))) return { ok: false, reason: 'アレンジ版の番号に、レシピの一覧にない番号があります' }
+  return { ok: true, reason: '' }
+}
+
+// 台本に渡す人の一覧（ちょうど n 人・名前が重ならない・欄が全部ある）。理由にパスワードの中身を入れない
+export function checkRemotePeople(list, n) {
+  if (!isPosInt(n)) return { ok: false, reason: `人数が読めません（${String(n)}）` }
+  if (!Array.isArray(list)) return { ok: false, reason: '人の一覧が配列ではありません' }
+  if (list.length !== n) return { ok: false, reason: `人の一覧が ${list.length} 人です（${n} 人でなければ止まります）` }
+  const names = new Set()
+  for (const [i, p] of list.entries()) {
+    if (p === null || typeof p !== 'object') return { ok: false, reason: `${i + 1} 人目が読めません` }
+    for (const k of ['username', 'email', 'password']) {
+      if (typeof p[k] !== 'string' || p[k] === '') return { ok: false, reason: `${i + 1} 人目の ${k} が空か、文字ではありません` }
+    }
+    if (names.has(p.username)) return { ok: false, reason: `${i + 1} 人目の名前が、前の人と重なります` }
+    names.add(p.username)
+  }
+  return { ok: true, reason: '' }
+}
+
+// 登録の返事の判定（KP-42）。201 だけ続ける。429 の signup_rate は、登録できた人数と「1 時間」を出して止まる。
+// registered：ここまでに登録できた人数。code：返事の本文の code（なければ undefined）
+export function signupVerdict(status, code, registered) {
+  if (status === 201) return { ok: true, stop: false, reason: '' }
+  if (status === 429 && code === 'signup_rate') {
+    return {
+      ok: false, stop: true,
+      reason: `登録の上限（全体で 1 時間 20 人）に当たりました。登録できたのは ${registered} 人です。1 時間たってから、もう一度流してください`,
+    }
+  }
+  const c = typeof code === 'string' && code !== '' ? code.slice(0, 40) : 'なし'
+  return { ok: false, stop: true, reason: `登録が見込んでいない返事で止まりました（状態番号 ${String(status)}・code ${c}）。ここまでに登録できたのは ${registered} 人です` }
+}
+
+// テスト用の人の名前（R2）。pr ＋ 実行ごとの英小文字と数字 4 字 ＋ 2 桁の番号（1〜99）
+export function remoteUserName(runId, i) {
+  if (typeof runId !== 'string' || !/^[a-z0-9]{4}$/.test(runId)) throw new Error(`実行の識別子が読めません：${String(runId)}`)
+  if (typeof i !== 'number' || !Number.isInteger(i) || i < 1 || i > 99) throw new Error(`人の番号が読めません：${String(i)}`)
+  return `pr${runId}${String(i).padStart(2, '0')}`
+}
+
+// 行を数える命令（R5）。読むだけ（-readonly）・サーバーのユーザー（cookshare）で・DB は /var/lib/cookshare/cookshare.db
+export const ROW_COUNT_COMMAND = `sudo -u cookshare sqlite3 -readonly /var/lib/cookshare/cookshare.db "SELECT 'recipes='||(SELECT COUNT(*) FROM recipes)||' cooks='||(SELECT COUNT(*) FROM cooks)||' comments='||(SELECT COUNT(*) FROM comments)"`
+
+// SSM の Run Command の状態（get-command-invocation の Status）。待つのは、終わっていない 3 つだけ。
+// 成功は Success だけ。ほかの終わり・知らない値は、成功に倒さず failed（合図で待つ。時間では判断しない）
+export function classifyInvocationStatus(status) {
+  if (status === 'Pending' || status === 'InProgress' || status === 'Delayed') return 'wait'
+  if (status === 'Success') return 'success'
+  return 'failed'
+}
+
+// 行を数える命令の出力の読み取り（KP-43・KP-44）。recipes・cooks・comments が 1 回ずつ、半角の数字だけ。
+// 空白・タブ・改行（CRLF もふくむ）で区切る。欠けた名前を 0 と読まない
+export function parseRowCounts(text) {
+  if (typeof text !== 'string') return { ok: false, reason: `行の数の出力が読めません（${typeof text}）` }
+  const tokens = text.split(/[ \t\r\n]+/).filter((t) => t !== '')
+  if (tokens.length === 0) return { ok: false, reason: '行の数の出力が空です' }
+  const counts = {}
+  for (const t of tokens) {
+    // 数は 0 か、頭が 0 でない数字の並び（+・-・小数点・指数・全角・頭に 0 の付いた数は通さない）
+    const m = /^(recipes|cooks|comments)=(0|[1-9][0-9]*)$/.exec(t)
+    if (!m) return { ok: false, reason: `行の数の出力に、読めない部分があります：${JSON.stringify(t.slice(0, 40))}` }
+    if (Object.hasOwn(counts, m[1])) return { ok: false, reason: `行の数の出力に、同じ名前が 2 回あります：${m[1]}` }
+    const n = Number(m[2])
+    if (!Number.isSafeInteger(n)) return { ok: false, reason: `行の数が大きすぎて読めません：${m[1]}` }
+    counts[m[1]] = n
+  }
+  const lacking = ['recipes', 'cooks', 'comments'].filter((k) => !Object.hasOwn(counts, k))
+  if (lacking.length > 0) return { ok: false, reason: `行の数の出力に、欠けた名前があります：${lacking.join('・')}` }
+  return { ok: true, counts }
+}
+
+// remote の合否（R5・KP-45・KP-48）。judged：judge の結果。before・after：parseRowCounts の結果。created201：k6 が数えた 201 の数。
+// 4 節の合格の線（judged）に、突き合わせを足す。数えられなかった・減った・ずれた・3 つとも 0＝0 は、全部失敗
+export function remoteVerdict({ judged, before, after, created201 }) {
+  if (judged === null || typeof judged !== 'object' || !Array.isArray(judged.failures)) throw new Error('合否の入力（judged）が読めません')
+  const failures = [...judged.failures]
+  const rows = [['recipes', '投稿'], ['cooks', '作ってみた'], ['comments', 'コメント']]
+  if (!before || before.ok !== true || !before.counts) failures.push(`準備のあとの行を数えられなかったので、突き合わせできません（確かめていないので失敗）${before && before.reason ? `：${before.reason}` : ''}`)
+  if (!after || after.ok !== true || !after.counts) failures.push(`流したあとの行を数えられなかったので、突き合わせできません（確かめていないので失敗）${after && after.reason ? `：${after.reason}` : ''}`)
+  const readable = before && before.ok === true && before.counts && after && after.ok === true && after.counts
+  if (readable) {
+    let allZero = true
+    for (const [key, label] of rows) {
+      const made = created201 ? created201[key] : undefined
+      if (!isCount(made)) {
+        failures.push(`突き合わせ（${key}・${label}）：201 の数が読めません（${String(made)}）`)
+        continue
+      }
+      if (made !== 0) allZero = false
+      const delta = after.counts[key] - before.counts[key]
+      if (delta < 0) {
+        failures.push(`突き合わせ（${key}・${label}）：消えた（行が減りました。前 ${before.counts[key]} → 後 ${after.counts[key]}）`)
+      } else if (delta > made) {
+        failures.push(`突き合わせ（${key}・${label}）：二重（201 は ${made} 件なのに、行が ${delta} 件増えました）`)
+      } else if (delta < made) {
+        failures.push(`突き合わせ（${key}・${label}）：消えた（201 と返したのは ${made} 件なのに、行は ${delta} 件しか増えていません）`)
+      }
+    }
+    // 3 つとも 0＝0 は「合う」ではなく、何も測れていない（二重の守り。4 節の線とは別に、ここでも止める）
+    if (allZero) failures.push('突き合わせ：3 つの道とも 201 が 0 件です（1 件も送れていないので、0＝0 で「合う」だけになる。失敗）')
+  }
+  return { ok: failures.length === 0, failures }
+}
+
+// 結果のファイル・画面に出す文字に、秘密（パスワード・URL・EC2 の番号）が混ざっていないか。混ざっていれば止まる。
+// 理由には、秘密そのものを書かない（何種類混ざっていたかだけ）。空の秘密は全部の文字に当たるので、黙って通さず throw する
+export function checkNoLeaks(text, secrets) {
+  if (typeof text !== 'string') throw new Error('調べる文字が文字ではありません')
+  if (!Array.isArray(secrets) || secrets.length === 0 || !secrets.every((s) => typeof s === 'string' && s !== '')) {
+    throw new Error('秘密の一覧が、空か、空の文字・文字でないものをふくみます')
+  }
+  const hit = secrets.filter((s) => text.includes(s)).length
+  if (hit > 0) return { ok: false, reason: `結果に、書いてはいけない文字（パスワード・URL・EC2 の番号）が ${hit} 種類混ざっています` }
+  return { ok: true, reason: '' }
 }
