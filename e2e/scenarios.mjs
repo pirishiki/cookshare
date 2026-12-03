@@ -653,8 +653,8 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
           await page.getByRole('button', { name: '水分' }).click()
           await page.getByRole('button', { name: '火加減' }).click()
           await page.getByLabel('自分だけのメモ').fill('水が多かった。' + 'longlonglonglonglonglonglonglonglonglonglong')
-          const pressedMarks = await page.evaluate(() => [...document.querySelectorAll('.cook-reason[aria-pressed="true"]')].map((b) => b.innerText.includes('✓')))
-          log(`${T} C 文字 ${scale}：押した理由は ✓ の字でも分かる（色だけに頼らない）`, pressedMarks.length === 2 && pressedMarks.every(Boolean), JSON.stringify(pressedMarks))
+          const pressedMarks = await page.evaluate(() => [...document.querySelectorAll('.cook-reason[aria-pressed="true"]')].map((b) => (b.innerText.match(/✓/g) ?? []).length === 1 && getComputedStyle(b).backgroundColor === 'rgb(47, 125, 79)' && getComputedStyle(b).color === 'rgb(255, 255, 255)'))
+          log(`${T} C 文字 ${scale}：押した理由は緑の塗りと、✓ の字（1 つ）でも分かる（色だけに頼らない）`, pressedMarks.length === 2 && pressedMarks.every(Boolean), JSON.stringify(pressedMarks))
           await measure(page, `C 文字 ${scale} 😅 のフォーム`)
           await shot(page, `s11-c-fail-form-${tag}`)
           await page.getByRole('button', { name: '記録する' }).click()
@@ -750,9 +750,10 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
               await measure(page, `SC93 文字 ${scale} みんなのコツ（長い英数字 200 字のコツつき）`)
               const pressed = await page.evaluate(() => [...document.querySelectorAll('.tip-thanks[aria-pressed="true"]')].map((b) => {
                 const before = getComputedStyle(b, '::before').content
-                return before.includes('✓') && Number(getComputedStyle(b).fontWeight) >= 600
+                const cs = getComputedStyle(b)
+                return before.includes('✓') && !b.textContent.includes('✓') && Number(cs.fontWeight) >= 600 && cs.backgroundColor === 'rgb(47, 125, 79)' && cs.color === 'rgb(255, 255, 255)'
               }))
-              log(`${T} SC93 文字 ${scale}：押した「なるほど」は ✓ の字と太字でも分かる（色だけに頼らない）`, pressed.length === 1 && pressed.every(Boolean), JSON.stringify(pressed))
+              log(`${T} SC93 文字 ${scale}：押した「なるほど」は緑の塗りと、✓ の字（1 つ）・太字でも分かる（色だけに頼らない）`, pressed.length === 1 && pressed.every(Boolean), JSON.stringify(pressed))
               const wrapped = await page.evaluate(() => {
                 const el = [...document.querySelectorAll('[data-testid^="tip-body-"]')].find((e) => e.textContent.includes('bbbb'))
                 return !!el && el.scrollWidth <= el.clientWidth + 1 && getComputedStyle(el).overflowWrap === 'anywhere'
@@ -835,10 +836,11 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
               await big(page)
               await measure(page, `SC123 文字 ${scale} 詳細の ♡ とコメントの欄（長い英数字 200 字のコメントつき）`)
               const favPressed = await page.evaluate(() => [...document.querySelectorAll('button[aria-pressed="true"]')].filter((b) => b.textContent.includes('お気に入り')).map((b) => {
-                const before = getComputedStyle(b, '::before').content
-                return before.includes('✓') && Number(getComputedStyle(b).fontWeight) >= 600
+                const cs = getComputedStyle(b)
+                const marks = (b.textContent.match(/[✓♡♥]/gu) ?? []).length + (getComputedStyle(b, '::before').content.includes('✓') ? 1 : 0)
+                return b.textContent.includes('♥') && marks === 1 && Number(cs.fontWeight) >= 600 && cs.backgroundColor === 'rgb(47, 125, 79)' && cs.color === 'rgb(255, 255, 255)'
               }))
-              log(`${T} SC123 文字 ${scale}：押した ♡ は ✓ の字と太字でも分かる（色だけに頼らない）`, favPressed.length === 1 && favPressed.every(Boolean), JSON.stringify(favPressed))
+              log(`${T} SC123 文字 ${scale}：押した ♡ は緑の塗りと、♥ の字（印は 1 つ）・太字でも分かる（色だけに頼らない）`, favPressed.length === 1 && favPressed.every(Boolean), JSON.stringify(favPressed))
               const wrapped = await page.evaluate(() => {
                 const el = [...document.querySelectorAll('[data-testid^="comment-body-"]')].find((e) => e.textContent.includes('cccc'))
                 return !!el && el.scrollWidth <= el.clientWidth + 1 && getComputedStyle(el).overflowWrap === 'anywhere'
@@ -919,7 +921,10 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
               if (!b || b.getAttribute('aria-pressed') !== 'true') return 'not-pressed'
               const before = getComputedStyle(b, '::before').content
               const checks = (b.textContent.match(/✓/g) ?? []).length + (before.includes('✓') ? 1 : 0)
-              return b.textContent.includes('✓ フォロー中') && checks === 1 && Number(getComputedStyle(b).fontWeight) >= 600 ? 'ok' : `checks=${checks} text=${b.textContent.trim()}`
+              // 見える文字は、ちょうど「✓ フォロー中」だけ（「フォロー ✓ フォロー中」と重ねない）。緑の塗りに白い字
+              const cs = getComputedStyle(b)
+              const filled = cs.backgroundColor === 'rgb(47, 125, 79)' && cs.color === 'rgb(255, 255, 255)'
+              return b.textContent.trim() === '✓ フォロー中' && checks === 1 && Number(cs.fontWeight) >= 600 && filled ? 'ok' : `checks=${checks} text=${b.textContent.trim()} bg=${cs.backgroundColor}`
             })
             log(`${T} SC127 文字 ${scale}：押したフォローは「✓ フォロー中」の字と太字でも分かる（✓ は 1 つ）`, mark === 'ok', mark)
             await shot(page, `s14-sc127-user-${tag}`)

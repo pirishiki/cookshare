@@ -5,6 +5,7 @@ import { useCookShare } from '../context'
 import { ApiError } from '../session'
 import { isLimitError, isUncertain } from '../saveError'
 import { checkRegister } from '../validate'
+import { lateError, lateDropped, LATE_DROPPED } from '../errorsOnEdit'
 import { finishLogin, showLoginSettle } from '../afterLogin'
 import TextField from '../components/TextField.vue'
 import PasswordField from '../components/PasswordField.vue'
@@ -37,6 +38,15 @@ onBeforeUnmount(() => {
 const redirectQuery = () => (typeof route.query.redirect === 'string' ? { redirect: route.query.redirect } : {})
 const loginTo = () => (typeof route.query.redirect === 'string' ? { path: '/login', query: redirectQuery() } : '/login')
 
+/**
+ * 利用者が欄を打ったら、その欄の赤い理由を消す（押し直すまで残さない。決まりの本体は docs/screen-design.md の 5 節の項目「理由は、直したら消す」）。
+ * メールを打ち直したら、「使われているメール」の案内（ログインはこちら）も一緒に消す（別のメールにはもう当てはまらない）
+ */
+function clearOnInput(key: Key) {
+  errors[key] = undefined
+  if (key === 'email') emailTaken.value = false
+}
+
 function resetMessages() {
   errors.email = errors.username = errors.displayName = errors.password = undefined
   banner.value = ''
@@ -54,6 +64,7 @@ async function submit() {
     return
   }
   sending.value = true
+  const sent = { ...form } // 送った時点の、欄の字そのまま（届いた理由を出すかを決めるのに比べる）
   try {
     await cs.session.register(checked.value)
   } catch (e) {
@@ -72,8 +83,10 @@ async function submit() {
     }
     // サーバーが断ったと確かな失敗（400・409 など）：続くログインは呼ばない。パスワード以外の入力は残す
     // 上限（429）は、入力のまちがいではなく待てば通るので、パスワードも残す（打ち直させない。画面設計書 6 節）
-    if (!isLimitError(e)) form.password = ''
-    if (alive) showError(e)
+    // 空にするのは、送ったパスワードのままのときだけ。送っている間に打ち直したパスワードは消さない（打った字を黙って消さない）
+    const passwordEdited = form.password !== sent.password
+    if (!isLimitError(e) && !passwordEdited) form.password = ''
+    if (alive) showError(e, sent, passwordEdited)
     // 送っている間に離れた：黙って終わらせない。上限（429）は理由（detail）をそのまま出す
     else cs.flash.show(isLimitError(e) ? e.detail : '登録できませんでした。もう一度お試しください', 'error')
     sending.value = false
@@ -160,14 +173,25 @@ async function afterAutoLogin(user: { id: number } | null) {
   cs.flash.show('登録できました。ログインしました', 'done')
 }
 
-function showError(e: unknown) {
+function showError(e: unknown, sent: { email: string; username: string; displayName: string }, passwordEdited: boolean) {
   if (e instanceof ApiError) {
     const rest: string[] = []
+    let dropped = false
     for (const [k, v] of Object.entries(e.fields)) {
-      if (k === 'email' || k === 'username' || k === 'displayName' || k === 'password') errors[k] = v
-      else rest.push(v) // 対応する欄がない理由は、捨てずに赤の帯へ
+      // 送っている間も欄を打ち直せる。届いた理由は送った値へのものなので、打ち直していた欄には出さない（lateError）。
+      // パスワードは、打ち直していなければ（画面が空にしただけなら）理由をそのまま出す
+      if (k === 'password') errors[k] = passwordEdited ? undefined : v
+      else if (k === 'email' || k === 'username' || k === 'displayName') errors[k] = lateError(v, sent[k], form[k]) || undefined
+      else {
+        rest.push(v) // 対応する欄がない理由は、捨てずに赤の帯へ
+        continue
+      }
+      if (lateDropped(v, errors[k])) dropped = true
     }
-    emailTaken.value = e.status === 409 && !!e.fields.email
+    // 理由を出さなかった欄があるときは、代わりの一言を帯へ（失敗したのに何も出ない、にしない）
+    if (dropped) rest.push(LATE_DROPPED)
+    // 「使われているメール」の案内（ログインはこちら）も、メールの理由を出したときだけ（打ち直したメールには当てはまらない）
+    emailTaken.value = e.status === 409 && !!errors.email
     banner.value = rest.length ? rest.join(' ') : Object.keys(e.fields).length ? '' : e.detail || '登録できませんでした'
   } else {
     // ここに来るのは確かな失敗だけ（結果が分からない失敗は tryLoginOnce へ回している）。念のため黙らずに出す
@@ -180,14 +204,14 @@ function showError(e: unknown) {
   <h1>登録</h1>
   <form class="form" novalidate @submit.prevent="submit">
     <p v-if="banner" class="banner banner-error" role="alert">{{ banner }}</p>
-    <TextField id="reg-email" v-model="form.email" label="メールアドレス" :error="errors.email" autocomplete="email" inputmode="email">
+    <TextField id="reg-email" v-model="form.email" label="メールアドレス" :error="errors.email" @update:model-value="clearOnInput('email')" autocomplete="email" inputmode="email">
       <template #after>
         <p v-if="emailTaken"><RouterLink :to="loginTo()">ログインはこちら</RouterLink></p>
       </template>
     </TextField>
-    <TextField id="reg-username" v-model="form.username" label="ユーザー名（半角英数字と _）" :error="errors.username" autocomplete="username" />
-    <TextField id="reg-display" v-model="form.displayName" label="表示名" :error="errors.displayName" autocomplete="off" />
-    <PasswordField id="reg-password" v-model="form.password" v-model:shown="shown" label="パスワード" :error="errors.password" autocomplete="new-password" />
+    <TextField id="reg-username" v-model="form.username" label="ユーザー名（半角英数字と _）" :error="errors.username" @update:model-value="clearOnInput('username')" autocomplete="username" />
+    <TextField id="reg-display" v-model="form.displayName" label="表示名" :error="errors.displayName" @update:model-value="clearOnInput('displayName')" autocomplete="off" />
+    <PasswordField id="reg-password" v-model="form.password" v-model:shown="shown" label="パスワード" :error="errors.password" @update:model-value="clearOnInput('password')" autocomplete="new-password" />
     <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは submit() の sending で止める -->
     <button type="submit" class="btn btn-primary btn-block" :aria-disabled="sending ? 'true' : undefined">{{ sending ? '送っています…' : '登録する' }}</button>
   </form>

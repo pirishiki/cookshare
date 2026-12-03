@@ -23,7 +23,7 @@ scripts/perf/results/
 # 1-5 で `terraform plan -out=tfplan`（拡張子なし）と apply・destroy の記録を手元に置いた。plan の保存には本物の値が入る
 tfplan
 infra/*/apply*.log
-infra/*/destroy.log
+infra/*/destroy*.log
 crash.log
 crash.*.log
 # 本物の値（メールアドレス・バケット名）を書く場所。例（*.tfvars.example）だけ Git に入れる

@@ -11,9 +11,9 @@ import type { CookShare } from './context'
 import { ApiError, SessionExpiredError } from './session'
 import { isLimitError } from './saveError'
 import { judgeExpiry } from './tipsLoadGuard'
-import { MINE_RECIPE_GONE, mineButtonName, mineLeftMessage, mineUnsure, type MineKind } from './mineText'
-import { FAVORITE_BUTTON, FAVORITE_RECIPE_GONE, favoriteLeftMessage, favoriteUnsure } from './socialText'
-import { FOLLOW_BUTTON, USER_GONE, followLeftMessage, followUnsure } from './followText'
+import { MINE_RECIPE_GONE, mineButtonName, mineLeftMessage, minePressedText, mineUnsure, type MineKind } from './mineText'
+import { FAVORITE_BUTTON, FAVORITE_BUTTON_ON, FAVORITE_RECIPE_GONE, favoriteLeftMessage, favoriteUnsure } from './socialText'
+import { FOLLOW_BUTTON, FOLLOW_PRESSED_MARK, USER_GONE, followLeftMessage, followUnsure } from './followText'
 import { createCountLedger } from './toggleCount'
 import { write } from './changeLedger'
 import type { RoadCtx } from './changeKeys'
@@ -24,11 +24,12 @@ import type { RoadCtx } from './changeKeys'
  */
 export type ToggleKind = MineKind | 'favorite' | 'follow'
 
-/** 種類ごとの文言（名前・404・結果が分からない・離れた先の一言）。作りたい・定番は mineText.ts、♡ は socialText.ts、フォローは followText.ts */
+/** 種類ごとの文言（名前・付いているときの見える文字・404・結果が分からない・離れた先の一言）。作りたい・定番は mineText.ts、♡ は socialText.ts、フォローは followText.ts */
 export function toggleTexts(kind: ToggleKind) {
   if (kind === 'follow') {
     return {
       name: FOLLOW_BUTTON,
+      pressed: FOLLOW_PRESSED_MARK,
       gone: USER_GONE,
       unsure: (putting: boolean) => followUnsure(putting),
       // フォローの title は相手の表示名
@@ -38,6 +39,7 @@ export function toggleTexts(kind: ToggleKind) {
   if (kind === 'favorite') {
     return {
       name: FAVORITE_BUTTON,
+      pressed: FAVORITE_BUTTON_ON,
       gone: FAVORITE_RECIPE_GONE,
       unsure: (putting: boolean) => favoriteUnsure(putting),
       left: (reason: 'unsure' | 'gone', title: string) => favoriteLeftMessage(reason, title),
@@ -45,6 +47,7 @@ export function toggleTexts(kind: ToggleKind) {
   }
   return {
     name: mineButtonName(kind),
+    pressed: minePressedText(kind),
     gone: MINE_RECIPE_GONE,
     unsure: (putting: boolean) => mineUnsure(kind, putting),
     left: (reason: 'unsure' | 'gone', title: string) => mineLeftMessage(reason, kind, title),

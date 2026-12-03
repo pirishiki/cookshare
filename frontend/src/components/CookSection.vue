@@ -8,6 +8,8 @@ import { useCookShare, useStash } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { isLimitError, isUncertain } from '../saveError'
 import { checkCookText, cleanText } from '../validate'
+// 出した赤い理由（メモ・コツ）は、打って直したら消す（押し直すまで残さない。errorsOnEdit.ts）
+import { recheckOnInput, lateError } from '../errorsOnEdit'
 import { COOK_REASONS, type CookReason } from '../cookStore'
 import { planCook, planRestore, planTip, type CookPlan, type FormNow, type TipNow, type TipPlan } from '../cookPlan'
 import { applyCookPlan } from '../cookExec'
@@ -151,6 +153,8 @@ const pressed = (c: CookReason) => reasons.value.includes(c)
 const formWriting = () => formOpen.value && (reasons.value.length > 0 || cleanText(memo.value) !== '')
 function toggleReason(c: CookReason) {
   reasons.value = pressed(c) ? reasons.value.filter((x) => x !== c) : COOK_REASONS.filter((x) => x === c || reasons.value.includes(x))
+  // 理由の下の赤い字は、サーバーが断ったときにだけ出る（画面には理由の確かめがない）。選び直したら消す（押し直すまで残さない。errorsOnEdit.ts と同じ決まり）
+  reasonsError.value = ''
 }
 
 // ---------------------------------------------------------------- 結果の帯（role="alert"）と成功の画面
@@ -547,7 +551,7 @@ async function send(result: 'good' | 'fail') {
       cs.flash.show(cookLeftMessage(uncertain ? 'unsure' : 'fail', title, isLimitError(e) ? e.detail : undefined), 'error')
       return
     }
-    band.value = describeCookFailure(e, result)
+    band.value = describeCookFailure(e, result, { note: sentNote, reasons: sentReasons })
   } finally {
     st.cook.setSending(userId, rid, false)
     if (inFlight?.key === key) inFlight = null
@@ -563,7 +567,7 @@ function isKeyConflict(e: unknown): boolean {
 }
 
 /** 記録の失敗の帯（role="alert"）と、欄の下の理由。言い分け：確か＝「できませんでした」、分からない＝「できたか分かりません」 */
-function describeCookFailure(e: unknown, result: 'good' | 'fail'): string[] {
+function describeCookFailure(e: unknown, result: 'good' | 'fail', sent: { note: string; reasons: CookReason[] }): string[] {
   const kept = result === 'fail' ? COOK_KEPT : ''
   if (isLimitError(e)) return [e.detail] // 上限：サーバーの理由をそのまま（「分かりません」を付けない）
   if (e instanceof ApiError && e.status === 404) return [`${COOK_GONE}。${kept}`]
@@ -571,8 +575,9 @@ function describeCookFailure(e: unknown, result: 'good' | 'fail'): string[] {
     const rest: string[] = []
     for (const [k, v] of Object.entries(e.fields ?? {})) {
       // 欄があるもの（😅 のメモ・理由）はその欄の下へ。欄がないもの（番号札・結果など）は捨てずに帯へ
-      if (result === 'fail' && k === 'note') memoError.value = String(v)
-      else if (result === 'fail' && k === 'reasons') reasonsError.value = String(v)
+      // 送っている間もメモ・理由を直せる。届いた理由は送った値へのものなので、直していたら、いまの値で確かめ直す（lateError。理由のボタンは画面に確かめがないので、選び直していたら出さない）
+      if (result === 'fail' && k === 'note') memoError.value = lateError(String(v), sent.note, memo.value, (t) => checkCookText(t, 'note'))
+      else if (result === 'fail' && k === 'reasons') reasonsError.value = lateError(String(v), [...sent.reasons].sort(), [...reasons.value].sort())
       else rest.push(String(v))
     }
     const lines = [`記録できませんでした。${kept}`, ...rest]
@@ -679,7 +684,7 @@ async function sendTip() {
       const rest: string[] = []
       if (e instanceof ApiError) {
         for (const [k, v] of Object.entries(e.fields ?? {})) {
-          if (k === 'body') tipError.value = String(v)
+          if (k === 'body') tipError.value = lateError(String(v), sent.body, tipText.value, (t) => checkCookText(t, 'tip')) // 送っている間に打ち直していたら、いまの文で確かめ直す
           else rest.push(String(v))
         }
       }
@@ -711,7 +716,7 @@ const reached = computed(() => `${props.recipe.author.displayName}さんに届�
     <div v-if="formOpen" data-testid="cook-fail-form" class="cook-box" role="group" aria-label="失敗の記録">
       <p :id="ids.reasons">気になったところ（いくつでも。選ばなくても記録できます）</p>
       <div class="cook-reasons" role="group" :aria-labelledby="ids.reasons">
-        <!-- 押した状態は aria-pressed と、✓ の字・太い枠でも分かるようにする（色だけに頼らない） -->
+        <!-- 押した状態は aria-pressed と、緑の塗り・✓ の字・太字でも分かるようにする（色だけに頼らない） -->
         <button
           v-for="c in COOK_REASONS"
           :key="c"
@@ -727,7 +732,7 @@ const reached = computed(() => `${props.recipe.author.displayName}さんに届�
       <p v-if="reasonsError" class="field-error">{{ reasonsError }}</p>
       <div class="field">
         <label :for="ids.memo">自分だけのメモ（任意）</label>
-        <textarea :id="ids.memo" v-model="memo" rows="3" :aria-invalid="memoError ? 'true' : undefined"></textarea>
+        <textarea :id="ids.memo" v-model="memo" rows="3" :aria-invalid="memoError ? 'true' : undefined" @input="memoError = recheckOnInput(memoError, ($event.target as HTMLTextAreaElement).value, (v) => checkCookText(v, 'note'))"></textarea>
         <p v-if="memoError" class="field-error">{{ memoError }}</p>
         <p class="muted">自分だけに見えます。ほかの人には見えません</p>
       </div>
@@ -743,7 +748,7 @@ const reached = computed(() => `${props.recipe.author.displayName}さんに届�
         <div class="cook-tip-row">
           <div class="field">
             <label :for="ids.tip">うまくいったコツ（任意）</label>
-            <input :id="ids.tip" v-model="tipText" type="text" :aria-invalid="tipError ? 'true' : undefined" />
+            <input :id="ids.tip" v-model="tipText" type="text" :aria-invalid="tipError ? 'true' : undefined" @input="tipError = recheckOnInput(tipError, ($event.target as HTMLInputElement).value, (v) => checkCookText(v, 'tip'))" />
             <p v-if="tipError" class="field-error">{{ tipError }}</p>
           </div>
           <button type="button" class="btn" :aria-disabled="tipSending ? 'true' : undefined" @click="sendTip">コツを送る</button>

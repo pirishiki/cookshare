@@ -9,7 +9,9 @@ import { describe, it, expect } from 'vitest'
 import { sectionOf, quotedTokens, scRows } from './testing/tipsDoc'
 import { subsectionOf, phraseTable, diffPhrases } from './testing/mineDoc'
 // 注意：実装がまだない間は、下の import が解決できず、このファイルは全部落ちる（落ちるテストを先に。mine-doc.test.ts は別なので緑のまま）
-import { MINE_WANT, MINE_STAPLE, MINE_RECIPE_GONE, mineButtonName, mineUnsure, mineLeftMessage } from './mineText'
+import { MINE_WANT, MINE_STAPLE, MINE_WANT_ON, MINE_STAPLE_ON, MINE_RECIPE_GONE, mineButtonName, mineUnsure, mineLeftMessage } from './mineText'
+import { FAVORITE_BUTTON_ON } from './socialText'
+import { FOLLOW_PRESSED_MARK } from './followText'
 
 const doc = readFileSync(`${__dirname}/../../docs/screen-design-stage3.md`, 'utf8')
 const sec22 = sectionOf(doc, '## 2.2 ')
@@ -70,6 +72,12 @@ describe('設計書の文言どおり（2.2 節の表「一言の文言」）', 
     expect(MINE_WANT).not.toBe(MINE_STAPLE)
   })
 
+  it('付いているときの見える文字：「✓ 作りたい」「✓ 定番」。設計書の 2.2 節の項目「押したときの見た目」にその文字がある（♡・フォロー・なるほども同じ項目に並ぶ）', () => {
+    const look = toggleSec.split('\n').find((l) => l.startsWith('- **押したときの見た目**')) ?? ''
+    expect(look, '項目「押したときの見た目」が 2.2 節「付ける・外す」にある').not.toBe('')
+    for (const s of [MINE_WANT_ON, MINE_STAPLE_ON, FAVORITE_BUTTON_ON, FOLLOW_PRESSED_MARK, '✓ なるほど']) expect(look, s).toContain(`「${s}」`)
+  })
+
   it('404 の一言は、2.1 節（なるほど）・3-1 の「このレシピか、前の記録は…」とは別の文として、設計書の表のとおり', () => {
     expect(MINE_RECIPE_GONE).toBe('このレシピは削除されました')
     expect(toggleSec).toContain(`「${MINE_RECIPE_GONE}」`)
@@ -90,17 +98,19 @@ describe('設計書の「…」の文は、全部ここに対応する（設計�
     離れた: '全マスの表の状況の名前',
     失敗の扱い: '設計書の箇条の題の指し示し',
     送っている間に離れた: '設計書の箇条の題の指し示し',
+    '✓ なるほど': '項目「押したときの見た目」の、なるほどの見える文字（✓ は CSS の ::before、名前は tipText の「なるほど」。1 つの定数ではない。本物の Chrome で e2e の SC93 が確かめる）',
   }
-  const OUTPUTS = [MINE_WANT, MINE_STAPLE, MINE_RECIPE_GONE]
+  // 付いているときの見える文字（2026-12-04）：作りたい・定番は mineText、♡ は socialText、フォローは followText の定数
+  const OUTPUTS = [MINE_WANT, MINE_STAPLE, MINE_RECIPE_GONE, MINE_WANT_ON, MINE_STAPLE_ON, FAVORITE_BUTTON_ON, FOLLOW_PRESSED_MARK]
   it('2.2 節の「付ける・外す」で「…」に入った文は、どれも mineText の文か、理由つきの「文言ではないもの」のどちらか（ちょうど 1 つ）', () => {
     const tokens = quotedTokens(toggleSec)
     const unknown = tokens.filter((t) => !OUTPUTS.includes(t) && !(t in NOT_A_MESSAGE))
     expect(unknown, '対応のない文（mineText に足すか、NOT_A_MESSAGE に理由つきで書く）').toEqual([])
     expect(tokens.filter((t) => OUTPUTS.includes(t) && t in NOT_A_MESSAGE), 'どちらにも入っているもの').toEqual([])
-    // 実数で縛る（設計書の「…」が増減したら、数え直してここを直す）。内訳：画面の文 3（ボタンの名前 2・404 の一言 1）＋文言ではないもの 11
-    expect(tokens.length).toBe(14)
-    expect(tokens.filter((t) => OUTPUTS.includes(t))).toHaveLength(3)
-    expect(Object.keys(NOT_A_MESSAGE)).toHaveLength(11)
+    // 実数で縛る（設計書の「…」が増減したら、数え直してここを直す）。内訳：画面の文 7（ボタンの名前 2・404 の一言 1・付いているときの見える文字 4）＋文言ではないもの 12
+    expect(tokens.length).toBe(19)
+    expect(tokens.filter((t) => OUTPUTS.includes(t))).toHaveLength(7)
+    expect(Object.keys(NOT_A_MESSAGE)).toHaveLength(12)
   })
 
   it('SC94〜SC97 の行が設計書の表にちょうど 4 つあり、「…」の文は文言か「文言ではないもの」のどちらか', () => {

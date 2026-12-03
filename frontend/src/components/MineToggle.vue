@@ -10,16 +10,18 @@ defineProps<{ kind: ToggleKind; toggle: MineToggle }>()
 
 <template>
   <span class="mine-toggle">
-    <!-- 押した状態は aria-pressed と、✓ の字・太い枠でも分かる（色だけに頼らない。style.css の .mine-btn。✓ は content の代替文字を空にしてあり、ボタンの名前には入らない）。名前は付いていても変えない。
+    <!-- 押した状態は aria-pressed と、緑の塗り（style.css の「押したボタンの見た目」）と、見える文字の印（✓ 作りたい・✓ 定番・♥ お気に入り）で分かる（色だけに頼らない。印は 1 つだけ）。
+         読み上げの名前は付いていても変えない（aria-label。見える文字だけを替える）。
          送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。押しても何もしない -->
     <button
       type="button"
       class="btn mine-btn"
+      :aria-label="toggleTexts(kind).name"
       :aria-pressed="toggle.pressed ? 'true' : 'false'"
       :aria-disabled="toggle.sending ? 'true' : undefined"
       @click="toggle.press()"
     >
-      {{ toggleTexts(kind).name }}
+      {{ toggle.pressed ? toggleTexts(kind).pressed : toggleTexts(kind).name }}
     </button>
     <!-- 数（♡ だけ。作りたい・定番は count が null）。画面で足し引きせず、204 のあとの読み直しの数（toggleCount.ts）。形が外れた値は出さない -->
     <span v-if="toggle.count !== null" class="mine-count" data-testid="favorite-count">{{ favoriteCountDetail(toggle.count) }}</span>

@@ -16,7 +16,7 @@
 #   8. コードのコメントと文書の「X.md の N 節「題」」の題が、参照先の N 節の中にある（scripts/check-doc-refs.mjs。node が要る）
 #   9. 手順書の段の表（scripts/check-runbook.mjs）
 #  10. 「おすすめで決めた分」の範囲「S1〜Sn」「P1〜Pn」が、設計書の箇条の最大と同じ（scripts/check-decision-ranges.mjs）
-#  11. 負荷テストの道具の純粋な部品が、悪い例の表で止まる（scripts/perf/lib/pure.test.mjs と node-parts.test.mjs。後者は node:sqlite を使うので、Node 26 が要る＝CI の docs job は setup-node で 26 を入れる。文書の検査ではないが、負荷テストは CI に載せないので、部品だけここで毎回確かめる）
+#  11. 負荷テストの道具の純粋な部品が、悪い例の表で止まる（scripts/perf/lib/pure.test.mjs・pure.remote.test.mjs・pure.remote2.test.mjs と node-parts.test.mjs。node-parts は node:sqlite を使うので、Node 26 が要る＝CI の docs job は setup-node で 26 を入れる。文書の検査ではないが、負荷テストは CI に載せないので、部品だけここで毎回確かめる）
 #   （上限の数・返事の文言が設計書とコードで同じかは、backend/limits_docs_test.go が確かめる）
 set -euo pipefail
 
@@ -238,7 +238,7 @@ fi
 # 11. 負荷テストの道具（scripts/perf/）の純粋な部品（向き先の確かめ・状態番号の分け方・突き合わせ・合否）が、悪い例の表で止まるか。
 #     負荷テストそのものは手元でだけ流す（performance-test.md の K8）ので、部品が壊れても CI では気づけない。ここで毎回確かめる（2026-12-02）
 if command -v node >/dev/null 2>&1; then
-  if ! out=$(node --test scripts/perf/lib/pure.test.mjs scripts/perf/lib/node-parts.test.mjs 2>&1); then
+  if ! out=$(node --test scripts/perf/lib/pure.test.mjs scripts/perf/lib/node-parts.test.mjs scripts/perf/lib/pure.remote.test.mjs scripts/perf/lib/pure.remote2.test.mjs 2>&1); then
     echo "NG: 負荷テストの道具の部品が、悪い例の表を通りません"
     echo "$out" | tail -30
     status=1

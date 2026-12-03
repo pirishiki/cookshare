@@ -23,6 +23,7 @@ import { emptyForm, fromPlain, plainForm, readDraftForm } from '../recipeForm'
 import type { RecipeDetail } from '../recipeForm'
 import { DELETED_NOTICE, DIFFERENT_BLOCKED, DIFFERENT_LEFT, DIFFERENT_NOTICE, describeFailure, isUncertain, leftSaveMessage, noErrors } from '../saveError'
 import type { FormBanner } from '../saveError'
+import { useErrorsOnEdit } from '../errorsOnEdit'
 import { planPostDraft, planPostEdit, planPostHide, planPostLogin, planPostLoginStayed, planPostParent, planPostPending, planPostReply, planPostSync, planNoteSent, planUndoSending, postFailureOf, whileSendingSince, type PostKeyUsed } from '../postPlan'
 import { useLeaveGuard } from '../leaveGuard'
 import { focusAfter, moveFocusToSubmit, takeFocusTicket } from '../focus'
@@ -118,6 +119,8 @@ const handedOver = ref(false)
 
 const form = reactive(emptyForm())
 const errors = ref(noErrors())
+// 出した赤い理由は、その欄を直したら消す（押し直すまで残さない。errorsOnEdit.ts）
+useErrorsOnEdit(form, errors)
 const banner = ref<FormBanner>(null)
 const sending = ref(false)
 

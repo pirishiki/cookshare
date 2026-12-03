@@ -58,7 +58,8 @@ resource "aws_cloudwatch_log_metric_filter" "server_failed" {
   }
 }
 
-# 死活の見張りが、CloudFront を通した /api/healthz が 5 回続けて返らない（・URL を読めない）ときに書く「edge failed」の行を数える
+# 死活の見張りが、CloudFront を通した /api/healthz が続けて返らない（・URL を読めない）ときに書く「edge failed」の行を数える
+# （回数は、その EC2 で 1 回でも返ったあとは 5 回・まだなら 30 回。数はここに写さず、下の本体を見る）
 # （4-1 全体の見直しのインフラの R2。決まりは docs/scenarios-terraform.md の「CloudFront を通した見張り」）
 resource "aws_cloudwatch_log_metric_filter" "edge_failed" {
   name           = "cookshare-edge-failed"
@@ -207,7 +208,7 @@ resource "aws_cloudwatch_metric_alarm" "server_failed" {
 
 resource "aws_cloudwatch_metric_alarm" "edge_failed" {
   alarm_name          = "cookshare-edge-failed"
-  alarm_description   = "CookShare: edge failed の行が出た（EC2 の中では動いているのに、CloudFront を通すと /api/healthz が 5 分返らない、か CloudFront の URL を SSM から読めない。回復の手順は docs/infrastructure.md の 5.4）"
+  alarm_description   = "CookShare: edge failed の行が出た（EC2 の中では動いているのに、CloudFront を通すと /api/healthz が 5 分〔その EC2 でまだ 1 回も返っていない間は 30 分〕返らない、か CloudFront の URL を SSM から読めない。回復の手順は docs/infrastructure.md の 5.4）"
   namespace           = local.metric_namespace
   metric_name         = "EdgeFailed"
   statistic           = "Sum"

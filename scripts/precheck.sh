@@ -13,7 +13,9 @@
 #      落とさずに、終わりの行を「全部 OK」にしないで「確かめていない」と出す（2026-11-27 にユーザーが決定。表の足し忘れが CI まで見つからない形を止める。
 #      同じ日に、変えたファイルで走らせるかを選ぶ形はやめた。選ぶ所に、テストが読む文書の漏れ・名前の変更や日本語の名前の漏れ・
 #      main に直接コミットすると飛ばす、の 3 つの穴があったため）
-# 走らせないもの（手元で動かせない・重い）：go test -race（CI のみ）・infra の検査（infra を変えたときは、infra-check を別に）
+#   6. 設計図の terraform test（infra/persist・infra/app。偽の provider で動く。terraform がない・init していないときは「確かめていない」と出す）
+#      e2e（--e2e のとき）は、その前に走る
+# 走らせないもの（手元で動かせない・重い）：go test -race（CI のみ）・infra のほかの検査（fmt・TFLint・Trivy・ShellCheck。infra を変えたときは、infra-check を別に）
 set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 1
@@ -109,9 +111,33 @@ else
   e2e_note="e2e は走らせていない（--e2e で走る）"
 fi
 
-echo
-if [ -n "$shell_unverified" ]; then
-  echo "precheck：ほかは OK。ただし確かめていないものがある：${shell_unverified}（${e2e_note}。go test -race・infra は CI で）"
+# 設計図の、偽の provider のテスト（terraform test。AWS には何もしない・台帳にも触らない）。
+# 2026-12-04：起動の台本（user_data）が 16 KB の上限を超えたのに、手元では気づけず CI で落ちた（4-3 の PR）。
+# terraform が PATH にあり、init 済み（.terraform がある）のフォルダだけ走らせる。走らせられないときは、落とさずに、終わりの行で「確かめていない」と出す
+tf_unverified=""
+tf_note=""
+tf_bin=""
+if command -v terraform >/dev/null 2>&1; then
+  tf_bin=terraform
 else
-  echo "precheck 全部 OK（手元で確かめられる分。${e2e_note}。${shell_note}。go test -race・infra は CI で）"
+  # winget で入れた terraform は PATH に入らないことがある（~/.claude の infra-check の 0.5 節と同じ場所）
+  for cand in "${LOCALAPPDATA:-}"/Microsoft/WinGet/Packages/Hashicorp.Terraform_*/terraform.exe; do
+    if [ -x "$cand" ]; then tf_bin=$cand; fi
+  done
+fi
+for d in infra/persist infra/app; do
+  if [ ! -d "$d" ]; then continue; fi
+  if [ -z "$tf_bin" ] || [ ! -d "$d/.terraform" ]; then
+    tf_unverified="${tf_unverified}${d} の terraform test を走らせていない（terraform がない・init していない）。"
+    continue
+  fi
+  run "terraform test（${d}）" bash -c "cd '$d' && '$tf_bin' test -no-color >/dev/null"
+  tf_note="terraform test も実行"
+done
+
+echo
+if [ -n "$shell_unverified" ] || [ -n "$tf_unverified" ]; then
+  echo "precheck：ほかは OK。ただし確かめていないものがある：${shell_unverified}${tf_unverified}（${e2e_note}。go test -race・infra のほかの検査は CI で）"
+else
+  echo "precheck 全部 OK（手元で確かめられる分。${e2e_note}。${shell_note}。${tf_note}。go test -race・infra のほかの検査〔fmt・TFLint・Trivy・ShellCheck〕は CI で）"
 fi

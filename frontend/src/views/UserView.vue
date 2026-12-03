@@ -306,9 +306,10 @@ const followingN = computed(() => (user.value && isCount(user.value.following) ?
           :aria-disabled="toggle.sending || showChecking ? 'true' : undefined"
           @click="pressFollow"
         >
-          {{ FOLLOW_BUTTON }}
+          <!-- 付いているときは、見える文字を印だけにする（「フォロー ✓ フォロー中」と 2 回出さない。読み上げの名前は aria-label の「フォロー」のまま） -->
+          <template v-if="showChecking || !toggle.pressed">{{ FOLLOW_BUTTON }}</template>
           <span v-if="showChecking" aria-hidden="true"> {{ FOLLOW_CHECKING }}</span>
-          <span v-else-if="toggle.pressed" aria-hidden="true"> {{ FOLLOW_PRESSED_MARK }}</span>
+          <span v-else-if="toggle.pressed" aria-hidden="true">{{ FOLLOW_PRESSED_MARK }}</span>
         </button>
         <span v-if="toggle.countNote" class="mine-count-note">{{ FAVORITE_COUNT_FAIL }}</span>
         <span v-if="toggle.band" class="banner banner-error mine-band" role="alert">{{ toggle.band }}</span>

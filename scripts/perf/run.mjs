@@ -4,6 +4,7 @@
 //   node scripts/perf/run.mjs writes     書きだけ集中
 //   node scripts/perf/run.mjs smoke      道具の確かめ（3 人・30 秒。数字は 9 節に写さない）
 //   node scripts/perf/run.mjs smoke mixed   smoke を 1 本だけ（mixed か writes）
+//   node scripts/perf/run.mjs remote     本物の EC2 に短く流す（11 節。ほかの語と一緒には使えない。AWS_PROFILE が要る）
 // やること：準備 1〜7（5 節）→ k6 → 突き合わせ → 結果の書き出し → 後片づけ。どんな終わり方でも、起動したサーバーを止める（KP-06）。
 // e2e/run.mjs と同じ作り：go build → spawn → 終わりに kill。ふだんの backend/cookshare.db には触らない（KP-01）。
 import { spawn, spawnSync } from 'node:child_process'
@@ -17,13 +18,15 @@ import {
   TARGET, checkTarget, PERF_PASSWORD, USER_COUNT, userName, userEmail, formatTS,
   checkCount, checkAtLeastOne, checkWindowShifted, reconcileAll, readSummary, judge, finalize,
   M, confirmChildAlive, FULL_USERS, SMOKE_USERS, k6TimeoutMs, BUILD_TIMEOUT_MS, compareSnapshots,
+  stagesTotalSeconds, parseArgs, REMOTE, checkRemotePlan, parseEdgeUrl, parseInstanceId, checkRecipeData, checkRemotePeople,
+  signupVerdict, remoteUserName, ROW_COUNT_COMMAND, classifyInvocationStatus, parseRowCounts, remoteVerdict, checkNoLeaks, withoutSetupData, hasTokenShape, TOKEN_SHAPE_REASON,
 } from './lib/pure.mjs'
 import { inTransaction, snapshotFile, probePort } from './lib/node-parts.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..', '..')
 const PORT = 18090 // 測る専用のポート（TARGET と同じ。ふだんの開発 8080・e2e 8080 とは別）
-const BASE = TARGET
+let BASE = TARGET // remote のときだけ、SSM から読んで形を確かめた URL に変える（runRemoteFlow）
 const HOUR = 3600 * 1000
 
 // ---------------------------------------------------------------------------
@@ -113,19 +116,26 @@ const stamp = () => new Date().toISOString().replace(/[:.]/g, '-')
 // ---------------------------------------------------------------------------
 // 使い方・要るものの確かめ（7 節）
 // ---------------------------------------------------------------------------
-const arg = process.argv[2]
-const arg2 = process.argv[3] // smoke のあとに mixed か writes を付けると、その 1 本だけ
-const argOk = [undefined, 'mixed', 'writes', 'smoke'].includes(arg)
-  && (process.argv.length <= 3 || (process.argv.length === 4 && arg === 'smoke' && ['mixed', 'writes'].includes(arg2)))
-if (!argOk) {
-  console.error('使い方：node scripts/perf/run.mjs [mixed|writes|smoke [mixed|writes]]（付けなければ mixed と writes の 2 本）。何も動かしていません。')
+// 引数の読み取りは pure.mjs の parseArgs（KP-47：remote は単独だけ。ほかの語と一緒なら、何も動かさず終了コード 2）
+const parsedArgs = parseArgs(process.argv.slice(2))
+if (!parsedArgs.ok) {
+  console.error(`${parsedArgs.reason}。何も動かしていません。`)
   process.exit(2)
 }
-const SMOKE = arg === 'smoke'
-const SCRIPTS = arg === 'smoke' && arg2 ? [arg2] : arg === 'mixed' ? ['mixed'] : arg === 'writes' ? ['writes'] : ['mixed', 'writes']
+const SMOKE = parsedArgs.smoke
+const SCRIPTS = parsedArgs.scripts
+const REMOTE_MODE = parsedArgs.remote
 
-// 向き先は、準備の送信にも同じ守りをかける（KP-03）
-{
+if (REMOTE_MODE) {
+  // 人数の決まり（KP-46）と AWS_PROFILE（プロファイルの名前は文書・コードに書かず、環境変数から）。足りなければ、何も動かさず止まる
+  const plan = checkRemotePlan(REMOTE)
+  if (!plan.ok) { console.error(`remote の人数の決まりがまちがっています：${plan.reason}。何も動かしていません。`); process.exit(2) }
+  if (typeof process.env.AWS_PROFILE !== 'string' || process.env.AWS_PROFILE.trim() === '') {
+    console.error('remote には AWS_PROFILE（AWS のプロファイル名の環境変数）が要ります。何も動かしていません。')
+    process.exit(2)
+  }
+} else {
+  // 向き先は、準備の送信にも同じ守りをかける（KP-03）。remote は、SSM から URL を読んだあとに同じ守りをかける
   const t = checkTarget(BASE)
   if (!t.ok) { console.error(t.reason); process.exit(2) }
 }
@@ -136,8 +146,9 @@ const goBin = 'C:\\Program Files\\Go\\bin'
 if (process.platform === 'win32' && fs.existsSync(goBin)) env.PATH = goBin + path.delimiter + (env.PATH ?? '')
 
 const missing = []
-const goOut = spawnSync('go', ['version'], { env, encoding: 'utf8', timeout: 30000 })
-if (goOut.status !== 0) missing.push('Go（go version が動きません。PATH を確かめてください）')
+// remote は、サーバーをビルド・起動しない（相手は動いている本番のサーバー。R7）ので、Go も node:sqlite も要らない
+const goOut = REMOTE_MODE ? null : spawnSync('go', ['version'], { env, encoding: 'utf8', timeout: 30000 })
+if (goOut && goOut.status !== 0) missing.push('Go（go version が動きません。PATH を確かめてください）')
 let K6 = ''
 for (const c of [process.env.K6_PATH, 'k6', 'C:\\Program Files\\k6\\k6.exe'].filter(Boolean)) {
   const r = spawnSync(c, ['version'], { encoding: 'utf8', timeout: 30000 })
@@ -145,18 +156,20 @@ for (const c of [process.env.K6_PATH, 'k6', 'C:\\Program Files\\k6\\k6.exe'].fil
 }
 if (!K6) missing.push('k6（PATH にも C:\\Program Files\\k6 にもありません。K6_PATH で場所を渡せます）')
 let DatabaseSync
-try { ({ DatabaseSync } = await import('node:sqlite')) } catch {
-  missing.push(`Node の node:sqlite（${process.version} では使えません。新しい Node にしてください）`)
+if (!REMOTE_MODE) {
+  try { ({ DatabaseSync } = await import('node:sqlite')) } catch {
+    missing.push(`Node の node:sqlite（${process.version} では使えません。新しい Node にしてください）`)
+  }
 }
 if (missing.length > 0) {
   console.error('要るものが足りません。何も動かしていません：\n  - ' + missing.join('\n  - '))
   process.exit(2)
 }
 const k6Version = spawnSync(K6, ['version'], { encoding: 'utf8' }).stdout.trim().split('\n')[0]
-const goVersion = goOut.stdout.trim()
+const goVersion = goOut ? goOut.stdout.trim() : ''
 
-// KP-04：18090 番が使われていたら、何も起動せずに止まる（ポートを変えて逃げない）
-{
+// KP-04：18090 番が使われていたら、何も起動せずに止まる（ポートを変えて逃げない）。remote は 18090 番を使わない
+if (!REMOTE_MODE) {
   const p = await portCheck(PORT)
   if (!p.free) {
     console.error(`${PORT} 番はすでに使われています（${p.reason}）。使っているものを止めてから、もう一度実行してください。何も起動していません。`)
@@ -213,7 +226,8 @@ async function startServer(ctx) {
       early = `サーバーが起動の途中で終了しました（終了コード ${String(child.exitCode)}・シグナル ${String(child.signalCode)}）。${lastLog(ctx.logPath, 5)}`
       return true
     }
-    return (await fetch(`${BASE}/api/healthz`, { signal: AbortSignal.timeout(5000) })).ok
+    // 転送について行かない（転送された先の 200 を「動いている」と数えない。3xx は ok でないので、待ち続けて時間切れで止まる）
+    return (await fetch(`${BASE}/api/healthz`, { signal: AbortSignal.timeout(5000), redirect: 'manual' })).ok
   }, 90000, 'サーバー')
   if (early !== null) throw new Error(early)
   // healthz が 200 でも、答えたのは自分の子とは限らない（別のプロセスが 18090 を握っていると、自分の子は bind に失敗して終わる）。
@@ -252,7 +266,9 @@ async function api(method, p, { token, body, key } = {}) {
   const headers = { 'Content-Type': 'application/json' }
   if (token) headers.Authorization = `Bearer ${token}`
   if (key) headers['Idempotency-Key'] = key
-  const res = await fetch(BASE + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60000) })
+  // リダイレクトは追わない（fetch の redirect を manual に）：向き先の守りは最初の URL だけを見るので、追うと、確かめていない先に札や本文を送る。
+  // API はリダイレクトを返さないので、3xx は「見込んでいない返事」として must が止める
+  const res = await fetch(BASE + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60000), redirect: 'manual' })
   const text = await res.text()
   let json = null
   try { json = JSON.parse(text) } catch { /* JSON でない返事 */ }
@@ -344,13 +360,20 @@ const countsOf = (dbPath) => withDb(dbPath, (db) => Object.fromEntries(TABLES.ma
 // ---------------------------------------------------------------------------
 // 準備 4：API で、レシピ・作ってみた・コメント・お気に入りを作る
 // ---------------------------------------------------------------------------
-async function prepareContent() {
+// 準備の大きさ。手元（5 節の 4）は作者 100 人×20 件・別の 100 人が作ってみた 20・コメント 10・お気に入り 20。
+// remote（11 節の R4）は、作者 5 人×6 件・別の 5 人が作ってみた 4・コメント 2・お気に入り 4。
+// 人は「番号」で指す（手元は perf の番号。remote は 1〜10 の並び）。tokenOf：番号 → 札。keyPrefix：番号札（Idempotency-Key）の頭
+const LOCAL_PREP = {
+  authors: range(1, 100), perAuthor: 20, others: range(101, 200), cooks: 20, comments: 10, favorites: 20,
+  concurrency: 8, keyPrefix: 'prep', tokenOf: (u) => login(u),
+}
+async function prepareContent(spec = LOCAL_PREP) {
   const authorIds = new Map() // 作者の番号 → 作ったレシピの番号の並び
-  // 作者 100 人（perf0001〜perf0100）が 20 件ずつ（2,000 件）。4 件に 1 件は、前のレシピのアレンジ
-  await pool(range(1, 100), 8, async (u) => {
-    const token = await login(u)
+  // 手元：作者 100 人（perf0001〜perf0100）が 20 件ずつ（2,000 件）。4 件に 1 件は、前のレシピのアレンジ
+  await pool(spec.authors, spec.concurrency, async (u) => {
+    const token = await spec.tokenOf(u)
     const ids = []
-    for (let j = 1; j <= 20; j++) {
+    for (let j = 1; j <= spec.perAuthor; j++) {
       const body = {
         title: `準備のレシピ ${u}-${j}`,
         description: '負荷テストの準備で作ったレシピです',
@@ -360,7 +383,7 @@ async function prepareContent() {
         servings: 2,
       }
       if (j % 4 === 0) { body.parentRecipeId = ids[j - 2]; body.parentVersion = 1 } // 直前のレシピのアレンジ（親は編集しないので版は 1）
-      const r = await must(201, 'POST', '/api/recipes', { token, body, key: `prep-recipe-${u}-${j}` })
+      const r = await must(201, 'POST', '/api/recipes', { token, body, key: `${spec.keyPrefix}-recipe-${u}-${j}` })
       ids.push(r.json.recipe.id)
     }
     authorIds.set(u, ids)
@@ -368,30 +391,52 @@ async function prepareContent() {
   const recipeIds = [...authorIds.values()].flat().sort((a, b) => a - b)
   // アレンジ版（j が 4 の倍数のレシピ）の番号。差分（/diff）は、親のあるレシピにしかない（親のないレシピは 404）ので、台本が選べるよう渡す
   const arrangedIds = [...authorIds.values()].flatMap((ids) => ids.filter((_, idx) => (idx + 1) % 4 === 0)).sort((a, b) => a - b)
-  if (arrangedIds.length !== 500) throw new Error(`準備で作ったアレンジが ${arrangedIds.length} 件です（500 件でなければ止まります）`)
+  // 件数はちょうどでなければ止まる（手元は 500 と 2,000。remote は 5 と 30）。アレンジ版は 4 件に 1 件（j が 4 の倍数）
+  const wantArranged = spec.authors.length * Math.floor(spec.perAuthor / 4)
+  if (arrangedIds.length !== wantArranged) throw new Error(`準備で作ったアレンジが ${arrangedIds.length} 件です（${wantArranged} 件でなければ止まります）`)
   const N = recipeIds.length
-  if (N !== 2000) throw new Error(`準備で作ったレシピが ${N} 件です（2,000 件でなければ止まります）`)
+  const wantRecipes = spec.authors.length * spec.perAuthor
+  if (N !== wantRecipes) throw new Error(`準備で作ったレシピが ${N} 件です（${wantRecipes} 件でなければ止まります）`)
 
-  // 別の 100 人（perf0101〜perf0200）が、作ってみた 20・コメント 10・お気に入り 20（1 人あたり）
-  await pool(range(101, 200), 8, async (u) => {
-    const token = await login(u)
-    for (let k = 0; k < 20; k++) {
+  // 別の人たち（手元は perf0101〜perf0200）が、作ってみた・コメント・お気に入り（1 人あたり）
+  await pool(spec.others, spec.concurrency, async (u) => {
+    const token = await spec.tokenOf(u)
+    for (let k = 0; k < spec.cooks; k++) {
       const id = recipeIds[(u * 37 + k * 101) % N]
       // 成功と失敗を混ぜ、成功の半分にコツ（成功にメモ・失敗にコツは付けられない）
       const body = k % 2 === 0
         ? (k % 4 === 0 ? { result: 'good', tip: '弱火でじっくり' } : { result: 'good' })
         : { result: 'fail', reasons: ['taste'], note: 'しょっぱかった' }
-      await must(201, 'POST', `/api/recipes/${id}/cooks`, { token, body, key: `prep-cook-${u}-${k}` })
+      await must(201, 'POST', `/api/recipes/${id}/cooks`, { token, body, key: `${spec.keyPrefix}-cook-${u}-${k}` })
     }
-    for (let k = 0; k < 10; k++) {
+    for (let k = 0; k < spec.comments; k++) {
       const id = recipeIds[(u * 53 + k * 211) % N]
-      await must(201, 'POST', `/api/recipes/${id}/comments`, { token, body: { body: '準備のコメントです' }, key: `prep-comment-${u}-${k}` })
+      await must(201, 'POST', `/api/recipes/${id}/comments`, { token, body: { body: '準備のコメントです' }, key: `${spec.keyPrefix}-comment-${u}-${k}` })
     }
-    for (let k = 0; k < 20; k++) {
+    for (let k = 0; k < spec.favorites; k++) {
       await must(204, 'PUT', `/api/recipes/${recipeIds[(u * 37 + k * 101) % N]}/favorite`, { token })
     }
   })
   return { recipeIds, arrangedIds }
+}
+
+// ---------------------------------------------------------------------------
+// k6 を 1 本流す（手元・remote で共通）。時間切れ（timeoutMs）を超えたら止めて、印を返す。殺された・落ちたときの終了コードは null
+// ---------------------------------------------------------------------------
+async function runK6(name, k6env, timeoutMs) {
+  let k6TimedOut = false
+  const k6Exit = await new Promise((resolve) => {
+    const k6 = spawn(K6, ['run', '-q', path.join(here, `${name}.js`)], {
+      cwd: here,
+      env: { ...env, ...k6env, K6_NO_USAGE_REPORT: 'true' },
+      stdio: 'inherit',
+    })
+    live.add(k6)
+    const timer = setTimeout(() => { k6TimedOut = true; try { k6.kill() } catch { /* すでに終わっている */ } }, timeoutMs)
+    k6.once('exit', (code) => { clearTimeout(timer); live.delete(k6); resolve(code) })
+    k6.once('error', () => { clearTimeout(timer); live.delete(k6); resolve(null) })
+  })
+  return { k6Exit, k6TimedOut }
 }
 
 // ---------------------------------------------------------------------------
@@ -444,25 +489,12 @@ async function runScript(name) {
     step(`準備 6：k6 を流します${SMOKE ? '（smoke：3 人・30 秒）' : '（7 分 20 秒）'}`)
     // k6 全体の時間切れ（段階の合計＋ setup の見込み＋ 3 分）。超えたら k6 を止めて、失敗にする
     const timeoutMs = k6TimeoutMs({ smoke: SMOKE, users: SMOKE ? SMOKE_USERS : FULL_USERS[name] })
-    let k6TimedOut = false
-    const k6Exit = await new Promise((resolve) => {
-      const k6 = spawn(K6, ['run', '-q', path.join(here, `${name}.js`)], {
-        cwd: here,
-        env: {
-          ...env,
-          PERF_BASE: BASE,
-          PERF_DATA: dataPath.replaceAll('\\', '/'),
-          PERF_SUMMARY: summaryPath.replaceAll('\\', '/'),
-          PERF_SMOKE: SMOKE ? '1' : '0',
-          K6_NO_USAGE_REPORT: 'true',
-        },
-        stdio: 'inherit',
-      })
-      live.add(k6)
-      const timer = setTimeout(() => { k6TimedOut = true; try { k6.kill() } catch { /* すでに終わっている */ } }, timeoutMs)
-      k6.once('exit', (code) => { clearTimeout(timer); live.delete(k6); resolve(code) }) // 殺された・落ちたときは code が null
-      k6.once('error', () => { clearTimeout(timer); live.delete(k6); resolve(null) })
-    })
+    const { k6Exit, k6TimedOut } = await runK6(name, {
+      PERF_BASE: BASE,
+      PERF_DATA: dataPath.replaceAll('\\', '/'),
+      PERF_SUMMARY: summaryPath.replaceAll('\\', '/'),
+      PERF_SMOKE: SMOKE ? '1' : '0',
+    }, timeoutMs)
     const k6Note = k6TimedOut ? `k6 が ${Math.round(timeoutMs / 1000)} 秒の時間切れで、止めました（段階の合計＋ setup の見込み＋ 3 分）` : ''
     // 準備 7：止めて、突き合わせ
     await stopServer(server); server = null
@@ -520,8 +552,12 @@ function judgeRun({ name, k6Exit, k6Note, summaryPath, before, after, shifted, s
   const outDir = path.join(here, 'results')
   fs.mkdirSync(outDir, { recursive: true })
   const base = path.join(outDir, `${SMOKE ? 'smoke-' : ''}${stamp()}-${name}`)
-  fs.writeFileSync(`${base}.json`, JSON.stringify({ meta, verdict, judged, reconciled, errorLines, k6Summary: data }, null, 2))
-  fs.writeFileSync(`${base}.md`, renderMarkdown({ meta, verdict, judged, reconciled, errorLines, value: read.ok ? read.value : null }))
+  const json = JSON.stringify({ meta, verdict, judged, reconciled, errorLines, k6Summary: data === null ? null : withoutSetupData(data) }, null, 2)
+  const md = renderMarkdown({ meta, verdict, judged, reconciled, errorLines, value: read.ok ? read.value : null })
+  // 書く前に、札（ログインの印）の形が混ざっていないかを確かめる。混ざっていたら、書かずに止まる（手元の結果でも、札をファイルに残さない）
+  if (hasTokenShape(json + '\n' + md)) throw new Error(`[${name}] 結果のファイルを書きませんでした：${TOKEN_SHAPE_REASON}`)
+  fs.writeFileSync(`${base}.json`, json)
+  fs.writeFileSync(`${base}.md`, md)
   console.log(`[${name}] 結果を書きました：${base}.json・${base}.md`)
   return { name, verdict, judged, reconciled, errorLines, value: read.ok ? read.value : null, base }
 }
@@ -557,6 +593,252 @@ function renderMarkdown({ meta, verdict, judged, reconciled, errorLines, value }
 }
 
 // ---------------------------------------------------------------------------
+// remote：本物の EC2 に短く流す（11 節。R1〜R7）
+// ---------------------------------------------------------------------------
+// 止まる理由つきの例外。exitCode：2＝何も送る前に止まった（読めない・形がちがう・AWS が使えない）／1＝送ったあとの失敗
+class Stop extends Error {
+  constructor(message, exitCode) { super(message); this.exitCode = exitCode }
+}
+
+// aws を呼ぶ。シェルを通さず、引数は配列で渡す（Windows の引用符で壊れない）。時間切れつき。
+// 理由には、stderr の最初の 1 行（12 桁の数字＝アカウント番号らしいものは伏せる）だけを使う
+function awsRun(args, timeoutMs) {
+  const r = spawnSync('aws', args, { encoding: 'utf8', timeout: timeoutMs, env: process.env, windowsHide: true })
+  if (r.error) {
+    if (r.error.code === 'ETIMEDOUT') throw new Error(`aws が ${timeoutMs / 1000} 秒たっても終わりません`)
+    throw new Error(`aws を実行できませんでした（${r.error.code ?? 'error'}。AWS CLI が入っていて、PATH にあるか確かめてください）`)
+  }
+  if (r.status !== 0) {
+    const first = String(r.stderr ?? '').trim().split('\n')[0].replace(/\d{12}/g, '************').slice(0, 200)
+    throw new Error(`aws がエラーで終わりました（終了コード ${String(r.status)}）：${first}`)
+  }
+  return String(r.stdout ?? '')
+}
+const ssmGet = (name) => awsRun(['ssm', 'get-parameter', '--name', name, '--query', 'Parameter.Value', '--output', 'text'], 30000)
+
+// EC2 の中で、recipes・cooks・comments の行を数える（R5）。SSM の Run Command を送り、状態の値（Pending・InProgress・Delayed は待つ）で
+// 終わるのを待つ。全体の時間切れは 90 秒。数えられなかったとき（命令の失敗・時間切れ・読めない出力）は ok:false を返す（合格にしない）
+async function countRows(instanceId, work) {
+  try {
+    const paramsPath = path.join(work, 'ssm-params.json')
+    // --parameters は JSON のファイル（file://）で渡す：Windows で、命令の中の引用符が壊れない
+    fs.writeFileSync(paramsPath, JSON.stringify({ commands: [ROW_COUNT_COMMAND] }))
+    const sent = awsRun(['ssm', 'send-command', '--instance-ids', instanceId, '--document-name', 'AWS-RunShellScript',
+      '--parameters', `file://${paramsPath.replaceAll('\\', '/')}`, '--timeout-seconds', '30',
+      '--query', 'Command.CommandId', '--output', 'text'], 30000).trim()
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sent)) return { ok: false, reason: '命令の番号が読めません' }
+    const end = Date.now() + 90000
+    let lastErr = ''
+    while (Date.now() < end) {
+      stopIfShuttingDown()
+      let out = null
+      try {
+        out = awsRun(['ssm', 'get-command-invocation', '--command-id', sent, '--instance-id', instanceId,
+          '--query', '[Status,StandardOutputContent]', '--output', 'json'], 30000)
+      } catch (e) { lastErr = e.message } // 送った直後は、まだ見つからないことがある（InvocationDoesNotExist）。90 秒の中でやり直す
+      if (out !== null) {
+        let pair = null
+        try { pair = JSON.parse(out) } catch { /* 読めない */ }
+        if (!Array.isArray(pair) || pair.length !== 2) return { ok: false, reason: '命令の状態が読めません' }
+        const kind = classifyInvocationStatus(pair[0])
+        if (kind === 'success') return parseRowCounts(pair[1])
+        if (kind === 'failed') return { ok: false, reason: `命令が ${String(pair[0]).slice(0, 30)} で終わりました（成功ではありません）` }
+      }
+      await sleepMs(2000)
+    }
+    return { ok: false, reason: `命令が 90 秒たっても終わりません${lastErr ? `（最後のエラー：${lastErr}）` : ''}` }
+  } catch (e) {
+    if (shuttingDown) throw e // 止める合図のときは、数えられなかったことにせず、そのまま止める
+    return { ok: false, reason: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+async function loginWith(email, password, username) {
+  const r = await must(200, 'POST', '/api/auth/login', { body: { email, password } })
+  if (r.json.user.username !== username) throw new Error(`ログインした人の名前がちがいます：${username}`)
+  return r.json.accessToken
+}
+
+// 準備の大きさ（R4）：作者 5 人が 6 件ずつ（30 件）、別の 5 人が作ってみた 4・コメント 2・お気に入り 4。人は 1〜10 番（登録した順）
+const REMOTE_PREP = { authors: range(1, 5), perAuthor: 6, others: range(6, 10), cooks: 4, comments: 2, favorites: 4, concurrency: 3 }
+
+function renderRemoteMarkdown({ meta, pass, failures, watches, notMeasured, notMeasuredReason, value, judged, created201, before, after }) {
+  const L = []
+  L.push('# 負荷テストの結果：remote（本物の EC2 に短く流した）', '')
+  L.push(`- 結果：**${pass ? '合格' : '失敗'}**${notMeasured ? '（ただし「測れていない」）' : ''}`)
+  L.push(`- 日付：${meta.startedAt} 〜 ${meta.finishedAt}`)
+  L.push('- 向き先：自分のデプロイの CloudFront')
+  L.push(`- 版：k6 ${meta.k6}／Node ${meta.node}`)
+  L.push(`- 人数：登録 ${meta.users} 人（仮想の利用者は最大 ${meta.maxVus} 人。残りの 1 人は healthz 専用）。作った人の名前の頭：${meta.namePrefix}`)
+  L.push(`- 段階：${meta.stages.map((s) => `${s.duration} で ${s.target} 人`).join('・')}（合計 ${meta.totalSeconds} 秒）`)
+  L.push(`- 台本：①ふだんの使い方（mixed）だけ。考える時間は 1〜3 秒`)
+  L.push('- **k6 は手元の PC からインターネット越しに送った**ので、速さには通信の時間が入る。数字は目安', '')
+  if (failures.length > 0) L.push('## 失敗', ...failures.map((f) => `- ${f}`), '')
+  if (watches.length > 0) L.push('## 見張り（外れたもの。止めない）', ...watches.map((f) => `- ${f}`), '')
+  if (notMeasured) L.push('## 測れていない', `- ${notMeasuredReason}`, '')
+  if (value) {
+    L.push('## 数', '', '| 項目 | 値 |', '| --- | --- |')
+    L.push(`| 5xx | ${value.fail5xx} |`, `| 通信の失敗 | ${value.network} |`, `| 見込んでいない返事 | ${value.unexpected} |`, `| 台本の反復の例外 | ${value.iterErrors} |`)
+    L.push(`| 書く操作（送った回数） | ${value.writes} |`, `| 読む操作の回数 | ${value.readCount} |`, `| healthz 200 / 悪い返事 | ${value.healthOk} / ${value.healthBad} |`)
+    L.push(`| healthz 95% / 最大 | ${value.healthP95.toFixed(1)} ms / ${value.healthMax.toFixed(1)} ms |`)
+    L.push(`| 読む操作の 95% | ${value.readP95.toFixed(1)} ms |`, `| 書く操作の 95% | ${value.writeP95.toFixed(1)} ms |`, '')
+    L.push('## 429（決まりどおりの上限。失敗に入れない）', '', '| 道 | 件数 |', '| --- | --- |')
+    for (const [k, v] of Object.entries(judged.c429)) L.push(`| ${k} | ${v} |`)
+    L.push(`| 合計 | ${judged.c429Total}（書く操作の ${value.writes === 0 ? '-' : ((judged.c429Total / value.writes) * 100).toFixed(2) + '%'}） |`, '')
+  }
+  L.push('## 突き合わせ（201 の数と、EC2 の中の行の増えた数。ちょうど同じでなければ失敗）', '', '| 項目 | 流す前 | 流したあと | 201 の数 |', '| --- | --- | --- | --- |')
+  for (const k of ['recipes', 'cooks', 'comments']) {
+    L.push(`| ${k} | ${before.ok ? before.counts[k] : '数えられなかった'} | ${after.ok ? after.counts[k] : '数えられなかった'} | ${String(created201[k])} |`)
+  }
+  L.push('')
+  return L.join('\n')
+}
+
+async function runRemoteFlow() {
+  const tag = '[remote]'
+  const step = (m) => { stopIfShuttingDown(); console.log(`${tag} ${m}`) }
+  const startedAt = new Date()
+  // パスワードの入るファイルは、この一時フォルダだけに置く（どんな終わり方でも、本体の finally と止める合図の後片づけが消す）
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cookshare-perf-remote-'))
+  works.add(work)
+  const secrets = [] // 結果・画面に出してはいけない文字（URL・EC2 の番号・パスワード）
+
+  // R1：向き先は SSM の /cookshare/edge-url から読み、形（https://<英小文字と数字>.cloudfront.net）を確かめる（KP-41）
+  step('SSM から、向き先（自分のデプロイの CloudFront の URL）を読みます')
+  let edge
+  try { edge = parseEdgeUrl(ssmGet('/cookshare/edge-url')) } catch (e) { throw new Stop(`向き先を読めません：${e.message}。何も送っていません`, 2) }
+  if (!edge.ok) throw new Stop(`${edge.reason}。何も送っていません`, 2)
+  const url = edge.url
+  const guard = checkTarget(url, url)
+  if (!guard.ok) throw new Stop(`${guard.reason}。何も送っていません`, 2)
+  BASE = url // 準備の送信（api）も、この URL にだけ送る
+  secrets.push(url, url.replace(/^https:\/\//, ''))
+
+  // R5：行を数える相手の EC2。命令の引数に埋めるので、形（i- ＋ 16 進）を確かめる
+  step('SSM から、動いている EC2 の番号を読みます')
+  let inst
+  try { inst = parseInstanceId(ssmGet('/cookshare/active-instance')) } catch (e) { throw new Stop(`EC2 の番号を読めません：${e.message}。何も送っていません`, 2) }
+  if (!inst.ok) throw new Stop(`${inst.reason}。何も送っていません`, 2)
+  secrets.push(inst.id)
+
+  step('healthz が 200 か確かめます')
+  let hs
+  try { hs = (await fetch(`${BASE}/api/healthz`, { signal: AbortSignal.timeout(15000), redirect: 'manual' })).status } catch (e) {
+    throw new Stop(`healthz につながれません（${e.name}）。何も送っていません`, 2)
+  }
+  if (hs !== 200) throw new Stop(`healthz が ${hs} です（200 でなければ流しません）。何も送っていません`, 2)
+
+  // R2：15 人を本物の API で登録する。名前は実行ごとにちがう。パスワードは実行ごとに乱数で作り、結果・ログ・画面に出さない
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
+  const runId = Array.from({ length: 4 }, () => alphabet[crypto.randomInt(alphabet.length)]).join('')
+  step(`${REMOTE.users} 人を登録します（名前の頭：pr${runId}）`)
+  const people = []
+  for (let i = 1; i <= REMOTE.users; i++) {
+    const username = remoteUserName(runId, i)
+    const email = `${username}@example.com` // 実在しないドメイン（手元の準備の userEmail と同じ流儀）
+    // 先頭に英大文字・英小文字・数字を足してから乱数を続ける（パスワードの規則：8 文字以上で英字と数字を含む）
+    const password = 'Pw1' + crypto.randomBytes(16).toString('hex')
+    secrets.push(password)
+    let r
+    try {
+      r = await api('POST', '/api/auth/register', { body: { email, password, username, displayName: username } })
+    } catch (e) {
+      // 送ったあとの通信切れ・時間切れ：登録できたかは分からない。黙って続けない
+      throw new Stop(`${i} 人目の登録の結果が分かりません（${e.name}）。登録できたと確かめられたのは ${people.length} 人です。登録は全体で 1 時間 20 人までなので、確かめてからやり直してください`, 1)
+    }
+    const v = signupVerdict(r.status, r.json?.code, people.length)
+    if (!v.ok) throw new Stop(v.reason, 1) // 準備も k6 も始めない
+    people.push({ username, email, password })
+  }
+  const pc = checkRemotePeople(people, REMOTE.users)
+  if (!pc.ok) throw new Stop(pc.reason, 1)
+
+  // R4：準備（本物の API で小さく作る）。受け取ったレシピの番号・アレンジ版の番号は、台本にファイルで渡す
+  step('準備：レシピなどを API で作ります')
+  const tokens = []
+  for (const p of people) tokens.push(await loginWith(p.email, p.password, p.username))
+  if (REMOTE_PREP.authors.length + REMOTE_PREP.others.length > REMOTE.users) throw new Stop('準備に使う人数が、登録した人数より多いです', 1)
+  const { recipeIds, arrangedIds } = await prepareContent({ ...REMOTE_PREP, keyPrefix: `prep-${runId}`, tokenOf: async (u) => tokens[u - 1] })
+  const dc = checkRecipeData({ recipeIds, arrangedIds })
+  if (!dc.ok) throw new Stop(`準備のデータが使えません：${dc.reason}`, 1)
+  const dataPath = path.join(work, 'data.json')
+  const peoplePath = path.join(work, 'people.json')
+  const summaryPath = path.join(work, 'summary.json')
+  fs.writeFileSync(dataPath, JSON.stringify({ recipeIds, arrangedIds }))
+  fs.writeFileSync(peoplePath, JSON.stringify(people), { mode: 0o600 }) // パスワードの入るファイル。k6 が読んだら、すぐ消す
+
+  // R5：流す前の行を数える。数えられなければ、突き合わせられない負荷を送らず、ここで止まる
+  step('行を数えます（流す前。SSM の Run Command）')
+  const before = await countRows(inst.id, work)
+  if (!before.ok) throw new Stop(`流す前の行を数えられなかったので、k6 を流しません（確かめていないので失敗）：${before.reason}`, 1)
+
+  step(`k6 を流します（${stagesTotalSeconds(REMOTE.stages)} 秒。手元の PC からインターネット越し。流している間は、人がアプリに書かないでください）`)
+  const timeoutMs = k6TimeoutMs({ smoke: false, users: REMOTE.users, stages: REMOTE.stages })
+  const { k6Exit, k6TimedOut } = await runK6('mixed', {
+    PERF_BASE: url, PERF_REMOTE: url,
+    PERF_DATA: dataPath.replaceAll('\\', '/'), PERF_PEOPLE: peoplePath.replaceAll('\\', '/'),
+    PERF_SUMMARY: summaryPath.replaceAll('\\', '/'), PERF_SMOKE: '0',
+  }, timeoutMs)
+  try { fs.rmSync(peoplePath, { force: true }) } catch { /* 後片づけの removeWorks が、フォルダごと消す */ }
+  const k6Note = k6TimedOut ? `k6 が ${Math.round(timeoutMs / 1000)} 秒の時間切れで、止めました` : ''
+
+  step('行を数え直します（流したあと）')
+  const after = await countRows(inst.id, work)
+
+  // 合否：4 節の線（judge）＋ 突き合わせ（remoteVerdict）＋ k6 の終了コード
+  let data = null
+  try { data = JSON.parse(fs.readFileSync(summaryPath, 'utf8')) } catch { /* k6 が落ちて、集計が書かれなかった */ }
+  const read = readSummary(data, { reads: true })
+  const judged = read.ok
+    ? judge(read.value, { reads: true })
+    : { pass: false, failures: [`k6 の集計から要る数が読めません：${read.missing.join('・')}`], watches: [], notMeasured: false, notMeasuredReason: '', c429: {}, c429Total: 0 }
+  // 集計が読めないときの 201 の数は null（「読めない」と言い分ける。0 と読んで「二重」と言わない）
+  const created201 = read.ok
+    ? { recipes: read.value.c201.recipes_post, cooks: read.value.c201.cooks_post, comments: read.value.c201.comments_post }
+    : { recipes: null, cooks: null, comments: null }
+  const rv = remoteVerdict({ judged, before, after, created201 })
+  const failures = [...rv.failures]
+  if (k6Exit !== 0) failures.push(`k6 が終了コード ${String(k6Exit)} で終わりました（0 でなければ失敗）`)
+  if (k6Note) failures.push(k6Note)
+  const pass = failures.length === 0
+
+  const finishedAt = new Date()
+  const meta = {
+    startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString(), k6: k6Version, node: process.version,
+    users: REMOTE.users, maxVus: REMOTE.users - 1, namePrefix: `pr${runId}`, stages: REMOTE.stages, totalSeconds: stagesTotalSeconds(REMOTE.stages),
+  }
+  const md = renderRemoteMarkdown({
+    meta, pass, failures, watches: judged.watches, notMeasured: judged.notMeasured, notMeasuredReason: judged.notMeasuredReason,
+    value: read.ok ? read.value : null, judged, created201, before, after,
+  })
+  const json = JSON.stringify({
+    meta: { ...meta, target: '自分のデプロイの CloudFront', from: '手元の PC からインターネット越し' },
+    verdict: { pass, failures, watches: judged.watches, notMeasured: judged.notMeasured },
+    judged, created201, rowsBefore: before.ok ? before.counts : before, rowsAfter: after.ok ? after.counts : after, k6Summary: data === null ? null : withoutSetupData(data), // 集計が書かれなかった（k6 が落ちた）ときは null のまま
+  }, null, 2)
+  // 書く前に、パスワード・URL・EC2 の番号が混ざっていないかを確かめる。混ざっていたら、書かずに失敗にする
+  const leak = checkNoLeaks(json + '\n' + md, secrets)
+  let wrote = false
+  if (!leak.ok) {
+    console.error(`${tag} 結果のファイルを書きませんでした：${leak.reason}`)
+  } else {
+    const outDir = path.join(here, 'results')
+    fs.mkdirSync(outDir, { recursive: true })
+    const base = path.join(outDir, `remote-${stamp()}`)
+    fs.writeFileSync(`${base}.json`, json)
+    fs.writeFileSync(`${base}.md`, md)
+    console.log(`${tag} 結果を書きました：${base}.json・${base}.md`)
+    wrote = true
+  }
+  console.log(`${tag} ${pass ? '合格' : '失敗'}${judged.notMeasured ? `（測れていない：${judged.notMeasuredReason}）` : ''}`)
+  for (const f of failures) console.log(`${tag}   失敗：${f}`)
+  for (const w of judged.watches) console.log(`${tag}   見張りに外れ：${w}`)
+  if (read.ok) console.log(`${tag}   5xx=${read.value.fail5xx} 通信の失敗=${read.value.network} 見込んでいない返事=${read.value.unexpected} 429=${judged.c429Total} 201（投稿・作ってみた・コメント）=${created201.recipes}・${created201.cooks}・${created201.comments}`)
+  console.log(`${tag} 作った人の名前の頭：pr${runId}（テスト用の人とデータは消しません。R6）`)
+  return pass && wrote
+}
+
+// ---------------------------------------------------------------------------
 // 本体
 // ---------------------------------------------------------------------------
 // S4（KP-28）：ふだんの DB（backend/cookshare.db と -wal・-shm）を、実行の前と後で比べる（更新時刻と大きさ）。
@@ -580,15 +862,21 @@ function checkDevDb() {
 
 let exitCode = 1
 try {
-  buildServer()
   const outcomes = []
-  for (const name of SCRIPTS) {
-    stopIfShuttingDown()
-    outcomes.push(await runScript(name))
+  let runsPass
+  if (REMOTE_MODE) {
+    // R7：サーバーのビルドと起動・18090 番・時刻をずらす・人を DB に直接入れる、は行わない。ふだんの DB の前後の比べ（KP-09）は行う
+    runsPass = await runRemoteFlow()
+  } else {
+    buildServer()
+    for (const name of SCRIPTS) {
+      stopIfShuttingDown()
+      outcomes.push(await runScript(name))
+    }
+    // 1 本も流していない（空）なら「全部合格」にしない
+    runsPass = outcomes.length > 0 && outcomes.every((o) => o.verdict.pass)
   }
   stopIfShuttingDown() // 合図のあとに「合格」と出さない
-  // 1 本も流していない（空）なら「全部合格」にしない
-  const runsPass = outcomes.length > 0 && outcomes.every((o) => o.verdict.pass)
   const devDbOk = checkDevDb()
   const allPass = runsPass && devDbOk
   for (const o of outcomes) {
@@ -605,7 +893,8 @@ try {
   exitCode = allPass ? 0 : 1
 } catch (e) {
   console.error('実行できませんでした：', e instanceof Error ? e.message : e)
-  exitCode = 1
+  // 何も送る前に止まった形（Stop の 2）は、終了コード 2。それ以外は 1
+  exitCode = e instanceof Stop ? e.exitCode : 1
 } finally {
   killAll()
   // 子が終わってから消す（掴まれていると消せない）。終わらなければ、場所を出す removeWorks に任せる

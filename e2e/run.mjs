@@ -28,12 +28,17 @@ const log = (name, ok, detail) => {
 }
 
 // ポートが空いているか。使われていたら、止めずに理由を出して終わる（他のものを巻き込んで壊さない）
-const portFree = (port) => new Promise((resolve) => {
+// localhost は、IPv4（127.0.0.1）と IPv6（::1）の 2 つの住所を持つ。片方だけ見ると、もう片方で待っている残りもの
+// （途中で止めた前の実行の Vite は ::1 で待つ）を見落とし、その残りものを相手に通しが進んでしまう
+// （2026-12-04：28 件が「つながらない」で落ちた）。両方で待てたときだけ「空いている」とする。
+// その住所そのものがない機械（IPv6 を切っている など）は、そこで待つ残りものもありえないので、空きとして数える
+const canListen = (port, host) => new Promise((resolve) => {
   const s = net.createServer()
-  s.once('error', () => resolve(false))
+  s.once('error', (e) => resolve(e.code === 'EADDRNOTAVAIL' || e.code === 'EAFNOSUPPORT'))
   s.once('listening', () => s.close(() => resolve(true)))
-  s.listen(port, '127.0.0.1')
+  s.listen(port, host)
 })
+const portFree = async (port) => (await canListen(port, '127.0.0.1')) && (await canListen(port, '::1'))
 async function waitUntil(fn, ms, what) {
   const end = Date.now() + ms
   while (Date.now() < end) {
@@ -80,8 +85,20 @@ try {
   // サーバーは、色（暗い・明るい）ごとに、空の DB と空の写真の置き場で起動し直す（4-2 で変えた）。
   // 前は 1 つの DB を 2 つの色で使い回していて、暗い色の回のレシピが明るい色の回の一覧に混ざり、
   // 「一覧の先頭 20 件に、印のないカードがある」の確かめ（E2）が、場面を足すだけで落ちる形だった
+  // 起こしたものが、自分から終わったら失敗にする（起動に失敗したのに、同じ番号で待つ別のものが返事をして、
+  // 「起動できた」と見える形を止める）。起動を待つ間は、待ちと競争させる。起動のあとに終わったら、終わりに NG として出す
+  const diedByItself = []
+  const diedEarly = (child, what) => new Promise((_, reject) => {
+    child.once('exit', (code) => {
+      if (child.killed) return // こちらが止めたとき（色の切りかえ・終わり）は数えない
+      diedByItself.push(`${what}（終了コード ${code}）`)
+      reject(new Error(`${what} が、自分から終わりました（終了コード ${code}）。上に出ている理由を見てください`))
+    })
+  })
   const photoDirOf = (scheme) => path.join(work, `photo-store-${scheme}`)
   const startServer = async (scheme) => {
+    // ふさがれていたら、起こさない（別のものが healthz に返事をして、「起動できた」と見えるのを止める）
+    if (!(await portFree(API_PORT))) throw new Error(`${API_PORT} 番が使われているので、サーバー（${scheme}）を起こせません`)
     const s = spawn(exe, [], {
       cwd: work,
       env: {
@@ -96,7 +113,10 @@ try {
     })
     children.push(s)
     // Avast が新しい exe を調べて遅れることがあるので、長めに待つ
-    await waitUntil(async () => (await fetch(`${API}/api/healthz`)).ok, 90000, 'サーバー')
+    await Promise.race([waitUntil(async () => (await fetch(`${API}/api/healthz`)).ok, 90000, 'サーバー'), diedEarly(s, 'サーバー')])
+    // 返事が別のものからだった（こちらは起動に失敗して、終わりかけ）の形を拾う：少し待って、まだ生きているかを見る
+    await new Promise((r) => setTimeout(r, 1000))
+    if (s.exitCode !== null) throw new Error(`サーバー（${scheme}）が、起動のすぐあとに終わりました（終了コード ${s.exitCode}）`)
     return s
   }
   // 止めたあと、ポートが空くまで待つ（空く前に次を起動すると、次のサーバーが起動に失敗する）
@@ -107,10 +127,19 @@ try {
     return waitUntil(() => portFree(API_PORT), 20000, 'サーバーの停止').then(() => true, () => false)
   }
   const vite = spawn(process.execPath, [path.join(root, 'frontend', 'node_modules', 'vite', 'bin', 'vite.js'), '--port', String(WEB_PORT), '--strictPort'], {
-    cwd: path.join(root, 'frontend'), env, stdio: ['ignore', 'ignore', 'inherit'],
+    cwd: path.join(root, 'frontend'), env, stdio: ['ignore', 'pipe', 'inherit'],
   })
   children.push(vite)
-  await waitUntil(async () => (await fetch(WEB)).ok, 60000, '画面（Vite）')
+  // 「起動できた」は、返事があったかではなく、Vite 自身が出す「Local: …」の行で決める。
+  // 返事だけで決めると、同じ番号で待つ残りものが先に返事をして、Vite が起動に失敗していても先へ進む（--strictPort なので、失敗した Vite は終わる）
+  let viteOut = ''
+  // Vite は字に色を付ける記号（ESC [ … m）をはさむ（「Local」と「:」の間にも入る）ので、取りのぞいてから読む
+  // eslint-disable-next-line no-control-regex
+  vite.stdout.on('data', (d) => { viteOut += String(d).replace(/\x1b\[[0-9;]*m/g, '') })
+  await Promise.race([
+    waitUntil(async () => /Local:/.test(viteOut) && (await fetch(WEB)).ok, 60000, '画面（Vite）'),
+    diedEarly(vite, '画面（Vite）'),
+  ])
 
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
   const consoleErrors = []
@@ -136,6 +165,8 @@ try {
   // わざと起こした 409・404・Offline の通信ログは除く。JS の例外だけを数える
   const realErrors = consoleErrors.filter((m) => !/Failed to load resource/.test(m))
   log('Console の JS エラー 0 件', realErrors.length === 0, realErrors.slice(0, 5).join(' / '))
+  // 途中でサーバーが止まると、あとの場面は「つながらない」で落ちる。原因がすぐ分かるように、止まったものの名前を出す
+  log('起こしたサーバー・画面が、途中で自分から終わっていない', diedByItself.length === 0, diedByItself.join(' / '))
 
   fs.mkdirSync(path.join(here, 'out'), { recursive: true })
   // 一部だけを動かしたときは、全部の結果のファイル（results.json）を上書きしない

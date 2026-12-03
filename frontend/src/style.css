@@ -1021,7 +1021,8 @@ fieldset.plain > .drag-hint + .rows {
   gap: 8px;
   align-items: center;
 }
-/* 押した「なるほど」は、色だけでなく ✓ の字（::before。`content: '✓ ' / ''` の「/ ''」が代替文字で、ボタンの名前には入れない）と太い枠・太字でも分かるようにする（aria-pressed） */
+/* 押した「なるほど」は、色だけでなく ✓ の字（::before。`content: '✓ ' / ''` の「/ ''」が代替文字で、ボタンの名前には入れない）と太字でも分かるようにする（aria-pressed）。
+   緑の塗りは下の「押したボタンの見た目」。枠は塗りと同じ緑なので、枠の太さは見分けの手がかりにはならない（手がかりは、塗り・✓・太字） */
 .tip-thanks[aria-pressed='true'] {
   border-color: var(--green);
   border-width: 2px;
@@ -1048,21 +1049,28 @@ fieldset.plain > .drag-hint + .rows {
 .mine-band {
   margin: 0;
 }
-/* 押した「作りたい」「定番」は、色だけでなく ✓ の字（::before）と太い枠・太字でも分かるようにする（aria-pressed）。
-   ✓ はボタンの名前に入れない：`content: '✓ ' / ''` の「/ ''」が代替文字（読み上げ・名前の計算では空）。上の「なるほど」の ✓ も同じ書き方 */
+/* 押した「作りたい」「定番」「♡」は、太字にし、緑で塗る（塗りは下の「押したボタンの見た目」。枠は塗りと同じ緑で、見分けの手がかりにはならない）。印は CSS で付けず、ボタンの見える文字（✓ 作りたい・✓ 定番・♥ お気に入り）で出す
+   （印が 2 つ重ならないように。2026-12-04。MineToggle.vue）。「なるほど」の ✓ だけは上の ::before（代替文字を空にして、名前に入れない） */
 .mine-btn[aria-pressed='true'] {
   border-color: var(--green);
   border-width: 2px;
   font-weight: bold;
-}
-.mine-btn[aria-pressed='true']::before {
-  content: '✓ ' / '';
 }
 /* フォローのボタン（3-6）：押した状態の枠と太字は ♡ と同じ。✓ は CSS で付けず、ボタンの中の見た目の印「✓ フォロー中」（aria-hidden）で出す（G8。✓ が 2 つにならないように） */
 .follow-btn[aria-pressed='true'] {
   border-color: var(--green);
   border-width: 2px;
   font-weight: bold;
+}
+/* 押したボタンの見た目（2026-12-04 にユーザーが決定）：緑で塗って白い字にし、ひと目で分かるようにする（絞り込みの .chip と同じ色）。
+   色だけに頼らないように、どのボタンも印（✓・♥）を 1 つと太字を付ける。決まりの本体は docs/screen-design-stage3.md の 2.2 節「押したときの見た目」。
+   緑（--green）は明るい色・暗い色で同じ値で、白い字とのコントラストは 4.5 以上（e2e が測る） */
+.mine-btn[aria-pressed='true'],
+.follow-btn[aria-pressed='true'],
+.tip-thanks[aria-pressed='true'],
+.cook-reason[aria-pressed='true'] {
+  background: var(--green);
+  color: #fff;
 }
 /* 一覧のカードの ♡ の数（3-4。見せるだけ・小さく） */
 .card-favorites {
