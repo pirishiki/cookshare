@@ -8,6 +8,8 @@ import { MINE_RECIPE_GONE } from './mineText'
 // ---------------------------------------------------------------- ♡ お気に入り（詳細の上の段・一覧のカード）
 /** ボタンの名前（付いていても名前は変えない。状態は aria-pressed と見た目の印で出す） */
 export const FAVORITE_BUTTON = '♡ お気に入り'
+/** 付いているときの、ボタンの見える文字（♡ を ♥ に替えるだけ。✓ は重ねない。読み上げの名前は上の名前のまま＝S14） */
+export const FAVORITE_BUTTON_ON = '♥ お気に入り'
 /** 詳細の数（n は返事の favorites。0 のときも出す） */
 export const favoriteCountDetail = (n: number): string => `${n} 人がお気に入り`
 /** 一覧のカードの数（0 のときは呼ばない＝出さない） */

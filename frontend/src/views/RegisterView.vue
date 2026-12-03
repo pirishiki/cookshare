@@ -37,6 +37,15 @@ onBeforeUnmount(() => {
 const redirectQuery = () => (typeof route.query.redirect === 'string' ? { redirect: route.query.redirect } : {})
 const loginTo = () => (typeof route.query.redirect === 'string' ? { path: '/login', query: redirectQuery() } : '/login')
 
+/**
+ * 利用者が欄を打ったら、その欄の赤い理由を消す（押し直すまで残さない。決まりの本体は docs/screen-design.md の 5 節の項目「理由は、直したら消す」）。
+ * メールを打ち直したら、「使われているメール」の案内（ログインはこちら）も一緒に消す（別のメールにはもう当てはまらない）
+ */
+function clearOnInput(key: Key) {
+  errors[key] = undefined
+  if (key === 'email') emailTaken.value = false
+}
+
 function resetMessages() {
   errors.email = errors.username = errors.displayName = errors.password = undefined
   banner.value = ''
@@ -180,14 +189,14 @@ function showError(e: unknown) {
   <h1>登録</h1>
   <form class="form" novalidate @submit.prevent="submit">
     <p v-if="banner" class="banner banner-error" role="alert">{{ banner }}</p>
-    <TextField id="reg-email" v-model="form.email" label="メールアドレス" :error="errors.email" autocomplete="email" inputmode="email">
+    <TextField id="reg-email" v-model="form.email" label="メールアドレス" :error="errors.email" @update:model-value="clearOnInput('email')" autocomplete="email" inputmode="email">
       <template #after>
         <p v-if="emailTaken"><RouterLink :to="loginTo()">ログインはこちら</RouterLink></p>
       </template>
     </TextField>
-    <TextField id="reg-username" v-model="form.username" label="ユーザー名（半角英数字と _）" :error="errors.username" autocomplete="username" />
-    <TextField id="reg-display" v-model="form.displayName" label="表示名" :error="errors.displayName" autocomplete="off" />
-    <PasswordField id="reg-password" v-model="form.password" v-model:shown="shown" label="パスワード" :error="errors.password" autocomplete="new-password" />
+    <TextField id="reg-username" v-model="form.username" label="ユーザー名（半角英数字と _）" :error="errors.username" @update:model-value="clearOnInput('username')" autocomplete="username" />
+    <TextField id="reg-display" v-model="form.displayName" label="表示名" :error="errors.displayName" @update:model-value="clearOnInput('displayName')" autocomplete="off" />
+    <PasswordField id="reg-password" v-model="form.password" v-model:shown="shown" label="パスワード" :error="errors.password" @update:model-value="clearOnInput('password')" autocomplete="new-password" />
     <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは submit() の sending で止める -->
     <button type="submit" class="btn btn-primary btn-block" :aria-disabled="sending ? 'true' : undefined">{{ sending ? '送っています…' : '登録する' }}</button>
   </form>

@@ -33,6 +33,7 @@ const fill = (s: string) => s.replaceAll('{題}', TITLE).replaceAll('{n}', '12')
 /** 場面 → 画面の文言（関数は決めた値を入れて呼ぶ） */
 const IMPL: Record<string, string> = {
   '♡ のボタンの名前': T.FAVORITE_BUTTON,
+  '♡ が付いているときの見える文字': T.FAVORITE_BUTTON_ON,
   '♡ の数（詳細）': T.favoriteCountDetail(12),
   '♡ の数（一覧のカード）': T.favoriteCountCard(12),
   '♡ を付ける：結果が分からない': T.favoriteUnsure(true),
@@ -68,9 +69,9 @@ const IMPL: Record<string, string> = {
 describe('3-4 の画面の文言（設計書の表と 1 文字ずつ）', () => {
   const rows = docTable()
 
-  it('表はちょうど 31 行で、場面の名前は重ならない（行が消える・増える・同じ名前を止める）', () => {
-    expect(rows).toHaveLength(31)
-    expect(new Set(rows.map(([k]) => k)).size).toBe(31)
+  it('表はちょうど 32 行で、場面の名前は重ならない（行が消える・増える・同じ名前を止める）', () => {
+    expect(rows).toHaveLength(32)
+    expect(new Set(rows.map(([k]) => k)).size).toBe(32)
   })
 
   it('設計書の場面と、ここの場面の一覧が 1 つずつ同じ（どちらかにしかないものを止める）', () => {

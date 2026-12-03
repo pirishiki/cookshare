@@ -14,6 +14,8 @@ import { judgeExpiry, judgeReply, takeLoadTicket, type LoadNow } from '../tipsLo
 import { localDateTime } from '../format'
 import { isUncertain } from '../saveError'
 import { checkCommentText, cleanText, cpLen } from '../validate'
+// 出した赤い理由は、打って直したら消す（押し直すまで残さない。errorsOnEdit.ts）
+import { recheckOnInput } from '../errorsOnEdit'
 import { planComment, type CommentEventKind, type CommentNow } from '../commentPlan'
 import { applyCommentPlan, type CommentExecResult } from '../commentExec'
 import { announceCommentDeleted, commentDeleted, commentDeleting, commentInflights, type CommentDone, type CommentInflight } from '../commentInflight'
@@ -653,6 +655,7 @@ const errorId = `comment-error-${uid2}`
       <!-- 送っている間も打てる（readonly にしない）。名前は見出しの「コメント」 -->
       <textarea
         v-model="text"
+        @input="fieldError = recheckOnInput(fieldError, ($event.target as HTMLTextAreaElement).value, checkCommentText)"
         data-testid="comment-input"
         rows="3"
         :aria-labelledby="headingId"

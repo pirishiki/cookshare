@@ -176,13 +176,19 @@ if [ "$state" = active ] && curl -fsS --max-time 10 -o /dev/null http://127.0.0.
   url=$(timeout -k 2 10 aws ssm get-parameter --name ${edge_param} --query Parameter.Value --output text </dev/null 2>/dev/null)
   if [ -n "$url" ] && curl -fsS --max-time 10 -o /dev/null "$url/api/healthz"; then
     rm -f -- "$dir/efails" "$dir/enotified"
+    : > "$dir/eok" # 起動してから 1 回は、CloudFront を通して返った（/run なので、再起動で消える）
     exit 0
   fi
   e=$(cat "$dir/efails" 2>/dev/null)
   case $e in '' | *[!0-9]*) e=0 ;; esac
   [ "$e" -lt 1000 ] && e=$((e + 1))
   printf '%s\n' "$e" > "$dir/efails"
-  if [ "$e" -ge 5 ] && [ ! -e "$dir/enotified" ]; then
+  # 知らせるまでの回数：1 回でも返ったあとは 5 回（5 分）。まだ 1 回も返っていない間は 30 回（30 分）。
+  # 最初の apply では、EC2 が先に動き出し、CloudFront と SSM の URL は 10 分以上あとにできるので、5 回だと、うその知らせになる
+  # （2026-12-04、4-3 の 2 回目のデプロイで実際に鳴った。30 回は、上の「enabled のまま止まっている」と同じ数）
+  ethreshold=30
+  [ -e "$dir/eok" ] && ethreshold=5
+  if [ "$e" -ge "$ethreshold" ] && [ ! -e "$dir/enotified" ]; then
     why="CloudFront を通した /api/healthz が $e 回続けて返りません"
     [ -n "$url" ] || why="CloudFront の URL（SSM）を $e 回続けて読めません"
     line="$(date -u +%Y-%m-%dT%H:%M:%SZ) edge failed: health check（$why。docs/infrastructure.md の 5.4）"

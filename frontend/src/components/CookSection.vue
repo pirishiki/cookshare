@@ -8,6 +8,8 @@ import { useCookShare, useStash } from '../context'
 import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { isLimitError, isUncertain } from '../saveError'
 import { checkCookText, cleanText } from '../validate'
+// 出した赤い理由（メモ・コツ）は、打って直したら消す（押し直すまで残さない。errorsOnEdit.ts）
+import { recheckOnInput } from '../errorsOnEdit'
 import { COOK_REASONS, type CookReason } from '../cookStore'
 import { planCook, planRestore, planTip, type CookPlan, type FormNow, type TipNow, type TipPlan } from '../cookPlan'
 import { applyCookPlan } from '../cookExec'
@@ -151,6 +153,8 @@ const pressed = (c: CookReason) => reasons.value.includes(c)
 const formWriting = () => formOpen.value && (reasons.value.length > 0 || cleanText(memo.value) !== '')
 function toggleReason(c: CookReason) {
   reasons.value = pressed(c) ? reasons.value.filter((x) => x !== c) : COOK_REASONS.filter((x) => x === c || reasons.value.includes(x))
+  // 理由の下の赤い字は、サーバーが断ったときにだけ出る（画面には理由の確かめがない）。選び直したら消す（押し直すまで残さない。errorsOnEdit.ts と同じ決まり）
+  reasonsError.value = ''
 }
 
 // ---------------------------------------------------------------- 結果の帯（role="alert"）と成功の画面
@@ -727,7 +731,7 @@ const reached = computed(() => `${props.recipe.author.displayName}さんに届�
       <p v-if="reasonsError" class="field-error">{{ reasonsError }}</p>
       <div class="field">
         <label :for="ids.memo">自分だけのメモ（任意）</label>
-        <textarea :id="ids.memo" v-model="memo" rows="3" :aria-invalid="memoError ? 'true' : undefined"></textarea>
+        <textarea :id="ids.memo" v-model="memo" rows="3" :aria-invalid="memoError ? 'true' : undefined" @input="memoError = recheckOnInput(memoError, ($event.target as HTMLTextAreaElement).value, (v) => checkCookText(v, 'note'))"></textarea>
         <p v-if="memoError" class="field-error">{{ memoError }}</p>
         <p class="muted">自分だけに見えます。ほかの人には見えません</p>
       </div>
@@ -743,7 +747,7 @@ const reached = computed(() => `${props.recipe.author.displayName}さんに届�
         <div class="cook-tip-row">
           <div class="field">
             <label :for="ids.tip">うまくいったコツ（任意）</label>
-            <input :id="ids.tip" v-model="tipText" type="text" :aria-invalid="tipError ? 'true' : undefined" />
+            <input :id="ids.tip" v-model="tipText" type="text" :aria-invalid="tipError ? 'true' : undefined" @input="tipError = recheckOnInput(tipError, ($event.target as HTMLInputElement).value, (v) => checkCookText(v, 'tip'))" />
             <p v-if="tipError" class="field-error">{{ tipError }}</p>
           </div>
           <button type="button" class="btn" :aria-disabled="tipSending ? 'true' : undefined" @click="sendTip">コツを送る</button>

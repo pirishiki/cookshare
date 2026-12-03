@@ -14,7 +14,7 @@ import {
   followersOf, followingOf, showsGone, followRequests, BAD_FOLLOWED,
 } from './testing/followScenes'
 import {
-  FOLLOWERS_LINK, FOLLOWING_LINK, USER_GONE, USER_LOAD_FAIL, FOLLOW_STATE_UNSURE,
+  FOLLOWERS_LINK, FOLLOWING_LINK, USER_GONE, USER_LOAD_FAIL, FOLLOW_STATE_UNSURE, FOLLOW_BUTTON, FOLLOW_PRESSED_MARK,
 } from './followText'
 import { FAVORITES_TITLE } from './socialText'
 import { MINE_RETRY } from './mineText'
@@ -49,6 +49,22 @@ describe('SC124：開いたとき', () => {
     expect(hasPressedMark(w.ctx), '色だけで区別しない').toBe(true)
     expect(followBtn(w.ctx)).not.toBeNull() // 名前は「フォロー」のまま（付いていても変えない）
     expect(followersText(w.ctx, w.t), '自分の分もふくむ').toBe(followersOf(2))
+  })
+
+  // 2026-12-04：本物の画面で「フォロー ✓ フォロー中」と 2 回出てくどかった（ユーザーの指摘）。見える文字は印だけにする。
+  // 読み上げの名前（aria-label）は「フォロー」のまま変えない（G8）
+  it('押している人：ボタンの見える文字は、ちょうど「✓ フォロー中」だけ（「フォロー」を前に重ねない）。読み上げの名前は「フォロー」', async () => {
+    const w = await openFollow({ init: 'on', others: 1 })
+    const btn = followBtn(w.ctx)!
+    expect(squash(btn.textContent ?? '')).toBe(squash(FOLLOW_PRESSED_MARK))
+    expect(btn.getAttribute('aria-label')).toBe(FOLLOW_BUTTON)
+  })
+
+  it('押していない人：ボタンの見える文字は、ちょうど「フォロー」だけ（印は出さない）', async () => {
+    const w = await openFollow({ init: 'off', others: 1 })
+    const btn = followBtn(w.ctx)!
+    expect(squash(btn.textContent ?? '')).toBe(squash(FOLLOW_BUTTON))
+    expect(isFollowPressed(w.ctx)).toBe(false)
   })
 
   it.each(BAD_FOLLOWED.map((v) => [JSON.stringify(v), v] as const))('followedByMe が形の外れた値 %s なら押していない扱い（ちょうど true のときだけ押している）', async (_n, v) => {

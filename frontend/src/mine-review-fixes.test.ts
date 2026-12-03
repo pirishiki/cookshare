@@ -729,7 +729,11 @@ describe.each(MINE_KINDS)('T5 古い行の中の一言を、読み直しのあ�
 // ====================================================================== 推奨 2：✓ がボタンの名前に入らない（content の代替文字を空にする）
 describe('推奨 2 ✓ の ::before は、代替文字を空にした書き方（ボタンの名前に入れない）', () => {
   const css = readFileSync(`${__dirname}/style.css`, 'utf8')
-  it.each(['.tip-thanks', '.mine-btn'])('%s[aria-pressed] の ::before は content: \'✓ \' / \'\'（代替文字つき）。代替文字のない書き方は残っていない', (sel) => {
+  // 2026-12-04：.mine-btn（作りたい・定番・♡）の ✓ は CSS をやめ、ボタンの見える文字で出す（印が 2 つ重なったため。pressed-look.test.ts）
+  it('.mine-btn には ::before の ✓ を付けない（見える文字の印と重ねない）', () => {
+    expect(css.indexOf(".mine-btn[aria-pressed='true']::before")).toBe(-1)
+  })
+  it.each(['.tip-thanks'])('%s[aria-pressed] の ::before は content: \'✓ \' / \'\'（代替文字つき）。代替文字のない書き方は残っていない', (sel) => {
     // 規則の本体（::before の { から } まで）を、文字の位置で取り出す（正規表現の特殊文字を避ける）
     const head = `${sel}[aria-pressed='true']::before`
     const at = css.indexOf(head)

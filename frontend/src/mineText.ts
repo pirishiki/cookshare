@@ -13,6 +13,10 @@ export type MineKind = 'want' | 'staple'
 export const MINE_WANT = '📌 作りたい'
 export const MINE_STAPLE = '⭐ 定番にする'
 export const mineButtonName = (kind: MineKind): string => (kind === 'want' ? MINE_WANT : MINE_STAPLE)
+/** 付いているときの、ボタンの見える文字（印は 1 つだけ。読み上げの名前は上の名前のまま＝aria-label。2.2 節「押したときの見た目」） */
+export const MINE_WANT_ON = '✓ 作りたい'
+export const MINE_STAPLE_ON = '✓ 定番'
+export const minePressedText = (kind: MineKind): string => (kind === 'want' ? MINE_WANT_ON : MINE_STAPLE_ON)
 
 /** 404（付ける・外す・戻す）：レシピが消えていた */
 export const MINE_RECIPE_GONE = 'このレシピは削除されました'

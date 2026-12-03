@@ -107,8 +107,8 @@ async function submit() {
   <h1>ログイン</h1>
   <form class="form" novalidate @submit.prevent="submit">
     <p v-if="banner" class="banner banner-error" role="alert">{{ banner }}</p>
-    <TextField id="login-email" v-model="email" label="メールアドレス" :error="errors.email" autocomplete="email" inputmode="email" />
-    <PasswordField id="login-password" v-model="password" v-model:shown="shown" label="パスワード" :error="errors.password" autocomplete="current-password" />
+    <TextField id="login-email" v-model="email" label="メールアドレス" :error="errors.email" @update:model-value="errors.email = undefined" autocomplete="email" inputmode="email" />
+    <PasswordField id="login-password" v-model="password" v-model:shown="shown" label="パスワード" :error="errors.password" @update:model-value="errors.password = undefined" autocomplete="current-password" />
     <!-- 送っている間は disabled にせず aria-disabled（disabled にすると印がページの先頭へ飛ぶ）。2 回押しは submit() の sending で止める -->
     <button type="submit" class="btn btn-primary btn-block" :aria-disabled="sending ? 'true' : undefined">{{ sending ? '送っています…' : 'ログイン' }}</button>
   </form>

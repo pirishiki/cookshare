@@ -29,10 +29,12 @@ export async function runMineScenarios(h) {
   }
   // 文字の大きさを変えたあと、描き直しが 2 回終わるのを待つ（決まった時間は待たない）
   const settle = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null)))))
-  // 押した「作りたい」「定番にする」が、色以外（✓ の字と太字）でも分かるか。name はボタンの文字の一部
-  const pressedMark = (page, name) => page.evaluate((n) => [...document.querySelectorAll('.mine-btn[aria-pressed="true"]')].filter((b) => b.textContent.includes(n)).map((b) => {
-    const before = getComputedStyle(b, '::before').content
-    return before.includes('✓') && Number(getComputedStyle(b).fontWeight) >= 600
+  // 押した「作りたい」「定番にする」が、緑の塗りと、色以外（✓ の字がちょうど 1 つ・太字）でも分かるか。name はボタンの名前（aria-label）の一部
+  // （2.2 節の項目「押したときの見た目」。見える文字は「✓ 作りたい」「✓ 定番」で、📌・⭐ や CSS の ✓ を重ねない）
+  const pressedMark = (page, name) => page.evaluate((n) => [...document.querySelectorAll('.mine-btn[aria-pressed="true"]')].filter((b) => (b.getAttribute('aria-label') ?? '').includes(n)).map((b) => {
+    const cs = getComputedStyle(b)
+    const marks = (b.textContent.match(/[✓📌⭐♡♥]/gu) ?? []).length + (getComputedStyle(b, '::before').content.includes('✓') ? 1 : 0)
+    return b.textContent.includes('✓') && marks === 1 && Number(cs.fontWeight) >= 600 && cs.backgroundColor === 'rgb(47, 125, 79)' && cs.color === 'rgb(255, 255, 255)'
   }), name)
   // 選んでいるタブが、色以外（太字と太い枠）でも分かるか。選んでいるタブはちょうど 1 つ
   const tabMark = (page, tab) => page.evaluate((t) => {
