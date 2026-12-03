@@ -63,7 +63,7 @@ GUARD_ON_EXIT_HOOK=cleanup_suite
 guard_install_exit_trap
 
 # 動かすテストの件数（PASS＋FAIL＋SKIP）。**ちょうど**で比べる。テストを足したり減らしたりしたら、この数を直す
-EXPECTED_TESTS=147
+EXPECTED_TESTS=149
 # run.sh が拾うテストの名前の前置き（この順に動かす。H は死活の見張り＝test_health.sh。4-1 の見直しの M1）
 TEST_PREFIXES=(test_T0 test_R test_B test_S test_G test_H)
 # 読み込むテストのファイル（この順に読む）。フォルダの test_*.sh は、全部ここに書く（下で突き合わせる）

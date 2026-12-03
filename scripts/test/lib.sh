@@ -1468,13 +1468,67 @@ stop_lock_holder() {
   fi
 }
 
+# 起動してからの時間（ミリ秒）。時間を測るテストは、これで測る。壁の時計（date）は使わない：途中で合わせ直されると、
+# 測った長さがずれる（2026-12-04：CI で R31c が「4889 ミリ秒で短すぎる」で 1 回落ちた。原因は確かめられていないが、
+# 壁の時計のずれなら説明がつく）。/proc/uptime の 1 つ目の欄は「秒.1/100 秒」（例：12345.67）
+mono_ms() {
+  local u _
+  read -r u _ < /proc/uptime
+  u=${u/./}
+  echo "$((10#$u * 10))"
+}
+
+# mono_ms がその値になるまで待つ（上限は約 30 秒）
+wait_until_mono_ms() { # ミリ秒
+  local i=0
+  while [ "$(mono_ms)" -lt "$1" ] && [ "$i" -lt 600 ]; do
+    i=$((i + 1))
+    sleep 0.05
+  done
+}
+
+# 壁の時計がずれた形を作る、偽の date を置く。「+%s」で始まる書式（秒・ミリ秒・ナノ秒）には、
+# FAKE_DATE_SHIFT_FILE に書いたずれ（ミリ秒。負なら戻る）を足した時刻を返す。ほかの書式（ログの日付など）は本物のまま
+make_fake_date() {
+  local real
+  real="$(PATH="$ORIG_PATH" command -v date)"
+  export FAKE_DATE_SHIFT_FILE="$T/fake/date-shift-ms"
+  rm -f -- "$FAKE_DATE_SHIFT_FILE"
+  cat > "$T/bin/date" <<FAKE_DATE_EOF
+#!/usr/bin/env bash
+real='$real'
+shift_ms=0
+if [ -f "\$FAKE_DATE_SHIFT_FILE" ]; then shift_ms="\$(cat "\$FAKE_DATE_SHIFT_FILE")"; fi
+case "\${1:-}" in
+  +%s) echo "\$(( \$("\$real" +%s) + shift_ms / 1000 ))" ;;
+  +%s%3N) echo "\$(( \$("\$real" +%s%3N) + shift_ms ))" ;;
+  +%s%N) echo "\$(( \$("\$real" +%s%N) + shift_ms * 1000000 ))" ;;
+  *) exec "\$real" "\$@" ;;
+esac
+FAKE_DATE_EOF
+  chmod +x "$T/bin/date"
+}
+
+# そのテストの中で新しい FAIL が出ていたら、調べるためのファイルの中身を出す（落ちた理由を、CI の記録だけで読めるように）
+dump_if_failed() { # 始めの FAIL の数 ファイル…
+  local before=$1 f
+  shift
+  if [ "$CUR_FAILS" -le "$before" ]; then return 0; fi
+  for f in "$@"; do
+    printf '    （調べる用）%s の中身:\n' "$(basename "$f")"
+    if [ -f "$f" ]; then sed 's/^/      | /' "$f"; else printf '      | （ファイルがない）\n'; fi
+  done
+}
+
 # pid の子孫（子・孫…）に、名前が flock のプロセスがいるか（いれば 0）。
 # flock コマンドは、鍵が取れるまでその行で止まる。鍵を持たれている間にいれば、「鍵を待っている」と見てよい
 has_flock_descendant() { # pid
   local s line pid rest ppid comm p c cur="$1" next depth=0
   local -A par=() nm=()
   for s in /proc/[0-9]*/stat; do
-    read -r line < "$s" 2>/dev/null || continue
+    # 一覧を作ったあとに終わったプロセスの stat は、開く所で失敗する。その理由の行（No such file）を出さないように、
+    # 開く所ごと { } で囲んで捨てる（read の後ろに 2>/dev/null を書くだけでは、開く所の失敗は捨てられない）
+    { read -r line < "$s"; } 2>/dev/null || continue
     pid=${line%% *}
     comm=${line#*(}
     comm=${comm%)*}

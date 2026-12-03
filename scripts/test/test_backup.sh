@@ -543,9 +543,9 @@ test_B19_lock_wait_expires() {
   local sha_before t0 t1
   sha_before="$(sha_of "$FAKE_DB")"
   start_lock_holder "$FAKE_STATE_DIR/.backup.lock"
-  t0="$(date +%s)"
+  t0="$(mono_ms)"
   run_script backup
-  t1="$(date +%s)"
+  t1="$(mono_ms)"
   stop_lock_holder
   assert_rc 1
   assert_backup_refused
@@ -556,7 +556,7 @@ test_B19_lock_wait_expires() {
   assert_absent "$FAKE_DB-wal" "ロックを取れなかったのに -wal ができている"
   assert_absent "$FAKE_DB-shm" "ロックを取れなかったのに -shm ができている"
   assert_exists "$FAKE_STATE_DIR/.restore-done" "印が消えている"
-  if [ $((t1 - t0)) -gt 20 ]; then fail "COOKSHARE_LOCK_WAIT=1 なのに $((t1 - t0)) 秒かかった"; fi
+  if [ $((t1 - t0)) -gt 20000 ]; then fail "COOKSHARE_LOCK_WAIT=1 なのに $((t1 - t0)) ミリ秒かかった"; fi
 }
 
 test_B17_upload_reason_in_failed_line() {
