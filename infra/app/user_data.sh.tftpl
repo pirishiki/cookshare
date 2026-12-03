@@ -97,7 +97,7 @@ cat > /usr/local/sbin/cookshare-write-env <<'SCRIPT'
 #!/bin/bash
 set -euo pipefail
 umask 077
-# 印があるのに DB がないのは異常（戻しが置いたはずの DB が消えた）。空の DB を作らせず、失敗にして知らせる（OnFailure）
+# 印があるのに DB がないのは異常。空の DB を作らせず、失敗にして知らせる（OnFailure）
 if [ ! -f /var/lib/cookshare/cookshare.db ]; then
   echo "cookshare-write-env: 印があるのに /var/lib/cookshare/cookshare.db がありません（サーバーは空の DB を作りません。docs/infrastructure.md の 4.4）" >&2
   exit 1
@@ -131,7 +131,7 @@ printf '%s\n' "$line"
 if ! { printf '%s\n' "$line" >> /var/log/cookshare/restore.log; } 2>/dev/null; then
   logger -t cookshare-alert -- "$line" || true
 fi
-# サーバーの止まりを知らせたら、見張り（cookshare-health）が同じ止まりで 2 通目を書かないよう印を置く（healthz が返ったら見張りが消す）
+# 見張りが同じ止まりで 2 通目を書かないよう、印を置く（healthz が返ったら見張りが消す）
 if [ "$unit" = cookshare.service ]; then
   mkdir -p /run/cookshare-health && : > /run/cookshare-health/notified
 fi
@@ -151,17 +151,14 @@ UNIT
 cat > /usr/local/sbin/cookshare-health <<'SCRIPT'
 #!/bin/bash
 set -uo pipefail
-# 置き場と書き先は、テスト（scripts/test/test_health.sh）だけが差しかえる
+# 置き場と書き先は、テスト（test_health.sh）だけが差しかえる
 dir=$${COOKSHARE_HEALTH_DIR:-/run/cookshare-health}
 log=$${COOKSHARE_HEALTH_LOG:-/var/log/cookshare/restore.log}
-# 「CloudFront を通して 1 回は返った」の印（eok）だけは、再起動で消えない所に置く。/run に置くと、再起動のたびに印が消え、
-# そのあとの CloudFront の止まりを 30 分たつまで知らせなくなる（2026-12-04 のレビューの推奨 2）。EC2 を作り直したときは、新しい円盤なので印はない
+# 印 eok は再起動で消えない所に置く。書けないときは journal に 1 行（理由は上の設計書）
 keep=$${COOKSHARE_HEALTH_KEEP:-/var/lib/cookshare-health}
 fails=$dir/fails
 notified=$dir/notified
-# 回数・印を書けないとき（円盤がいっぱい・読み取り専用）は、黙って続けない：知らせが遅れる・出ない・くり返す原因になるので、journal に 1 行残す
-warn() { logger -t cookshare-health -- "見張りの$1（$2）に書けません。知らせが遅れる・出ない・くり返すことがあります（docs/infrastructure.md の 5.4）" || true; }
-# フォルダを作れないときは、ここでは知らせない（下の、中に書く所で 1 回だけ知らせる。同じ回に 2 行にしない）
+warn() { logger -t cookshare-health -- "見張りの$1（$2）に書けません（知らせが遅れる・くり返す）" || true; }
 mkdir -p "$dir" "$keep" 2>/dev/null || true
 state=$(systemctl is-active cookshare.service 2>/dev/null)
 threshold=3 # 知らせるまでの回数（1 回＝1 分）
@@ -175,14 +172,13 @@ case $state in
     threshold=30 # enabled のまま止まっている（戻しの失敗のあと・start 忘れ）
     ;;
 esac
-# curl の打ち切りは 10 秒（healthz は混んでいると最長 8 秒待つ。backend/web.go の healthzTimeout）
+# 打ち切りは 10 秒（healthz は最長 8 秒待つ）
 if [ "$state" = active ] && curl -fsS --max-time 10 -o /dev/null http://127.0.0.1:8080/api/healthz; then
   rm -f -- "$fails" "$notified"
-  # CloudFront を通した道（docs/scenarios-terraform.md の「CloudFront を通した見張り」）
+  # CloudFront を通した道
   url=$(timeout -k 2 10 aws ssm get-parameter --name ${edge_param} --query Parameter.Value --output text </dev/null 2>/dev/null)
   if [ -n "$url" ] && curl -fsS --max-time 10 -o /dev/null "$url/api/healthz"; then
     rm -f -- "$dir/efails" "$dir/enotified"
-    # この EC2 で 1 回は、CloudFront を通して返った（再起動で消えない所に置く。もうあれば書き直さない）
     [ -e "$keep/eok" ] || { : > "$keep/eok"; } 2>/dev/null || warn "印の置き場" "$keep/eok"
     exit 0
   fi
@@ -190,15 +186,13 @@ if [ "$state" = active ] && curl -fsS --max-time 10 -o /dev/null http://127.0.0.
   case $e in '' | *[!0-9]*) e=0 ;; esac
   [ "$e" -lt 1000 ] && e=$((e + 1))
   { printf '%s\n' "$e" > "$dir/efails"; } 2>/dev/null || warn "回数の置き場" "$dir/efails"
-  # 知らせるまでの回数：この EC2 で 1 回でも返ったあとは 5 回（5 分）。まだ 1 回も返っていない間は 30 回（30 分）。
-  # 最初の apply では、EC2 が先に動き出し、CloudFront と SSM の URL は 10 分以上あとにできるので、5 回だと、うその知らせになる
-  # （2026-12-04、4-3 の 2 回目のデプロイで実際に鳴った。そのときの測った時間と 30 回の根拠は docs/scenarios-terraform.md の「CloudFront を通した見張り」）
+  # この EC2 で 1 回返るまでは 30 回・返ったあとは 5 回
   ethreshold=30
   [ -e "$keep/eok" ] && ethreshold=5
   if [ "$e" -ge "$ethreshold" ] && [ ! -e "$dir/enotified" ]; then
     why="CloudFront を通した /api/healthz が $e 回続けて返りません"
     [ -n "$url" ] || why="CloudFront の URL（SSM）を $e 回続けて読めません"
-    line="$(date -u +%Y-%m-%dT%H:%M:%SZ) edge failed: health check（$why。docs/infrastructure.md の 5.4）"
+    line="$(date -u +%Y-%m-%dT%H:%M:%SZ) edge failed: health check（$why。infrastructure.md の 5.4）"
     printf '%s\n' "$line"
     { printf '%s\n' "$line" >> "$log"; } 2>/dev/null || logger -t cookshare-health -- "$line" || true
     { : > "$dir/enotified"; } 2>/dev/null || warn "回数の置き場" "$dir/enotified"
@@ -209,17 +203,12 @@ n=$(cat "$fails" 2>/dev/null)
 case $n in
   '' | *[!0-9]*) n=0 ;;
 esac
-# 長く止まり続けても数があふれないよう、上限で止める
-if [ "$n" -lt 1000 ]; then
-  n=$((n + 1))
-fi
+[ "$n" -lt 1000 ] && n=$((n + 1)) # 数があふれないよう上限で止める
 { printf '%s\n' "$n" > "$fails"; } 2>/dev/null || warn "回数の置き場" "$fails"
 if [ "$n" -ge "$threshold" ] && [ ! -e "$notified" ]; then
   line="$(date -u +%Y-%m-%dT%H:%M:%SZ) server failed: health check（cookshare.service は $state。/api/healthz が $n 回続けて返りません。docs/infrastructure.md の 5.4）"
   printf '%s\n' "$line"
-  if ! { printf '%s\n' "$line" >> "$log"; } 2>/dev/null; then
-    logger -t cookshare-health -- "$line" || true
-  fi
+  { printf '%s\n' "$line" >> "$log"; } 2>/dev/null || logger -t cookshare-health -- "$line" || true
   { : > "$notified"; } 2>/dev/null || warn "回数の置き場" "$notified"
 fi
 exit 0
@@ -271,8 +260,8 @@ TimeoutStartSec=17min
 WantedBy=multi-user.target
 UNIT
 
-# サーバー：戻しが終わって印があるときだけ起動する（印がない＝戻しが止まった・4.4 の手作業の途中。戻しの失敗はもう知らせてある）。
-# 印があるのに DB がないときは、起動の前の確かめ（cookshare-write-env）が失敗にする（空の DB を作らず、OnFailure で知らせる）
+# サーバー：戻しが終わって印があるときだけ起動する（印がない＝戻しが止まった・4.4 の手作業の途中）。
+# 印があるのに DB がないときは、起動の前の確かめ（cookshare-write-env）が失敗にする
 cat > /etc/systemd/system/cookshare.service <<'UNIT'
 [Unit]
 Description=CookShare server
@@ -376,6 +365,6 @@ CONF
 systemctl daemon-reload
 systemctl enable logrotate.timer
 systemctl enable cookshare-restore.service cookshare.service cookshare-backup.timer cookshare-health.timer
-# この起動では、ここで動かす（次の起動からは有効にした unit が自分で動く）。戻しは数分かかるので待たない
+# この起動では、ここで動かす。戻しは数分かかるので待たない
 systemctl start --no-block logrotate.timer cookshare.service cookshare-backup.timer cookshare-health.timer
 log "ok"
