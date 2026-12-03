@@ -154,9 +154,15 @@ set -uo pipefail
 # 置き場と書き先は、テスト（scripts/test/test_health.sh）だけが差しかえる
 dir=$${COOKSHARE_HEALTH_DIR:-/run/cookshare-health}
 log=$${COOKSHARE_HEALTH_LOG:-/var/log/cookshare/restore.log}
+# 「CloudFront を通して 1 回は返った」の印（eok）だけは、再起動で消えない所に置く。/run に置くと、再起動のたびに印が消え、
+# そのあとの CloudFront の止まりを 30 分たつまで知らせなくなる（2026-12-04 のレビューの推奨 2）。EC2 を作り直したときは、新しい円盤なので印はない
+keep=$${COOKSHARE_HEALTH_KEEP:-/var/lib/cookshare-health}
 fails=$dir/fails
 notified=$dir/notified
-mkdir -p "$dir"
+# 回数・印を書けないとき（円盤がいっぱい・読み取り専用）は、黙って続けない：知らせが遅れる・出ない・くり返す原因になるので、journal に 1 行残す
+warn() { logger -t cookshare-health -- "見張りの$1（$2）に書けません。知らせが遅れる・出ない・くり返すことがあります（docs/infrastructure.md の 5.4）" || true; }
+# フォルダを作れないときは、ここでは知らせない（下の、中に書く所で 1 回だけ知らせる。同じ回に 2 行にしない）
+mkdir -p "$dir" "$keep" 2>/dev/null || true
 state=$(systemctl is-active cookshare.service 2>/dev/null)
 threshold=3 # 知らせるまでの回数（1 回＝1 分）
 case $state in
@@ -176,25 +182,26 @@ if [ "$state" = active ] && curl -fsS --max-time 10 -o /dev/null http://127.0.0.
   url=$(timeout -k 2 10 aws ssm get-parameter --name ${edge_param} --query Parameter.Value --output text </dev/null 2>/dev/null)
   if [ -n "$url" ] && curl -fsS --max-time 10 -o /dev/null "$url/api/healthz"; then
     rm -f -- "$dir/efails" "$dir/enotified"
-    : > "$dir/eok" # 起動してから 1 回は、CloudFront を通して返った（/run なので、再起動で消える）
+    # この EC2 で 1 回は、CloudFront を通して返った（再起動で消えない所に置く。もうあれば書き直さない）
+    [ -e "$keep/eok" ] || { : > "$keep/eok"; } 2>/dev/null || warn "印の置き場" "$keep/eok"
     exit 0
   fi
   e=$(cat "$dir/efails" 2>/dev/null)
   case $e in '' | *[!0-9]*) e=0 ;; esac
   [ "$e" -lt 1000 ] && e=$((e + 1))
-  printf '%s\n' "$e" > "$dir/efails"
-  # 知らせるまでの回数：1 回でも返ったあとは 5 回（5 分）。まだ 1 回も返っていない間は 30 回（30 分）。
+  { printf '%s\n' "$e" > "$dir/efails"; } 2>/dev/null || warn "回数の置き場" "$dir/efails"
+  # 知らせるまでの回数：この EC2 で 1 回でも返ったあとは 5 回（5 分）。まだ 1 回も返っていない間は 30 回（30 分）。
   # 最初の apply では、EC2 が先に動き出し、CloudFront と SSM の URL は 10 分以上あとにできるので、5 回だと、うその知らせになる
-  # （2026-12-04、4-3 の 2 回目のデプロイで実際に鳴った。30 回は、上の「enabled のまま止まっている」と同じ数）
+  # （2026-12-04、4-3 の 2 回目のデプロイで実際に鳴った。そのときの測った時間と 30 回の根拠は docs/scenarios-terraform.md の「CloudFront を通した見張り」）
   ethreshold=30
-  [ -e "$dir/eok" ] && ethreshold=5
+  [ -e "$keep/eok" ] && ethreshold=5
   if [ "$e" -ge "$ethreshold" ] && [ ! -e "$dir/enotified" ]; then
     why="CloudFront を通した /api/healthz が $e 回続けて返りません"
     [ -n "$url" ] || why="CloudFront の URL（SSM）を $e 回続けて読めません"
     line="$(date -u +%Y-%m-%dT%H:%M:%SZ) edge failed: health check（$why。docs/infrastructure.md の 5.4）"
     printf '%s\n' "$line"
     { printf '%s\n' "$line" >> "$log"; } 2>/dev/null || logger -t cookshare-health -- "$line" || true
-    : > "$dir/enotified"
+    { : > "$dir/enotified"; } 2>/dev/null || warn "回数の置き場" "$dir/enotified"
   fi
   exit 0
 fi
@@ -206,14 +213,14 @@ esac
 if [ "$n" -lt 1000 ]; then
   n=$((n + 1))
 fi
-printf '%s\n' "$n" > "$fails"
+{ printf '%s\n' "$n" > "$fails"; } 2>/dev/null || warn "回数の置き場" "$fails"
 if [ "$n" -ge "$threshold" ] && [ ! -e "$notified" ]; then
   line="$(date -u +%Y-%m-%dT%H:%M:%SZ) server failed: health check（cookshare.service は $state。/api/healthz が $n 回続けて返りません。docs/infrastructure.md の 5.4）"
   printf '%s\n' "$line"
   if ! { printf '%s\n' "$line" >> "$log"; } 2>/dev/null; then
     logger -t cookshare-health -- "$line" || true
   fi
-  : > "$notified"
+  { : > "$notified"; } 2>/dev/null || warn "回数の置き場" "$notified"
 fi
 exit 0
 SCRIPT

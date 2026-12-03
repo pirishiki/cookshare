@@ -5,6 +5,7 @@ import { useCookShare } from '../context'
 import { ApiError } from '../session'
 import { isLimitError, isUncertain } from '../saveError'
 import { checkRegister } from '../validate'
+import { lateError, lateDropped, LATE_DROPPED } from '../errorsOnEdit'
 import { finishLogin, showLoginSettle } from '../afterLogin'
 import TextField from '../components/TextField.vue'
 import PasswordField from '../components/PasswordField.vue'
@@ -63,6 +64,7 @@ async function submit() {
     return
   }
   sending.value = true
+  const sent = { ...form } // 送った時点の、欄の字そのまま（届いた理由を出すかを決めるのに比べる）
   try {
     await cs.session.register(checked.value)
   } catch (e) {
@@ -81,8 +83,10 @@ async function submit() {
     }
     // サーバーが断ったと確かな失敗（400・409 など）：続くログインは呼ばない。パスワード以外の入力は残す
     // 上限（429）は、入力のまちがいではなく待てば通るので、パスワードも残す（打ち直させない。画面設計書 6 節）
-    if (!isLimitError(e)) form.password = ''
-    if (alive) showError(e)
+    // 空にするのは、送ったパスワードのままのときだけ。送っている間に打ち直したパスワードは消さない（打った字を黙って消さない）
+    const passwordEdited = form.password !== sent.password
+    if (!isLimitError(e) && !passwordEdited) form.password = ''
+    if (alive) showError(e, sent, passwordEdited)
     // 送っている間に離れた：黙って終わらせない。上限（429）は理由（detail）をそのまま出す
     else cs.flash.show(isLimitError(e) ? e.detail : '登録できませんでした。もう一度お試しください', 'error')
     sending.value = false
@@ -169,14 +173,25 @@ async function afterAutoLogin(user: { id: number } | null) {
   cs.flash.show('登録できました。ログインしました', 'done')
 }
 
-function showError(e: unknown) {
+function showError(e: unknown, sent: { email: string; username: string; displayName: string }, passwordEdited: boolean) {
   if (e instanceof ApiError) {
     const rest: string[] = []
+    let dropped = false
     for (const [k, v] of Object.entries(e.fields)) {
-      if (k === 'email' || k === 'username' || k === 'displayName' || k === 'password') errors[k] = v
-      else rest.push(v) // 対応する欄がない理由は、捨てずに赤の帯へ
+      // 送っている間も欄を打ち直せる。届いた理由は送った値へのものなので、打ち直していた欄には出さない（lateError）。
+      // パスワードは、打ち直していなければ（画面が空にしただけなら）理由をそのまま出す
+      if (k === 'password') errors[k] = passwordEdited ? undefined : v
+      else if (k === 'email' || k === 'username' || k === 'displayName') errors[k] = lateError(v, sent[k], form[k]) || undefined
+      else {
+        rest.push(v) // 対応する欄がない理由は、捨てずに赤の帯へ
+        continue
+      }
+      if (lateDropped(v, errors[k])) dropped = true
     }
-    emailTaken.value = e.status === 409 && !!e.fields.email
+    // 理由を出さなかった欄があるときは、代わりの一言を帯へ（失敗したのに何も出ない、にしない）
+    if (dropped) rest.push(LATE_DROPPED)
+    // 「使われているメール」の案内（ログインはこちら）も、メールの理由を出したときだけ（打ち直したメールには当てはまらない）
+    emailTaken.value = e.status === 409 && !!errors.email
     banner.value = rest.length ? rest.join(' ') : Object.keys(e.fields).length ? '' : e.detail || '登録できませんでした'
   } else {
     // ここに来るのは確かな失敗だけ（結果が分からない失敗は tryLoginOnce へ回している）。念のため黙らずに出す

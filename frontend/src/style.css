@@ -1021,7 +1021,8 @@ fieldset.plain > .drag-hint + .rows {
   gap: 8px;
   align-items: center;
 }
-/* 押した「なるほど」は、色だけでなく ✓ の字（::before。`content: '✓ ' / ''` の「/ ''」が代替文字で、ボタンの名前には入れない）と太い枠・太字でも分かるようにする（aria-pressed） */
+/* 押した「なるほど」は、色だけでなく ✓ の字（::before。`content: '✓ ' / ''` の「/ ''」が代替文字で、ボタンの名前には入れない）と太字でも分かるようにする（aria-pressed）。
+   緑の塗りは下の「押したボタンの見た目」。枠は塗りと同じ緑なので、枠の太さは見分けの手がかりにはならない（手がかりは、塗り・✓・太字） */
 .tip-thanks[aria-pressed='true'] {
   border-color: var(--green);
   border-width: 2px;
@@ -1048,7 +1049,7 @@ fieldset.plain > .drag-hint + .rows {
 .mine-band {
   margin: 0;
 }
-/* 押した「作りたい」「定番」「♡」は、太い枠・太字にする。印は CSS で付けず、ボタンの見える文字（✓ 作りたい・✓ 定番・♥ お気に入り）で出す
+/* 押した「作りたい」「定番」「♡」は、太字にし、緑で塗る（塗りは下の「押したボタンの見た目」。枠は塗りと同じ緑で、見分けの手がかりにはならない）。印は CSS で付けず、ボタンの見える文字（✓ 作りたい・✓ 定番・♥ お気に入り）で出す
    （印が 2 つ重ならないように。2026-12-04。MineToggle.vue）。「なるほど」の ✓ だけは上の ::before（代替文字を空にして、名前に入れない） */
 .mine-btn[aria-pressed='true'] {
   border-color: var(--green);

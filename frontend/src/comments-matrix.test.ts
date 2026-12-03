@@ -20,6 +20,7 @@ import {
 import {
   COMMENT_UNSURE, COMMENT_WRITE_GONE, COMMENTS_RECIPE_GONE, COMMENT_DELETE_OTHER, COMMENT_DELETE_UNSURE, commentLeftMessage, commentDeleteLeftMessage,
 } from './socialText'
+import { LATE_DROPPED } from './errorsOnEdit'
 
 vi.setConfig({ testTimeout: 60000 })
 
@@ -480,8 +481,15 @@ async function assertCell(c: Cell, unc: (typeof UNC)[number] | null) {
   }
   expect(inputValue(ctx), '文は欄に残す').toBe(field)
   if (cls === 'bad') {
-    expect(errorText(ctx), '400 の fields.body は欄の下に').toContain(squash(COMMENT_TEXT.long))
-    expect(band).toBe('')
+    if (c.状況 === 'more') {
+      // 送っている間に打ち足した：400 の理由は送った文へのものなので、打ち足した文（画面の確かめを通る）の欄の下には出さず、
+      // 代わりの一言を帯に出す（黙らない。screen-design.md の 5 節の項目「理由は、直したら消す」・screen-design-social.md の「書く」の 400）
+      expect(errorText(ctx), '打ち足した文の欄の下に、送った文への理由を出さない').toBe('')
+      expect(band, '理由を出さない代わりの一言を帯に').toBe(squash(LATE_DROPPED))
+    } else {
+      expect(errorText(ctx), '400 の fields.body は欄の下に').toContain(squash(COMMENT_TEXT.long))
+      expect(band).toBe('')
+    }
   } else if (cls === 'limit') {
     expect(band, '429 は detail をそのまま帯に').toContain(squash(LIMITS[c.結果].detail))
   } else if (cls === 'gone') {

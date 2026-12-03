@@ -7,9 +7,13 @@
 // 先に書いて、pure.mjs に部品がない間は import が失敗して落ちる（落ちるテストを先に）。
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
+  hasTokenShape,
   parseArgs, parseEdgeUrl, parseInstanceId, checkRecipeData, checkRemotePeople,
-  classifyInvocationStatus, ROW_COUNT_COMMAND, checkNoLeaks, k6TimeoutMs, REMOTE,
+  classifyInvocationStatus, ROW_COUNT_COMMAND, checkNoLeaks, withoutSetupData, k6TimeoutMs, REMOTE,
 } from './pure.mjs'
 
 const nonEmpty = (s) => typeof s === 'string' && s.length > 0
@@ -324,6 +328,70 @@ test('結果に秘密が混ざっていないか：混ざっていれば止ま�
     assert.ok(nonEmpty(r.reason), `${name}：理由が付く`)
     for (const s of secrets) assert.ok(!r.reason.includes(s), `${name}：理由に秘密を入れない`)
   }
+})
+
+// 2026-12-04（PR 前のレビューの必須 1）：k6 の集計の setup_data に、準備で作った人の札（JWT）が入り、そのまま結果のファイルに書いていた。
+// 札は k6 の中で作られ、実行役は値を知らないので、「知っている秘密の一覧」では拾えない。札の形そのもので止める
+const FAKE_JWT = ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9', 'eyJzdWIiOiIxMDAwMDAwMDAxIiwiZXhwIjoxfQ', 'c2lnbmF0dXJlLXNpZ25hdHVyZS1zaWc'].join('.')
+
+test('結果に札（JWT の形）が混ざっていれば止まる：知っている秘密の一覧になくても。理由に札そのものを書かない', () => {
+  const secrets = ['Pw1-secret-aaaa']
+  const bad = [
+    ['札がそのまま', `token ${FAKE_JWT}`],
+    ['札が JSON の奥', JSON.stringify({ k6Summary: { setup_data: { users: [{ token: FAKE_JWT }] } } })],
+    ['Bearer つき', `Authorization: Bearer ${FAKE_JWT}`],
+  ]
+  assert.equal(bad.length, 3)
+  for (const [name, text] of bad) {
+    const r = checkNoLeaks(text, secrets)
+    assert.equal(r.ok, false, `${name}は止まる`)
+    assert.ok(r.reason.includes('札'), `${name}：理由に「札」と書く`)
+    assert.ok(!r.reason.includes(FAKE_JWT.slice(0, 20)), `${name}：理由に札を入れない`)
+  }
+  // 対：札の形でないものは通す（「eyJ」で始まるだけの短い字・点のない字・ふつうの結果）
+  for (const ok of ['eyJ', 'eyJhbGciOiJIUzI1NiJ9', '結果：合格 5xx 0 healthz 227/0', 'a.b.c', 'eyJabc.def']) {
+    assert.deepEqual(checkNoLeaks(ok, secrets), { ok: true, reason: '' }, ok)
+  }
+})
+
+test('k6 の集計から、準備の中身（setup_data）を外す：ほかの欄はそのまま。もとの集計は変えない。集計でないものは止まる', () => {
+  const data = { metrics: { a: { values: { count: 3 } } }, state: { testRunDurationMs: 1 }, setup_data: { users: [{ token: FAKE_JWT }] } }
+  const out = withoutSetupData(data)
+  assert.deepEqual(out, { metrics: { a: { values: { count: 3 } } }, state: { testRunDurationMs: 1 } })
+  assert.ok('setup_data' in data, 'もとの集計は変えない')
+  assert.ok(!JSON.stringify(out).includes(FAKE_JWT))
+  // setup_data がない集計はそのまま
+  assert.deepEqual(withoutSetupData({ metrics: {} }), { metrics: {} })
+  // 集計でないもの（読めなかった・配列・文字）は、黙って通さない
+  for (const x of [null, undefined, 'x', 1, []]) assert.throws(() => withoutSetupData(x))
+})
+
+test('札の形の確かめ（手元の測定の結果にも使う）：札の形は真・ほかは偽・文字でなければ throw', () => {
+  assert.equal(hasTokenShape(`{"x":"${FAKE_JWT}"}`), true)
+  for (const ok of ['', 'eyJ', 'a.b.c', 'eyJabc.def', '結果：合格']) assert.equal(hasTokenShape(ok), false, ok)
+  for (const x of [null, undefined, 1, {}]) assert.throws(() => hasTokenShape(x))
+})
+
+// 部品を作っても、呼ぶ行が消えたら結果に札が残る・転送について行く。呼ぶ行そのものを、ソースを読んで数える
+// （k6 の中と、本物の通信は、ここでは動かせないため。行を消すと、このテストが落ちる）
+test('結果を書く所は全部、setup_data を外して札の形を確かめる。要求は全部、転送について行かない（ソースの行を数える）', () => {
+  const here = path.dirname(fileURLToPath(import.meta.url))
+  const run = fs.readFileSync(path.join(here, '..', 'run.mjs'), 'utf8')
+  const k6 = fs.readFileSync(path.join(here, 'k6-common.js'), 'utf8')
+  const count = (src, re) => (src.match(re) ?? []).length
+  // 実行役：k6Summary を書く所は 2 つ（手元・本物）。どちらも withoutSetupData を通す
+  assert.equal(count(run, /k6Summary:/g), 2, 'k6Summary を書く所の数（増やしたら、ここも直す）')
+  assert.equal(count(run, /k6Summary: data === null \? null : withoutSetupData\(data\)/g), 2)
+  // 実行役：結果を書く前の札の形の確かめ（手元は hasTokenShape・本物は checkNoLeaks）
+  assert.equal(count(run, /hasTokenShape\(/g), 1)
+  assert.equal(count(run, /checkNoLeaks\(/g), 1)
+  // 実行役：fetch は全部 redirect: 'manual'
+  assert.ok(count(run, /\bfetch\(/g) >= 1)
+  assert.equal(count(run, /\bfetch\(/g), count(run, /redirect: 'manual'/g), 'fetch の数と redirect: manual の数')
+  // 台本：集計を書く所は withoutSetupData を通す・options に maxRedirects: 0
+  assert.equal(count(k6, /JSON\.stringify\(data\)/g), 0, '集計を丸ごと書く行がない')
+  assert.equal(count(k6, /JSON\.stringify\(withoutSetupData\(data\)\)/g), 1)
+  assert.equal(count(k6, /maxRedirects: 0/g), 1)
 })
 
 test('結果に秘密が混ざっていないか：秘密が空・文字でない・文字が文字でないときは throw（空の秘密は全部に当たるので、黙って通さない）', () => {

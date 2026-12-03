@@ -4,6 +4,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import { useCookShare } from '../context'
 import { ApiError, NetworkError } from '../session'
 import { MSG, trimEdges } from '../validate'
+import { lateError, lateDropped, LATE_DROPPED } from '../errorsOnEdit'
 import { finishLogin, showLoginSettle } from '../afterLogin'
 import TextField from '../components/TextField.vue'
 import PasswordField from '../components/PasswordField.vue'
@@ -67,6 +68,8 @@ async function submit() {
   if (password.value === '') errors.password = MSG.passwordEmpty
   if (errors.email || errors.password) return
   sending.value = true
+  const sentEmail = email.value // 送った時点の、欄の字そのまま（届いた理由を出すかを決めるのに比べる）
+  const sentPassword = password.value
   // 押したときのログインの状態（人と、明示のログアウトの通し番号）。返事のときに、離れていたら、これと比べる
   const startUser = cs.session.state.user?.id ?? null
   const startLogout = cs.session.state.logoutSeq
@@ -87,12 +90,18 @@ async function submit() {
     showLoginSettle(cs)
     cs.flash.show(LEFT_DONE, 'done')
   } catch (e) {
-    password.value = ''
+    // 送ったパスワードのままなら空にする（今までどおり）。送っている間に打ち直したパスワードは消さない（打った字を黙って消さない）
+    const passwordEdited = password.value !== sentPassword
+    if (!passwordEdited) password.value = ''
     const f = failureOf(e)
     if (alive) {
-      errors.email = f.fields.email
-      errors.password = f.fields.password
-      banner.value = f.banner
+      // 送っている間も欄を打ち直せる。届いた理由は送った値へのものなので、打ち直していた欄には出さない（lateError）。
+      // パスワードは、打ち直していなければ（上で画面が空にしただけなら）理由をそのまま出す
+      errors.email = lateError(f.fields.email, sentEmail, email.value) || undefined
+      errors.password = passwordEdited ? undefined : f.fields.password
+      // 理由を出さなかった欄があるときは、代わりの一言を帯へ（失敗したのに何も出ない、にしない）
+      const dropped = lateDropped(f.fields.email, errors.email) || lateDropped(f.fields.password, errors.password)
+      banner.value = [f.banner, dropped ? LATE_DROPPED : ''].filter((s) => s).join(' ')
     } else {
       // 送っている間に離れた：いまの画面の上に出す（何も出ずに終わらせない）
       cs.flash.show([f.fields.email, f.fields.password, f.banner].filter((s) => s).join(' '), 'error')

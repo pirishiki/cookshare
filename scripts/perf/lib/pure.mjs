@@ -696,5 +696,31 @@ export function checkNoLeaks(text, secrets) {
   }
   const hit = secrets.filter((s) => text.includes(s)).length
   if (hit > 0) return { ok: false, reason: `結果に、書いてはいけない文字（パスワード・URL・EC2 の番号）が ${hit} 種類混ざっています` }
+  if (hasTokenShape(text)) return { ok: false, reason: TOKEN_SHAPE_REASON }
   return { ok: true, reason: '' }
+}
+
+export const TOKEN_SHAPE_REASON = '結果に、札（ログインの印。JWT の形の字）が混ざっています'
+/**
+ * 文字の中に、札（JWT）の形があるか。札は k6 の中で作られ、実行役は値を知らないので、形で止める：
+ * 「eyJ」で始まる 3 つの部分が点でつながったもの（頭の部分は {" を base64 にした字で始まる。短い「eyJ」だけ・点が 1 つだけの字は札ではない）。
+ * 手元の測定の結果（秘密の一覧がない）も、書く前にこれで確かめる。
+ */
+export function hasTokenShape(text) {
+  if (typeof text !== 'string') throw new Error('調べる文字が文字ではありません')
+  return /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(text)
+}
+
+/**
+ * k6 の集計から、準備の中身（setup_data）を外した写しを返す（もとの集計は変えない）。
+ * setup_data には、準備（setup）が返したもの＝作った人の札（JWT）がそのまま入る。結果のファイルに書くと、札が残る
+ * （2026-12-04、PR 前のレビューの必須 1。本物の EC2 に流した結果のファイルに、15 人分の札が入っていた）。
+ * 例えると、試験の答案を配る前に、裏に書いてあった合いかぎの番号を切り取る。
+ * 集計でないもの（読めなかった・配列・文字）は throw する（黙って通すと、切り取ったつもりで書いてしまう）。
+ */
+export function withoutSetupData(summary) {
+  if (summary === null || typeof summary !== 'object' || Array.isArray(summary)) throw new Error('k6 の集計が、オブジェクトではありません')
+  const out = { ...summary }
+  delete out.setup_data
+  return out
 }

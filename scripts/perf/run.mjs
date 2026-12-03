@@ -19,7 +19,7 @@ import {
   checkCount, checkAtLeastOne, checkWindowShifted, reconcileAll, readSummary, judge, finalize,
   M, confirmChildAlive, FULL_USERS, SMOKE_USERS, k6TimeoutMs, BUILD_TIMEOUT_MS, compareSnapshots,
   stagesTotalSeconds, parseArgs, REMOTE, checkRemotePlan, parseEdgeUrl, parseInstanceId, checkRecipeData, checkRemotePeople,
-  signupVerdict, remoteUserName, ROW_COUNT_COMMAND, classifyInvocationStatus, parseRowCounts, remoteVerdict, checkNoLeaks,
+  signupVerdict, remoteUserName, ROW_COUNT_COMMAND, classifyInvocationStatus, parseRowCounts, remoteVerdict, checkNoLeaks, withoutSetupData, hasTokenShape, TOKEN_SHAPE_REASON,
 } from './lib/pure.mjs'
 import { inTransaction, snapshotFile, probePort } from './lib/node-parts.mjs'
 
@@ -226,7 +226,8 @@ async function startServer(ctx) {
       early = `サーバーが起動の途中で終了しました（終了コード ${String(child.exitCode)}・シグナル ${String(child.signalCode)}）。${lastLog(ctx.logPath, 5)}`
       return true
     }
-    return (await fetch(`${BASE}/api/healthz`, { signal: AbortSignal.timeout(5000) })).ok
+    // 転送について行かない（転送された先の 200 を「動いている」と数えない。3xx は ok でないので、待ち続けて時間切れで止まる）
+    return (await fetch(`${BASE}/api/healthz`, { signal: AbortSignal.timeout(5000), redirect: 'manual' })).ok
   }, 90000, 'サーバー')
   if (early !== null) throw new Error(early)
   // healthz が 200 でも、答えたのは自分の子とは限らない（別のプロセスが 18090 を握っていると、自分の子は bind に失敗して終わる）。
@@ -265,7 +266,9 @@ async function api(method, p, { token, body, key } = {}) {
   const headers = { 'Content-Type': 'application/json' }
   if (token) headers.Authorization = `Bearer ${token}`
   if (key) headers['Idempotency-Key'] = key
-  const res = await fetch(BASE + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60000) })
+  // リダイレクトは追わない（fetch の redirect を manual に）：向き先の守りは最初の URL だけを見るので、追うと、確かめていない先に札や本文を送る。
+  // API はリダイレクトを返さないので、3xx は「見込んでいない返事」として must が止める
+  const res = await fetch(BASE + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60000), redirect: 'manual' })
   const text = await res.text()
   let json = null
   try { json = JSON.parse(text) } catch { /* JSON でない返事 */ }
@@ -549,8 +552,12 @@ function judgeRun({ name, k6Exit, k6Note, summaryPath, before, after, shifted, s
   const outDir = path.join(here, 'results')
   fs.mkdirSync(outDir, { recursive: true })
   const base = path.join(outDir, `${SMOKE ? 'smoke-' : ''}${stamp()}-${name}`)
-  fs.writeFileSync(`${base}.json`, JSON.stringify({ meta, verdict, judged, reconciled, errorLines, k6Summary: data }, null, 2))
-  fs.writeFileSync(`${base}.md`, renderMarkdown({ meta, verdict, judged, reconciled, errorLines, value: read.ok ? read.value : null }))
+  const json = JSON.stringify({ meta, verdict, judged, reconciled, errorLines, k6Summary: data === null ? null : withoutSetupData(data) }, null, 2)
+  const md = renderMarkdown({ meta, verdict, judged, reconciled, errorLines, value: read.ok ? read.value : null })
+  // 書く前に、札（ログインの印）の形が混ざっていないかを確かめる。混ざっていたら、書かずに止まる（手元の結果でも、札をファイルに残さない）
+  if (hasTokenShape(json + '\n' + md)) throw new Error(`[${name}] 結果のファイルを書きませんでした：${TOKEN_SHAPE_REASON}`)
+  fs.writeFileSync(`${base}.json`, json)
+  fs.writeFileSync(`${base}.md`, md)
   console.log(`[${name}] 結果を書きました：${base}.json・${base}.md`)
   return { name, verdict, judged, reconciled, errorLines, value: read.ok ? read.value : null, base }
 }
@@ -716,7 +723,7 @@ async function runRemoteFlow() {
 
   step('healthz が 200 か確かめます')
   let hs
-  try { hs = (await fetch(`${BASE}/api/healthz`, { signal: AbortSignal.timeout(15000) })).status } catch (e) {
+  try { hs = (await fetch(`${BASE}/api/healthz`, { signal: AbortSignal.timeout(15000), redirect: 'manual' })).status } catch (e) {
     throw new Stop(`healthz につながれません（${e.name}）。何も送っていません`, 2)
   }
   if (hs !== 200) throw new Stop(`healthz が ${hs} です（200 でなければ流しません）。何も送っていません`, 2)
@@ -807,7 +814,7 @@ async function runRemoteFlow() {
   const json = JSON.stringify({
     meta: { ...meta, target: '自分のデプロイの CloudFront', from: '手元の PC からインターネット越し' },
     verdict: { pass, failures, watches: judged.watches, notMeasured: judged.notMeasured },
-    judged, created201, rowsBefore: before.ok ? before.counts : before, rowsAfter: after.ok ? after.counts : after, k6Summary: data,
+    judged, created201, rowsBefore: before.ok ? before.counts : before, rowsAfter: after.ok ? after.counts : after, k6Summary: data === null ? null : withoutSetupData(data), // 集計が書かれなかった（k6 が落ちた）ときは null のまま
   }, null, 2)
   // 書く前に、パスワード・URL・EC2 の番号が混ざっていないかを確かめる。混ざっていたら、書かずに失敗にする
   const leak = checkNoLeaks(json + '\n' + md, secrets)

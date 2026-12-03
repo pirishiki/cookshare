@@ -9,7 +9,7 @@ import { ApiError, NetworkError, SessionExpiredError } from '../session'
 import { isLimitError, isUncertain } from '../saveError'
 import { checkCookText, cleanText } from '../validate'
 // 出した赤い理由（メモ・コツ）は、打って直したら消す（押し直すまで残さない。errorsOnEdit.ts）
-import { recheckOnInput } from '../errorsOnEdit'
+import { recheckOnInput, lateError } from '../errorsOnEdit'
 import { COOK_REASONS, type CookReason } from '../cookStore'
 import { planCook, planRestore, planTip, type CookPlan, type FormNow, type TipNow, type TipPlan } from '../cookPlan'
 import { applyCookPlan } from '../cookExec'
@@ -551,7 +551,7 @@ async function send(result: 'good' | 'fail') {
       cs.flash.show(cookLeftMessage(uncertain ? 'unsure' : 'fail', title, isLimitError(e) ? e.detail : undefined), 'error')
       return
     }
-    band.value = describeCookFailure(e, result)
+    band.value = describeCookFailure(e, result, { note: sentNote, reasons: sentReasons })
   } finally {
     st.cook.setSending(userId, rid, false)
     if (inFlight?.key === key) inFlight = null
@@ -567,7 +567,7 @@ function isKeyConflict(e: unknown): boolean {
 }
 
 /** 記録の失敗の帯（role="alert"）と、欄の下の理由。言い分け：確か＝「できませんでした」、分からない＝「できたか分かりません」 */
-function describeCookFailure(e: unknown, result: 'good' | 'fail'): string[] {
+function describeCookFailure(e: unknown, result: 'good' | 'fail', sent: { note: string; reasons: CookReason[] }): string[] {
   const kept = result === 'fail' ? COOK_KEPT : ''
   if (isLimitError(e)) return [e.detail] // 上限：サーバーの理由をそのまま（「分かりません」を付けない）
   if (e instanceof ApiError && e.status === 404) return [`${COOK_GONE}。${kept}`]
@@ -575,8 +575,9 @@ function describeCookFailure(e: unknown, result: 'good' | 'fail'): string[] {
     const rest: string[] = []
     for (const [k, v] of Object.entries(e.fields ?? {})) {
       // 欄があるもの（😅 のメモ・理由）はその欄の下へ。欄がないもの（番号札・結果など）は捨てずに帯へ
-      if (result === 'fail' && k === 'note') memoError.value = String(v)
-      else if (result === 'fail' && k === 'reasons') reasonsError.value = String(v)
+      // 送っている間もメモ・理由を直せる。届いた理由は送った値へのものなので、直していたら、いまの値で確かめ直す（lateError。理由のボタンは画面に確かめがないので、選び直していたら出さない）
+      if (result === 'fail' && k === 'note') memoError.value = lateError(String(v), sent.note, memo.value, (t) => checkCookText(t, 'note'))
+      else if (result === 'fail' && k === 'reasons') reasonsError.value = lateError(String(v), [...sent.reasons].sort(), [...reasons.value].sort())
       else rest.push(String(v))
     }
     const lines = [`記録できませんでした。${kept}`, ...rest]
@@ -683,7 +684,7 @@ async function sendTip() {
       const rest: string[] = []
       if (e instanceof ApiError) {
         for (const [k, v] of Object.entries(e.fields ?? {})) {
-          if (k === 'body') tipError.value = String(v)
+          if (k === 'body') tipError.value = lateError(String(v), sent.body, tipText.value, (t) => checkCookText(t, 'tip')) // 送っている間に打ち直していたら、いまの文で確かめ直す
           else rest.push(String(v))
         }
       }
@@ -715,7 +716,7 @@ const reached = computed(() => `${props.recipe.author.displayName}さんに届�
     <div v-if="formOpen" data-testid="cook-fail-form" class="cook-box" role="group" aria-label="失敗の記録">
       <p :id="ids.reasons">気になったところ（いくつでも。選ばなくても記録できます）</p>
       <div class="cook-reasons" role="group" :aria-labelledby="ids.reasons">
-        <!-- 押した状態は aria-pressed と、✓ の字・太い枠でも分かるようにする（色だけに頼らない） -->
+        <!-- 押した状態は aria-pressed と、緑の塗り・✓ の字・太字でも分かるようにする（色だけに頼らない） -->
         <button
           v-for="c in COOK_REASONS"
           :key="c"

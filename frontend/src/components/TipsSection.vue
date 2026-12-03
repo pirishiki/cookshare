@@ -616,7 +616,7 @@ async function removeTip(row: Row) {
                   {{ TIP_DELETE }}
                 </button>
               </template>
-              <!-- 他人のコツ：押しボタン（aria-pressed）。押した状態は ✓ の字・太い枠でも分かる（色だけに頼らない。style.css の .tip-thanks） -->
+              <!-- 他人のコツ：押しボタン（aria-pressed）。押した状態は 緑の塗り・✓ の字・太字でも分かる（色だけに頼らない。style.css の .tip-thanks） -->
               <button
                 v-else
                 type="button"

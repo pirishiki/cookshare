@@ -15,7 +15,7 @@ import { localDateTime } from '../format'
 import { isUncertain } from '../saveError'
 import { checkCommentText, cleanText, cpLen } from '../validate'
 // 出した赤い理由は、打って直したら消す（押し直すまで残さない。errorsOnEdit.ts）
-import { recheckOnInput } from '../errorsOnEdit'
+import { recheckOnInput, lateError, lateDropped, LATE_DROPPED } from '../errorsOnEdit'
 import { planComment, type CommentEventKind, type CommentNow } from '../commentPlan'
 import { applyCommentPlan, type CommentExecResult } from '../commentExec'
 import { announceCommentDeleted, commentDeleted, commentDeleting, commentInflights, type CommentDone, type CommentInflight } from '../commentInflight'
@@ -413,7 +413,7 @@ function addRow(row: Row) {
 }
 
 /** 失敗の帯・欄の下の理由（この画面にいる同じ人のときだけ）。確かな失敗は「送れませんでした」と言わず、理由だけ */
-function showFailure(kind: 'bad' | 'limit' | 'gone' | 'uncertain', e: unknown) {
+function showFailure(kind: 'bad' | 'limit' | 'gone' | 'uncertain', e: unknown, sentBody: string) {
   if (kind === 'uncertain') band.value = { lines: [COMMENT_UNSURE], unsure: true }
   else if (kind === 'gone') band.value = { lines: [COMMENT_WRITE_GONE], unsure: false }
   else if (kind === 'limit') band.value = { lines: [e instanceof ApiError && e.detail ? e.detail : `サーバーでエラーが起きました（429）`], unsure: false }
@@ -422,8 +422,12 @@ function showFailure(kind: 'bad' | 'limit' | 'gone' | 'uncertain', e: unknown) {
     if (e instanceof ApiError) {
       for (const [k, v] of Object.entries(e.fields ?? {})) {
         // 欄があるもの（本文）は欄の下へ。欄がないもの（番号札など）は捨てずに帯へ
-        if (k === 'body') fieldError.value = String(v)
-        else rest.push(String(v))
+        // 送っている間も打てるので、理由が届いたときには文が直っていることがある。理由は送った文へのものなので、直していたら、いまの文で確かめ直す（lateError）
+        if (k === 'body') {
+          fieldError.value = lateError(String(v), sentBody, text.value, checkCommentText)
+          // 理由を出さなかったときは、代わりの一言を帯へ（送れなかったのに何も出ない、にしない）
+          if (lateDropped(String(v), fieldError.value)) rest.push(LATE_DROPPED)
+        } else rest.push(String(v))
       }
       if (Object.keys(e.fields ?? {}).length === 0) rest.push(e.detail || `サーバーでエラーが起きました（${e.status}）`)
     }
@@ -506,7 +510,7 @@ async function submit() {
       const v = judgeExpiry({ user: userId, logoutSeq: seq0 }, { user: me(), logoutSeq: cs.session.state.logoutSeq })
       if (v === 'unsure') {
         settle('uncertain', 'now')
-        if (here()) showFailure('uncertain', e)
+        if (here()) showFailure('uncertain', e, sentBody)
         else if (!alive && person() === 'same') cs.flash.show(commentLeftMessage('unsure', title), 'error')
         return
       }
@@ -527,7 +531,7 @@ async function submit() {
       cs.flash.show(commentLeftMessage(kind === 'uncertain' ? 'unsure' : 'failed', title), 'error')
       return
     }
-    showFailure(kind, e)
+    showFailure(kind, e, sentBody)
   } finally {
     end()
     resolveDone(done)

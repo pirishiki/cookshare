@@ -8,7 +8,7 @@ import {
   TARGET, checkTarget, ROUTES, KEYS429, KEYS201, classifyStatus, M, c429Name, c201Name,
   PERF_PASSWORD, userEmail, tokenBudget,
   FULL_STAGES, SMOKE_STAGES, SMOKE_USERS, stagesTotalSeconds,
-  REMOTE, checkRecipeData, checkRemotePeople,
+  REMOTE, checkRecipeData, checkRemotePeople, withoutSetupData,
 } from './pure.mjs'
 
 // ---------------------------------------------------------------------------
@@ -77,6 +77,9 @@ const TOTAL = `${stagesTotalSeconds(STAGES)}s`
 export function buildOptions(mainExec) {
   return {
     summaryTrendStats: ['avg', 'min', 'med', 'p(95)', 'max', 'count'],
+    // リダイレクトは追わない：向き先の守り（checkTarget）は最初の URL だけを見るので、追うと、確かめていない先に札を送る。
+    // API はリダイレクトを返さないので、3xx は「見込んでいない返事」に数えられ、失敗になる
+    maxRedirects: 0,
     scenarios: {
       main: {
         executor: 'ramping-vus', startVUs: 0, exec: mainExec,
@@ -358,7 +361,8 @@ export const thinkWrites = () => sleep(SMOKE ? 0.1 + Math.random() * 0.2 : 0.3 +
 // ---------------------------------------------------------------------------
 export function summaryHandler(data) {
   const out = {}
-  if (__ENV.PERF_SUMMARY) out[__ENV.PERF_SUMMARY] = JSON.stringify(data)
+  // 準備の中身（setup_data＝作った人の札が入る）は、書く前に外す（pure.mjs の withoutSetupData。結果のファイルに札を残さない）
+  if (__ENV.PERF_SUMMARY) out[__ENV.PERF_SUMMARY] = JSON.stringify(withoutSetupData(data))
   out.stdout = '\nk6 の集計を書きました：' + (__ENV.PERF_SUMMARY || '（PERF_SUMMARY がないので書いていません）') + '\n'
   return out
 }
