@@ -17,6 +17,8 @@
 #   9. 手順書の段の表（scripts/check-runbook.mjs）
 #  10. 「おすすめで決めた分」の範囲「S1〜Sn」「P1〜Pn」が、設計書の箇条の最大と同じ（scripts/check-decision-ranges.mjs）
 #  11. 負荷テストの道具の純粋な部品が、悪い例の表で止まる（scripts/perf/lib/pure.test.mjs・pure.remote.test.mjs・pure.remote2.test.mjs と node-parts.test.mjs。node-parts は node:sqlite を使うので、Node 26 が要る＝CI の docs job は setup-node で 26 を入れる。文書の検査ではないが、負荷テストは CI に載せないので、部品だけここで毎回確かめる）
+#  12. CI の機械のフォントの確かめの部品が、悪い例の表で止まる（scripts/check-ci-fonts.test.mjs。本体 check-ci-fonts.mjs は CI の chrome-all の中でだけ動く）
+#  13. リポジトリがいまも非公開だと言い切る文（「この非公開リポジトリ」など）がない（2026-12-05 に公開した）
 #   （上限の数・返事の文言が設計書とコードで同じかは、backend/limits_docs_test.go が確かめる）
 set -euo pipefail
 
@@ -245,6 +247,28 @@ if command -v node >/dev/null 2>&1; then
   fi
 else
   echo "NG: node がないので、負荷テストの道具の部品の検査ができません"
+  status=1
+fi
+
+# 13. 「この非公開リポジトリ」「いまは非公開」のように、リポジトリがいまも非公開だと言い切る文がない（2026-12-05 に公開した。
+#     公開に合わせて本体〔requirements.md の 8 節の「自動チェック（CI）」の行〕を直したとき、同じことを書いた別の 2 か所が現在形のまま残った。
+#     昔の話は「非公開だったとき」「公開するまでは」と過去形で書く）。見る所：README.md・CLAUDE.md・docs・ci.yml・backend のテスト
+if hits=$(grep -rnE 'この非公開リポジトリ|いまは非公開|今は private|今は非公開|提出前に public' README.md CLAUDE.md docs .github/workflows backend/*_test.go 2>/dev/null); then
+  echo "NG: リポジトリがいまも非公開だと言い切る文があります（公開済み。過去形に直すか、本体の行を参照にする）"
+  echo "$hits" | cut -c1-200
+  status=1
+fi
+
+# 12. CI の機械のフォントの確かめ（scripts/check-ci-fonts.mjs）の部品が、悪い例の表で止まるか。
+#     本体は CI の chrome-all の中でだけ動く（手元の Windows には fontconfig がない）ので、部品が壊れても手元では気づけない。ここで毎回確かめる（2026-12-05）
+if command -v node >/dev/null 2>&1; then
+  if ! out=$(node --test scripts/check-ci-fonts.test.mjs 2>&1); then
+    echo "NG: CI の機械のフォントの確かめの部品が、悪い例の表を通りません"
+    echo "$out" | tail -30
+    status=1
+  fi
+else
+  echo "NG: node がないので、CI の機械のフォントの確かめの部品の検査ができません"
   status=1
 fi
 

@@ -1,7 +1,7 @@
 // 2-6：手元の本物の Chrome で、画面を通しで確かめる（1 コマンド：e2e フォルダで `npm run e2e`）。
 // やること：サーバー（Go）と画面（Vite）を起動 → 暗い色・明るい色の順に通す → 必ず止める。
-// 全部を動かすのは手元（画面を変えたとき・デプロイの前。scripts/precheck.sh --e2e）。CI は、E2E_ONLY=flow で
-// 画面だけでたどる通し 1 本だけを動かす（.github/workflows/ci.yml の chrome-flow）。結果の画像は e2e/out/ に出る（Git には入れない）。
+// 全部を動かすのは、手元（画面を変えたとき・デプロイの前。scripts/precheck.sh --e2e）と、CI（.github/workflows/ci.yml の
+// chrome-all。PR のたび。2026-12-05 に、通し 1 本から全部に変えた）。結果の画像は e2e/out/ に出る（Git には入れない）。
 import { chromium } from 'playwright-core'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

@@ -123,7 +123,7 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 
 **本物の AWS を Windows の Git Bash から触るときの注意**（1-5 で引っかかった）：(1) `aws` に `/aws/service/…`・`/cookshare/…` のように **/ で始まる引数**を渡すと、Git Bash が `C:/Program Files/Git/…` に書き換える。`MSYS_NO_PATHCONV=1` を付ける（ただし `curl` のファイル指定には付けない。読めなくなる）。(2) Windows の `curl` は、日本語を **UTF-8 でない文字コード**で送る（そのまま書くと 400）。日本語を含む本文は UTF-8 のファイルにして `--data-binary @ファイル` で送る。(3) `aws --query` の中のバッククォートは、ダブルクォートの中に書くとエラーになる。シングルクォートで書く。
 
-**まだ確かめていないこと**：バックアップ失敗のアラーム（3 時間 1 件もない）／戻しの途中で EC2 を止める（偽の S3 のテストで確認済み）／Billing（費用は日をまたいで反映される）／Android 実機の PWA／片づけ（5.1）の通し。
+**まだ確かめていないこと**：バックアップ失敗のアラーム（3 時間 1 件もない）／戻しの途中で EC2 を止める（偽の S3 のテストで確認済み）／Billing（費用は日をまたいで反映される）／Android 実機の PWA（**2026-12-05 に追記**：このデプロイのときに、本人が Android の Chrome でホーム画面に追加し、鍋の絵のアイコンが出ていた〔2026-12-05 に本人に確認。この行に書きもれていた〕。開いたあとの画面の細かい記録は残していない）／片づけ（5.1）の通し。
 
 ### 3.2 コードの側で、先に直しておくこと（1-5 より前。それぞれ落ちるテストを先に作る）
 
@@ -133,7 +133,7 @@ SSM Parameter Store：/cookshare/active-instance（String）… 動かす EC2 �
 | **実装済み（PR⑧）**：`/api/healthz`（DB のアプリの表を 1 件読んで 200、読めなければ 503）を足す | 手元・CloudFront から生きているか確かめるため。`/api/*` はキャッシュされない |
 | ログをファイルに書く設定は systemd 側（`StandardOutput=append:`）で行うので、アプリは今の標準出力のまま | アプリの変更は不要。scenarios-logging.md の「journald」の記述を直す |
 | **実装済み（PR⑧）**：`go build -trimpath` をデプロイの手順と CI に入れる（`scripts/build-linux.sh`。スクリプトの最後で、ビルドした場所のパスが入っていないことと画面が入っていることを `grep -a -c -F` で確かめ、CI の `linux-build` も同じスクリプトを動かす） | panic の記録にソースの絶対パスが入らないように（要件定義書 6 節） |
-| **実装済み（PR⑨）**：CI に `infra` の job を足す／`infra-check` のスキルに cookshare を足す | PR のたびに ShellCheck（`git ls-files '*.sh'` 全部）を動かす。`infra/` ができたら、同じ job で fmt・validate（`infra/persist`・`infra/app` それぞれ）・TFLint・Trivy も動く（`infra/` はあるのに 2 つの置き場所がないときは失敗にして、検査が黙って消えないようにしてある）。**PR⑩ で `infra/` を作り、Terraform の部分も動き出した**（同じ job に `terraform test`（persist・app）と `scripts/test/infra-static.sh` を足した）。**必須のチェック（ブランチ保護）にするのは、ユーザーが GitHub の設定で行う**（`infra` を必須に足す）。ただし、この非公開リポジトリ（GitHub Free）ではルールセットが効かない（2026-11-23 に確認。[要件定義書](requirements.md) の CI の `infra` の行のとおり）。スキルは cookshare の場所・`scripts/*.sh` に読みかえる注意を足した |
+| **実装済み（PR⑨）**：CI に `infra` の job を足す／`infra-check` のスキルに cookshare を足す | PR のたびに ShellCheck（`git ls-files '*.sh'` 全部）を動かす。`infra/` ができたら、同じ job で fmt・validate（`infra/persist`・`infra/app` それぞれ）・TFLint・Trivy も動く（`infra/` はあるのに 2 つの置き場所がないときは失敗にして、検査が黙って消えないようにしてある）。**PR⑩ で `infra/` を作り、Terraform の部分も動き出した**（同じ job に `terraform test`（persist・app）と `scripts/test/infra-static.sh` を足した）。**必須のチェック（ブランチ保護）にするのは、ユーザーが GitHub の設定で行う**（`infra` を必須に足す）。2026-12-05 に公開するまでは、非公開（GitHub Free）でルールセットが効かなかった（2026-11-23 に確認）。いまの状態は、[要件定義書](requirements.md) の 8 節の「自動チェック（CI）」の行のとおり。スキルは cookshare の場所・`scripts/*.sh` に読みかえる注意を足した |
 | **実装済み（PR⑨）**：戻したあと「全員をログアウトさせる」処理と、戻しの script（4.2。`scripts/restore.sh`）・バックアップの script（4.1。`scripts/backup.sh`）、そのテスト（偽の S3 で：ない／読めない／壊れている／途中で止まる／2 回動く ほか。`scripts/test/`、場面は [scenarios-restore.md](scenarios-restore.md)）。全員ログアウトは、一時ファイルの中で `UPDATE refresh_tokens SET revoked = 1` ＋ JWT_SECRET の作り直し（Go は変えない）。unit・timer・IAM は Terraform で作る | 4 節の理由。シェルの script は ShellCheck をかける（CI の `infra`）。本物の S3・EC2 での確かめは 1-5 |
 
 ### 3.3 Terraform を書くときに決めたこと・既定値に任せた所（PR⑩）

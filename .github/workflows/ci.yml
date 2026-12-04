@@ -1,10 +1,11 @@
 # 自動チェック（CI）：PR を出すたびに全部、main に入るたびに軽い 3 つ（go test・frontend・docs）を動かす。
-# 重い 5 つ（-race・linux-build・infra・scripts-test・chrome-flow）は PR のときだけ（2026-11-22 に変えた。chrome-flow は 2026-12-02 に足した）。
-# 理由：GitHub Actions の無料枠（月 2,000 分）が 11 月に足りなくなり、main に入るたびの全部の再実行（約 23 分）が
-# 1 本の PR の使用量の半分を占めていたため。PR の CI が全部緑なのを人（ユーザー）が確かめてからマージする運用なので、
-# main の再実行は、軽い 3 つで「マージの順番のずれで壊れていないか」を見る。
-# 注意：GitHub Free の非公開リポジトリでは、ルールセット（必須のチェック）が効かない（2026-11-23 に Settings → Rules で確認）。
-# 赤のままでも、無料枠が切れて動かなくても、マージ自体はできる。緑の確認は人の決まりで、機械は止めない
+# 重い 5 つ（-race・linux-build・infra・scripts-test・chrome-all）は PR のときだけ（2026-11-22 に変えた。chrome-all は 2026-12-02 に
+# chrome-flow の名前で足し、2026-12-05 に、通し 1 本から全部に変えて名前も変えた）。
+# 分けた理由（2026-11-22）：非公開のリポジトリだったとき、GitHub Actions の無料枠（月 2,000 分）が 11 月に足りなくなり、
+# main に入るたびの全部の再実行（約 23 分）が 1 本の PR の使用量の半分を占めていたため。
+# 2026-12-05 にリポジトリを公開した（公開のリポジトリは、分数の枠がない）。分け方は変えていない：PR で全部が緑になったものだけが
+# main に入るので、main の再実行は、軽い 3 つで「マージの順番のずれで壊れていないか」を見れば足りる。
+# 必須のチェック（ルールセット）は、公開のリポジトリで効く。付けたかどうかは docs/requirements.md の 8 節の「自動チェック（CI）」の行に書く
 name: ci
 
 on:
@@ -77,11 +78,11 @@ jobs:
         run: bash scripts/race-groups.sh ${{ matrix.group }}
 
   # 3 つのグループの「まとめ役」。ルールセットの必須のチェックにするなら、この 1 つの名前だけにする
-  # （いまは GitHub Free の非公開リポジトリでルールセットが効かないので、人が PR の緑を見る 1 つの印として使う）。
+  # （2026-12-05 に公開するまでは、GitHub Free の非公開リポジトリでルールセットが効かなかったので、人が PR の緑を見る 1 つの印として使っていた）。
   # グループを足しても、登録の変更がいらない（登録し忘れて、赤のまま通る穴を作らない）。
   # if: always() は、どれかのグループが失敗・取り消しでも、この job を必ず動かして失敗にするため
   # （付けないと、前の job が失敗したとき、この job は「飛ばした」になり、人が PR で見る印が赤にならず、失敗に気づけない。
-  #  ルールセットは効かないが、作る・有料にしたときに必須のチェックへ登録できるよう、この形と名前を保つ）。
+  #  必須のチェックへ登録する名前なので、この形と名前を保つ）。
   # 成功したときだけ通す（失敗・取り消し・飛ばしは全部失敗）
   backend-race:
     name: backend-race（go test -race）
@@ -228,7 +229,7 @@ jobs:
 
   # 戻し・バックアップの script（scripts/restore.sh・backup.sh）のテスト（docs/scenarios-restore.md）と、
   # go test -race を分ける script（scripts/race-groups.sh）のテスト（場面 G1〜G12。docs/scenarios-race-groups.md。偽の go を使う）。
-  # job 名は変えない（人が PR で見る印の名前を保つため。ルールセットは効かないが、作る・有料にしたときに登録できるよう名前を変えない）。
+  # job 名は変えない（人が PR で見る印の名前で、必須のチェックへ登録する名前でもあるため）。
   # 偽の aws コマンドを使うので、AWS には何もしない。終了コードは 0＝全部 PASS で最後まで走った／1＝FAIL か、テストが走らないまま終わりそう／2＝道具がなくて飛ばした（本体は scripts/test/run.sh の冒頭）
   # （2 も失敗として扱う。黙って通さない）。sqlite3・flock・shellcheck（S1。ubuntu の画像に入っている）が要る
   scripts-test:
@@ -252,17 +253,17 @@ jobs:
       - name: bash scripts/test/run.sh（root・SKIP なし）
         run: sudo env COOKSHARE_TEST_REQUIRE_NO_SKIP=1 GITHUB_ACTIONS=true bash scripts/test/run.sh
 
-  # 本物の Chrome の通しの確認（e2e/）のうち、画面だけでたどる通し 1 本（e2e/flow-scenario.mjs。登録 → 投稿 → アレンジ → 差分 →
-  # 失敗の記録 → リベンジ版 → 物語 → お気に入り・コメント・フォロー → ログアウト）を動かす（2026-12-02、4-2 でユーザーが決定）。
-  # 機能のつなぎ目がこわれていないかを、PR のたびに機械で見る。
-  # 見た目の確かめ（暗い色・文字の大きさ・44px など。件数が多く 20 分ほどかかる）は、ここでは動かさない：
-  # 手元で `bash scripts/precheck.sh --e2e`（無料枠のため。全部を動かすなら、下の E2E_ONLY の行を消す）。
-  # job の名前に数字を入れない（backend/race_groups_test.go が、job の区切りを英字とハイフンで探すため）
-  chrome-flow:
-    name: chrome-flow（本物の Chrome で、画面だけでたどる通し 1 本）
+  # 本物の Chrome の通しの確認（e2e/）を、全部動かす（2026-12-05、4-4。2026-12-02 から 12-05 までは、画面だけでたどる通し 1 本
+  # 〔E2E_ONLY=flow〕だけを動かしていた。全部に変えることは、2026-12-02 にユーザーが決定）。
+  # 手元の `bash scripts/precheck.sh --e2e` の e2e と同じもの（中身の説明は、README の「3. テスト」の「通しの確認」の箇条）。
+  # 一部だけにしない：E2E_ONLY を付けると、一部だけの通しが「全部 OK」に見える（付けたら、下の手順が理由を出して止める）。
+  # job の名前に数字を入れない（backend/race_groups_test.go が、job の区切りを英字とハイフンで探すため。だから e2e と書けない）
+  chrome-all:
+    name: chrome-all（本物の Chrome の通しの確認を全部）
     if: ${{ github.event_name == 'pull_request' }}  # main への push では動かさない
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 手元（Windows）では 20 分ほど。CI の機械では初めて動かすので、余裕を見て 45 分（実測は PR の説明文に書く）
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -281,6 +282,16 @@ jobs:
       # e2e/run.mjs は、機械に入っている Chrome（channel: 'chrome'）を使う。入っていなければ、ここで理由が分かる形で止める
       - name: Chrome があるか
         run: google-chrome --version
+      # CI の機械（Ubuntu）には、日本語のフォントが入っていない（絵文字のフォントだけある。2026-12-05 に機械の中身の一覧で確かめた）。
+      # ないまま動かすと、日本語が □ になり、幅のちがう字で「横スクロールなし」「はみ出さない」を測ることになる
+      # （落ちるべき確かめが通る・通るべき確かめが落ちる）。入れたあと、日本語の字を持つフォントと絵文字のフォントが
+      # 本当に見つかるかを確かめ、見つからなければここで止める（入れたつもりで □ のまま測らない）
+      - name: 日本語のフォントを入れて、入ったか確かめる
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fontconfig fonts-noto-cjk fonts-noto-color-emoji
+          fc-cache -f
+          node scripts/check-ci-fonts.mjs
       # 画面は Vite の開発サーバーで配るので、frontend の部品が要る
       - name: npm ci（frontend）
         working-directory: frontend
@@ -288,12 +299,26 @@ jobs:
       - name: npm ci（e2e）
         working-directory: e2e
         run: npm ci
-      # サーバーのビルド・起動・通し・停止まで、run.mjs が全部やる。NG が 1 つでもあれば失敗（終了コード 1）
-      - name: 画面だけでたどる通し 1 本（E2E_ONLY=flow）
+      # サーバーのビルド・起動・通し・停止まで、run.mjs が全部やる。NG が 1 つでもあれば失敗（終了コード 1）。
+      # E2E_ONLY（一部だけを動かす指定）が付いていたら、動かす前に止める（全部を動かす job なので）
+      - name: 通しの確認を全部（npm run e2e）
         working-directory: e2e
-        env:
-          E2E_ONLY: flow
-        run: npm run e2e
+        run: |
+          if [ -n "${E2E_ONLY:-}" ]; then
+            echo "E2E_ONLY=${E2E_ONLY} が付いています。この job は全部を動かすので、付けません" >&2
+            exit 1
+          fi
+          npm run e2e
+      # 落ちたときに、どの画面で落ちたかを見られるように、画像と結果の一覧を残す（成功のときは残さない）。
+      # 上限の時間で打ち切られたとき・取り消されたときも残す（どこまで進んだかを見るため）
+      - name: 落ちたときの画像を残す
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-out
+          path: e2e/out/
+          retention-days: 7
+          if-no-files-found: ignore
 
   # 文書の機械的な食いちがい（scripts/check-docs.sh）：docs/*.md と CLAUDE.md が README の一覧表に載っているか、相対リンクの先があるか、コードの枠が閉じているか、行番号で文書の中を指す参照がないか、「X.md の N 節「題」」の題が参照先にあるか・書かれた N 節の中にあるか（コードのコメントも。node を使う）、「LM1〜LMn」の範囲が場面の表と合うか、同じ行に本体の言い切りが 2 つないか。
   # 数の入った例・同じ決まりの書き残し全般は、機械では確かめきれないので、docs/checklist-before-writing.md の「A 文書」で人が確かめる
