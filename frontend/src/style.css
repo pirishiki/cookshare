@@ -57,6 +57,18 @@ h1 {
 a {
   color: var(--green-text);
 }
+/* リンクは全部、指で押せる高さ 44px 以上にする（C4。決まりの本体は requirements.md の 5.1 節「押せるものの高さ」。
+   2026-12-05：左上の「CookShare」が 31px、「← 戻る」「← 一覧へ」と文の中のリンク〔アレンジ元：○○〕が 24px だった）。
+   画面ごと・部品ごとに書き足す形だと、新しいリンクで書き忘れるので、ここで全部のリンクに当てる。
+   .btn（ボタンの形）と .card（一覧のカード。ブロックで 44px より高い）は、それぞれの決まりで高さを持つので外す。
+   文字が 200% でも折り返して広がるよう、高さは min-height で決める。長い題は箱の中で折り返す（横にはみ出さない） */
+a:not(.btn):not(.card) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .muted {
   color: var(--muted);
 }
@@ -890,11 +902,7 @@ fieldset.plain > .drag-hint + .rows {
   align-items: center;
   gap: 0 8px;
 }
-.fam-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-}
+/* 家系図のリンク（.fam-link）の高さ 44px は、上の「リンクは全部」の決まり（a:not(.btn):not(.card)）が当てる */
 .fam-focus .fam-link {
   font-weight: bold;
 }
@@ -1090,23 +1098,9 @@ fieldset.plain > .drag-hint + .rows {
   flex-wrap: wrap; /* 作りたいと ♡ が並ぶ。360px・文字 200% でも横にはみ出さない */
   gap: 8px;
 }
-/* マイ記録の上のリンク「お気に入りしたレシピ」：押せる高さ 44px 以上（C4。2026-11-28 の R4：ふつうの文字のリンクで 44px 未満だった）。
-   文字が 200% でも折り返して広がるよう、高さは min-height で決める */
-.mine-favorites-link a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-}
-/* 3-6：ユーザーの画面の数のリンク・人の一覧の行と戻るリンク・作者の名前のリンク（詳細・コメント・コツ）も、押せる高さ 44px 以上（C4）。
-   文字が 200% でも折り返して広がるよう、高さは min-height で決める */
-.user-counts a,
-.people-list a,
-.people-back a,
-a.author-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-}
+/* マイ記録の上のリンク「お気に入りしたレシピ」・ユーザーの画面の数のリンク・人の一覧の行と戻るリンク・作者の名前のリンク・
+   マイ記録の行の中の素のリンクの高さ 44px は、前は 1 つずつここに書いていた（2026-11-28 の R4・3-6・4-2 で 3 回足した）。
+   2026-12-05 に、上の「リンクは全部」の決まり（a:not(.btn):not(.card)）1 か所にまとめた */
 .user-counts {
   display: flex;
   flex-wrap: wrap; /* 2 つのリンクが 360px・文字 200% でも横にはみ出さない */
@@ -1146,13 +1140,6 @@ a.author-link {
 .mine-title {
   flex: 1 1 100%;
   min-width: 0;
-}
-/* 行の中の素のリンク（題・物語の「差分を見る」）も、指で押せる高さ 44px にする（.btn のリンクは .btn の決まりで 44px）。
-   4-2 の通しの確認（e2e/mine-scenarios.mjs）で測ったら 26px だった。人の一覧のリンク（.people-list a）と同じ書き方 */
-.mine-row a:not(.btn) {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
 }
 /* リベンジ待ち・物語の行（②-2）：前回の一言・メモ・押せない理由は、1 行ずつ全幅で（長い文は折り返す。文字 200% でも 360px から横にはみ出さない） */
 .mine-row > p {

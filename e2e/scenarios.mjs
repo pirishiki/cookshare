@@ -41,7 +41,9 @@ export const lowContrast = (page) => page.evaluate(() => {
   return bad.slice(0, 6)
 })
 export const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)
-export const boxes = (page) => page.evaluate(() => [...document.querySelectorAll('button, a.btn, input, textarea, summary')].filter((e) => e.offsetParent !== null).map((e) => {
+// リンクは、ボタンの形（a.btn）だけでなく全部を数える（2026-12-05。前は a.btn だけで、素のリンクの 44px 未満を見逃していた。
+// 文の中のリンク〔「アレンジ元：○○」など〕も例外にしない＝決まりの本体は requirements.md の 5.1 節「押せるものの高さ」）
+export const boxes = (page) => page.evaluate(() => [...document.querySelectorAll('button, a, input, textarea, summary')].filter((e) => e.offsetParent !== null).map((e) => {
   const r = e.getBoundingClientRect(); const cs = getComputedStyle(e)
   return { tag: e.tagName, text: (e.innerText || e.getAttribute('aria-label') || e.id || '').slice(0, 24), h: Math.round(r.height), w: Math.round(r.width), fs: parseFloat(cs.fontSize) }
 }))
@@ -58,6 +60,7 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
   // その札の 401 だけは、同じ人で API のログインをし直して、1 回だけ送り直す（2026-11-30。E5・SC93 の準備が 401 になっていた）。
   // 登録していない札・ログインし直しても 401 のときは、そのまま返す（札切れを確かめる場面を隠さない）
   const people = new Map()
+  const createdBy = new Map() // 作者の番号 → API で作ったレシピの数（createRecipe が数える）
   async function api(method, p, body, token, extra = {}) {
     const r = await rawApi(method, p, body, token, extra)
     const u = token ? people.get(token) : undefined
@@ -95,7 +98,11 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
       steps: ['切る', '煮る'], cookingMinutes: 30, servings: 2, ...extra,
     }, token, { 'idempotency-key': key() })
     if (r.status >= 300) throw new Error('create ' + r.status + ' ' + JSON.stringify(r.json))
-    return r.json.recipe ?? r.json
+    // 作った数を、作者ごとに数える（終わりに、1 人 1 時間 30 件の上限に e2e 自体が近づいていないかを確かめる）
+    const made = r.json.recipe ?? r.json
+    const who = String(made.author?.id ?? made.authorId ?? '作者が読めない')
+    createdBy.set(who, (createdBy.get(who) ?? 0) + 1)
+    return made
   }
   async function newCtx(scheme, w = 360, h = 740) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, deviceScaleFactor: 2, hasTouch: true, isMobile: true })
@@ -300,6 +307,108 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
       await ctx.close()
     }
 
+    // ---- R1：動画を撮ったあとに直した見た目 2 つ（2026-12-04 の直し）を、本物の Chrome で確かめて撮る。
+    //      README の「動いているところ」の前後の画像（docs/images/after-*.png）は、ここで撮った明るい色の 2 枚
+    //      （r1-error-cleared・r1-favorite-pressed）を写したもの。見た目を変えたら、ここで撮り直して写す。
+    //      ① 赤い理由は、直したその場で消える（docs/screen-design.md の 5 節の項目「理由は、直したら消す」）
+    //      ② 押した ♡ の印は 1 つ（✓ と ♡ が重ならない。docs/screen-design-stage3.md の 2.2 節「押したときの見た目」）
+    {
+      const { ctx, page } = await newCtx(SCHEME, 800, 900)
+      // 目印の要素のまわりを、決まった大きさで切り取って撮る（要素が画面の上のほうに来るように送ってから）
+      const clipShot = async (loc, name, above, height) => {
+        await loc.evaluate((e, a) => window.scrollTo(0, e.getBoundingClientRect().top + window.scrollY - a), above)
+        const box = await loc.boundingBox()
+        await page.screenshot({ path: path.join(OUT, name + '.png'), clip: { x: 0, y: Math.max(0, box.y - above), width: 760, height } })
+      }
+      try {
+        await loginUi(page, maker.email)
+        await page.goto(`${WEB}/recipes/new`)
+        await page.getByLabel('タイトル').fill(`のせるだけトースト${rand}`)
+        await page.getByLabel('手順 1', { exact: true }).fill('のせて焼く')
+        await page.getByRole('button', { name: '投稿する' }).click()
+        const reason = page.getByText('材料を1行以上入れてください')
+        const shown = await reason.first().waitFor({ timeout: 8000 }).then(() => true, () => false)
+        log(`${T} R1 材料が空のまま「投稿する」を押すと、赤い理由が出る（消えるのを見る前の「ある」）`, shown && (await reason.count()) === 1)
+        await page.getByLabel('材料 1 の名前').fill('食パン')
+        await page.getByLabel('材料 1 の量').fill('1枚')
+        const gone = await reason.first().waitFor({ state: 'detached', timeout: 8000 }).then(() => true, () => false)
+        log(`${T} R1 材料を入れたその場で、赤い理由が消える（もう一度押さなくてよい）`, gone && (await reason.count()) === 0)
+        await clipShot(page.getByRole('button', { name: '＋ 材料を足す' }), 'r1-error-cleared', 200, 330)
+
+        // ♡ を押すレシピは、新しく作らず、前からある親を使う（1 人が 1 時間に作れる数の上限 30 件に、e2e 自体が近づかないように）
+        await page.goto(`${WEB}/recipes/${parent.id}`)
+        const fav = page.getByRole('button', { name: 'お気に入り' })
+        await fav.click()
+        const pressed = await page.locator('button.mine-btn[aria-pressed="true"]').filter({ hasText: 'お気に入り' }).first().waitFor({ timeout: 8000 }).then(() => true, () => false)
+        const favText = pressed ? (await page.locator('button.mine-btn[aria-pressed="true"]').filter({ hasText: 'お気に入り' }).first().innerText()).trim() : ''
+        const before = pressed ? await page.locator('button.mine-btn[aria-pressed="true"]').filter({ hasText: 'お気に入り' }).first().evaluate((b) => getComputedStyle(b, '::before').content) : ''
+        // 押した ♡ の字は「♥ お気に入り」。✓ を、字にも CSS の ::before にも足さない（足すと「✓♡」と印が 2 つ重なる）
+        log(`${T} R1 押した ♡ の印は 1 つ（✓ が重ならない）`, pressed && favText.includes('お気に入り') && (favText.match(/[♡♥✓]/g) ?? []).length === 1 && !before.includes('✓'), JSON.stringify({ favText, before }))
+        if (pressed) await clipShot(page.locator('.detail-top-actions'), 'r1-favorite-pressed', 110, 200)
+      } catch (e) { log(`${T} R1 実行`, false, String(e).slice(0, 300)) }
+      await ctx.close()
+    }
+
+    // ---- R2：README の「スマホの幅で見たところ」の画像を撮る（360px・1 画面ぶん。docs/images/phone-*.png は、ここで撮ったものを写す）。
+    //      ほかの場面の画像は、題に機械の印（rand）が付き、ページ全体で縦に長いので、README には向かない。
+    //      撮る前に、その画面の目印（題・「差分」の見出し・家系図の枝）が出ていることを確かめる（空の画面を撮って通るのを防ぐ）
+    {
+      const { ctx, page } = await newCtx(SCHEME)
+      const phoneShot = (name) => page.screenshot({ path: path.join(OUT, name + '.png') }) // fullPage にしない＝スマホの 1 画面ぶん
+      try {
+        const base = await createRecipe(owner.token, '肉じゃが', {
+          description: '家の定番。じゃがいもは大きめに切ります',
+          ingredients: [{ name: 'じゃがいも', amount: '3 個' }, { name: '牛肉', amount: '200g' }, { name: '玉ねぎ', amount: '1 個' }, { name: '醤油', amount: '大さじ3' }],
+          steps: ['野菜と肉を切る', '炒めてから、だしで 15 分煮る'],
+        })
+        const arranged = await createRecipe(maker.token, '鶏肉の肉じゃが', {
+          description: '牛肉を鶏もも肉に変えて、さっぱりと',
+          ingredients: [{ name: 'じゃがいも', amount: '3 個' }, { name: '鶏もも肉', amount: '300g' }, { name: '玉ねぎ', amount: '1 個' }, { name: '醤油', amount: '大さじ2' }],
+          steps: ['野菜と肉を切る', '炒めてから、だしで 20 分煮る'],
+          parentRecipeId: base.id, parentVersion: base.version, parentCopy: { ingredients: base.ingredients, steps: base.steps },
+        })
+        await loginUi(page, maker.email)
+        const scenes = [
+          ['phone-detail', `/recipes/${arranged.id}`, page.getByRole('heading', { name: '鶏肉の肉じゃが' })],
+          ['phone-diff', `/recipes/${arranged.id}/diff`, page.getByText('鶏もも肉').first()],
+          ['phone-family', `/recipes/${base.id}/family`, page.locator('.fam-link').filter({ hasText: '鶏肉の肉じゃが' })],
+        ]
+        for (const [name, url, mark] of scenes) {
+          await page.goto(WEB + url)
+          const shown = await mark.first().waitFor({ timeout: 8000 }).then(() => true, () => false)
+          log(`${T} R2 ${name}：撮る画面の中身が出た・360px で横スクロールなし`, shown && (await noHScroll(page)))
+          if (shown) await phoneShot(`r2-${name}`)
+        }
+      } catch (e) { log(`${T} R2 実行`, false, String(e).slice(0, 300)) }
+      await ctx.close()
+    }
+
+    // ---- R3：文の中のリンク（詳細の「アレンジ元：○○」・差分の「親：○○」）が、題の上限（100 字）の長い英数字でも、
+    //      360px から横にはみ出さず、44px 以上のまま（2026-12-05。リンクを inline-flex の箱にしたので、箱が折り返せずに
+    //      はみ出す形を見張る。文字 100% と 200% で）。リンクが出ていること（題の頭の字で探す）を先に確かめる
+    {
+      const longTitle = 'L' + 'o0'.repeat(49) + 'g' // 100 字・空白なしの英数字
+      const { ctx, page } = await newCtx(SCHEME)
+      try {
+        const base = await createRecipe(owner.token, longTitle)
+        const arranged = await createRecipe(maker.token, `長い題のアレンジ${rand}`, { parentRecipeId: base.id, parentVersion: base.version, parentCopy: { ingredients: base.ingredients, steps: base.steps } })
+        await loginUi(page, maker.email)
+        for (const scale of ['100%', '200%']) {
+          for (const [name, url] of [['詳細の「アレンジ元」', `/recipes/${arranged.id}`], ['差分の「親」', `/recipes/${arranged.id}/diff`]]) {
+            await page.goto(WEB + url)
+            const link = page.locator('a', { hasText: longTitle })
+            const shown = await link.first().waitFor({ timeout: 8000 }).then(() => true, () => false)
+            await page.addStyleTag({ content: `html{font-size:${scale} !important}` })
+            await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))) // 描き直しが 2 回終わるのを待つ
+            const h = shown ? Math.round((await link.first().boundingBox()).height) : 0
+            const inside = shown && await link.first().evaluate((e) => e.getBoundingClientRect().right <= document.documentElement.clientWidth + 1)
+            log(`${T} R3 文字 ${scale} ${name}：100 字の英数字の題のリンクが出て、横スクロールなし・画面の幅の中・高さ 44px 以上`, shown && (await noHScroll(page)) && inside && h >= 44, JSON.stringify({ shown, h, inside }))
+          }
+        }
+      } catch (e) { log(`${T} R3 実行`, false, String(e).slice(0, 300)) }
+      await ctx.close()
+    }
+
     // ---- E1：一覧の印（2-7）の仕込み。S7・S8 の「アレンジが多い順」の一覧にも印が出るよう、S7 より前に作る
     // （screen-design-arrange.md 9 節の E1）。作る数の上限に当たらないよう、2 人（owner・maker）に分ける
     const fx = { ok: false }
@@ -350,6 +459,15 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
       return page.locator('.card-mark').first().waitFor({ timeout: 8000 }).then(() => true, () => false)
     }
     if (child) { pages.push(['detail-child', `/recipes/${child.id}`], ['diff', `/recipes/${child.id}/diff`]) }
+    // 1 周する画面でも、押せるもの（ボタン・全部のリンク・折りたたみ）の高さ 44px を測る（2026-12-05。前は、ログイン・登録・差分の
+    // 画面の高さを、どの場面も測っていなかった）。どの画面にも左上の「CookShare」のリンクがあるので、リンクが 0 個なら
+    // 画面が出ていない＝測れていないとして不合格にする（0 個のまま「44px 未満なし」で通る空振りを防ぐ）
+    const tapHeights = async (page, label) => {
+      const taps = (await boxes(page)).filter((b) => b.tag === 'BUTTON' || b.tag === 'A' || b.tag === 'SUMMARY')
+      const links = taps.filter((b) => b.tag === 'A').length
+      const small = taps.filter((b) => b.h < 44)
+      log(`${T} ${label}: ボタン・リンク（リンク ${links} 個。1 個以上あるはず）の高さ 44px 以上`, links >= 1 && small.length === 0, small.map((b) => `${b.text}:${b.h}`).join(', '))
+    }
     {
       const { ctx, page } = await newCtx(SCHEME)
       try {
@@ -361,6 +479,7 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
           await shot(page, `s7-${name}`)
           const lc = await lowContrast(page)
           log(`${T} S7 ${name}: 横スクロールなし・文字のコントラスト 4.5 以上`, marked && (await noHScroll(page)) && lc.length === 0, (marked ? '' : '印が出ていない ') + lc.join(' / '))
+          await tapHeights(page, `S7 ${name}`)
         }
       } catch (e) { log(`${T} S7 実行`, false, String(e).slice(0, 300)) }
       await ctx.close()
@@ -379,6 +498,7 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
           await shot(page, `s8-${scale.replace('%', '')}-${name}`)
           const lc = await lowContrast(page)
           log(`${T} S8 文字 ${scale} ${name}: 横スクロールなし・コントラスト 4.5 以上`, marked && (await noHScroll(page)) && lc.length === 0, (marked ? '' : '印が出ていない ') + lc.join(' / '))
+          await tapHeights(page, `S8 文字 ${scale} ${name}`)
         }
       } catch (e) { log(`${T} S8 ${scale} 実行`, false, String(e).slice(0, 300)) }
       await ctx.close()
@@ -998,6 +1118,15 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
     }
     // ---- マイ記録（3-3）の見た目＝SC105・SC113 と、第 3 段階の画面の 1 周（4-2 で足した。中身は mine-scenarios.mjs）
     await runMineScenarios(mineTools)
+    // ---- e2e 自体が、1 人 1 時間 30 件の投稿の上限（L3）に当たらないこと（決まりの本体は docs/scenarios-limits.md の
+    //      「e2e 自体が上限に当たらないこと」）。API で作った数を作者ごとに数え、画面の「投稿する」の分（maker の 2 件）を
+    //      引いた 28 件までに収まっているかを見る。場面を足して超えそうになったら、429 で見た目の確かめが落ちる前に、ここで分かる。
+    //      0 件（数えられていない）・作者が読めないものがあるときは不合格（空振りで通さない）
+    {
+      const counts = [...createdBy.entries()]
+      const most = Math.max(0, ...counts.map(([, n]) => n))
+      log(`${T} e2e が API で作ったレシピの数：1 人あたり最大 ${most} 件（1 件以上・28 件以下のはず。上限は 1 時間 30 件）`, most >= 1 && most <= 28 && !createdBy.has('作者が読めない'), JSON.stringify(counts))
+    }
   } catch (e) {
     log(`${T} 準備`, false, String(e).slice(0, 300))
   }

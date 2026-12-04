@@ -1,4 +1,4 @@
-// 「おすすめで決めた分」（Claude が選び、PR のときにユーザーが A/B で確認する箇条）の範囲が古くないかを確かめる。
+// 「A/B で決めた分」（A/B の案を並べ、PR のときにユーザーが確認して決めた箇条）の範囲が古くないかを確かめる。
 // 2026-11-28（3-4 の画面の最初のレビュー M4）：screen-design-social.md の冒頭が「S1〜S28」のままで、箇条は（当時）S34 まであった（いまの範囲は設計書の冒頭。この検査が箇条の最大と突き合わせる）。
 // 範囲が古いと、足した分（当時は S29〜S34）が PR の確認から漏れる。check-docs.sh の 6 は表の行（「| SC1 |」）しか見ないので、箇条の形は見ていなかった。
 //
@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url'
 export const TARGETS = [
   { doc: 'docs/screen-design-social.md', pfx: 'S' },
   { doc: 'docs/photo-design.md', pfx: 'P' },
-  { doc: 'docs/screen-design-stage3.md', pfx: 'G' }, // 3-3 ②-2 のおすすめで決めた分（いまは範囲の書き方がない。足したときに止める）
+  { doc: 'docs/screen-design-stage3.md', pfx: 'G' }, // 3-3 ②-2 の A/B で決めた分（いまは範囲の書き方がない。足したときに止める）
   { doc: 'docs/change-ledger.md', pfx: 'LG' }, // 4-1 の C-F3・F4 の変わったものの台帳（2026-11-30、再レビュー 1 回目の M3：README の範囲が古いまま漏れた）
 ]
 

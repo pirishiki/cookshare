@@ -23,7 +23,22 @@ https://github.com/user-attachments/assets/4aaf49e5-16e3-4306-9648-2da78d0660be
 
 - 入力しているところ・写真を選ぶところ・登録のところは早送り（画面の左下に「早送り ×4」「早送り ×8」と出る）。迷って止まっていた所は切った。
 - ブラウザのツールバーの右側、入力の候補に出たこのアプリと関係のないアドレス、写真を選ぶ窓は、ぼかしてある。
-- **動画を撮ったあとに直した見た目が 2 つある**（動画には直す前の形が映っている）：①押したボタンに印が 2 つ重なる（「✓ ♡ お気に入り」「フォロー ✓ フォロー中」）→ 緑で塗って印は 1 つに。②直したのに赤い「材料を1行以上入れてください」が残る → 直したらその場で消える。
+- **動画を撮ったあとに直した見た目が 2 つある**（動画には直す前の形が映っている）：①押したボタンに印が 2 つ重なる（「✓ ♡ お気に入り」「フォロー ✓ フォロー中」）→ 緑で塗って印は 1 つに。②直したのに赤い「材料を1行以上入れてください」が残る → 直したらその場で消える。下の「動画のあとに直した見た目」に、前と後の画像を並べた。
+
+### 動画のあとに直した見た目（前と後）
+
+「直す前」は、上の動画から切り出したコマ。「直したあと」は、手元の本物の Chrome で撮ったもの（通しの確認 `e2e/scenarios.mjs` の場面 R1 が、動きを確かめてから撮る）。
+
+| | 直す前（動画） | 直したあと |
+| --- | --- | --- |
+| ① 押したボタンの印 | <img src="docs/images/before-pressed.png" alt="直す前：押したお気に入りのボタンに、チェックとハートの 2 つの印が重なっている" width="380"> | <img src="docs/images/after-pressed.png" alt="直したあと：押したお気に入りのボタンは緑で塗られ、印は塗りのハート 1 つ" width="380"> |
+| ② 直したあとの赤い理由 | <img src="docs/images/before-error.png" alt="直す前：材料を 4 行入れたのに、赤い「材料を1行以上入れてください」が残っている" width="380"> | <img src="docs/images/after-error.png" alt="直したあと：材料を入れると、赤い理由がその場で消えている" width="380"> |
+
+### スマホの幅で見たところ
+
+スマホの幅（360px）での画面。左から、レシピの詳細・アレンジ元との比べ（差分。上下に並ぶ）・家系図・暗い色の詳細。手元の本物の Chrome で撮ったもの（同じ `e2e/scenarios.mjs` の場面 R2。レシピと人〔owner・maker〕はテスト用）。
+
+<img src="docs/images/phone-detail.png" alt="スマホの幅のレシピの詳細。作りたい・お気に入りのボタンと、アレンジ元へのリンク・差分を見るボタンが縦に並ぶ" width="200"> <img src="docs/images/phone-diff.png" alt="スマホの幅の差分。足した・減らした・変えたの数と、親と子の材料が上下に並ぶ" width="200"> <img src="docs/images/phone-family.png" alt="スマホの幅の家系図。元のレシピの下に、アレンジしたレシピと、変えた所のまとめが出る" width="200"> <img src="docs/images/phone-detail-dark.png" alt="暗い色のスマホの幅のレシピの詳細" width="200">
 
 ## 機能の一覧
 
@@ -122,7 +137,7 @@ https://github.com/user-attachments/assets/4aaf49e5-16e3-4306-9648-2da78d0660be
 
 ### 自動チェック（CI）
 
-コードを変えるたびに、GitHub Actions（`.github/workflows/ci.yml`）が自動で確かめます。**PR のときは全部、`main` に入ったときは軽い 3 つだけ**動きます（2026-11-22 から。非公開だったときに、GitHub Actions の無料枠を守るために分けた。2026-12-05 に公開して枠はなくなったが、PR で全部が緑になったものだけが `main` に入るので、分け方は変えていない。この分け方が崩れていないかは、`backend/race_groups_test.go` が確かめます）。
+コードを変えるたびに、GitHub Actions（`.github/workflows/ci.yml`）が自動で確かめます。**PR のときは全部、`main` に入ったときは軽い 3 つだけ**動きます（2026-11-22 から。非公開だったときに、GitHub Actions の無料枠を守るために分けた。2026-12-05 に公開して枠はなくなったが、PR で全部が緑になったものだけが `main` に入るので、分け方は変えていない。この分け方が崩れていないかは、`backend/race_groups_test.go` が確かめます）。`main` には、PR を通さないと入れられず、下の表のうち 8 つ（3 つに分けた backend-race-groups は、まとめ役の backend-race で見る）が緑でないとマージできません（GitHub のルールセット。2026-12-05 から。決まりの本体は [docs/requirements.md](docs/requirements.md) の 8 節の「自動チェック（CI）」の行）。
 
 | job | 何を確かめるか | いつ動くか |
 | --- | --- | --- |
@@ -222,9 +237,9 @@ $env:COOKSHARE_DEV_NO_WEB = "1"
 | [docs/scenarios-race-groups.md](docs/scenarios-race-groups.md) | 場面の一覧：`go test -race` を slow・heavy・rest に分けて動かす script（`scripts/race-groups.sh`）。場面 G1〜G12（PASS の確かめ・名前の書きまちがい・`-race` の付け外し・CI で `RACE_FLAG` を拒む・後始末）と、2 段の検査の分担 |
 | [docs/api-design-stage3.md](docs/api-design-stage3.md) | API・データ設計：第 3 段階（作ってみた・コツ・なるほど・リベンジ版・マイ記録・お気に入り・コメント・フォロー・写真の方針）。表・API・数え方（そのつど数える）・上限（書き足す速さ・持てる数）・削除したとき・戻したとき。第 3 段階の決まりの本体 |
 | [docs/scenarios-stage3.md](docs/scenarios-stage3.md) | 場面の一覧：第 3 段階（CK・TP・RC・RV・MR・FV・CM・FL・GL）。状態の組み合わせ表（記録の欄・付ける外す）・なるほど／コツの削除の全マスの表（2.2 節）・手順×自動処理の表 |
-| [docs/screen-design-social.md](docs/screen-design-social.md) | 画面設計：お気に入り・コメント（3-4）とユーザー・フォロー（3-6）。全マス表の軸・3-4 の画面の文言の表・おすすめで決めた分 S1〜S37（3-4 の場面は screen-design-stage3.md の SC114〜SC123） |
-| [docs/change-ledger.md](docs/change-ledger.md) | 変わったものの台帳（4-1 の C-F3・F4）：送っている間に移った画面の読み込みが古い中身で届くのを防ぐ決まりの本体。鍵・変える道ごとの鍵・映す画面ごとの鍵・合図の出し方と受け方・機械の検査・おすすめで決めた分 LG1〜LG9 |
-| [docs/photo-design.md](docs/photo-design.md) | 写真（第 3 段階 3-5）の設計：道・保存の順番と孤児の掃除・画面・S3／CloudFront の Terraform・全マス表の軸・おすすめで決めた分（P の番号） |
+| [docs/screen-design-social.md](docs/screen-design-social.md) | 画面設計：お気に入り・コメント（3-4）とユーザー・フォロー（3-6）。全マス表の軸・3-4 の画面の文言の表・A/B で決めた分 S1〜S37（3-4 の場面は screen-design-stage3.md の SC114〜SC123） |
+| [docs/change-ledger.md](docs/change-ledger.md) | 変わったものの台帳（4-1 の C-F3・F4）：送っている間に移った画面の読み込みが古い中身で届くのを防ぐ決まりの本体。鍵・変える道ごとの鍵・映す画面ごとの鍵・合図の出し方と受け方・機械の検査・A/B で決めた分 LG1〜LG9 |
+| [docs/photo-design.md](docs/photo-design.md) | 写真（第 3 段階 3-5）の設計：道・保存の順番と孤児の掃除・画面・S3／CloudFront の Terraform・全マス表の軸・A/B で決めた分（P の番号） |
 | [docs/screen-design-stage3.md](docs/screen-design-stage3.md) | 画面設計：第 3 段階（詳細に置くもの・作ってみたの動き・マイ記録・ユーザーとフォロー・色と印〔リベンジ＝青紫〕・作ってみたの預かりと送り直し・画面の場面 SC1〜SC127） |
 | [docs/scenarios-arrange.md](docs/scenarios-arrange.md) | 場面の一覧：アレンジ・差分・家系図（第 2 段階）。投稿・詳細・差分・家系図・親の編集と削除・移行・画面、投稿の状態の組み合わせ表 |
 | [docs/screen-design-arrange.md](docs/screen-design-arrange.md) | 画面設計書（第 2 段階）：アレンジして作る・差分・家系図・詳細の入口。パソコンとスマホ（360px）の図、409 のときの動き・書いている間に親が削除されたときの動き |

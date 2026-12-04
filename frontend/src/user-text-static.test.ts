@@ -10,7 +10,7 @@
 // v-text・v-html は、使うこと自体を止める（中身を {{ }} の網で見られないため。2026-12-01）。
 // 限界（見ない）：:class の式で付けた user-text（止まる側に倒れる）・テンプレートの外（render 関数）・上の名前でない欄・
 // computed や関数で別の名前に移した文（const d = computed(() => recipe.description) のあとの {{ d }}。名前の網では、移した先の名前が何の文かを見分けられない。
-// 2026-12-01、C-F6 の再レビュー 1 回目の推奨 1。おすすめで決めた分：限界に書いて人が見る）。見たら人が直す
+// 2026-12-01、C-F6 の再レビュー 1 回目の推奨 1。A/B で決めた分：限界に書いて人が見る）。見たら人が直す
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'

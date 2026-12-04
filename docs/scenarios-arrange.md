@@ -1,6 +1,6 @@
 # 場面の一覧：アレンジ（フォーク）・差分・家系図（第 2 段階 2-1〜2-5）
 
-作成：2026-11-15。状態：**8 節の A1〜A9 は 2026-11-15 にユーザーが「おすすめのまま」で決定。A10（親が書いている間に削除されても、アレンジとして投稿できる）は 2026-11-16 にユーザーが案 B で決定**。場面の一覧はユーザーと合わせ済み。道と表は [api-design-arrange.md](api-design-arrange.md)、材料の比べ方の元は [recipe-design.md](recipe-design.md)（D1〜D5 は決定済み）、画面は [screen-design-arrange.md](screen-design-arrange.md)。設計書だけを見たサブエージェントが落ちるテストを書き、**2026-11-16 にバックエンド（2-1〜2-3）を実装した**（PR 前レビューの指摘 9 件も反映。テストは `backend/arrange_*_test.go`）。画面の場面（6 節の FA）は、読む画面（FA1・FA10〜FA15）を 2026-11-17 に（PR⑫）、アレンジして作る画面（FA2〜FA9）を 2026-11-18 に（PR⑬）実装した（テストは `frontend/src/arrange-*.test.ts`）。★ は私がおすすめで仮に決めたもの（8 節）。
+作成：2026-11-15。状態：**8 節の A1〜A9 は 2026-11-15 にユーザーが「おすすめのまま」で決定。A10（親が書いている間に削除されても、アレンジとして投稿できる）は 2026-11-16 にユーザーが案 B で決定**。場面の一覧はユーザーと合わせ済み。道と表は [api-design-arrange.md](api-design-arrange.md)、材料の比べ方の元は [recipe-design.md](recipe-design.md)（D1〜D5 は決定済み）、画面は [screen-design-arrange.md](screen-design-arrange.md)。設計書だけを見たサブエージェントが落ちるテストを書き、**2026-11-16 にバックエンド（2-1〜2-3）を実装した**（PR 前レビューの指摘 9 件も反映。テストは `backend/arrange_*_test.go`）。画面の場面（6 節の FA）は、読む画面（FA1・FA10〜FA15）を 2026-11-17 に（PR⑫）、アレンジして作る画面（FA2〜FA9）を 2026-11-18 に（PR⑬）実装した（テストは `frontend/src/arrange-*.test.ts`）。★ は、8 節で案を並べて、ユーザーが決めたもの。
 
 **書く前のチェックリスト（[checklist-before-writing.md](checklist-before-writing.md)。2026-11-19 に種類ごとの短い版に作り直した。この PR を書いた当時は、今の [checklist-details.md](checklist-details.md) の行を全部読んだ）を、当てはまる行ごとに 7 節で確かめた。**
 
