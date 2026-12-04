@@ -15,10 +15,11 @@
 #   7. 同じ行に「本体はここだけ」と別の「本体は」が同居していない（決まりの本体が 2 か所になる形）
 #   8. コードのコメントと文書の「X.md の N 節「題」」の題が、参照先の N 節の中にある（scripts/check-doc-refs.mjs。node が要る）
 #   9. 手順書の段の表（scripts/check-runbook.mjs）
-#  10. 「おすすめで決めた分」の範囲「S1〜Sn」「P1〜Pn」が、設計書の箇条の最大と同じ（scripts/check-decision-ranges.mjs）
+#  10. 「A/B で決めた分」の範囲「S1〜Sn」「P1〜Pn」が、設計書の箇条の最大と同じ（scripts/check-decision-ranges.mjs）
 #  11. 負荷テストの道具の純粋な部品が、悪い例の表で止まる（scripts/perf/lib/pure.test.mjs・pure.remote.test.mjs・pure.remote2.test.mjs と node-parts.test.mjs。node-parts は node:sqlite を使うので、Node 26 が要る＝CI の docs job は setup-node で 26 を入れる。文書の検査ではないが、負荷テストは CI に載せないので、部品だけここで毎回確かめる）
 #  12. CI の機械のフォントの確かめの部品が、悪い例の表で止まる（scripts/check-ci-fonts.test.mjs。本体 check-ci-fonts.mjs は CI の chrome-all の中でだけ動く）
 #  13. リポジトリがいまも非公開だと言い切る文（「この非公開リポジトリ」など）がない（2026-12-05 に公開した）
+#  14. 分かれ道の決めを、ユーザーが決めていないように読める古い言い方（未来形の「PR のとき A/B で確認する」もふくむ）がない（2026-12-05）
 #   （上限の数・返事の文言が設計書とコードで同じかは、backend/limits_docs_test.go が確かめる）
 set -euo pipefail
 
@@ -222,18 +223,18 @@ else
   status=1
 fi
 
-# 10. 「おすすめで決めた分」（PR のときにユーザーが A/B で確認する箇条 S・P）の範囲「S1〜Sn」が、箇条の最大と同じか。
+# 10. 「A/B で決めた分」（PR のときにユーザーが A/B で確認する箇条 S・P）の範囲「S1〜Sn」が、箇条の最大と同じか。
 #     古いと、足した箇条が PR の確認から漏れる（2026-11-28、3-4 の画面のレビュー M4：S1〜S28 のまま、箇条は S34 まで）。
 #     部品は scripts/check-decision-ranges.mjs。先に、わざと壊した例で部品が止まることを確かめる
 if command -v node >/dev/null 2>&1; then
   if ! out=$(node --test scripts/check-decision-ranges.test.mjs 2>&1); then
-    echo "NG: おすすめで決めた分の範囲の検査の部品が、悪い例の表を通りません"
+    echo "NG: A/B で決めた分の範囲の検査の部品が、悪い例の表を通りません"
     echo "$out" | tail -30
     status=1
   fi
   node scripts/check-decision-ranges.mjs || status=1
 else
-  echo "NG: node がないので、おすすめで決めた分の範囲の検査ができません"
+  echo "NG: node がないので、A/B で決めた分の範囲の検査ができません"
   status=1
 fi
 
@@ -255,6 +256,16 @@ fi
 #     昔の話は「非公開だったとき」「公開するまでは」と過去形で書く）。見る所：README.md・CLAUDE.md・docs・ci.yml・backend のテスト
 if hits=$(grep -rnE 'この非公開リポジトリ|いまは非公開|今は private|今は非公開|提出前に public' README.md CLAUDE.md docs .github/workflows backend/*_test.go 2>/dev/null); then
   echo "NG: リポジトリがいまも非公開だと言い切る文があります（公開済み。過去形に直すか、本体の行を参照にする）"
+  echo "$hits" | cut -c1-200
+  status=1
+fi
+
+# 14. 分かれ道の決めを、ユーザーが決めていないように読める古い言い方がない（2026-12-05 にユーザーが決定：分かれ道は、作る前に
+#     ユーザーが A/B で決める。それまでの「先に作って、PR のときに A/B の表で確認する」形の記録は、「A/B で決めた分（ユーザーが
+#     PR のときに A/B の表で確認した）」と書く）。マージ済みの決めに、未来形の「PR のとき A/B で確認する」が残る形も止める
+#     （直したとき、同じ行に「確認した」と「確認する」が同居した所が 2 つあった）。見る所：README.md・docs
+if hits=$(grep -rnE 'おすすめで(決め|進め|書い|作)|おすすめ[（〔]A[）〕]で|おすすめの A で|Claude が(選|決め)|分かれ道はお任せ|PR のとき(に)? ?A/B で(確認する|確かめる)' README.md docs --include='*.md' 2>/dev/null); then
+  echo "NG: 分かれ道の決めの古い言い方があります（「A/B で決めた分」「ユーザーが PR のときに A/B の表で確認した」に直す。これからの分かれ道は、作る前にユーザーが決める）"
   echo "$hits" | cut -c1-200
   status=1
 fi

@@ -19,8 +19,8 @@ export async function runMineScenarios(h) {
     { const lc = await lowContrast(page); log(`${T} ${label}：文字のコントラスト 4.5 未満なし`, lc.length === 0, lc.join(' / ')) }
     const bs = await boxes(page)
     const smallBtn = bs.filter((b) => (b.tag === 'BUTTON' || b.tag === 'A' || b.tag === 'SUMMARY') && b.h < 44)
-    log(`${T} ${label}：ボタン（.btn のリンクをふくむ）の高さ 44px 以上`, smallBtn.length === 0, smallBtn.map((b) => `${b.text}:${b.h}`).join(', '))
-    // boxes は a.btn しか数えないので、マイ記録の行の中の素のリンク（題・「差分を見る」）と、上の「お気に入りしたレシピ」は別に測る
+    log(`${T} ${label}：ボタン・全部のリンクの高さ 44px 以上`, smallBtn.length === 0, smallBtn.map((b) => `${b.text}:${b.h}`).join(', '))
+    // boxes は全部のリンクを数える（2026-12-05 から）が、0 個のまま通らないよう、マイ記録の行の中の素のリンク（題・「差分を見る」）と、上の「お気に入りしたレシピ」は、数の下限（minLinks）つきで別にも測る
     const links = await page.evaluate(() => [...document.querySelectorAll('.mine-row a:not(.btn), .mine-favorites-link a')].filter((e) => e.offsetParent !== null).map((e) => ({ t: (e.innerText || '').trim().slice(0, 16), h: Math.round(e.getBoundingClientRect().height) })))
     const smallLink = links.filter((l) => l.h < 44)
     log(`${T} ${label}：行の中の素のリンク（題・差分を見る など ${links.length} 個。${minLinks} 個以上あるはず）の高さ 44px 以上`, links.length >= minLinks && smallLink.length === 0, smallLink.map((l) => `${l.t}:${l.h}`).join(', '))
