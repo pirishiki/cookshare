@@ -1070,15 +1070,15 @@ test_R31_lock_wait_expires() {
     export COOKSHARE_LOCK_WAIT=1
     prep_object
     start_lock_holder "$FAKE_STATE_DIR/$lockname"
-    t0="$(date +%s)"
+    t0="$(mono_ms)"
     run_script restore
-    t1="$(date +%s)"
+    t1="$(mono_ms)"
     stop_lock_holder
     assert_rc 1
     assert_restore_stopped
     assert_eq "$(total_aws_calls)" "0" "ロックを取れなかったのに aws が呼ばれた"
     # 「1 秒ほど」：待ち上限を見ずに長く待っていない（遅い環境でも収まるよう 20 秒を境目にする）
-    if [ $((t1 - t0)) -gt 20 ]; then fail "COOKSHARE_LOCK_WAIT=1 なのに $((t1 - t0)) 秒かかった"; fi
+    if [ $((t1 - t0)) -gt 20000 ]; then fail "COOKSHARE_LOCK_WAIT=1 なのに $((t1 - t0)) ミリ秒かかった"; fi
   done
 }
 
@@ -1172,9 +1172,9 @@ test_R32_aws_timeout() {
   local t0 t1
   export COOKSHARE_AWS_TIMEOUT=1 FAKE_LIST_MODE=hang
   prep_object
-  t0="$(date +%s)"
+  t0="$(mono_ms)"
   run_script restore
-  t1="$(date +%s)"
+  t1="$(mono_ms)"
   assert_rc 1
   assert_restore_stopped
   # 準備の確認：偽の aws が本当に止まった（合図が出ている）。止まらなかったのなら、時間切れを確かめていない
@@ -1182,7 +1182,7 @@ test_R32_aws_timeout() {
   assert_events DOWNLOAD 0
   assert_events PUT 0
   # 偽の aws の自分の待ち上限（約 15 秒）で終わったのではなく、script が時間切れで止めている
-  if [ $((t1 - t0)) -gt 12 ]; then fail "COOKSHARE_AWS_TIMEOUT=1 なのに $((t1 - t0)) 秒かかった（script が時間切れで止めていない）"; fi
+  if [ $((t1 - t0)) -gt 12000 ]; then fail "COOKSHARE_AWS_TIMEOUT=1 なのに $((t1 - t0)) ミリ秒かかった（script が時間切れで止めていない）"; fi
   assert_dir_empty_or_absent "$FAKE_STATE_DIR/restore-tmp" "restore-tmp/ に一時ファイルが残っている"
 }
 
@@ -1274,25 +1274,11 @@ _hold_lock2() { # 鍵ファイル release のファイル
   fi
 }
 
-# いまの時刻（ミリ秒）
-_now_ms() {
-  date +%s%3N
-}
-
-# ある時刻（ミリ秒）になるまで待つ（上限つき）
-_wait_until_ms() { # ミリ秒
-  local i=0
-  while [ "$(_now_ms)" -lt "$1" ] && [ "$i" -lt 600 ]; do
-    i=$((i + 1))
-    sleep 0.05
-  done
-}
-
 test_R31c_lock_wait_is_shared_deadline() {
   describe "R31c（8 節の N-1）: 2 つの鍵（.restore.lock → .backup.lock）を待つ時間は、合わせて COOKSHARE_LOCK_WAIT まで（1 つ目で使った時間を引いた残りで 2 つ目を待つ）。残りの中で 2 つ目が離れれば進む"
   new_ws
   need_script restore || return 0
-  local t0 t1 pid elapsed
+  local t0 t1 pid elapsed f0=$CUR_FAILS
   # (1) 1 つ目を 4 秒持たれ、2 つ目は持たれたまま：合わせて 6 秒で止まる（別々に 6 秒ずつ待つと 10 秒）
   CTX="2 つ目で締切が切れる"
   reset_restore_state
@@ -1301,29 +1287,31 @@ test_R31c_lock_wait_is_shared_deadline() {
   prep_object
   start_lock_holder "$FAKE_STATE_DIR/.backup.lock"
   _hold_lock2 "$FAKE_STATE_DIR/.restore.lock" "$T/hold2.release"
-  t0="$(_now_ms)"
+  t0="$(mono_ms)"
   run_script_bg restore shared1
   pid=$BG_PID
   if ! wait_for_lock_waiter "$FAKE_STATE_DIR/.restore.lock" "$pid"; then
     fail "（準備）restore が 1 つ目の鍵（.restore.lock）を待っている合図がない"
   fi
-  _wait_until_ms $((t0 + 4000))
+  wait_until_mono_ms $((t0 + 4000))
   : > "$T/hold2.release"
   wait "$HOLD2_PID" 2>/dev/null || true
   finish_bg "$pid"
-  t1="$(_now_ms)"
+  t1="$(mono_ms)"
   stop_lock_holder
   elapsed=$((t1 - t0))
   RUN_OUT="$BG_OUT" RUN_ERR="$BG_ERR" assert_restore_stopped
   assert_rc 1
   assert_eq "$(total_aws_calls)" "0" "鍵を取れなかったのに aws が呼ばれた"
-  assert_file_has "$RUN_LOG" ".backup.lock" "止まった理由が 2 つ目の鍵（.backup.lock）でない"
+  # 止まった理由は、文の全体で確かめる（「.backup.lock」だけだと、鍵を開けない・持ち主を変えられない、の別の止まり方の文とも合ってしまう）
+  assert_file_has "$RUN_LOG" ".backup.lock のロックを取れませんでした（2 つのロックを合わせて 6 秒待ちました" "止まった理由が「2 つ目の鍵（.backup.lock）を、合わせて 6 秒待って取れなかった」でない"
   if [ "$elapsed" -ge 8500 ]; then
     fail "鍵を待った時間が合わせて ${elapsed} ミリ秒（COOKSHARE_LOCK_WAIT=6 秒の締切を超えて、2 つ目でも 6 秒待っている）"
   fi
   if [ "$elapsed" -lt 5000 ]; then
     fail "鍵を待った時間が ${elapsed} ミリ秒で短すぎる（締切の 6 秒まで待っていない）"
   fi
+  dump_if_failed "$f0" "$RUN_LOG" "$BG_ERR"
   # (2) 1 つ目を 2 秒、2 つ目を 4 秒で離す：合わせて 6 秒の締切の中なので、進んで R3 と同じ結果
   CTX="締切の中で 2 つとも取れる"
   reset_restore_state
@@ -1332,16 +1320,116 @@ test_R31c_lock_wait_is_shared_deadline() {
   prep_object
   start_lock_holder "$FAKE_STATE_DIR/.backup.lock"
   _hold_lock2 "$FAKE_STATE_DIR/.restore.lock" "$T/hold2.release"
-  t0="$(_now_ms)"
+  t0="$(mono_ms)"
   run_script_bg restore shared2
   pid=$BG_PID
-  _wait_until_ms $((t0 + 2000))
+  wait_until_mono_ms $((t0 + 2000))
   : > "$T/hold2.release"
   wait "$HOLD2_PID" 2>/dev/null || true
-  _wait_until_ms $((t0 + 4000))
+  wait_until_mono_ms $((t0 + 4000))
   stop_lock_holder
   finish_bg "$pid"
   RUN_OUT="$BG_OUT" RUN_ERR="$BG_ERR" assert_restore_success "$FAKE_DB"
+  dump_if_failed "$f0" "$RUN_LOG" "$BG_ERR"
+}
+
+test_R31d_lock_wait_ignores_wall_clock_step() {
+  describe "R31d（8 節の N-1）: 鍵を待っている間に壁の時計（date）が 3 秒戻っても・3 秒進んでも、2 つの鍵を待つ時間は合わせて COOKSHARE_LOCK_WAIT のまま（起動してからの時間で測る。戻ると長く待ちすぎ、進むと早く諦める形にならない）"
+  new_ws
+  need_script restore || return 0
+  local variant shift_ms t0 t1 pid elapsed f0
+  for variant in back forward; do
+    CTX="壁の時計: $variant"
+    f0=$CUR_FAILS
+    case "$variant" in
+      back) shift_ms=-3000 ;;
+      forward) shift_ms=3000 ;;
+    esac
+    reset_restore_state
+    reset_fake_logs
+    export COOKSHARE_LOCK_WAIT=6
+    prep_object
+    make_fake_date
+    start_lock_holder "$FAKE_STATE_DIR/.backup.lock"
+    _hold_lock2 "$FAKE_STATE_DIR/.restore.lock" "$T/hold2.release"
+    t0="$(mono_ms)"
+    run_script_bg restore "step-$variant"
+    pid=$BG_PID
+    if ! wait_for_lock_waiter "$FAKE_STATE_DIR/.restore.lock" "$pid"; then
+      fail "（準備）restore が 1 つ目の鍵（.restore.lock）を待っている合図がない"
+    fi
+    # 1 つ目を待っている間（締切を決めたあと・2 つ目の残りを計算する前）に、壁の時計をずらす
+    wait_until_mono_ms $((t0 + 1000))
+    printf '%s\n' "$shift_ms" > "$FAKE_DATE_SHIFT_FILE"
+    wait_until_mono_ms $((t0 + 2000))
+    : > "$T/hold2.release"
+    wait "$HOLD2_PID" 2>/dev/null || true
+    finish_bg "$pid"
+    t1="$(mono_ms)"
+    stop_lock_holder
+    rm -f -- "$T/bin/date"
+    elapsed=$((t1 - t0))
+    RUN_OUT="$BG_OUT" RUN_ERR="$BG_ERR" assert_restore_stopped
+    assert_rc 1
+    assert_eq "$(total_aws_calls)" "0" "鍵を取れなかったのに aws が呼ばれた"
+    assert_file_has "$RUN_LOG" ".backup.lock のロックを取れませんでした（2 つのロックを合わせて 6 秒待ちました" "止まった理由が「2 つ目の鍵（.backup.lock）を、合わせて 6 秒待って取れなかった」でない"
+    # 壁の時計で測っていると：戻ったとき 6−(2−3)＝7 秒を足して合わせて約 9 秒、進んだとき 6−(2＋3)＝1 秒を足して約 3 秒になる
+    if [ "$elapsed" -ge 8500 ]; then
+      fail "鍵を待った時間が合わせて ${elapsed} ミリ秒（壁の時計のずれに引きずられて、6 秒の締切を超えて待っている）"
+    fi
+    if [ "$elapsed" -lt 5000 ]; then
+      fail "鍵を待った時間が ${elapsed} ミリ秒で短すぎる（壁の時計のずれに引きずられて、6 秒の締切より前に諦めている）"
+    fi
+    dump_if_failed "$f0" "$RUN_LOG" "$BG_ERR"
+  done
+}
+
+test_R31e_uptime_unreadable() {
+  describe "R31e（8 節の N-1）: 起動してからの時間（COOKSHARE_UPTIME_FILE。本番は /proc/uptime）が読めない・形がちがうときは、鍵を取る前に止まる（restore failed・終了コード 1・aws を呼ばない・鍵のファイルを作らない）。読める形なら、戻せる（対）"
+  new_ws
+  need_script restore || return 0
+  local variant up="$T/fake/uptime" f0=$CUR_FAILS
+  # missing＝ファイルがない／empty＝空／text＝数字でない／nodot＝小数点がない／onedigit＝小数が 1 桁／
+  # threedigit＝小数が 3 桁／minus＝負／long＝桁が多すぎる（20 桁。計算があふれる）／thirteen＝秒が 13 桁（上限 12 桁のすぐ外）
+  for variant in missing empty text nodot onedigit threedigit minus long thirteen; do
+    CTX="$variant"
+    reset_restore_state
+    reset_fake_logs
+    rm -f -- "$FAKE_STATE_DIR/.restore.lock" "$FAKE_STATE_DIR/.backup.lock" "$up"
+    prep_object
+    case "$variant" in
+      missing) : ;;
+      empty) : > "$up" ;;
+      text) printf 'abc 1.00\n' > "$up" ;;
+      nodot) printf '12345 1.00\n' > "$up" ;;
+      onedigit) printf '12345.6 1.00\n' > "$up" ;;
+      threedigit) printf '12345.678 1.00\n' > "$up" ;;
+      minus) printf -- '-5.00 1.00\n' > "$up" ;;
+      long) printf '99999999999999999999.00 1.00\n' > "$up" ;;
+      thirteen) printf '1000000000000.00 1.00\n' > "$up" ;;
+    esac
+    export COOKSHARE_UPTIME_FILE="$up"
+    run_script restore
+    unset COOKSHARE_UPTIME_FILE
+    assert_rc 1
+    assert_restore_stopped
+    assert_eq "$(total_aws_calls)" "0" "起動してからの時間が読めないのに aws が呼ばれた"
+    assert_file_has "$RUN_LOG" "起動してからの時間（ミリ秒）を読めませんでした" "止まった理由が「起動してからの時間を読めない」でない"
+    assert_absent "$FAKE_STATE_DIR/.restore.lock" "起動してからの時間が読めないのに、鍵のファイルを開いた（鍵の前で止まっていない）"
+  done
+  # 対：読める形（本物と同じ「秒.1/100 秒」）なら、戻せる。ふつうの値と、上限ちょうど（秒が 12 桁）
+  for variant in 12345.67 999999999999.99; do
+    CTX="読める形: $variant"
+    reset_restore_state
+    reset_fake_logs
+    prep_object
+    printf '%s 99999.00\n' "$variant" > "$up"
+    export COOKSHARE_UPTIME_FILE="$up"
+    run_script restore
+    unset COOKSHARE_UPTIME_FILE
+    assert_restore_success "$FAKE_DB"
+  done
+  dump_if_failed "$f0" "$RUN_LOG" "$RUN_ERR"
 }
 
 test_R35_pending_does_not_match_db() {
@@ -1401,9 +1489,9 @@ test_R37_marker_first_check_needs_nothing() {
     else
       export COOKSHARE_BACKUP_BUCKET=""
     fi
-    t0="$(_now_ms)"
+    t0="$(mono_ms)"
     run_script restore
-    t1="$(_now_ms)"
+    t1="$(mono_ms)"
     stop_lock_holder
     assert_rc 0
     assert_eq "$(total_aws_calls)" "0" "aws を呼んだ回数"

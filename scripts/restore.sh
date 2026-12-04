@@ -54,6 +54,9 @@ AWS_COPY_TIMEOUT="${COOKSHARE_AWS_COPY_TIMEOUT:-300}"
 # 待ちの途中で systemd に殺されると、trap が動かず失敗の行が出ないため（docs/scenarios-restore.md の 7.1・8.1。
 # この不等式は scripts/test の R31b が、script と infra/app/user_data.sh.tftpl の値から計算して確かめる）
 LOCK_WAIT="${COOKSHARE_LOCK_WAIT:-300}"
+# 起動してからの時間を読むファイル（ロックの締切の計算に使う。下の now_ms）。**本番では設定しない**（/proc/uptime のまま）。
+# テストが「読めない・形がちがう」場面を作るために差しかえる（R31e）。読めなければ、鍵を取る前に止まる
+UPTIME_FILE="${COOKSHARE_UPTIME_FILE:-/proc/uptime}"
 
 MARKER="$STATE_DIR/.restore-done"
 PENDING="$STATE_DIR/.restore-pending"
@@ -167,12 +170,16 @@ db_fingerprint() { # ファイル
   printf '%s' "$out"
 }
 
-# いまの時刻（ミリ秒）。ロックの締切の計算に使う。読めなければ 1 を返す（$( ) の中で呼ぶので、die は呼ぶ側で）
+# 起動してからの時間（ミリ秒）。ロックの締切の計算に使う。読めなければ 1 を返す（$( ) の中で呼ぶので、die は呼ぶ側で）。
+# 壁の時計（date）は使わない：EC2 の起動の直後などに時計が合わせ直されると、待っている途中で「今」が飛び、
+# 戻れば締切を超えて待ち（unit の TimeoutStartSec に当たって、失敗の行を出せずに止められる）、進めば早く諦める
+# （2026-12-04。8.1 の N-1）。/proc/uptime の 1 つ目の欄は「秒.1/100 秒」（例：12345.67）で、時計を合わせ直しても飛ばない。
+# 形がちがうものは、数に直さずに失敗にする（桁が多すぎると、計算があふれて締切が過去や遠い未来になる）
 now_ms() {
-  local t
-  t="$(date +%s%3N)" || return 1
-  is_number "$t" || return 1
-  printf '%s' "$t"
+  local u _
+  { read -r u _ < "$UPTIME_FILE"; } 2>/dev/null || return 1
+  [[ "$u" =~ ^([0-9]{1,12})\.([0-9]{2})$ ]] || return 1
+  printf '%s' "$(( 10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} * 10 ))"
 }
 
 # aws を呼ぶ（stdin は /dev/null・timeout つき）。標準出力は AWS_OUT、標準エラーの先頭 1 行は AWS_ERR に入れる。
@@ -456,7 +463,7 @@ chmod 755 "$STATE_DIR" || die "$STATE_DIR の権限を 0755 にできません�
 # 鍵のファイルは root で作られうるが、backup（サーバーのユーザー）も同じ鍵を開くので、持ち主を合わせる。
 # 待つ時間は 2 つで「合わせて LOCK_WAIT 秒」（締切を共有する。8.1 の N-1）。別々に LOCK_WAIT ずつ待つと、
 # 最長が 2 倍になって unit の TimeoutStartSec を超えうる（待ちの途中で systemd に殺され、失敗の行が出ない）
-NOW_MS="$(now_ms)" || die "いまの時刻（ミリ秒）を読めませんでした（date +%s%3N）"
+NOW_MS="$(now_ms)" || die "起動してからの時間（ミリ秒）を読めませんでした（$UPTIME_FILE）"
 LOCK_DEADLINE_MS=$(( NOW_MS + 10#$LOCK_WAIT * 1000 ))
 open_lock() { # fd 鍵ファイル
   local fd=$1 lock=$2 left now
@@ -467,7 +474,7 @@ open_lock() { # fd 鍵ファイル
   chown "$SERVICE_USER" "$lock" || die "$lock の持ち主を $SERVICE_USER にできませんでした"
   chmod 600 "$lock" || die "$lock の権限を 0600 にできませんでした"
   # 締切までの残り（ミリ秒）。使い切っていれば 0（flock -w 0 は待たずに 1 回だけ試す）
-  now="$(now_ms)" || die "いまの時刻（ミリ秒）を読めませんでした（date +%s%3N）"
+  now="$(now_ms)" || die "起動してからの時間（ミリ秒）を読めませんでした（$UPTIME_FILE）"
   left=$(( LOCK_DEADLINE_MS - now ))
   if [ "$left" -lt 0 ]; then left=0; fi
   flock -w "$((left / 1000)).$(printf '%03d' $((left % 1000)))" "$fd" \

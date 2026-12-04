@@ -52,12 +52,14 @@ JSON
 timeout -k 10 120 /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c "file:$CW_CONFIG"
 
 # ③ プログラムを S3 の programs/ から取る（取り消せない戻しより前に、置き忘れで止まる）。
-#    apply の途中でユーザーが置くこともあるので、置かれるまで最大 40 分待つ。1 回の取得は 5 分で打ち切る
-DEADLINE=$(( $(date +%s) + 2400 ))
+#    置かれるまで最大 40 分待つ（起動からの秒で測る。壁の時計は起動直後に飛ぶ）。1 回の取得は 5 分で打ち切る
+up_s() { cut -d. -f1 /proc/uptime; }
+T0=$(up_s)
 get_program() { # S3 のキー 置き先 権限
   local key=$1 dest=$2 mode=$3 err=""
   while ! err=$(timeout -k 10 300 aws s3 cp --only-show-errors "s3://${programs_bucket}/programs/$key" "$dest.part" </dev/null 2>&1); do
-    if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+    now=$(up_s)
+    if [ $((now - T0)) -ge 2400 ]; then
       fail "programs/$key を 40 分待っても取れませんでした（置き忘れ・権限）: $(printf '%s' "$err" | head -n 1 | cut -c 1-300)"
     fi
     sleep 30
