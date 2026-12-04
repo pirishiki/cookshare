@@ -133,7 +133,7 @@ func checkRaceMatrix(ci string) []string {
 
 // ci.yml のまとめ役の job（人が PR で見る -race の印はこの 1 つだけ）：3 つのグループを待ち、成功以外は全部失敗にする。
 // always() がないと、グループが失敗したときこの job は「飛ばした」になり、PR の印が赤にならず失敗に気づけない
-// （ルールセットは効かないが、作る・有料にしたときに必須のチェックへ登録できるよう、この形と名前を保つ）
+// （必須のチェックへ登録する名前なので、この形と名前を保つ）
 // （逆に、結果を success と比べないと、取り消し・飛ばしが緑に見える）
 func checkRaceAggregate(ci string) []string {
 	m := regexp.MustCompile(`(?s)\n  backend-race:\n(.*?)(?:\n  [a-z][a-z-]*:\n|$)`).FindStringSubmatch(ci)
@@ -142,7 +142,7 @@ func checkRaceAggregate(ci string) []string {
 	}
 	var problems []string
 	for _, want := range []string{
-		// 人が PR で見る印の名前を保つため（ルールセットは効かないが、作る・有料にしたときに登録できるよう名前を変えない）
+		// 人が PR で見る印の名前で、必須のチェックへ登録する名前でもあるので、変えない
 		"name: backend-race（go test -race）\n",
 		"needs: backend-race-groups",
 		"if: ${{ always() && github.event_name == 'pull_request' }}", // main への push ではグループを動かさないので、この job も PR のときだけ
@@ -330,12 +330,13 @@ const goodAggregateCI = `jobs:
     name: y
 `
 
-// ci.yml の、どの job を main への push でも動かすか（2026-11-22。GitHub Actions の無料枠を守るため）。
+// ci.yml の、どの job を main への push でも動かすか（2026-11-22。非公開だったときに、GitHub Actions の無料枠を守るために分けた。2026-12-05 に公開したあとも、分け方は変えていない＝理由は ci.yml の冒頭）。
 // 重い 5 つは PR のときだけ（`if: ... github.event_name == 'pull_request'`）、軽い 3 つはいつでも動かす
 // （軽い側に条件が付くと、main に入ったあとの確かめが黙って消える）。名前の一覧のほかに書き写さない。
-// chrome-flow（本物の Chrome の通し 1 本）は 2026-12-02 に足した。job の名前に数字を入れない（下の ciJobBlock が、
+// chrome-all（本物の Chrome の通しの確認を全部。2026-12-02 に通し 1 本の chrome-flow として足し、2026-12-05 に全部に変えて
+// 名前も変えた）。job の名前に数字を入れない（下の ciJobBlock が、
 // job の区切りを英字とハイフンで探すので、数字の入った名前は区切りとして見つからない）
-var raceHeavyJobs = []string{"backend-race-groups", "backend-race", "linux-build", "infra", "scripts-test", "chrome-flow"}
+var raceHeavyJobs = []string{"backend-race-groups", "backend-race", "linux-build", "infra", "scripts-test", "chrome-all"}
 var raceLightJobs = []string{"backend", "frontend", "docs"}
 
 // job の本文（`  名前:` から次の job の頭まで）を取り出す
@@ -413,7 +414,7 @@ jobs:
   scripts-test:
     name: g
     if: ${{ github.event_name == 'pull_request' }}
-  chrome-flow:
+  chrome-all:
     name: i
     if: ${{ github.event_name == 'pull_request' }}
   docs:
@@ -438,7 +439,7 @@ func TestRaceGroups_CheckPushScope_BadAndGood(t *testing.T) {
 		"重い job（infra）の条件が消えた":        strings.Replace(goodPushScopeCI, "  infra:\n    name: f\n"+cond, "  infra:\n    name: f\n", 1),
 		"重い job（linux-build）の条件が消えた":  strings.Replace(goodPushScopeCI, "  linux-build:\n    name: e\n"+cond, "  linux-build:\n    name: e\n", 1),
 		"重い job（scripts-test）の条件が消えた": strings.Replace(goodPushScopeCI, "  scripts-test:\n    name: g\n"+cond, "  scripts-test:\n    name: g\n", 1),
-		"重い job（chrome-flow）の条件が消えた":  strings.Replace(goodPushScopeCI, "  chrome-flow:\n    name: i\n"+cond, "  chrome-flow:\n    name: i\n", 1),
+		"重い job（chrome-all）の条件が消えた":   strings.Replace(goodPushScopeCI, "  chrome-all:\n    name: i\n"+cond, "  chrome-all:\n    name: i\n", 1),
 		"グループの job の条件が消えた":           strings.Replace(goodPushScopeCI, "  backend-race-groups:\n    name: b\n"+cond, "  backend-race-groups:\n    name: b\n", 1),
 		"まとめ役が always() だけ":           strings.Replace(goodPushScopeCI, "always() && github.event_name == 'pull_request'", "always()", 1),
 		"軽い job（backend）に条件が付いた":      strings.Replace(goodPushScopeCI, "  backend:\n    name: a\n", "  backend:\n    name: a\n"+cond, 1),
