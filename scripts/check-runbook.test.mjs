@@ -1,7 +1,25 @@
 // check-runbook.mjs（手順書の段の表の検査）の部品が、わざと壊した例で止まることを確かめる
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { checkRunbook } from './check-runbook.mjs'
+import { checkRunbook, checkStopClock } from './check-runbook.mjs'
+
+// 「時刻を控える」段に「1 秒以上あける」があるか（悪い例で止まり、良い例で通る。1 行もないときも止まる）
+const clockCases = [
+  ['あけると書いてある', '1. 止める（時刻を控える）→ 1 秒以上あける（`sleep 1`）→ 取る', []],
+  ['同じ行の別の言い方でも通る', '4. 止めた時刻を控えて 1 秒以上あけ、待つ', []],
+  ['あけると書いていない', '1. 止める（時刻を控える）→ 取る', ['「1 秒以上あける」がありません']],
+  ['2 行のうち 1 行だけ書いていない', '1. 時刻を控える → 1 秒以上あける\n2. 時刻を控える → 取る', ['「1 秒以上あける」がありません']],
+  ['別の行に書いても、その行になければ止まる', '1. 時刻を控える → 取る\n2. 1 秒以上あける', ['「1 秒以上あける」がありません']],
+  ['「時刻を控え」が 1 行もない（空振り）', '1. 止める → 取る', ['1 つも見つかりません']],
+  ['空の文書（空振り）', '', ['1 つも見つかりません']],
+]
+for (const [name, text, want] of clockCases) {
+  test(`時刻を控える段：${name}`, () => {
+    const got = checkStopClock(text)
+    assert.equal(got.length, want.length, JSON.stringify(got))
+    for (const w of want) assert.ok(got.some((p) => p.includes(w)), `「${w}」がない: ${JSON.stringify(got)}`)
+  })
+}
 
 const BOTH = 'cookshare cookshare-backup.timer'
 const OFF = `\`systemctl disable --now ${BOTH}\``

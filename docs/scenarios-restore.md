@@ -251,7 +251,7 @@ backup は、M なし → 何も上げない（B1）。M あり・D なし → �
 | ① timer を止める前に `copy-object`（旧い順序） | 毎時の backup | 手元の悪い DB が最新の版として上がり、選んだ版が押し流される | **順序を変える**：先に timer と server を止め、`cookshare-backup` が inactive になるのを待つ（4.4 の 1） |
 | ② 退避する前に印だけ消して restore | なし（restore 単独） | 「印なし・DB あり・pending なし」で止まる（R9c）。pending が残っていれば、DB が良ければ「再開」に落ちて選んだ版が戻らない | 退避と **pending の削除**を手順に書いた（4.4 の 4） |
 | ③ restore の最中 | 毎時の backup の起動 | backup はロックを待つ（restore が両方のロックを持つ）。待ったあと印を見直す（B15） | script で対応済み |
-| ④ 5.1 の「止めてから 1 回取る」 | 走っている backup | `systemctl start` が走っている unit に合流するだけ | 「inactive を待つ」を手順に書いた・`snapshot-at` で確かめる（5.1・5.2） |
+| ④ 5.1 の「止めてから 1 回取る」 | 走っている backup | `systemctl start` が走っている unit に合流するだけ | 「inactive を待つ」を手順に書いた・`snapshot-at` で確かめる（5.1・5.2。時刻は秒までなので、止めて時刻を控えたら 1 秒以上あけてから取る＝infrastructure.md の 5.1 の 2。2026-12-06） |
 
 ### 7.4 実装・テストで決めたこと（2026-11-13）
 
