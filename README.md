@@ -33,6 +33,7 @@ https://github.com/user-attachments/assets/4aaf49e5-16e3-4306-9648-2da78d0660be
 - 入力しているところ・写真を選ぶところ・登録のところは早送りにしています（画面の左下に「早送り ×4」「早送り ×8」と出る）。迷って止まっていた所は切りました。
 - ブラウザのツールバーの右側、入力の候補に出たこのアプリと関係のないアドレス、写真を選ぶ窓は、ぼかしてあります。
 - **動画を撮ったあとに直した見た目が 2 つあります**（動画には直す前の形が映っている）：①押したボタンに印が 2 つ重なる（「✓ ♡ お気に入り」「フォロー ✓ フォロー中」）→ 緑で塗って、印は 1 つにしました。②直したのに赤い「材料を1行以上入れてください」が残る → 直したらその場で消えるようにしました。下の「動画のあとに直した見た目」に、前と後の画像を並べています。
+- **動画を撮ったあとに、部品の版を上げました**（2026-12-06。Vue・Vite・SQLite の部品などの小さい更新だけ。画面の見た目と動きは変えていません）。新しい版は、まだ本物の AWS で動かしていません。上げた部品の一覧は [docs/requirements.md](docs/requirements.md) の 8.1 にあります。
 
 ### 動画のあとに直した見た目（前と後）
 
@@ -121,10 +122,10 @@ https://github.com/user-attachments/assets/4aaf49e5-16e3-4306-9648-2da78d0660be
 | --- | --- | --- |
 | 実行環境 | Node.js | 26.13.1 |
 | パッケージ管理 | npm | 11.20.0 |
-| 画面 | Vue | 3.5.45 |
+| 画面 | Vue | 3.5.47 |
 | 言語 | TypeScript | 6.0.3 |
-| ビルドツール | Vite（`@vitejs/plugin-vue`） | 8.3.8（6.0.11） |
-| 型チェック | vue-tsc | 3.3.14 |
+| ビルドツール | Vite（`@vitejs/plugin-vue`） | 8.4.1（6.1.1） |
+| 型チェック | vue-tsc | 3.4.0 |
 
 ### バックエンド（`backend/`）
 
@@ -132,7 +133,7 @@ https://github.com/user-attachments/assets/4aaf49e5-16e3-4306-9648-2da78d0660be
 | --- | --- | --- |
 | 言語 | Go（標準ライブラリの `net/http` で道を振り分ける。フレームワークは使わない） | 1.27.4 |
 | API 形式 | REST API（JSON） | - |
-| ログイン（認証） | JWT（HS256。標準ライブラリだけで署名を作る・確かめる）＋ bcrypt（`golang.org/x/crypto`） | `golang.org/x/crypto` 0.59.0 |
+| ログイン（認証） | JWT（HS256。標準ライブラリだけで署名を作る・確かめる）＋ bcrypt（`golang.org/x/crypto`） | `golang.org/x/crypto` 0.60.0 |
 | DB アクセス | 標準の `database/sql`。SQL は Go のコードに直接書く（`?` で値を差し込む）。増えたら sqlc に移す | - |
 | テスト | Go の `testing` ＋ `httptest`（本物の SQLite を一時フォルダーに作る） | - |
 
@@ -140,7 +141,7 @@ https://github.com/user-attachments/assets/4aaf49e5-16e3-4306-9648-2da78d0660be
 
 | 区分 | 技術 | バージョン |
 | --- | --- | --- |
-| データベース | SQLite（`modernc.org/sqlite`。C のコンパイラーが要らない Go 製）。合わなければ PostgreSQL に切りかえる | 1.62.0 |
+| データベース | SQLite（`modernc.org/sqlite`。C のコンパイラーが要らない Go 製）。合わなければ PostgreSQL に切りかえる | 1.64.0 |
 | 文字をそろえる部品 | `golang.org/x/text`（アレンジの差分で、全角・半角を NFKC でそろえる） | 0.44.0 |
 | 画像の置き場所 | Amazon S3（CloudFront から配る） | - |
 
