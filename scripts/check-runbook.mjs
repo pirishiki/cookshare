@@ -11,6 +11,7 @@
 //  (5) 手順の一覧にない節に命令を足していない・ほかの節の途中までを借りていない（借りた先の命令は、ここで計算できない）
 //  (6) 表の「対象」は節ごとに決まった名前だけ（状態は対象の名前で引き継ぐので、字を変えると引き継ぎが切れる）。本文が太字で
 //      EC2 を名指しした段は、表の対象と同じ。unit と動詞の組は許したものだけ（打ちまちがい・.timer の抜けは、黙って無視しない）
+//  (8) 「時刻を控え」と書いた段には「1 秒以上あける」がある（checkStopClock。時刻は秒までなので。2026-12-06）
 //  (7) 手順の途中の段へ、ほかの節から入らない（合流すると、表の「両方が稼働・自動から始める」が崩れる）。
 //      例外は「古い EC2 をインスタンスごと止めてから 5.3 の 2 から」で、その行にそう書く
 //  (8) 起動のたびの戻し（cookshare-restore）：5.3.2 の新しい EC2 は切る。5.3.1 の新しい EC2 を動かすときは有効に戻す
@@ -293,9 +294,25 @@ export function checkRunbook(text) {
   return problems
 }
 
+/**
+ * 「時刻を控えて、そのあとに取ったバックアップを時刻で確かめる」段は、必ず「1 秒以上あける」と書いてあるか。
+ * 時刻（S3 の snapshot-at・backup.log）は秒までしか残らないので、あけないと、止めたあとの写しが止めた時刻と同じ秒になり、
+ * 「より新しい」で確かめられない（3 回目のデプロイ〔2026-12-06〕で実際に起きた。決まりの本体は infrastructure.md の 5.1 の 2）。
+ * 見るのは行ごと：「時刻を控え」と書いた行に「1 秒以上あけ」がなければ止める。1 行もなければ、それも止める
+ * （言い方を変えて検査が空振りしたまま、合格にしないため）。
+ */
+export function checkStopClock(text) {
+  const lines = text.split(/\r?\n/).map((line, i) => ({ line, no: i + 1 })).filter(({ line }) => line.includes('時刻を控え'))
+  if (!lines.length) return ['「時刻を控え」と書いた段が 1 つも見つかりません（言い方を変えたなら、checkStopClock も直す）']
+  return lines
+    .filter(({ line }) => !line.includes('1 秒以上あけ'))
+    .map(({ line }) => `「時刻を控え」の段に「1 秒以上あける」がありません（時刻は秒までなので、同じ秒になると確かめられない）：${line.trim().slice(0, 40)}…`)
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const file = process.argv[2] ?? 'docs/infrastructure.md'
-  const problems = checkRunbook(readFileSync(file, 'utf8'))
+  const text = readFileSync(file, 'utf8')
+  const problems = [...checkRunbook(text), ...checkStopClock(text)]
   for (const p of problems) console.log(`NG: ${file} の ${p}`)
   process.exit(problems.length ? 1 : 0)
 }
