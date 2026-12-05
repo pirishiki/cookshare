@@ -320,7 +320,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # 文書の機械的な食いちがい（scripts/check-docs.sh）：docs/*.md と CLAUDE.md が README の一覧表に載っているか、相対リンクの先があるか、コードの枠が閉じているか、行番号で文書の中を指す参照がないか、「X.md の N 節「題」」の題が参照先にあるか・書かれた N 節の中にあるか（コードのコメントも。node を使う）、「LM1〜LMn」の範囲が場面の表と合うか、同じ行に本体の言い切りが 2 つないか。
+  # 文書の機械的な食いちがい（scripts/check-docs.sh）：docs/*.md と CLAUDE.md が README の一覧表に載っているか、相対リンクの先があるか、コードの枠が閉じているか、行番号で文書の中を指す参照がないか、「X.md の N 節「題」」の題が参照先にあるか・書かれた N 節の中にあるか（コードのコメントも。node を使う）、「LM1〜LMn」の範囲が場面の表と合うか、同じ行に本体の言い切りが 2 つないか、README に 250 字より長い行がないか。
   # 数の入った例・同じ決まりの書き残し全般は、機械では確かめきれないので、docs/checklist-before-writing.md の「A 文書」で人が確かめる
   docs:
     name: docs（文書の一覧・リンク）
