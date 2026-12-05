@@ -231,26 +231,30 @@ AWS の価格 API（`aws pricing get-products`）で取った、シドニー（a
 - NAT ゲートウェイを置くと、EC2 より NAT のほうが高くなる（1 時間 0.059 対 0.017）。CookShare では NAT を置かない（[infrastructure.md](infrastructure.md) で決定。動くかは 1-5 で確かめる）。
 - t4g.nano でも足りるかもしれない（Go のサーバーは小さい）。まず t4g.micro で動かし、メモリの使用量を見て決める。
 
-### 8.1 バージョン（2026-11-13 に版そろえ・動かして確かめたもの）
+### 8.1 バージョン（2026-11-13 に版そろえ。2026-12-06 に小さい更新を上げた）
 
-版は 2026-11-13 に、そのときの新しい版にそろえて、動かして確かめた。
+版は 2026-11-13 に、そのときの新しい版にそろえて、動かして確かめた。**2026-12-06 に、小さい更新だけを上げた**（ユーザーが決定。SQLite の部品 1.62.0 → 1.64.0・Vue 3.5.45 → 3.5.47・Vite 8.3.8 → 8.4.1・@vitejs/plugin-vue 6.0.11 → 6.1.1・vue-tsc 3.3.14 → 3.4.0。表にない部品は下の箇条）。Node.js・npm・Go・TypeScript・golang.org/x/text は変えていない。
 
 | 区分 | 技術 | バージョン |
 | --- | --- | --- |
 | サーバー | Go | 1.27.4 |
-| データベースの部品 | modernc.org/sqlite（C のコンパイラーが要らない Go 製の SQLite） | 1.62.0 |
+| データベースの部品 | modernc.org/sqlite（C のコンパイラーが要らない Go 製の SQLite） | 1.64.0 |
 | 文字をそろえる部品（差分の NFKC） | golang.org/x/text（`unicode/norm`。2026-11-16 にアレンジの差分で足した。api-design-arrange.md 5.4 節） | 0.44.0 |
 | 実行環境（画面） | Node.js | 26.13.1 |
 | パッケージ管理 | npm | 11.20.0 |
-| 画面 | Vue | 3.5.45 |
+| 画面 | Vue | 3.5.47 |
 | 言語 | TypeScript | 6.0.3 |
-| ビルドツール | Vite | 8.3.8 |
-| Vite の Vue 用部品 | @vitejs/plugin-vue | 6.0.11 |
-| 型チェック | vue-tsc | 3.3.14 |
+| ビルドツール | Vite | 8.4.1 |
+| Vite の Vue 用部品 | @vitejs/plugin-vue | 6.1.1 |
+| 型チェック | vue-tsc | 3.4.0 |
 | コンテナー | Docker | 29.9.2（バックアップを取る・戻す script のテストを、Amazon Linux の中で動かすのに使う。アプリを動かすのには要らない） |
 
+- **2026-12-06 に上げた部品のうち、上の表にないもの**：サーバーは AWS の部品（`aws-sdk-go-v2` 1.48.0 → 1.49.0・`config` 1.33.18 → 1.33.26・`service/s3` 1.114.10 → 1.117.1）と `golang.org/x/crypto` 0.59.0 → 0.60.0。画面は vue-router 5.5.0 → 5.6.1・vitest 5.1.0 → 5.1.2・@vue/test-utils 2.5.1 → 2.6.0・jsdom 31.0.0 → 31.0.1・typescript-eslint 8.73.0 → 8.74.0・vue-eslint-parser 10.4.2 → 10.5.1。通しの確認は playwright-core 1.65.1 → 1.65.2。
+  - SQLite の部品の相方（`modernc.org/libc`）は手で上げない。SQLite の部品 1.64.0 が指す版（1.80.1）のまま（組み合わせがずれると、読み書きがおかしくなることがあるため）。
+  - 上げなかったもの：TypeScript 7・ESLint 10（大きい更新。書くときの道具で、動くアプリには入らない）。Node.js は手元の 26.13.1 のまま。
+  - **新しい版を本物の AWS で動かすのは、まだ**（4 回目のデプロイで確かめる。SQLite の部品を上げたので、バックアップと戻しをよく見る）。3 回のデプロイと README の動画は、上げる前の版のもの。
 - **Go か golang.org/x/text の版を上げたとき**: Unicode の版が変わると、差分の判定（NFKC・カタカナ→ひらがな・空白）がずれうる。上げたら `backend/arrange_diff_test.go` の DF3・DF19（api-design-arrange.md 5.1 節の例）を通し直す。
-- **TypeScript は 6.0.3 のまま（7 に上げない・2026-11-13 に確かめた）**: TypeScript 7.0.2 に上げると、型チェックの vue-tsc 3.3.14（部品の volar が「7 未満」を求める）が `Package subpath './lib/tsc' is not defined` で動かず、`npm run build` が止まる（画面のテストは通る。そのときは 461 件）。型チェックが黙って外れるのを避けるため、vue-tsc が 7 に対応するまで `~6.0.3` に固定している。上げ直すときは、`npm run build` と `npm test` の両方を通す。
+- **TypeScript は 6.0.3 のまま（7 に上げない・2026-11-13 に確かめた）**: TypeScript 7.0.2 に上げると、型チェックの vue-tsc 3.3.14〔確かめたときの版。2026-12-06 に上げた 3.4.0 では、TypeScript 7 を試していない〕（部品の volar が「7 未満」を求める）が `Package subpath './lib/tsc' is not defined` で動かず、`npm run build` が止まる（画面のテストは通る。そのときは 461 件）。型チェックが黙って外れるのを避けるため、vue-tsc が 7 に対応するまで `~6.0.3` に固定している。上げ直すときは、`npm run build` と `npm test` の両方を通す。
   - 公式の方針（vuejs/language-tools の issue #5381、2026-07-23 にメンテナーが決定）: vue-tsc を 7 で動かす道は **typescript-native-bridge**（`typescript` の形をした差し替え部品。中の型チェックだけを 7 の高速エンジンにする）。ただし安定版の記載がなく（版は `6.0.3-bridge.6.tsgo.7.0.2` のようなプレリリース）、診断結果が TypeScript 6 と少し違う場合がある・メモリが増える、という制限がある。速くなるのは 2〜3 倍が上限。7.1 への対応は「ロードマップにある」だけで時期は未定。将来は TypeScript 本体が .vue を直接調べられるようにして、vue-tsc を非推奨にする計画（これも時期は未定）。
   - **見直す条件**: ① typescript-native-bridge が安定版になる、または ② TypeScript 本体が .vue を直接調べられるようになる。どちらかが来たら、ビルドの時間と結果の同じさを比べてから上げるか決める（ビルドが数秒の今は急がない）。
 - `npm audit` の「重大」1 件・「低」1 件（**2026-12-06**。提出の前の見直しで、`npm install` の表示から見つけた）：開発用の道具が使う部品 cross-spawn（7.0.6。Windows で命令を動かすときの注入）と minimatch（11.0.8）。どちらも開発用で、利用者に配る画面には入らない。`npm audit fix` で、`frontend/package-lock.json` の版だけを cross-spawn 7.1.2・minimatch 11.0.10 に上げて **0 件にした**（`package.json` と、上の表の版は変わらない）。`e2e/` は 0 件のまま。
