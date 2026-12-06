@@ -307,9 +307,9 @@ export async function runScenarios({ browser, WEB, API, SCHEME, OUT, log, consol
       await ctx.close()
     }
 
-    // ---- R1：動画を撮ったあとに直した見た目 2 つ（2026-12-04 の直し）を、本物の Chrome で確かめて撮る。
-    //      README の「動いているところ」の前後の画像（docs/images/after-*.png）は、ここで撮った明るい色の 2 枚
-    //      （r1-error-cleared・r1-favorite-pressed）を写したもの。見た目を変えたら、ここで撮り直して写す。
+    // ---- R1：2 回目のデプロイの動画のあとに直した見た目 2 つ（2026-12-04 の直し）を、本物の Chrome で確かめて撮る。
+    //      ここで撮る明るい色の 2 枚（r1-error-cleared・r1-favorite-pressed）は、前は README に「直したあと」の画像として写していた。
+    //      いまは README に載せていない（2026-12-07 に動画を撮り直し、動画そのものが直したあとの形になったので、写した画像も消した）。
     //      ① 赤い理由は、直したその場で消える（docs/screen-design.md の 5 節の項目「理由は、直したら消す」）
     //      ② 押した ♡ の印は 1 つ（✓ と ♡ が重ならない。docs/screen-design-stage3.md の 2.2 節「押したときの見た目」）
     {
