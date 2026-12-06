@@ -378,6 +378,23 @@ const (
 
 // writeJSON は、状態番号と JSON をまとめて返す
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	// 400 番台（断り）は、書き出す前に、断った理由の行を 1 行出す（docs/scenarios-logging.md の 2.9 節）。
+	// 道ごとに書かず、ここ 1 か所に置く：400 番台の返事は全部ここを通るので、書きもれる道ができない
+	// （ここを通らない出口は debug_log_static_test.go の DG17 が止める）。
+	// 書き出しより前に出すのは、相手が切れて書き出しに失敗しても、断ると決めたことは残すため
+	if status >= 400 && status < 500 {
+		if code, names, ok := refusalOf(v); !ok {
+			// code を答えられない値＝作りのまちがい。下限が INFO の本番でも見つかるように ERROR にする。返事はそのまま返す
+			reqLogger(w).Error("400 番台の返事に、code を答えられない値が渡されました", "refused_without_code", true, "status", status)
+		} else {
+			// 下限が INFO（既定）のときは、handler がこの行を捨てる。出すのは名前だけ（値・文言は refusalOf が捨てている）
+			attrs := []any{"status", status, "code", code}
+			if len(names) > 0 {
+				attrs = append(attrs, "fields", names) // 返事に fields がないときは、項目ごと付けない
+			}
+			reqLogger(w).Debug(refusedLogMsg, attrs...)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	// 書き出しに失敗する（相手が先に切断した等）ことがあるので、ログに残す

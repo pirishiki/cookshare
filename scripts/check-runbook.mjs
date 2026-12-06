@@ -29,7 +29,7 @@ import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 // 状態を計算する手順の節と、命令があっても手順でない節（確かめた記録・未確認の一覧）。どちらにもない節の命令は止める
-const PROCEDURES = ['4.4', '4.6', '4.7', '4.7.1', '5.1', '5.2', '5.3', '5.3.1', '5.3.2', '5.4']
+const PROCEDURES = ['4.4', '4.6', '4.7', '4.7.1', '5.1', '5.2', '5.3', '5.3.1', '5.3.2', '5.4', '5.6']
 const NOT_PROCEDURES = ['3', '3.1', '3.1.1', '3.2', '3.3', '5.0', '8']
 const TRACKED = ['cookshare', 'cookshare-backup.timer']
 const CHANGING = ['stop', 'start', 'restart', 'enable', 'disable']

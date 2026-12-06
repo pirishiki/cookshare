@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"time"
 )
@@ -27,7 +28,63 @@ var logOutput io.Writer = os.Stdout
 // slog.SetDefault は標準の log パッケージの出力先も同じ handler に向けるので、
 // net/http などが log で出す行も JSON になり、標準エラーには出ない
 func setupLogging(w io.Writer) {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(w, nil)))
+	setupLoggingLevel(w, slog.LevelInfo)
+}
+
+// setupLoggingLevel は、setupLogging と同じ形で、出す重さの下限（level）も決める。
+// 下限より軽い行は、handler が捨てる（呼ぶ側で「出すかどうか」を書き分けない）
+func setupLoggingLevel(w io.Writer, level slog.Level) {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level})))
+}
+
+const (
+	envLogLevel   = "COOKSHARE_LOG_LEVEL" // 出す重さの下限を決める環境変数（決まりは docs/scenarios-logging.md の 2.9 節）
+	refusedLogMsg = "refused"             // 断った理由の行の msg（ほかの行には使わない）
+	logLevelDebug = "debug"               // 読める値と、起動の行の log_level に出す名前
+	logLevelInfo  = "info"
+)
+
+// parseLogLevel は、環境変数の値を読む純粋な関数。読めるのは debug・info・空の 3 つだけ（大文字と小文字は区別しない）。
+// 前後の空白は取らない（" debug" は読めない値）。取ると、「どの値なら効くか」が設計書とずれていく。
+// warn・error を受けないのは、INFO のアクセスログが消えると、見張りが動いていた証拠（/api/healthz の行）も消えるため。
+// 読めない値を INFO に倒さず ok=false で返すのは、DEBUG にしたつもりで行が出ない（設定が黙って使われない）のを防ぐため
+func parseLogLevel(s string) (level slog.Level, name string, ok bool) {
+	// 小文字にするのは、英字の A〜Z だけ。strings.ToLower は使わない：
+	// Unicode の決まりで「İ」（U+0130）が「i」になり、"İnfo" が info として読めてしまう（設計書の「読める値は 3 つだけ」とずれる）
+	lower := strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, s)
+	switch lower {
+	case "", logLevelInfo:
+		return slog.LevelInfo, logLevelInfo, true
+	case logLevelDebug:
+		return slog.LevelDebug, logLevelDebug, true
+	}
+	return slog.LevelInfo, "", false
+}
+
+// refusalOf は、400 番台の返事に渡す値から、断った理由（code と、項目の名前）を取り出す。
+// 取り出せるのは、エラーの返事の 3 つの型だけ。ほかの値（ただの map など）は ok=false
+// （writeJSON が ERROR の行にして、作りのまちがいを知らせる）。
+// 名前は昇順に並べる（map は順番が毎回変わるので、そのまま出すと同じ断りでも行がちがって見える）。
+// 取り出すのは名前だけ：fields の値（理由の文）・detail・409 の返事に入るレシピの中身は、ここで捨てる
+func refusalOf(v any) (code string, names []string, ok bool) {
+	switch b := v.(type) {
+	case errorBody:
+		for k := range b.Fields {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		return b.Code, names, true
+	case conflictBody:
+		return b.Code, nil, true
+	case parentConflictBody:
+		return b.Code, nil, true
+	}
+	return "", nil, false
 }
 
 const (

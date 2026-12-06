@@ -46,6 +46,10 @@ jobs:
       # Go のファイルが gofmt 済みか（手元の scripts/precheck.sh と同じ台本。整っていないファイルの一覧を出して落ちる）
       - name: gofmt
         run: bash ../scripts/check-gofmt.sh
+      # README の「ログを探す手順」の jq の例を実行するテスト（DG23）が使う。runner に入っているのを当てにするので、先に確かめる
+      # （なければ、テストの失敗より分かりやすい所で止まる）
+      - name: jq があるか
+        run: jq --version
       # 普通のテスト。-count=1 は前回の結果の使い回し（キャッシュ）をさせない指定
       - name: go test
         run: go test -count=1 ./...

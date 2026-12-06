@@ -27,6 +27,8 @@ var allowedSkips = map[string]struct {
 	"logging_review2_test.go": {2, "基準の測定（X7/1）が失敗すれば、そのテスト自身が落ちるので、飛ばしは緑にならない"},
 	// 正解表の作り直し用（COOKSHARE_UPDATE_GOLDEN=1 のときだけ動く）。確かめは GoMatchesGolden・GoldenSanity が毎回行う
 	"validate_codepoints_test.go": {1, "正解表を作り直す道具で、確かめるテストではない。確かめは同じファイルの GoMatchesGolden・GoldenSanity が毎回動く"},
+	// README の jq の例を実行するテスト（DG23）。手元に jq がないときだけ飛ぶ。CI（環境変数 CI がある所）では、jq がなければ失敗にする
+	"debug_log_readme_test.go": {1, "手元に jq がないときだけ飛ぶ。CI では jq がなければ t.Fatal にしているので、飛ばしたまま CI が緑になることはない"},
 	// 手元で画面をコピーした（build-linux.sh のあと）ときだけ飛ぶ。CI の backend job は画面をコピーしないので走る
 	"web_review_test.go": {1, "backend/web/ に本物の index.html があるときだけ飛ぶ。CI の backend job は画面をコピーしないので、そこでは必ず走る"},
 }

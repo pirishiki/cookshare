@@ -26,6 +26,8 @@ infra/*/apply*.log
 infra/*/destroy*.log
 crash.log
 crash.*.log
+# 手元でログを探す練習の出力（README の「ログを探す手順」。`./cookshare.exe | tee app.log`）。利用者番号・道が入るので Git に入れない
+app.log
 # 本物の値（メールアドレス・バケット名）を書く場所。例（*.tfvars.example）だけ Git に入れる
 *.tfvars
 *.tfvars.json

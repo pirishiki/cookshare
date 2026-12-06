@@ -312,10 +312,11 @@ bash scripts/check-pr-body.sh 説明文のファイル --tests 画面のテス�
   - デプロイのときに確かめたのは、CloudWatch Logs の画面にログが届くことです。
   - CloudFront のアクセスログ（別のログ）の保存先は、下の「インフラ構成」に書いています。
 - **1 件のリクエストを追うとき**：返事のヘッダー `X-Request-Id` の値で探します。同じリクエストの行（アクセスログ・エラーの行）には、同じ `request_id` が付きます。
-- **ログの重さ（`level`）は 3 つ**です。DEBUG（調べるときの細かい行）は、まだ作っていません（作ると決めた形は [docs/scenarios-logging.md](docs/scenarios-logging.md) の 4 節「作らないもの」に書いています）。
+- **ログの重さ（`level`）は 4 つ**です。DEBUG は、ふだんは出ません（出し方は、下の「ログを探す手順」）。
 
   | `level` | 意味 | 例 |
   | --- | --- | --- |
+  | `DEBUG` | 調べるときだけ出す細かい行 | 400 番台で断った理由（`msg` が `refused` の行。`code` と、項目の名前だけ） |
   | `ERROR` | 今すぐ調べる異常 | 返事が 500 番台・想定外の失敗（panic）・起動できない・DB を閉じられない |
   | `WARN` | 気になるが、続けられる | 相手が途中で接続を切った・返事の書き出しに失敗・古い行の掃除に失敗 |
   | `INFO` | ふつうの出来事 | 起動・停止・ふつうのアクセス（400 番台の返事もここ）・見張りが 1 分ごとに呼ぶ `/api/healthz`・上限のため断った |
@@ -324,6 +325,66 @@ bash scripts/check-pr-body.sh 説明文のファイル --tests 画面のテス�
 - EC2 に置くときのビルドは、ソースの絶対パスがエラーの記録に入らないよう `go build -trimpath` にします。
 - panic の記録（stack）には、引数の長さ（文字列の文字数など）が数字で出ます。
 - 詳しくは [docs/scenarios-logging.md](docs/scenarios-logging.md) に書いています。
+
+### ログを探す手順
+
+「なぜ断られたのか」「この人は何をしたのか」を、ログから探す手順です。ログは JSON なので、`jq`（ジェイキュー。JSON を絞りこむ道具）で探します。
+
+**1. DEBUG の行も出して、ファイルにも書く**（Git Bash で。PowerShell では、`jq` の式の中の `"` が消えてエラーになります）
+
+```
+cd backend
+go build -o cookshare.exe .
+JWT_SECRET="32文字以上の長いでたらめな文字を入れる........" COOKSHARE_DEV_NO_WEB=1 COOKSHARE_LOG_LEVEL=debug ./cookshare.exe | tee app.log
+```
+
+- `COOKSHARE_LOG_LEVEL=debug` のときだけ、400 番台で断った理由の行（`refused`）が出ます。何も書かなければ、今までどおり INFO からです。
+- 使える値は `debug`・`info`・空の 3 つだけです。ほかの値（打ちまちがい・前後の空白）のときは、サーバーは ERROR を 1 行出して起動しません。
+  - DEBUG にしたつもりで行が出ない、を防ぐためです。
+- `tee app.log` は、ターミナルに出しながら、ファイル `app.log` にも書きます（`app.log` は Git に入れません）。
+- `jq` は、`winget install jqlang.jq --source winget` で入れます（入れたあと、新しいターミナルを開く）。
+
+**2. 探す**（別の Git Bash で、`backend` の中で）
+
+```
+jq -c 'select(.msg == "refused")' app.log
+jq -c 'select(.request_id == "X-Request-Id の値")' app.log
+jq -c 'select(.user_id == 1) | {time, method, path, status}' app.log
+jq -c 'select(.level == "DEBUG")' app.log
+jq -c 'select(.msg == "request" and .status >= 400) | {status, method, route, request_id}' app.log
+jq -c 'select(.log_level != null) | {time, log_level}' app.log
+```
+
+| 上から | 探すもの | 補足 |
+| --- | --- | --- |
+| 1 行目 | 断った理由の行 | `code` と、どの項目か（`fields`）が分かります |
+| 2 行目 | 1 回の操作の行を全部 | 返事のヘッダー `X-Request-Id` の値を入れます。断った理由の行とアクセスログが、同じ値でつながります |
+| 3 行目 | 1 人の操作 | `user_id` は利用者の番号です（ログインしている操作にだけ付く） |
+| 4 行目 | 重さで探す | `"DEBUG"` を `"WARN"`・`"ERROR"` に変えると、気になる行・異常の行だけになります |
+| 5 行目 | 断られた操作の一覧 | ここで見つけた `request_id` を、2 行目に入れます |
+| 6 行目 | 起動したときの設定 | データベースを開いた行に、`log_level`（`debug` か `info`）が出ます（起動のときの 1 行だけ） |
+
+実際に出た行の例です（登録で、メールアドレスとパスワードの形がちがうとき）。
+
+```
+{"time":"2026-12-06T07:32:34.677957+09:00","level":"DEBUG","msg":"refused","request_id":"e2a16f43d64fc3e1","status":400,"code":"invalid","fields":["email","password"]}
+{"time":"2026-12-06T07:32:34.677957+09:00","level":"INFO","msg":"request","request_id":"e2a16f43d64fc3e1","method":"POST","path":"/api/auth/register","route":"/api/auth/register","status":400,"duration_ms":0}
+```
+
+- 断った理由の行に出すのは、**`code` と項目の名前だけ**です。送られた値・エラーの文言・レシピの中身は出しません。
+- 上の `jq` の例は、テスト（`backend/debug_log_readme_test.go`）が、本物のログに毎回実行して確かめています（1 行も返らない例があると止まる）。
+
+**3. AWS で探す**（**本物の AWS では、まだ確かめていません**。4 回目のデプロイで確かめます）
+
+- DEBUG に切りかえる・戻す手順は、[docs/infrastructure.md](docs/infrastructure.md) の 5.6 節に書いています。
+  - EC2 を再起動すると、自動で INFO に戻ります（戻し忘れても、DEBUG のまま残り続けない）。
+- 探すのは、AWS マネジメントコンソール → CloudWatch → Logs Insights（ログズ インサイツ）で、ロググループ `/cookshare/app` を選びます。
+
+```
+filter msg = "refused" | sort @timestamp desc | limit 50
+filter request_id = "X-Request-Id の値" | sort @timestamp asc
+filter user_id = 1 | sort @timestamp desc | limit 50
+```
 
 ## ドキュメントの一覧
 
@@ -334,7 +395,7 @@ bash scripts/check-pr-body.sh 説明文のファイル --tests 画面のテス�
 | [CLAUDE.md](CLAUDE.md) | 作業の決まり（最初に読むもの）：書く前に読むもの（チェックリスト・過去の指摘の型）・担当に頼むときの依頼文・PR の説明文に書くこと |
 | [docs/requirements.md](docs/requirements.md) | 要件定義書（目的・核になる機能・ボタン・守る決まり・後回し・技術の候補・未決） |
 | [docs/scenarios-minimum.md](docs/scenarios-minimum.md) | 場面の一覧：動く最小の形（登録・ログイン・レシピの投稿・一覧と詳細）と、画面の場面 F1〜F38。テストの観点（ユーザーと合わせて決めた）。テストの種類の表つき |
-| [docs/scenarios-logging.md](docs/scenarios-logging.md) | 場面の一覧：構造化ログ。アクセスログ・リクエスト id・ログに出してはいけないもの・書き出し後の panic・強制停止 |
+| [docs/scenarios-logging.md](docs/scenarios-logging.md) | 場面の一覧：構造化ログ。アクセスログ・リクエスト id・ログに出してはいけないもの・書き出し後の panic・強制停止・DEBUG の行（400 番台で断った理由） |
 | [docs/scenarios-uncertain-failure.md](docs/scenarios-uncertain-failure.md) | 場面の一覧：結果が分からない失敗（通信切れ・時間切れ・5xx）のあとの扱い。入力と番号札の預かり・登録後の自動ログイン・編集の預かり・離れる確認・タブが隠れたとき・閉じるときの書きかけの預かり（U18〜U22） |
 | [docs/scenarios-edit-delete.md](docs/scenarios-edit-delete.md) | 場面の一覧：レシピの編集・削除・並びかえ。同時編集（409）・削除済み・2 回押しなど。画面で確かめることも書く |
 | [docs/performance-test.md](docs/performance-test.md) | 負荷テスト（k6）の設計と結果：人数と時間・操作の割合・合格の目安・429 の数え方・準備の順・場面の一覧（番号は KP-） |
