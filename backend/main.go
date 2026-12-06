@@ -11,6 +11,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // fileDSN は、ファイルに保存する DB の接続文字列を作る
@@ -40,6 +41,18 @@ func main() {
 func realMain() int {
 	// 最初にログの形を決める（ここより前に出す行があると、JSON にならない）
 	setupLogging(logOutput)
+
+	// 出す重さの下限。JWT_SECRET より前に確かめる（読めない値のとき、出す行をこの 1 行だけにするため）。
+	// 読めない値は、INFO に倒さず起動を断る（DEBUG にしたつもりで行が出ない、を防ぐ。2026-12-06 にユーザーが決定）。
+	// 入っていた値は出さない（何が入っているか分からない）。長さだけ出す：前後の空白のような、目に見えないまちがいに気づけるように
+	rawLevel := os.Getenv(envLogLevel)
+	level, levelName, ok := parseLogLevel(rawLevel)
+	if !ok {
+		slog.Error("環境変数 "+envLogLevel+" を読めません。使えるのは "+logLevelDebug+"・"+logLevelInfo+"・空（未設定）だけです（前後の空白も不可）",
+			"env", envLogLevel, "allowed", []string{logLevelDebug, logLevelInfo, ""}, "value_len", utf8.RuneCountInString(rawLevel))
+		return 1
+	}
+	setupLoggingLevel(logOutput, level)
 
 	// 札の署名の鍵。既定値は置かない（ないと起動しない）。32 文字以上にする
 	secret := os.Getenv("JWT_SECRET")
@@ -88,7 +101,8 @@ func realMain() int {
 		return 1
 	}
 	// どのファイルに保存しているかを出す（COOKSHARE_DB を設定し忘れたとき、作業フォルダの cookshare.db に保存されていると気づけるように）
-	slog.Info("データベースを開きました", "db", dbPath)
+	// log_level は、いま DEBUG が出る設定かを、あとからログで確かめるため（DEBUG の行が 0 行でも、設定が効いていないのか、断りが無かっただけかを区別できる）
+	slog.Info("データベースを開きました", "db", dbPath, "log_level", levelName)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil { // ポートが使われている、など。DB を閉じてから、失敗として終わる
 		slog.Error("待ち受けを始められません", "addr", addr, "err", err)

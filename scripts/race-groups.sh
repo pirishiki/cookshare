@@ -3,8 +3,9 @@
 #
 # なぜ分けるか：サーバーのテストは 1 つのパッケージで、-race を付けると約 8 分かかり、PR のたびに待つ。
 # 重い 5 つ（2026-11-22 に CI で測った：SR21 が約 233 秒・壊れた入力の一括が約 85 秒・RV34 が約 44 秒・
-# 全マスの表が約 26 秒・全コードポイントの突き合わせが約 11 秒）を別の job に出し、同時に動かして待ち時間を短くする。
+# 全マスの表が約 26 秒・全コードポイントの突き合わせが約 11 秒。そのあとに足した分は、下の日付つきの行）を別の job に出し、同時に動かして待ち時間を短くする。
 # 2026-12-02（PR #49）：写真の全マスの表（TestPhotosMatrix_AllCells）も heavy に足した（4-1 でマスが増え、rest が 10 分を超えたため）。
+# 2026-12-06：DEBUG のログの一括（TestDG6_SweepEveryFourHundredHasOneRefused）も heavy に足した（壊れた入力の一括と同じマスをもう 1 回流す。-race では測っていない）。
 #
 # 使い方：bash scripts/race-groups.sh slow|heavy|rest
 #   slow  … SLOW_TESTS だけ
@@ -23,7 +24,7 @@ set -euo pipefail
 # 名前は空白で区切り、配列ごとに 1 行で書く（複数行に分けない。G1〜G12 のテストの読み取り〔lib.sh の script_table_list〕が 1 行だけを読むため）。
 # 配列は 1 回だけ定義し、+= で足さない。これらは backend/race_groups_test.go が止める
 SLOW_TESTS=(TestSR21_SameOrderAsSlowQuery)
-HEAVY_TESTS=(TestBrokenSweep_AllCells TestRevenge_RV34_StoriesPlanHasNoFullScan TestTipsMatrix_AllCells TestValidateCodepoints_GoMatchesGolden TestPhotosMatrix_AllCells)
+HEAVY_TESTS=(TestBrokenSweep_AllCells TestRevenge_RV34_StoriesPlanHasNoFullScan TestTipsMatrix_AllCells TestValidateCodepoints_GoMatchesGolden TestPhotosMatrix_AllCells TestDG6_SweepEveryFourHundredHasOneRefused)
 
 group="${1:-}"
 cd "$(dirname "$0")/../backend"

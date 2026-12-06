@@ -309,7 +309,7 @@ DB の行が残っていると、掃除が 1 時間ごとに数え続けて `pho
 
 ### 5.0 サーバーを止める・動かす段の表（手順を途中でやめるときも、ここを見る）
 
-4.4・4.6・4.7・5.1〜5.4 で `systemctl` を打つ段の一覧。**命令と順番の本体は各節の本文**で、この表は「その段のあとの状態」と「そこでやめるときにどうするか」の本体。unit は有効（enable）のままだと、止めても **EC2 の再起動（AWS の保守でも起きる）で動き出す**。状態は、各手順が「両方とも稼働・自動」から始まるとして、命令を上から当てはめたもの。`scripts/check-runbook.mjs` が、本文と命令が同じか・状態が計算と合うか・止まっているのに再起動で動き出す所に理由があるか・「戻す」の命令で本当に戻るかを確かめる。**理由と、「戻す」を使ってよい条件が正しいかは、人が見る。** `cookshare-health`（見張り）は、どの手順でも有効なまま。`cookshare-restore`（起動のたびの戻し）は、**5.3.2 の新しい EC2 だけ切り**、5.3.1 の 6 で有効に戻す（`check-runbook.mjs` が確かめる。ほかの手順では有効なまま）。表の「対象」は決まった名前だけを使う。**EC2 の上で打つ命令（`systemctl`・ファイルの退避や削除・ログを読む）は、Session Manager の `ssm-user` のままでは権限が足りないので `sudo` を付ける**（手順の中では省いて書く）。**DB を `sqlite3` で触る命令だけは、`sudo` ではなく `sudo -u cookshare`**（4.7・4.7.1。root で書くと、サーバーが書けなくなることがある）。`aws` の命令のうち「自分のサインインで」と書いたものは、手元で打つ。
+4.4・4.6・4.7・5.1〜5.4・5.6 で `systemctl` を打つ段の一覧。**命令と順番の本体は各節の本文**で、この表は「その段のあとの状態」と「そこでやめるときにどうするか」の本体。unit は有効（enable）のままだと、止めても **EC2 の再起動（AWS の保守でも起きる）で動き出す**。状態は、各手順が「両方とも稼働・自動」から始まるとして、命令を上から当てはめたもの。`scripts/check-runbook.mjs` が、本文と命令が同じか・状態が計算と合うか・止まっているのに再起動で動き出す所に理由があるか・「戻す」の命令で本当に戻るかを確かめる。**理由と、「戻す」を使ってよい条件が正しいかは、人が見る。** `cookshare-health`（見張り）は、どの手順でも有効なまま。`cookshare-restore`（起動のたびの戻し）は、**5.3.2 の新しい EC2 だけ切り**、5.3.1 の 6 で有効に戻す（`check-runbook.mjs` が確かめる。ほかの手順では有効なまま）。表の「対象」は決まった名前だけを使う。**EC2 の上で打つ命令（`systemctl`・ファイルの退避や削除・ログを読む）は、Session Manager の `ssm-user` のままでは権限が足りないので `sudo` を付ける**（手順の中では省いて書く。5.6 だけは、付けたまま書く＝理由は 5.6）。**DB を `sqlite3` で触る命令だけは、`sudo` ではなく `sudo -u cookshare`**（4.7・4.7.1。root で書くと、サーバーが書けなくなることがある）。`aws` の命令のうち「自分のサインインで」と書いたものは、手元で打つ。
 
 | 手順 | 段 | 対象 | 命令 | あとの cookshare | あとの backup.timer | ここでやめるとき |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -329,6 +329,9 @@ DB の行が残っていると、掃除が 1 時間ごとに数え続けて `pho
 | 5.3.2 | 1 | 新しい EC2 | `systemctl disable --now cookshare cookshare-backup.timer cookshare-restore` | 停止・自動なし | 停止・自動なし | 戻さない：CloudFront は古い EC2 を向いていて、こちらは使わない |
 | 5.3.2 | 3 | 古い EC2 | `systemctl enable --now cookshare cookshare-backup.timer` | 稼働・自動 | 稼働・自動 | — |
 | 5.4 | 段落 | その EC2 | `systemctl reset-failed cookshare` / `systemctl start cookshare` / `systemctl restart cookshare-restore` / `systemctl reset-failed cookshare` / `systemctl start cookshare` | 稼働・自動 | 稼働・自動 | — |
+| 5.6 | 2 | その EC2 | `systemctl reset-failed cookshare` / `systemctl restart cookshare` | 稼働・自動 | 稼働・自動 | — |
+| 5.6 | 4 | その EC2 | `systemctl reset-failed cookshare` / `systemctl restart cookshare` | 稼働・自動 | 稼働・自動 | — |
+| 5.6 | 段落 | その EC2 | `systemctl reset-failed cookshare` / `systemctl start cookshare` / `systemctl reset-failed cookshare` / `systemctl start cookshare` | 稼働・自動 | 稼働・自動 | — |
 
 ### 5.1 片づけ（destroy）
 
@@ -433,6 +436,35 @@ DB の行が残っていると、掃除が 1 時間ごとに数え続けて `pho
 - 同じ出来事で 2 つ届く組：`backup-failed` のあとに `backup-missing`。先に届いたほうだけ見ればよい。
 - 回復の手順は、5.4 節の終わりの段落（アラームごと）と、4 節。
 
+### 5.6 ログを DEBUG に切りかえる・戻す（調べるときだけ。2026-12-06 にユーザーが決定）
+
+400 番台で断った理由（`refused` の行）を見たいときだけ使う。行の決まりの本体は [scenarios-logging.md](scenarios-logging.md) の 2.9 節「DEBUG の行（DG）」。**本物の AWS では、まだ確かめていない**（4 回目のデプロイで確かめる）。
+
+切りかえは、systemd の**一時の上書き**（`/run` の下のファイル）で行う。`/run` は EC2 を再起動すると空になるので、**戻し忘れても、再起動で INFO に戻る**。Terraform と起動の台本（user_data）は変えない（変えると 5.3 の作り直しが要る）。
+
+**この節の命令だけは、`sudo` を付けたまま書く**（5.0 の「手順の中では省いて書く」の例外。2026-12-06 にユーザーが決定）。1 の命令は `|` でつないでいて、`sudo` は後ろの命令ごとに要る。頭に 1 つ足すだけでは後ろ半分が権限なしで止まるので、貼ればそのまま動く形にする（値も `sudo` も手で打たせない）。
+
+**使ってよいのは、サーバーが動いていて、ほかの手順の途中でないときだけ**（`systemctl is-active cookshare` が `active` で、`systemctl is-enabled cookshare` が `enabled`）。ほかの手順でサーバーをわざと止めている間（DB を戻している・片づけ・新しい版を出す・作り直しの途中）に、この節の起動し直しを打つと、止めておいたサーバーが動き出して、途中の DB に書き込まれる。
+
+1. Session Manager で入り、**次の 1 行をコピーして貼る**（値を手で打たない。読めない値だと、サーバーは起動を断る＝下の表の「値がちがう」）：
+   `printf '[Service]\nEnvironment=COOKSHARE_LOG_LEVEL=debug\n' | sudo install -D -m 0644 /dev/stdin /run/systemd/system/cookshare.service.d/debug.conf && sudo systemctl daemon-reload`
+2. サーバーを起動し直す：`sudo systemctl reset-failed cookshare` → `sudo systemctl restart cookshare`（同じ EC2 の同じ DB で動き直すので、データは変わらない。バックアップは取らなくてよい。送っている途中の要求は最長 10 秒待ち、待ちきれない分は相手に通信の失敗として届く）。`reset-failed` は、起動の回数の数えを 0 に戻す（手で打った起動し直しも「10 分に 5 回」に数えられる。戻さないと、切りかえと戻しを 10 分に 3 回くり返した 6 回目で起動を断られ、サーバーが止まる）。
+3. 確かめる：`systemctl is-active cookshare` が `active`、`/api/healthz` が返る、**動いているサーバーの設定**が `COOKSHARE_LOG_LEVEL=debug`：`sudo cat /proc/$(systemctl show -p MainPID --value cookshare)/environ | tr '\0' '\n' | grep COOKSHARE_LOG_LEVEL`（何も出なければ INFO）。起動し直した直後なら、`sudo grep '"log_level"' /var/log/cookshare/app.log | tail -n 1` の行が `"log_level":"debug"` でも分かる（**この行は起動のときの 1 行だけ**。毎日のログの回しのあとは `app.log` から消えるので、日がたったあとの確かめには使わない）。
+4. 調べ終わったら戻す：`sudo rm /run/systemd/system/cookshare.service.d/debug.conf && sudo systemctl daemon-reload` → `sudo systemctl reset-failed cookshare` → `sudo systemctl restart cookshare` → 3 と同じ確かめで、`COOKSHARE_LOG_LEVEL` の行が出ない（直後のログの行は `"log_level":"info"`）。
+
+**手順と、自動で動くものが重なったとき**
+
+| 起きること | どうなるか | どうするか |
+| --- | --- | --- |
+| 値がちがう（1 を手で打って打ちまちがえた・上書きのファイルを書きかえた） | サーバーは ERROR を 1 行出して起動を断る。systemd が 5 秒おきにやり直し、10 分に 5 回で諦める → `server-failed` のメールが届く。DB は変わらない（戻しは EC2 の起動のときだけ動く） | 4 の `rm` と `daemon-reload` → `sudo systemctl reset-failed cookshare` → `sudo systemctl start cookshare` → 3 の確かめ（5.4 節の「サーバーか戻しが起動を諦めたとき」と同じ道） |
+| 2・4 の起動し直しが、1 分ごとの見張り（`cookshare-health`）と重なる | 数秒の間 `/api/healthz` が返らず、見張りが 1 回数えることがある。3 回続かないと知らせないので、メールは出ない | 何もしない。メールが出たら、サーバーが起動していない（上の行） |
+| 2・4 の起動し直しが、1 時間ごとのバックアップと重なる | バックアップは、動いている DB から `VACUUM INTO` で写すので、サーバーの起動し直しを待たずに取れる（サーバーが止まっていても取れる） | 何もしない |
+| サーバーの起動し直しで、起動のたびの戻し（`cookshare-restore`）がもう一度動くか | 動かない（oneshot で `RemainAfterExit=yes`。EC2 の起動のときに 1 回動いたままの扱い） | 何もしない |
+| 切りかえと戻しを、短い間に何度もくり返した | 手で打った起動し直しも、起動の回数（10 分に 5 回まで）に数えられる。2・4 の `reset-failed` を飛ばすと、6 回目で起動を断られてサーバーが止まり、`server-failed` のメールが届く | `sudo systemctl reset-failed cookshare` → `sudo systemctl start cookshare` → 3 の確かめ（上の「値がちがう」と同じ道） |
+| ほかの手順でサーバーを止めている間に、この節の 2・4 を打った | 止めておいたサーバーが動き出し、途中の DB に書き込まれる | 打たない（この節の最初の「使ってよいのは」）。打ってしまったら、やっていた手順の「止める」段の命令をすぐ打ち直してサーバーを止め、その手順を最初からやり直す（止める命令は手順ごとにちがうので、ここには書かない） |
+| 戻し忘れた | EC2 を再起動するまで DEBUG のまま。400 番台 1 回につき 1 行ふえる（保存は 30 日。D6）。いまの設定は、3 の「動いているサーバーの設定」で分かる（起動のときのログの行は、ログの回しのあとは残っていない） | 4 で戻す |
+| DEBUG のまま EC2 が再起動した（AWS の保守など） | 上書きのファイルが消え、INFO で起動する。調べている途中なら、行が出なくなる | 続けて調べるなら、1 からやり直す |
+
 ## 6. 費用（シドニーの公式価格。要件定義書 8.0 の続き）
 
 | 部品 | 1 時間 | 1 日 |
@@ -463,6 +495,8 @@ CloudFront（月 1 TB・1,000 万リクエストまで無料枠。新しい AWS 
 **2026-12-06 に追記：下の一覧は、設計のレビューのとき（1 回目のデプロイの前）に挙がったものを、そのまま残した記録。** このうち次のものは、そのあとの 3 回のデプロイで、本物の AWS で動いた（結果は 3.1.1 と、9 節の 7・8）：VPC オリジンに公開サブネットの EC2 を使えること／`Authorization` が EC2 まで届くこと（CloudFront を通してログインし、押すボタンが動いた）／CloudWatch エージェントがファイルを読んで送ること（ログから数えるアラームが鳴り、OK に戻った）／Amazon Linux 2023 に `sqlite3` が最初から入っていること／SSM の Run Command が通ること／メトリクスフィルターの数が 1 つのロググループに収まること（9 個のアラームの分を作れた）／`head-object` が「前回の版がない」を 404 で返すこと（3.1.1）。**そのほかの項目は、本物で 1 つずつ確かめた記録がないので、「動く」と言わない。**
 
 バケットの役割の目印で、まちがった名前を書いたときに plan が止まること（3.3 節の「バケットの役割の目印」。正しい名前で通る側は、2 回目のデプロイで確かめた）／メトリクスフィルターの数が、この環境の 1 つのロググループの上限に収まること（上限の値は確かめていない）／`s3:prefix` の条件が `list-object-versions` で効くこと（効かないとき「ない」が 403 になる）／`head-object` が「前回の版がない」を 404 で返すこと（`StringLikeIfExists` に直した。3.3 節）／`PutParameter` だけで上書きできること／SSM エージェントの最小権限で Run Command が通ること／`flock` 中に `systemctl start` を重ねたときの動き／VPC オリジンに公開サブネットの EC2 を使えること／`CloudFront-VPCOrigins-Service-SG` の正確な名前と、消える時期・片づけの順番／VPC オリジンの追加料金が 0／`Authorization` が EC2 まで届くこと／CloudFront の旧式の標準ログに ACL が要ること／CloudWatch エージェントがファイルを読んで送ること（これは一般的な使い方）／Amazon Linux 2023 に `sqlite3` が最初から入っているか／CloudFront が時間切れのあと POST を再送するか（`Idempotency-Key` があるので二重の登録は防げる見込み）／シドニーのエンドポイントの単価。
+
+**2026-12-06 に追記（DEBUG のログ。4 回目のデプロイで確かめる）**：5.6 節の手順の全部（一時の上書きで DEBUG になる・`reset-failed` で起動の回数の数えが 0 に戻る・動いているサーバーの環境変数の読み方・戻し・EC2 の再起動で INFO に戻る）／値がちがうときに、10 分に 5 回で諦めて `server-failed` のメールが届くこと／CloudWatch Logs Insights の探し方（README の「ログを探す手順」の 3）／DEBUG にして本物の S3 に写真を付けても、AWS の部品が DEBUG の行を出さないこと。
 
 ## 9. 決めたあとの流れ
 
